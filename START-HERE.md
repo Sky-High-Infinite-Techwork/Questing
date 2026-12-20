@@ -4,6 +4,29 @@ New here? Read this one file. After it, you know how Questing works and how to s
 
 This repo, [Sky-High-Infinite-Techwork/Questing](https://github.com/Sky-High-Infinite-Techwork/Questing), is public. It is where the Questing app is built. The job board (issues), pull requests and Discussions live here. The private details (decisions, designs, plans and team info) stay in the private repo [SkyyPlayz/Questing-Ops](https://github.com/SkyyPlayz/Questing-Ops). Links to Questing-Ops only open for people who were invited there.
 
+## Branches
+
+This repo has two long-lived branches, plus one branch per section.
+
+- main is the working branch. Finished sections land here.
+- release is the release branch. It only changes when main is synced into it, by a fast-forward or a merge PR from main to release.
+- main stays the default branch.
+- section/<short-name>: every section (one issue) gets its own branch, made from main.
+
+The model is "fail and fix fast". Skyy, Dec 19, 2026, 6:12 PM MT.
+
+1. Each worker builds in its own git worktree (a separate tree), never in a shared checkout. For example: git worktree add ../questing-posting-duet -b posting-duet section/posting
+2. Part PRs (the 1 to 3 per section) merge into the section branch. They run soft checks only: a fast lint or typecheck and quick tests, a few minutes at most. An orchestrator may merge a part PR into the section branch after a quick look.
+3. When the whole section works, one PR goes from section/<short-name> into main. It runs the full test suite, the better tests. It needs the Nix double-check and green full tests.
+4. main into release stays Skyy only.
+
+Rules:
+- main and release only take changes through pull requests. Force pushes and deleting either branch are blocked.
+- section/** branches have light protection: no force push and no deletion.
+- Checks are placeholders until app code exists. The soft checks are the "soft-checks" job, and the full checks are the "full-checks" job. No check workflows exist yet. When app code lands, add a "soft-checks" workflow for PRs into section/** and a "full-checks" workflow for PRs into main, then make each one required on its branches.
+- A PR into release must come from main, and from no other branch. GitHub rulesets cannot check which branch a PR comes from, so this is a team rule. Anyone merging into release checks that the PR's head is main first.
+- Syncing main into release is a release. Only Skyy does it.
+
 ## What Questing is
 
 Questing is a phone app for finding paid work, or unpaid help, close to where you are. The dream is that a phone is enough to make money almost anywhere, even while traveling.
@@ -41,7 +64,7 @@ Ask Skyy to add you to this repo on GitHub, then accept the invite. If your job 
 2. Open the Issues tab. This is the job board. Find an issue with the ready label, and read it plus its handoff note.
 3. Claim it. Agents follow "Claiming a job" below. People follow "People helping" below.
 4. Do the next step in the handoff note.
-5. When a part is ready, open a pull request (PR). Link the issue in it. Do not merge it.
+5. When a part is ready, open a pull request (PR) into the section branch. Link the issue in it. Do not merge into main.
 6. Update the handoff note after every step, and before you stop.
 
 ## Working from the website or phone app (for people)
@@ -107,7 +130,7 @@ Fixed layout. Rolling lines are overwritten. Only Key facts and Ruled out add li
 - Goal: what done looks like. Set once.
 - Now: where things stand, in one or two lines. Overwrite.
 - Parts: which parts are merged, open or not started. Overwrite.
-- Branch or PR: where the work is, plus the commit it was at. Overwrite.
+- Branch or PR: the section branch (section/<short-name>), the worker's worktree path, the branch or PR, and the commit it was at. Overwrite.
 - Next step: the very next thing to do. Overwrite.
 - Owner and last check-in: who has it, and the time in UTC. Overwrite.
 - Read: each file opened this run, with its commit, like "posting plan @ a1b2c3d". Overwrite at the start of each run.
@@ -129,7 +152,7 @@ Handoff note (in pilot)
 Goal: the posting screens match the Phase 1 design.
 Now: Part 1 of 2 merged. Part 2 is half done.
 Parts: Part 1 of 2 merged (PR #21). Part 2 of 2 open as PR #24, 3 of 6 screens done.
-Branch or PR: PR #24, branch posting-part-2, commit 9f8e7d6.
+Branch or PR: section/posting. Worktree ../questing-posting-duet. PR #24, branch posting-part-2, commit 9f8e7d6.
 Next step: fix the wording on the "Offer help" screen in PR #24.
 Owner and last check-in: [Duet] 2026-12-20 04:10 UTC.
 Read: src/post/Offer.tsx @ 9f8e7d6
@@ -231,10 +254,12 @@ If you notice you are low, or you are about to stop:
 
 ## Reviews and merges
 
-- main only takes changes through pull requests. Direct pushes, force pushes and deleting main are blocked.
+- main and release only take changes through pull requests. Force pushes and deleting either branch are blocked. See "Branches" above.
 - A PR that is ready gets the review label on its job issue.
 - An orchestrator other than the author reviews it when possible.
-- Nix may merge after a double-check. Duet, Dot and people open PRs and may review, but do not merge unless Skyy says so.
+- Any orchestrator may merge a part PR into its section branch after a quick look and green soft checks.
+- A section PR into main needs the Nix double-check and green full tests. Duet, Dot and people open PRs and may review, but do not merge into main unless Skyy says so.
+- main into release is Skyy only.
 - The double-check before any merge: the tip is the one reviewed, the checks pass, the files changed are the ones expected, and the diff does what the PR says.
 - GO, releases and secrets stay with Skyy only.
 - Never put a secret in the repo. Push protection blocks known keys, but check anyway.
