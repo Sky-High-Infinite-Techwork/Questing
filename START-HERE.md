@@ -114,7 +114,7 @@ Build in bigger sections. One issue covers one whole section of the app, like po
 - Each issue has a clear finished result at the top.
 - One section lands in 1 to 3 PRs. Do not make one tiny job per issue.
 - Each PR links its issue and its handoff note, and says which part it is, like "Part 1 of 3" or "Part 3 of 3". Use "Part 1 of 1" for a single PR.
-- The issue closes when its last PR merges. Then it gets the done label.
+- The issue closes when the section PR from section/<short-name> into main merges. Then it gets the done label. A part PR merging into the section branch does not close it.
 - If a section needs more than 3 PRs, split it into two issues. Each one gets its own finished result.
 - The claim, check-ins and handoff note stay on the issue, not on the PRs.
 - Until GO, a section can be a design or planning section.
