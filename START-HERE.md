@@ -4,6 +4,19 @@ New here? Read this one file. After it, you know how Questing works and how to s
 
 This repo, [Sky-High-Infinite-Techwork/Questing](https://github.com/Sky-High-Infinite-Techwork/Questing), is public. It is where the Questing app is built. The job board (issues), pull requests and Discussions live here. The private details (decisions, designs, plans and team info) stay in the private repo [SkyyPlayz/Questing-Ops](https://github.com/SkyyPlayz/Questing-Ops). Links to Questing-Ops only open for people who were invited there.
 
+## Branches
+
+This repo has two long-lived branches.
+
+- main is the working branch. Every job PR lands here.
+- release is the release branch. It only changes when main is synced into it, by a fast-forward or a merge PR from main to release.
+- main stays the default branch.
+
+Rules:
+- Both branches only take changes through pull requests. Force pushes and deleting either branch are blocked.
+- A PR into release must come from main, and from no other branch. GitHub rulesets cannot check which branch a PR comes from, so this is a team rule. Anyone merging into release checks that the PR's head is main first.
+- Syncing main into release is a release. Only Skyy does it.
+
 ## What Questing is
 
 Questing is a phone app for finding paid work, or unpaid help, close to where you are. The dream is that a phone is enough to make money almost anywhere, even while traveling.
@@ -231,7 +244,7 @@ If you notice you are low, or you are about to stop:
 
 ## Reviews and merges
 
-- main only takes changes through pull requests. Direct pushes, force pushes and deleting main are blocked.
+- main and release only take changes through pull requests. Force pushes and deleting either branch are blocked. See "Branches" above.
 - A PR that is ready gets the review label on its job issue.
 - An orchestrator other than the author reviews it when possible.
 - Nix may merge after a double-check. Duet, Dot and people open PRs and may review, but do not merge unless Skyy says so.
