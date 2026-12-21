@@ -133,15 +133,39 @@ Never use it for final reviews, approvals, merges or security decisions.
 Cloud coding agents get cheap-ask from the repo itself. Nothing on Skyy's PC is needed.
 
 - Claude Code cloud (Duet): loads the repo's `.mcp.json`, which starts cheap-ask as the `cheap-ask` MCP server. The `ask` tool is then available. If the tool is not available, run the command-line form below.
+- Grok Build cloud agents (Cursor cloud agents): Grok Build reads the repo's `AGENTS.md`, so it sees the cheap helper rule. It does not load MCP servers from a repo file, so it runs the command-line form below.
 - Codex cloud (Dot): Codex cloud does not load local MCP servers from the repo, so it runs the command-line form from its shell:
 
 ```
 python3 tools/cheap-ask/cheap_ask_mcp.py --ask --task "..." --context "..."
 ```
 
-Both clouds need two settings on their cloud environment:
+Claude cloud and Codex cloud need two settings on their cloud environment:
 
 1. `OPENROUTER_API_KEY` added as an environment variable. Use an environment variable, not a network or HTTP secret, because the helper reads the key itself.
 2. `openrouter.ai` added to the allowed domains, because it is not on either default allowlist.
 
 The shared usage rule is in the repo's `AGENTS.md` and `CLAUDE.md`. A starter skill is in `.agents/skills/cheap-ask/SKILL.md`.
+
+### Grok Build cloud agents
+
+Grok Build needs the same key, set in a different place:
+
+1. Open the Cloud Agents secrets page on the dashboard, or the Secrets tab of the Questing environment.
+2. Add `OPENROUTER_API_KEY` with the type Runtime Secret. It reaches programs as a normal environment variable, but it is hidden from the agent's output.
+3. Network: cloud agents have internet access by default, so `openrouter.ai` works. If the network mode is Default + allowlist or Allowlist only, add `openrouter.ai` to the allowlist.
+4. The default image is Ubuntu. The docs do not list its tools, but Ubuntu normally has `python3`. No `.cursor/environment.json` is needed unless `python3 --version` fails in a run.
+
+Grok Build loads repo skills from `.agents/skills/`, so the shared skills need no extra pointer.
+
+## Sessions with more than one repo
+
+If a cloud environment holds both Questing and Questing-Ops, the repos sit side by side in folders.
+
+- Claude Code cloud loads `.mcp.json` only in a session with one repository. In a session with several repos, the `ask` tool may be missing. It also does not load the deny and ask rules from `.claude/settings.json` there.
+- `CLAUDE.md` and `AGENTS.md` inside Questing load once the agent reads a file in the Questing folder.
+- The command-line form always works. Run it from the Questing folder, or give the path:
+
+```
+python3 Questing/tools/cheap-ask/cheap_ask_mcp.py --ask --task "..." --context "..."
+```
