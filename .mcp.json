@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "cheap-ask": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["${CLAUDE_PROJECT_DIR:-.}/tools/cheap-ask/cheap_ask_mcp.py"]
+    }
+  }
+}

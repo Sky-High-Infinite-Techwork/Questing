@@ -127,3 +127,21 @@ Treat the answer as a draft and check it before using it.
 Never send secrets, .env files, keys or tokens to the helper.
 Never use it for final reviews, approvals, merges or security decisions.
 ```
+
+## Cloud sessions (PC off)
+
+Cloud coding agents get cheap-ask from the repo itself. Nothing on Skyy's PC is needed.
+
+- Claude Code cloud (Duet): loads the repo's `.mcp.json`, which starts cheap-ask as the `cheap-ask` MCP server. The `ask` tool is then available. If the tool is not available, run the command-line form below.
+- Codex cloud (Dot): Codex cloud does not load local MCP servers from the repo, so it runs the command-line form from its shell:
+
+```
+python3 tools/cheap-ask/cheap_ask_mcp.py --ask --task "..." --context "..."
+```
+
+Both clouds need two settings on their cloud environment:
+
+1. `OPENROUTER_API_KEY` added as an environment variable. Use an environment variable, not a network or HTTP secret, because the helper reads the key itself.
+2. `openrouter.ai` added to the allowed domains, because it is not on either default allowlist.
+
+The shared usage rule is in the repo's `AGENTS.md` and `CLAUDE.md`. A starter skill is in `.agents/skills/cheap-ask/SKILL.md`.
