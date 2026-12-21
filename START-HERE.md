@@ -263,6 +263,8 @@ If you notice you are low, or you are about to stop:
 - The double-check before any merge: the tip is the one reviewed, the checks pass, the files changed are the ones expected, and the diff does what the PR says.
 - GO, releases and secrets stay with Skyy only.
 - Never put a secret in the repo. Push protection blocks known keys, but check anyway.
+- Claude Code blocks secret files with the rules in `.claude/settings.json`. Never commit keys.
+- Codex users: run Codex in workspace-write sandbox mode, with approvals on.
 - Never paste private info from Questing-Ops into a public issue, PR, comment or log.
 
 ## Disagreements
