@@ -18,7 +18,7 @@ The model is "fail and fix fast". Skyy, Dec 19, 2026, 6:12 PM MT.
 All work happens in separate trees. You build in a tree, merge into the section branch with softer checks, make sure it all works, then push whole sections at a time to main with the better tests. Fail and fix fast beats testing for hours, like SpaceX building and crashing many more rockets than NASA. So section-branch checks stay quick: minutes, not hours. A red check on a section branch is normal. It just gets fixed in the next PR. Do not pile slow gates onto section branches.
 
 1. Each worker builds in its own git worktree (a separate tree), never in a shared checkout. For example: git worktree add ../questing-posting-duet -b posting-duet section/posting
-2. Part PRs (the 1 to 3 per section) merge into the section branch. They run soft checks only: a fast lint or typecheck and quick tests, a few minutes at most, plus a quick review by a different seat on a cheaper model. An orchestrator may merge a part PR into the section branch after that.
+2. Part PRs (usually 2 to 8 per section) merge into the section branch. They run soft checks only: a fast lint or typecheck and quick tests, a few minutes at most, plus a quick review by a different seat on a cheaper model. An orchestrator may merge a part PR into the section branch after that.
 3. When the whole section works, one PR goes from section/<short-name> into main. It runs the full test suite, the better tests. It needs green full tests and the big final pass from seats other than the builder. See "Teams working in parallel" below.
 4. main into release stays Skyy only.
 
@@ -168,17 +168,17 @@ Most bots post through the owner's GitHub account, so comments can look the same
 Build in bigger sections. One issue covers one whole section of the app, like posting or live work.
 
 - Each issue has a clear finished result at the top.
-- One section lands in 1 to 3 PRs. Do not make one tiny job per issue.
+- One section lands in 2 to 8 PRs. Do not make one tiny job per issue.
 - Each PR links its issue and its handoff note, and says which part it is, like "Part 1 of 3" or "Part 3 of 3". Use "Part 1 of 1" for a single PR.
 - The issue closes when the section PR from section/<short-name> into main merges. Then it gets the done label. A part PR merging into the section branch does not close it.
-- If a section needs more than 3 PRs, split it into two issues. Each one gets its own finished result.
+- If a section needs more than 8 PRs, split it into two issues. Each one gets its own finished result.
 - The claim, check-ins and handoff note stay on the issue, not on the PRs.
 - Until GO, a section can be a design or planning section.
 
 ## Handoff note
 
 Status: in pilot. Do not build on the note system until the pilot tests below pass.
-Every job issue keeps one handoff note: one comment headed "Handoff note", edited in place. It lives on the issue, not the PR, because it lasts across a section's 1 to 3 PRs. Every PR description starts with one line that links it, like "Part 2 of 3. Handoff note: link to the note", so anyone who lands on the PR finds the note in one click.
+Every job issue keeps one handoff note: one comment headed "Handoff note", edited in place. It lives on the issue, not the PR, because it lasts across a section's 2 to 8 PRs. Every PR description starts with one line that links it, like "Part 2 of 3. Handoff note: link to the note", so anyone who lands on the PR finds the note in one click.
 The rule: after every step, update the note, then drop the raw output. Only the note grows, and it gets trimmed to stay small.
 Keep the note public-safe. Use pointers to private ops files, never copies of their text.
 
