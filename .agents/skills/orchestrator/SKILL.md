@@ -1,19 +1,55 @@
 ---
 name: orchestrator
-description: Use when you run the Questing job board, meaning you keep ready work flowing, route checks and fix rounds, and check that merges to main are safe.
+description: Use when you run the Questing job board, meaning you keep PARTS.md and the blocked-by links right, mark parts ready, route checks and fix rounds, handle evaluation, and check that merges to main are safe.
 ---
 
 # Orchestrator
 
 ## Finished result
 
-The job board always has ready work. Each section is claimed by one seat, and several seats build different sections at the same time. Checks, fix rounds and merges happen without waiting on one provider. Nothing merges into main unless every required check and role result is green on the exact tip. Nothing goes from main to release except by Skyy.
+Every part whose blockers are merged into main is labeled ready. Each part is claimed by one seat, and several seats build different parts at the same time. PARTS.md and the blocked-by links on the issues match each other. Checks, fix rounds and merges happen without waiting on one provider. Nothing merges into main unless every required check and role result is green on the exact tip. Nothing goes from main to release except by Skyy.
 
 ## Steps
 
-1. Keep the board full. If fewer than 3 issues are labeled ready, open the next sections from the build order in Questing-Ops (06-plans/build-order.md). Give each one a clear finished result at the top, and add ready.
-2. Parallel claims. Whoever is free claims any ready part, like one app section. Follow "Claiming a job" in START-HERE.md. Different seats work on different parts at the same time.
-3. Takeover. If a part has had no update from its owner for over 30 minutes, follow "Taking over a stale job" in START-HERE.md.
+Any seat on any provider can do this job from the repo alone: Ranger (Grok), Dot (GPT) or Duet (Claude). Ranger is the favorite, but that is only a preference. If one provider is out of usage, another seat picks up the same steps.
+
+### Keep the parts list moving
+
+1. Read [PARTS.md](../../../PARTS.md). Note each part, its section, its blocked-by list and the files it owns.
+2. Only after Skyy says GO, make the issues. Make one issue per section, with its finished result at the top. Make each part a sub-issue of its section:
+   gh issue create --title "posting P2: post form screens" --body-file part.md --parent <section issue>
+   Add the blocked-by links from PARTS.md:
+   gh issue edit <part issue> --add-blocked-by <blocker issue>,<blocker issue>
+   Before GO, do not open build issues. You may still fix PARTS.md through a PR.
+3. Check merged blockers. List what is merged into main:
+   gh pr list --base main --state merged --limit 100 --json number,title,headRefName
+   A section is merged when its section/<short-name> PR into main is merged. A part inside the same section is merged when its part PRs are merged into the section branch.
+   Read each open part's blockers:
+   gh issue view <part issue> --json blockedBy,labels
+4. Mark parts ready. If every blocker of an open, unclaimed part is merged (into main for another section, or into the section branch for a part of the same section), and it is not labeled ready, claimed, evaluation or done:
+   gh issue edit <part issue> --add-label ready
+   If a blocker is not merged, make sure the part is not labeled ready, and add blocked.
+   Mark every such part ready. There is no limit on how many parts are ready.
+   Section 0, Foundation, is the only ready work until it is merged into main.
+5. Keep files apart. If two ready parts would edit the same file, make one blocked by the other, update PARTS.md in a PR, and remove ready from the later one.
+6. Keep PARTS.md and the issues the same. If a builder changes the parts of a section, update PARTS.md through a PR and fix the sub-issues and blocked-by links to match. PARTS.md is the plan. The issues are the board.
+7. Parallel claims. Whoever is free claims any ready part. Follow "Claiming a job" in START-HERE.md. Different seats work on different parts at the same time.
+8. Takeover. If a part has had no update from its owner for over 30 minutes, follow "Taking over a stale job" in START-HERE.md. Then run steps 3 and 4 again.
+
+### Evaluation
+
+9. Find stuck sections. A section branch that runs past 2 days since it was made, or since it was last claimed after evaluation, goes to evaluation. It is never abandoned. Use the date the branch was made or claimed, from the section issue.
+10. Label the section issue evaluation. Post that it went to evaluation, with the date.
+11. Ask a seat other than the builder to review the whole section branch with its top model, for example Fable. That seat writes a fix-or-finish plan in the handoff note: what works, what is broken, and the steps left.
+12. When the plan is in the note, remove evaluation, claimed and the owner label, and add ready. Any team may claim it.
+
+### Checks and merges
+
+13. Route checks. When a PR is ready, a free seat other than the builder takes each check role: critic, shield, probe, and compliance when needed. A risky section-to-main PR needs two checker seats, and the company rule below.
+14. Route failures. A failed check or a fail result goes to the fix-round skill, back to the seat that built the part.
+15. Merge to main. Run the gate command. Then check: the tip is the one reviewed, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Then add the PR to the merge queue on main. Until the queue is on, merge with gh pr merge <pr> --squash --match-head-commit <full sha>.
+16. Never merge into release. main into release is Skyy only.
+17. If every seat is out of limits, stop. Leave PRs open. Nothing merges while nobody can check.
 4. Route checks. When a PR is ready, a free seat other than the builder takes each check role: critic, shield, probe, and compliance when needed. A risky section-to-main PR needs two checker seats, and the company rule below.
 5. Route failures. A failed check or a fail result goes to the fix-round skill, back to the seat that built the part.
 6. Merge to main. Run the gate command. Then check: the tip is the one reviewed, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Then merge with `gh pr merge <pr> --squash --match-head-commit <full sha>`.
@@ -23,15 +59,20 @@ The job board always has ready work. Each section is claimed by one seat, and se
 ## Example of good work
 
 ```
-[claude-2] (claude) Board check 2026-12-22 18:05 UTC. Ready issues: 2, so I opened #31 (hiring) and marked it ready.
-Posting: seat duet, last check-in 17:50 UTC, on track.
-Map-and-search: seat grok, last check-in 17:20 UTC, stale. Taking over per START-HERE.
-PR #28 (section/accounts into main), builder seat gpt: gate says ready on head 4f2a9c1. full-checks green. Merged with --match-head-commit.
+[dot] (gpt) Board check 2026-12-23 18:05 UTC. Foundation merged into main (PR #40).
+Marked ready: accounts A1, A2, A3, A4, posting P1 to P4, payments-a S1, S2. 10 parts ready.
+Posting P2: seat duet, last check-in 17:50 UTC, on track.
+Map-and-search M2: seat grok, last check-in 17:20 UTC, stale. Taking over per START-HERE.
+PR #48 (section/accounts into main), builder seat gpt-2: gate says ready on head 4f2a9c1. full-checks green. Added to the merge queue.
 ```
 
 ## How to check the result
 
 - Every claimed issue names its seat and provider, with a check-in within 30 minutes.
+- Every open part whose blockers are all merged into main is labeled ready, unless it is claimed, in evaluation or done.
+- No part is labeled ready while one of its blocked-by issues is still open.
+- PARTS.md and the sub-issues and blocked-by links agree.
+- No section branch older than 2 days is left without evaluation.
 - No section PR merged into main without green required checks and passing role results on its exact head.
 - No merge into release was made by a seat.
 
