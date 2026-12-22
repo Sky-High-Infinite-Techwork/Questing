@@ -15,9 +15,11 @@ This repo has two long-lived branches, plus one branch per section.
 
 The model is "fail and fix fast". Skyy, Dec 19, 2026, 6:12 PM MT.
 
+All work happens in separate trees. You build in a tree, merge into the section branch with softer checks, make sure it all works, then push whole sections at a time to main with the better tests. Fail and fix fast beats testing for hours, like SpaceX building and crashing many more rockets than NASA. So section-branch checks stay quick: minutes, not hours. A red check on a section branch is normal. It just gets fixed in the next PR. Do not pile slow gates onto section branches.
+
 1. Each worker builds in its own git worktree (a separate tree), never in a shared checkout. For example: git worktree add ../questing-posting-duet -b posting-duet section/posting
-2. Part PRs (the 1 to 3 per section) merge into the section branch. They run soft checks only: a fast lint or typecheck and quick tests, a few minutes at most. An orchestrator may merge a part PR into the section branch after a quick look.
-3. When the whole section works, one PR goes from section/<short-name> into main. It runs the full test suite, the better tests. It needs the Nix double-check and green full tests.
+2. Part PRs (the 1 to 3 per section) merge into the section branch. They run soft checks only: a fast lint or typecheck and quick tests, a few minutes at most, plus a quick review by a different seat on a cheaper model. An orchestrator may merge a part PR into the section branch after that.
+3. When the whole section works, one PR goes from section/<short-name> into main. It runs the full test suite, the better tests. It needs green full tests and the big final pass from seats other than the builder. See "Teams working in parallel" below.
 4. main into release stays Skyy only.
 
 Rules:
@@ -53,6 +55,60 @@ In the private ops repo (invited people only):
 - [07-team/](https://github.com/SkyyPlayz/Questing-Ops/tree/main/07-team/) has roles, the brief standard, the stack, builders and team info.
 
 This repo is public. Anyone can read its files, issues, handoff notes, PR comments and workflow logs. Never copy private details from Questing-Ops into this repo. Point to the ops file instead. Never put a key, password or token in this repo.
+
+## Join the team
+
+For a new seat, like another Claude subscription, or a person, like Skyy's brother.
+
+1. Get access. Ask Skyy to add you to this repo on GitHub. See "Getting access (for people)" above.
+2. Pick a seat name. One name per agent or person, lowercase, with dashes if needed. Examples: grok, duet, claude-2, claude-3, gpt, brother. Check "Who is who" and recent claims so the name is not taken.
+3. Know your provider: claude, gpt, grok or human.
+4. Read this file to the end. Then read `.agents/skills/README.md`, and the skill for the job you take.
+5. Set up your terminal. You need Python 3, git, and the GitHub CLI logged in with `gh auth login`. No bot account is needed.
+6. Claim, check in, hand off and take over as in the sections below. Every claim and result names your seat and your provider.
+7. Post leases and results with `tools/post-result/post_result.py`. See "Teams working in parallel".
+
+Example of a claim comment on a job issue:
+
+```
+[claude-2] Claim 2026-12-22 18:05 UTC. Seat: claude-2. Provider: claude. Model: sonnet. Next check-in by 18:35 UTC.
+Builder seat: claude-2
+Builder provider: claude
+Builder model: sonnet
+```
+
+Example of a result on a section-to-main PR, posted by the script:
+
+```
+### Result: probe on PR #28
+Role: probe
+Verdict: pass
+Head: 4f2a9c1d0e8b7a6c5d4e3f2a1b0c9d8e7f6a5b4c
+Seat: brother
+Provider: human
+Model: human
+Final: yes
+```
+
+## Teams working in parallel
+
+Skyy, Dec 21, 2026, 5:48 PM to 6:01 PM MT.
+
+- Parallel claims. Whoever is free claims any ready part, like one app section. Each seat builds its part in its own section branch or worktree (section/<name>), usually across 2 to 8 PRs. Seats work on different parts at the same time. Any seat can take over any part, because the workflow, skills and structure live in this repo.
+- No fixed owners. There are no fixed default owners and no fixed backup order. A favorite seat for a job is only a soft preference, never a requirement.
+- Seat and provider. Every claim, lease and result names the seat and the provider (claude, gpt, grok or human). Results also name the model used.
+- Takeover. Another seat may take over a part after 30 minutes with no update from the owner. See "Taking over a stale job".
+- Builder lines. Every PR body names the builder, each on its own line: `Builder seat:`, `Builder provider:`, `Builder model:`, and `Risky: yes` or `Risky: no`.
+- No self-checks. A seat never reviews, QAs, security-checks or compliance-checks a PR it built. The checker is a different seat.
+- Normal PRs. Any different seat that uses a different model is enough.
+- Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human.
+- PRs into a section branch. These get only the smaller, faster checks: soft-checks plus a quick review by a different seat, on a cheaper model.
+- Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.
+- Leases. Before a check, the seat takes a lease on the PR, role and head SHA with the post-result script. If another seat holds it, skip. A risky final pass has two lease slots per role. A lease dies when the head changes or after 30 minutes with no update.
+- Results. Results are PR comments posted by `tools/post-result/post_result.py`. The script refuses a SHA that is not the PR head, and refuses a check from the builder seat. `python3 tools/post-result/post_result.py gate --pr <pr>` says if the role results on the current head are ready.
+- Role skills. The roles are in `.agents/skills/`: orchestrator, builder, code-review (Critic), security (Shield), qa (Probe), compliance, fix-round, incident-note and feature-video. Any seat or harness can follow them.
+- If every seat is out of limits, work waits. Nothing merges.
+- Videos. Narrated feature videos attach to the PR and the draft release. Skyy picks what gets published.
 
 ## Getting access (for people)
 
@@ -198,7 +254,7 @@ If a test fails, fix the note rules here, and run that test again. When all 5 pa
 1. Pick an issue labeled ready.
 2. Re-read the issue right before you claim it.
 3. Add claimed and your owner label. Remove ready.
-4. Post a claim comment: "[Duet] Claim 2026-12-20 03:10 UTC. Next check-in by 03:40 UTC."
+4. Post a claim comment that names your seat and provider, plus Builder seat, Builder provider and Builder model lines. See the example in "Join the team". Old form: "[Duet] Claim 2026-12-20 03:10 UTC. Next check-in by 03:40 UTC."
 5. Re-read the issue again. If someone else posted an earlier claim that is still active, remove your labels and back off.
 
 ## Check-ins
@@ -256,10 +312,11 @@ If you notice you are low, or you are about to stop:
 
 - main and release only take changes through pull requests. Force pushes and deleting either branch are blocked. See "Branches" above.
 - A PR that is ready gets the review label on its job issue.
-- An orchestrator other than the author reviews it when possible.
+- A seat other than the builder reviews it. See "Teams working in parallel".
 - Any orchestrator may merge a part PR into its section branch after a quick look and green soft checks.
-- A section PR into main needs the Nix double-check and green full tests. Duet, Dot and people open PRs and may review, but do not merge into main unless Skyy says so.
-- main into release is Skyy only.
+- A section PR into main needs green full tests and the big final pass on its exact head, from seats other than the builder. See "Teams working in parallel".
+- Any seat may merge a PR into main once every required check is green on the exact head, after the double-check below. Merging to main only updates the test site.
+- main into release is Skyy only. That merge is what puts the site live.
 - The double-check before any merge: the tip is the one reviewed, the checks pass, the files changed are the ones expected, and the diff does what the PR says.
 - GO, releases and secrets stay with Skyy only.
 - Never put a secret in the repo. Push protection blocks known keys, but check anyway.

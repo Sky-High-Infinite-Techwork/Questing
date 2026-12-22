@@ -1,0 +1,322 @@
+"""Offline tests for post_result.py. Run: python3 tools/post-result/test_post_result.py"""
+import contextlib
+import importlib.util
+import io
+import os
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("post_result", os.path.join(HERE, "post_result.py"))
+pr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pr)
+
+HEAD = "a" * 40
+OLD = "b" * 40
+BODY = "Part 1 of 1.\nBuilder seat: claude-2\nBuilder provider: claude\nBuilder model: sonnet\nRisky: no"
+
+
+class FakeGitHub:
+    def __init__(self, head=HEAD, state="open", merged=False, comments=None, race=None,
+                 body=BODY, issues=None, issue_comments=None):
+        self.head, self.state, self.merged = head, state, merged
+        self.body = body
+        self.issues = issues or {}
+        self.issue_comments = issue_comments or {}
+        self.comments = list(comments or [])
+        self.posted = []
+        self.race = race
+        self.next_id = 1000
+
+    def __call__(self, method, path, token, body=None):
+        if method == "GET" and "/pulls/" in path:
+            return {"head": {"sha": self.head}, "state": self.state, "merged": self.merged, "body": self.body}
+        if method == "GET" and "/issues/" in path and "/comments" not in path:
+            num = int(path.rsplit("/", 1)[1])
+            if num in self.issues:
+                return self.issues[num]
+            raise pr.Refused("404")
+        if method == "GET" and "/comments" in path:
+            num = int(path.split("/issues/")[1].split("/")[0])
+            if num != 24 and num in self.issue_comments:
+                return list(self.issue_comments[num]) if "page=1" in path else []
+            return list(self.comments) if "page=1" in path else []
+        if method == "POST" and "/comments" in path:
+            self.next_id += 1
+            c = {"id": self.next_id, "body": body["body"], "created_at": "2026-12-21T00:00:00Z"}
+            self.comments.append(c)
+            self.posted.append(c)
+            if self.race and "questing-lease" in body["body"]:
+                self.comments.append({"id": c["id"] - 1, "body": self.race, "created_at": "x"})
+            return c
+        raise AssertionError("unexpected call %s %s" % (method, path))
+
+
+def run(fake, *args):
+    pr.api = fake
+    pr.get_token = lambda: "test-token"
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = pr.main(list(args) + ["--no-settle"])
+    return code, out.getvalue(), err.getvalue()
+
+
+def lease_comment(cid, role, sha, seat, provider="claude"):
+    return {"id": cid, "body": pr.build_lease(role, sha, seat, provider, 24, False), "created_at": "x"}
+
+
+class FakeGitHubMain(FakeGitHub):
+    def __call__(self, method, path, token, body=None):
+        out = super().__call__(method, path, token, body)
+        if method == "GET" and "/pulls/" in path:
+            out["base"] = {"ref": "main"}
+        return out
+
+
+def result_comment(cid, role, sha, seat, provider, verdict, model="other-model", final=True):
+    return {"id": cid, "body": pr.build_result(role, sha, seat, provider, verdict, "", 24, model, final), "created_at": "x"}
+
+
+def L(role, seat, provider, sha=HEAD):
+    return ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
+
+
+def R(role, seat, provider, verdict, sha=HEAD, model="checker-model"):
+    return ["result", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider,
+            "--verdict", verdict, "--model", model]
+
+
+class Tests(unittest.TestCase):
+    def test_short_sha_refused(self):
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("probe", "grok", "grok", sha="abc123"))
+        self.assertEqual(code, 1)
+        self.assertIn("full 40-character", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_bad_seat_refused(self):
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("probe", "Bad Seat", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("--seat", err)
+
+    def test_lease_on_current_head_posts_seat_and_provider(self):
+        fake = FakeGitHub()
+        code, out, _ = run(fake, *L("probe", "brother", "human"))
+        self.assertEqual(code, 0)
+        self.assertIn("Lease won", out)
+        self.assertIn("Seat: brother", fake.posted[0]["body"])
+        self.assertIn("Provider: human", fake.posted[0]["body"])
+
+    def test_lease_on_old_sha_refused(self):
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("probe", "grok", "grok", sha=OLD))
+        self.assertEqual(code, 1)
+        self.assertIn("not the head", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_second_seat_skips_held_lease(self):
+        fake = FakeGitHub(comments=[lease_comment(5, "probe", HEAD, "grok", "grok")])
+        code, _, err = run(fake, *L("probe", "claude-3", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("already held", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_race_earlier_lease_wins(self):
+        fake = FakeGitHub(race=pr.build_lease("probe", HEAD, "grok", "grok", 24, False))
+        code, _, err = run(fake, *L("probe", "claude-3", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("Lease lost", err)
+
+    def test_other_role_lease_does_not_block(self):
+        fake = FakeGitHub(comments=[lease_comment(5, "shield", HEAD, "grok", "grok")])
+        code, _, _ = run(fake, *L("probe", "claude-3", "claude"))
+        self.assertEqual(code, 0)
+
+    def test_result_posts_when_head_matches(self):
+        fake = FakeGitHub(comments=[lease_comment(5, "critic", HEAD, "grok", "grok")])
+        code, out, _ = run(fake, *(R("critic", "grok", "grok", "pass") + ["--notes", "Looks right."]))
+        self.assertEqual(code, 0)
+        body = fake.posted[0]["body"]
+        self.assertIn("Verdict: pass", body)
+        self.assertIn("Head: " + HEAD, body)
+        self.assertIn("Seat: grok", body)
+        self.assertIn("Provider: grok", body)
+
+    def test_result_refused_when_head_moved(self):
+        fake = FakeGitHub()
+        code, _, err = run(fake, *R("critic", "grok", "grok", "pass", sha=OLD))
+        self.assertEqual(code, 1)
+        self.assertIn("not the head", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_result_refused_if_other_seat_holds_lease(self):
+        fake = FakeGitHub(comments=[lease_comment(5, "critic", HEAD, "grok", "grok")])
+        code, _, err = run(fake, *R("critic", "gpt", "gpt", "pass"))
+        self.assertEqual(code, 1)
+        self.assertIn("held by grok", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_builder_seat_cannot_check_own_pr(self):
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+        code, _, err = run(fake, *R("probe", "claude-2", "claude", "pass"))
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.posted, [])
+
+    def test_same_provider_other_seat_can_check_normal_pr(self):
+        fake = FakeGitHub()
+        code, _, _ = run(fake, *L("shield", "claude-3", "claude"))
+        self.assertEqual(code, 0)
+
+    def test_builder_from_linked_issue_claim(self):
+        fake = FakeGitHub(body="Part 1 of 2. Handoff note: #12\nRisky: no",
+                          issues={12: {"labels": [{"name": "claimed"}], "body": ""}},
+                          issue_comments={12: [{"id": 1, "body": "[duet] Claim\nBuilder seat: duet\nBuilder provider: claude"}]})
+        code, _, err = run(fake, *L("probe", "duet", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("linked issue claim", err)
+        code, _, _ = run(fake, *L("probe", "grok", "grok"))
+        self.assertEqual(code, 0)
+
+    def test_builder_from_owner_label(self):
+        fake = FakeGitHub(body="Fixes #12", issues={12: {"labels": [{"name": "orch:grok"}]}})
+        code, _, err = run(fake, *L("probe", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+
+    def test_unknown_builder_refuses_check_role(self):
+        fake = FakeGitHub(body="No builder named here")
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("Cannot tell which seat built", err)
+
+    def test_builder_may_post_fix_round(self):
+        fake = FakeGitHub()
+        code, _, _ = run(fake, *R("fix-round", "claude-2", "claude", "pass"))
+        self.assertEqual(code, 0)
+
+    def test_risky_allows_two_checker_seats(self):
+        body = "Builder seat: claude-2\nBuilder provider: claude\nRisky: yes"
+        fake = FakeGitHubMain(body=body)
+        code, _, _ = run(fake, *L("shield", "claude-3", "claude"))
+        self.assertEqual(code, 0)
+        code, _, _ = run(fake, *L("shield", "grok", "grok"))
+        self.assertEqual(code, 0)
+        code, _, err = run(fake, *L("shield", "brother", "human"))
+        self.assertEqual(code, 1)
+        self.assertIn("already held", err)
+        code, _, _ = run(fake, *R("shield", "claude-3", "claude", "pass"))
+        self.assertEqual(code, 0)
+        code, _, _ = run(fake, *R("shield", "grok", "grok", "pass"))
+        self.assertEqual(code, 0)
+
+    def test_closed_pr_refused(self):
+        fake = FakeGitHub(state="closed", merged=True)
+        code, _, err = run(fake, *L("probe", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("not open", err)
+
+    def test_dry_run_posts_nothing(self):
+        fake = FakeGitHub()
+        code, out, _ = run(fake, *(R("probe", "grok", "grok", "fail") + ["--dry-run"]))
+        self.assertEqual(code, 0)
+        self.assertIn("Dry run", out)
+        self.assertEqual(fake.posted, [])
+
+    def gate(self, comments, body):
+        return run(FakeGitHubMain(comments=comments, body=body), "gate", "--pr", "24")
+
+    def test_gate_normal_ready(self):
+        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass"),
+              result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),
+              result_comment(3, "probe", HEAD, "brother", "human", "pass")]
+        code, out, _ = self.gate(cs, BODY)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Gate: role results are ready", out)
+
+    def test_gate_risky_same_provider_not_enough(self):
+        body = "Builder seat: claude-2\nBuilder provider: claude\nRisky: yes"
+        cs = []
+        i = 1
+        for role in ("critic", "shield", "probe"):
+            for seat in ("claude-3", "claude-4"):
+                cs.append(result_comment(i, role, HEAD, seat, "claude", "pass"))
+                i += 1
+        code, out, _ = self.gate(cs, body)
+        self.assertEqual(code, 1)
+        self.assertIn("different company than the builder, or a human", out)
+
+    def test_gate_risky_with_human_ready(self):
+        body = "Builder seat: claude-2\nBuilder provider: claude\nRisky: yes"
+        cs = []
+        i = 1
+        for role in ("critic", "shield", "probe"):
+            cs.append(result_comment(i, role, HEAD, "claude-3", "claude", "pass"))
+            cs.append(result_comment(i + 1, role, HEAD, "brother", "human", "pass"))
+            i += 2
+        code, out, _ = self.gate(cs, body)
+        self.assertEqual(code, 0, out)
+
+    def test_gate_ignores_builder_result_and_old_sha(self):
+        cs = [result_comment(1, "critic", HEAD, "claude-2", "claude", "pass"),
+              result_comment(2, "shield", OLD, "grok", "grok", "pass"),
+              result_comment(3, "shield", HEAD, "grok", "grok", "pass"),
+              result_comment(4, "probe", HEAD, "grok", "grok", "fail")]
+        code, out, _ = self.gate(cs, BODY)
+        self.assertEqual(code, 1)
+        self.assertIn("critic: needs 1 pass, has 0", out)
+        self.assertIn("probe: fail by grok", out)
+
+    def test_result_needs_model(self):
+        fake = FakeGitHub()
+        code, _, err = run(fake, "result", "--pr", "24", "--role", "probe", "--sha", HEAD,
+                           "--seat", "grok", "--provider", "grok", "--verdict", "pass")
+        self.assertEqual(code, 1)
+        self.assertIn("--model is required", err)
+
+    def test_result_names_model_and_final(self):
+        fake = FakeGitHub()
+        code, _, _ = run(fake, *(R("probe", "grok", "grok", "pass", model="Opus") + ["--final"]))
+        self.assertEqual(code, 0)
+        self.assertIn("Model: opus", fake.posted[0]["body"])
+        self.assertIn("Final: yes", fake.posted[0]["body"])
+
+    def test_normal_pr_same_model_refused(self):
+        fake = FakeGitHub()
+        code, _, err = run(fake, *R("critic", "claude-3", "claude", "pass", model="sonnet"))
+        self.assertEqual(code, 1)
+        self.assertIn("different model", err)
+
+    def test_normal_pr_unknown_builder_model_refused(self):
+        fake = FakeGitHub(body="Builder seat: claude-2\nBuilder provider: claude\nRisky: no")
+        code, _, err = run(fake, *R("critic", "grok", "grok", "pass"))
+        self.assertEqual(code, 1)
+        self.assertIn("which model built", err)
+
+    def test_gate_main_needs_final_pass(self):
+        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False),
+              result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),
+              result_comment(3, "probe", HEAD, "brother", "human", "pass")]
+        code, out, _ = run(FakeGitHubMain(comments=cs, body=BODY), "gate", "--pr", "24")
+        self.assertEqual(code, 1)
+        self.assertIn("needs a final big pass", out)
+        code, out, _ = run(FakeGitHub(comments=cs, body=BODY), "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+
+    def test_gate_risky_different_company_ready(self):
+        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: sonnet\nRisky: yes"
+        cs = []
+        i = 1
+        for role in ("critic", "shield", "probe"):
+            cs.append(result_comment(i, role, HEAD, "claude-3", "claude", "pass"))
+            cs.append(result_comment(i + 1, role, HEAD, "gpt", "gpt", "pass"))
+            i += 2
+        code, out, _ = self.gate(cs, body)
+        self.assertEqual(code, 0, out)
+
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

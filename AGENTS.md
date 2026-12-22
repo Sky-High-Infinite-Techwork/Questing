@@ -16,3 +16,9 @@ Never use it for code review, security, merges, approvals or final decisions.
 If cheap-ask is not available (for example, no OPENROUTER_API_KEY), just do the job yourself.
 
 Shared skills live in `.agents/skills/`. Read `.agents/skills/README.md` before you make or change one.
+
+## Teams, roles and results
+
+The team rules are in START-HERE.md, under "Join the team" and "Teams working in parallel".
+Role skills are in `.agents/skills/<role>/SKILL.md`, such as code-review, security and qa.
+Post leases and tip-bound results with `python3 tools/post-result/post_result.py`. See `tools/post-result/README.md`.
