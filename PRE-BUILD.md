@@ -46,13 +46,13 @@ The data model (server/prisma/) and the shared actions contract (shared/) are lo
 - Only release touches live keys.
 - If you find a live key in the repo, an issue, a PR or a log, do not repeat it. Tell Skyy, and report it as SECURITY.md says.
 
-## 4. Spending guard
+## 4. Usage limits and the kill switch
 
-- Each seat has a daily usage cap. Skyy sets the cap for each seat.
-- Small yes/no or lookup jobs go through the cheap route, [cheap-ask](tools/cheap-ask/README.md). The hard cap there is $0.10 per call.
+- Seats run on subscriptions. Their weekly usage limit is the cap. There is no daily cap. Decided by Skyy, Dec 22, 2026.
+- Small yes/no or lookup jobs can go through the cheap route, [cheap-ask](tools/cheap-ask/README.md). The hard cap there is $0.10 per call.
 - Never send secrets, keys or private data to cheap-ask.
-- A seat that hits its daily cap stops. It does not switch to a pricier model.
-- Before it stops, it updates the handoff note on each job it holds, and posts a note saying it hit its cap.
+- A seat that hits its weekly limit stops. It does not switch to a paid API model.
+- Before it stops, it updates the handoff note on each job it holds, so any free seat can take over.
 - Kill switch: any seat can pause all work by adding the pause-all label to any open issue or PR.
   gh issue edit <number> --add-label pause-all
 - While any open issue or PR has pause-all, no seat claims, pushes, or merges. Seats finish saving their handoff notes, then stop.
@@ -71,7 +71,7 @@ The dry run must prove these 5 things:
 2. The builder runs the pre-flight check and puts the proof in the PR before calling it ready.
 3. A seat other than the builder reviews the PR, and the result is tied to the exact head.
 4. The merge queue lands the PR on main, and main still deploys only to the test site.
-5. Lessons are recorded, and a seat that hits its cap or sees pause-all stops with a handoff note.
+5. Lessons are recorded, and a seat that hits its weekly limit or sees pause-all stops with a handoff note.
 
 Where to write the result: open one issue titled "Dry run: pre-build loop". Post each step's result there, pass or fail, with links to the PR and comments. Put the summary in that issue's handoff note.
 
