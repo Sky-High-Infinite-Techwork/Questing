@@ -24,7 +24,9 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    - The first gap a user would hit.
    - The code meets the definition of done in QUALITY.md: simple design, clear names, strict types, handled errors, edge cases tested, server-side input and permission checks.
    - None of the common AI mistakes listed in QUALITY.md are left in.
+   - The PR has the pre-flight check proof on its exact head SHA.
 6. Decide pass or fail. A fail lists every must-fix finding at once, so one fix round can cover them.
+   If a finding is new or repeats, note it so the fixer can add it to [LESSONS.md](../../../LESSONS.md).
 7. Post the result with role critic. Add `--final` if this is the big final pass on the section-to-main PR.
 
 ## Example of good work

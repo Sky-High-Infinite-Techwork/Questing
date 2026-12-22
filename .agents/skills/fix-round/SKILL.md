@@ -16,9 +16,11 @@ Every must-fix finding is fixed in one push, or the PR is stopped after two roun
 3. Collect every finding for this tip: failed checks, and fail results from critic, shield, probe and compliance.
 4. For each finding, fix the cause, not just the symptom. Add or restore a test that fails before the fix and passes after.
 5. Never weaken or skip a test to get green.
-6. Push, then update the handoff note with what changed. Keep the builder lines in the PR body.
-7. The cap is two fix rounds per PR. If it still fails after round 2, stop. Post a short note on the PR: the findings, both attempts, why they failed, and a recommended next step. Label the issue needs-skyy only if Skyy must decide.
-8. Post a fix-round result with pass when every finding is fixed, or fail when the round did not fix them.
+   For each finding, add one lesson line to [LESSONS.md](../../../LESSONS.md) in the same PR: date, what, why it happened, root cause. See that file for the format.
+6. Before you push, run the pre-flight check in QUALITY.md again on the new commit.
+7. Push, then update the handoff note with what changed. Keep the builder lines in the PR body.
+8. The cap is two fix rounds per PR. If it still fails after round 2, stop. Post a short note on the PR: the findings, both attempts, why they failed, and a recommended next step. Label the issue needs-skyy only if Skyy must decide.
+9. Post a fix-round result with pass when every finding is fixed, or fail when the round did not fix them.
 
 ## Example of good work
 

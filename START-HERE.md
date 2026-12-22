@@ -41,6 +41,7 @@ In this public repo:
 - [README.md](README.md) is the short repo intro.
 - [COMPANY-GOAL.md](COMPANY-GOAL.md) is the goal every build follows.
 - [QUALITY.md](QUALITY.md) is the code quality guide: build steps, self-review and definition of done.
+- [LESSONS.md](LESSONS.md) lists what checks and reviews found, and the guards made from them.
 - The Issues tab is the job board. Each issue is one whole section of the app, and keeps that job's handoff note.
 - Pull requests hold the build work.
 - Discussions is for talk: handoffs, questions, "stuck" posts, and questions for Skyy.

@@ -151,6 +151,19 @@ If you can, review again with fresh eyes: start from the plan and the diff only,
 - Debug leftovers.
 - Claiming "done" or "tests pass" without running them.
 
+## Pre-flight check
+
+When you think the work is done, do this quick check before you call the PR ready. It catches the problems the merge checks and the merge queue would find, while they are still cheap to fix.
+
+1. Rerun the checks. Run the same checks the merge will run, on your own machine, on the exact commit you will push. For a part PR, that is the soft checks. For a section PR into main, that is the medium and full checks. If your branch is behind its target branch, bring in the latest target branch first, so you test what the merge will really see.
+2. Confirm it is done. Reread your own diff against the part's finished result and its acceptance list. Check every item is really built, and nothing extra was added.
+3. Hunt for bugs. Look again at the edge cases, the error paths, and the "Common AI mistakes to catch" list above.
+4. Fix what you find, then run the pre-flight check again from step 1.
+5. Mark the PR ready only when all of it is clean.
+6. Record the proof in the PR: the full commit SHA, the commands you ran and their results, each acceptance item marked done, and what the bug hunt found and fixed.
+
+The pre-flight check does not replace any check or review. Those still run after it.
+
 ## Definition of done
 
 A part is done only when all of these are true:
@@ -165,6 +178,7 @@ A part is done only when all of these are true:
 - Only files the part owns were changed.
 - The PR description has the plan, the check results and the proof of the user path on the full head SHA.
 - Your self-review found nothing left to fix.
+- The pre-flight check passed on the exact head commit, and its proof is in the PR.
 
 ## One real example of good work
 
@@ -225,7 +239,7 @@ Checks for part PRs (soft checks, keep them fast, a few minutes at most):
 
 - TypeScript strict mode. Turn on `strict`, `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes` in every tsconfig. This catches missing values and wrong types before any test runs.
 - ESLint with `eslint-config-expo`, plus typescript-eslint type-checked rules. Set `npx expo lint`. Treat warnings as failures. Add rules that ban `any`, `@ts-ignore`, floating promises and empty catch blocks.
-- A formatter: Prettier, which Expo documents, or Biome. Pick one and run it in check mode. This ends style debates.
+- Prettier is the formatter. Decided by Skyy, Dec 22, 2026. Expo documents it. Run it in check mode. This ends style debates.
 - Knip. Finds unused files, exports and dependencies, so dead code does not pile up.
 - dependency-cruiser. Enforces the folder boundaries: app screens do not import server code, sections do not import each other's insides, no circular imports, and outside services are used only through `server/src/services/`.
 - Secret scan. GitHub push protection is already on. Add a local secret scan before push as a second guard.
@@ -249,6 +263,10 @@ Later, as a ratchet:
 Hooks:
 
 - A pre-push hook can run the fast checks, so problems are caught before they reach GitHub. It is a helper. The CI checks stay the real gate.
+
+## Lessons loop
+
+When a check or review does find something, we learn from it once, so it does not happen again. See [LESSONS.md](LESSONS.md).
 
 ## Honest limits
 

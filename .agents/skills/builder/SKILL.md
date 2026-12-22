@@ -19,6 +19,15 @@ Every build follows [COMPANY-GOAL.md](../../../COMPANY-GOAL.md). Follow [QUALITY
 - Before you push, do the self-review in QUALITY.md. Run every check yourself and fix what you find.
 - A part is done only when it meets the definition of done in QUALITY.md, so review finds nothing.
 
+## Pre-flight check
+
+When you think the work is done, run this before you call the PR ready. Full steps are in [QUALITY.md](../../../QUALITY.md), under "Pre-flight check".
+
+1. Rerun the same checks the merge or merge queue will run, on your own machine, on the exact commit.
+2. Reread your own diff against the part's finished result and acceptance list. Confirm it is really done.
+3. Do a quick bug hunt on edge cases, error paths and the common AI mistakes list in QUALITY.md.
+4. Mark the PR ready only when all of it is clean. Record the proof in the PR: the full commit SHA, the commands and results, and what you found and fixed.
+
 ## Steps
 
 1. Read the issue, its handoff note, the plan and the design it points to.
