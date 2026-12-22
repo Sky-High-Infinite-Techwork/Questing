@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""Post a lease or a tip-bound role result on a Questing pull request, and check a tip before merge.
+
+Any seat can call this from a normal terminal: a Grok, Claude or GPT agent, or a person.
+It needs Python 3 and a GitHub login. The login can be GH_TOKEN, or the gh CLI login (gh auth login).
+It uses only the Python standard library.
+
+Every lease and result names the seat (one per agent or person, like claude-2 or brother)
+and the provider (claude, gpt, grok or human).
+
+It refuses to post unless the SHA you give is still the pull request head.
+For check roles (critic, shield, probe, compliance) it also refuses when the posting seat
+built the PR, or when it cannot tell which seat built it.
+It never prints the token.
+
+Examples:
+  python3 tools/post-result/post_result.py lease  --pr 24 --role probe --sha <40-char sha> --seat grok --provider grok
+  python3 tools/post-result/post_result.py result --pr 24 --role probe --sha <40-char sha> --seat brother --provider human \
+      --verdict pass --file findings.md
+  python3 tools/post-result/post_result.py gate   --pr 24
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+
+DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
+API = "https://api.github.com"
+ROLES = ("orchestrator", "builder", "critic", "shield", "probe", "compliance",
+         "fix-round", "incident-note", "feature-video")
+PROVIDERS = ("claude", "gpt", "grok", "human")
+SEAT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
+VERDICTS = ("pass", "fail")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SETTLE_SECONDS = 10
+LEASE_MINUTES = 30
+# Only comments from these author associations count as leases, results or claims.
+# Anyone can comment on a public repo, so comments from outside accounts are ignored.
+TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+# A section-to-main PR whose files match these is treated as risky, even if its body says "Risky: no".
+RISKY_PATHS = re.compile(
+    r"(^|/)\.github/workflows/|(^|/)(auth|login|signin|signup|session|sessions|oauth|identity)(/|\.|$)|"
+    r"stripe|payment|payout|checkout|billing|wallet|(^|/)prisma/|migration|schema\.prisma|(^|/)db/",
+    re.I)
+# Roles that check someone else's work. The team that built the PR may never post these.
+CHECK_ROLES = ("critic", "shield", "probe", "compliance")
+LABEL_SEATS = {"orch:grok": ("grok", "grok"), "orch:duet": ("duet", "claude")}
+SEAT_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -](?:seat|team)\s*:\s*\**\s*([A-Za-z0-9][A-Za-z0-9-]*)", re.I | re.M)
+PROVIDER_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]provider\s*:\s*\**\s*([A-Za-z]+)", re.I | re.M)
+RISKY_LINE = re.compile(r"^\s*(?:[-*]\s*)?risky\s*:\s*\**\s*(yes|no)\b", re.I | re.M)
+MODEL_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]model\s*:\s*\**\s*(\S+)", re.I | re.M)
+FINAL_ROLES = ("critic", "shield", "probe")
+ISSUE_LINK = re.compile(r"(?:#|/(?:issues|discussions)/)(\d+)")
+
+
+class Refused(Exception):
+    """The post must not happen. The message says why."""
+
+
+def utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def get_token():
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        value = os.environ.get(name)
+        if value:
+            return value
+    try:
+        out = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=20)
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def api(method, path, token, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(API + path, data=data, method=method)
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("X-GitHub-Api-Version", "2022-11-28")
+    req.add_header("User-Agent", "questing-post-result")
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode() or "null")
+    except urllib.error.HTTPError as err:
+        raise Refused("GitHub answered %s on %s %s. Nothing was posted." % (err.code, method, path))
+    except urllib.error.URLError as err:
+        raise Refused("Could not reach GitHub (%s). Nothing was posted." % err.reason)
+
+
+def trusted(comment):
+    return (comment.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS
+
+
+def list_comments(repo, pr, token):
+    """Comments on an issue or PR, keeping only those from trusted accounts."""
+    comments, page = [], 1
+    while True:
+        batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, pr, page), token)
+        comments.extend(c for c in (batch or []) if trusted(c))
+        if not batch or len(batch) < 100:
+            return comments
+        page += 1
+
+
+def get_pull(repo, pr, token):
+    return api("GET", "/repos/%s/pulls/%d" % (repo, pr), token)
+
+
+def head_sha(repo, pr, token):
+    pull = get_pull(repo, pr, token)
+    return pull["head"]["sha"].lower(), pull.get("state"), pull.get("merged")
+
+
+
+def check_head(repo, pr, sha, token):
+    head, state, merged = head_sha(repo, pr, token)
+    if merged or state != "open":
+        raise Refused("PR #%d is not open. Nothing was posted." % pr)
+    if head != sha:
+        raise Refused("SHA %s is not the head of PR #%d any more (head is %s). Nothing was posted. "
+                      "Review the new head instead." % (sha, pr, head))
+
+
+def base_ref(repo, pr, token):
+    pull = get_pull(repo, pr, token)
+    return (pull.get("base") or {}).get("ref") or ""
+
+
+def builder_info(repo, pr, token):
+    """(seats, providers, where) that built this PR.
+
+    From 'Builder seat:' and 'Builder provider:' lines in the PR body, or else from the
+    claim on the linked job issue (its owner label, or the same lines in the issue or its comments).
+    'Builder team:' is accepted as an older name for 'Builder seat:'.
+    """
+    pull = get_pull(repo, pr, token)
+    body = pull.get("body") or ""
+    seats = set(m.group(1).lower() for m in SEAT_LINE.finditer(body))
+    provs = set(m.group(1).lower() for m in PROVIDER_LINE.finditer(body))
+    models = set(m.group(1).lower() for m in MODEL_LINE.finditer(body))
+    risky = None
+    m = RISKY_LINE.search(body)
+    if m:
+        risky = m.group(1).lower() == "yes"
+    where = "PR body" if seats else "linked issue claim"
+    models_found = set(models)
+    for num in sorted(set(int(n) for n in ISSUE_LINK.findall(body))):
+        try:
+            issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
+        except Refused:
+            continue
+        texts = [issue.get("body") or ""]
+        for label in issue.get("labels") or []:
+            name = ((label.get("name") if isinstance(label, dict) else str(label)) or "").lower()
+            if name in LABEL_SEATS:
+                seats.add(LABEL_SEATS[name][0])
+                provs.add(LABEL_SEATS[name][1])
+            if name == "who:human":
+                provs.add("human")
+        try:
+            texts += [c.get("body") or "" for c in list_comments(repo, num, token)]
+        except Refused:
+            pass
+        for t in texts:
+            seats |= set(x.group(1).lower() for x in SEAT_LINE.finditer(t))
+            provs |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(t))
+            models_found |= set(x.group(1).lower() for x in MODEL_LINE.finditer(t))
+    if seats and where == "linked issue claim":
+        pass
+    if risky is not True and base_ref(repo, pr, token) == "main":
+        try:
+            files = list_files(repo, pr, token)
+        except Refused:
+            files = None
+        if files is None:
+            risky = True  # cannot read the files: fail safe
+        elif any(RISKY_PATHS.search(f) for f in files):
+            risky = True
+    return seats, provs, where + " and linked issue claim" if where == "PR body" else where, risky, models_found
+
+
+def list_files(repo, pr, token):
+    files, page = [], 1
+    while True:
+        batch = api("GET", "/repos/%s/pulls/%d/files?per_page=100&page=%d" % (repo, pr, page), token)
+        files.extend(f.get("filename") or "" for f in (batch or []))
+        if not batch or len(batch) < 100:
+            return files
+        page += 1
+
+
+def check_not_builder(a, token):
+    if a.role not in CHECK_ROLES:
+        return
+    seats, _, where, _, _ = builder_info(a.repo, a.pr, token)
+    if not seats:
+        raise Refused("Cannot tell which seat built PR #%d. Add these lines to the PR body: "
+                      "'Builder seat: <seat>', 'Builder provider: <claude|gpt|grok|human>' and "
+                      "'Builder model: <model>'. "
+                      "Nothing was posted." % a.pr)
+    if a.seat in seats:
+        raise Refused("Seat %s built PR #%d (from the %s). A seat never reviews, QAs, security-checks "
+                      "or compliance-checks a PR it built. Nothing was posted." % (a.seat, a.pr, where))
+
+
+def lease_marker(role, sha):
+    return "<!-- questing-lease role=%s sha=%s -->" % (role, sha)
+
+
+def result_marker(role, sha, seat):
+    return "<!-- questing-result role=%s sha=%s seat=%s -->" % (role, sha, seat)
+
+
+def field(body, name):
+    m = re.search(r"^%s:\s*(\S+)" % name, body, re.M)
+    return m.group(1).lower() if m else None
+
+
+def leases_for(comments, role, sha):
+    marker = lease_marker(role, sha)
+    found = []
+    for c in comments:
+        body = c.get("body") or ""
+        if marker in body:
+            found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
+                          "at": c.get("created_at")})
+    return found
+
+
+def live_leases(comments, role, sha):
+    """Leases that are not dead. A lease dies after LEASE_MINUTES with no update from its seat.
+    An update is a later trusted comment on the PR whose first line starts with [<seat>]."""
+    leases = leases_for(comments, role, sha)
+    now = datetime.now(timezone.utc)
+    live = []
+    for l in leases:
+        last = parse_time(l["at"])
+        if last is None:
+            live.append(l)
+            continue
+        for c in comments:
+            body = (c.get("body") or "").lstrip()
+            if l["seat"] and body.lower().startswith("[%s]" % l["seat"]):
+                t = parse_time(c.get("created_at"))
+                if t and t > last:
+                    last = t
+        if (now - last).total_seconds() <= LEASE_MINUTES * 60:
+            live.append(l)
+    return live
+
+
+def parse_time(value):
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def results_for(comments, role, sha):
+    prefix = "<!-- questing-result role=%s sha=%s seat=" % (role, sha)
+    found = []
+    for c in comments:
+        body = c.get("body") or ""
+        if prefix in body:
+            found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
+                          "verdict": field(body, "Verdict"), "model": field(body, "Model"),
+                          "final": (field(body, "Final") or "no") == "yes"})
+    return found
+
+
+def build_lease(role, sha, seat, provider, pr, risky, model=None):
+    lines = [
+        lease_marker(role, sha),
+        "### Lease: %s on PR #%d" % (role, pr),
+        "Role: %s" % role,
+        "Head: %s" % sha,
+        "Seat: %s" % seat,
+        "Provider: %s" % provider,
+    ]
+    if model:
+        lines.append("Model: %s" % model)
+    lines += [
+        "Taken: %s" % utc_now(),
+        "",
+    ]
+    if risky and role in CHECK_ROLES:
+        lines.append("This seat is one of the two checkers for this risky PR on this exact head. "
+                     "A third seat skips this role.")
+    else:
+        lines.append("This seat is doing the %s job on this exact head. Other seats skip it while the lease is live." % role)
+    return "\n".join(lines)
+
+
+def build_result(role, sha, seat, provider, verdict, notes, pr, model=None, final=False):
+    lines = [
+        result_marker(role, sha, seat),
+        "### Result: %s on PR #%d" % (role, pr),
+        "Role: %s" % role,
+        "Verdict: %s" % verdict,
+        "Head: %s" % sha,
+        "Seat: %s" % seat,
+        "Provider: %s" % provider,
+        "Model: %s" % (model or "not named"),
+        "Final: %s" % ("yes" if final else "no"),
+        "Posted: %s" % utc_now(),
+    ]
+    if notes.strip():
+        lines += ["", notes.strip().replace("<!--", "&lt;!--")]
+    return "\n".join(lines)
+
+
+def post_comment(repo, pr, token, body):
+    created = api("POST", "/repos/%s/issues/%d/comments" % (repo, pr), token, {"body": body})
+    return created["id"]
+
+
+def slots(a, risky):
+    return 2 if (risky and a.role in CHECK_ROLES) else 1
+
+
+def do_lease(a, token):
+    check_head(a.repo, a.pr, a.sha, token)
+    check_not_builder(a, token)
+    _, _, _, risky, _ = builder_info(a.repo, a.pr, token)
+    risky = bool(risky) and base_ref(a.repo, a.pr, token) == "main"
+    limit = slots(a, risky)
+    comments = list_comments(a.repo, a.pr, token)
+    existing = live_leases(comments, a.role, a.sha)
+    if any(l["seat"] == a.seat for l in existing):
+        print("Seat %s already holds a %s lease on %s. Nothing new was posted." % (a.seat, a.role, a.sha[:8]))
+        return 0
+    done = results_for(comments, a.role, a.sha)
+    if len(existing) >= limit and len(done) >= limit:
+        raise Refused("The %s lease on %s is taken (%s), and the result is posted. Skip this job."
+                      % (a.role, a.sha[:8], ", ".join(str(l["seat"]) for l in existing)))
+    if len(existing) >= limit:
+        raise Refused("The %s lease on %s is already held by %s. Skip this job, unless that lease is dead "
+                      "(no update for 30 minutes), in which case say so on the PR first."
+                      % (a.role, a.sha[:8], ", ".join(str(l["seat"]) for l in existing)))
+    body = build_lease(a.role, a.sha, a.seat, a.provider, a.pr, risky, a.model)
+    if a.dry_run:
+        print(body)
+        print("\nDry run. Nothing was posted.")
+        return 0
+    mine = post_comment(a.repo, a.pr, token, body)
+    if not a.no_settle:
+        time.sleep(SETTLE_SECONDS)
+    leases = sorted(live_leases(list_comments(a.repo, a.pr, token), a.role, a.sha), key=lambda l: l["id"])
+    winners = [l["id"] for l in leases[:limit]]
+    if mine not in winners:
+        first = leases[0]["seat"] if leases else "another seat"
+        raise Refused("Lease lost: %s posted an earlier %s lease on %s. Stop and skip this job. "
+                      "Your lease comment (id %d) does not count." % (first, a.role, a.sha[:8], mine))
+    check_head(a.repo, a.pr, a.sha, token)
+    print("Lease won: %s on PR #%d at %s by seat %s (%s) (comment id %d)."
+          % (a.role, a.pr, a.sha, a.seat, a.provider, mine))
+    return 0
+
+
+def do_result(a, token):
+    check_head(a.repo, a.pr, a.sha, token)
+    check_not_builder(a, token)
+    if not a.model:
+        raise Refused("--model is required for a result, so the model used can be checked. Nothing was posted.")
+    _, _, _, risky, bmodels = builder_info(a.repo, a.pr, token)
+    risky = bool(risky) and base_ref(a.repo, a.pr, token) == "main"
+    if a.role in CHECK_ROLES and not risky:
+        if not bmodels:
+            raise Refused("Cannot tell which model built PR #%d. Add 'Builder model: <model>' to the PR body. "
+                          "Nothing was posted." % a.pr)
+        if a.model.lower() in bmodels:
+            raise Refused("Model %s built PR #%d. On a normal PR the checker must use a different model. "
+                          "Nothing was posted." % (a.model, a.pr))
+    limit = slots(a, risky)
+    comments = list_comments(a.repo, a.pr, token)
+    leases = sorted(live_leases(comments, a.role, a.sha), key=lambda l: l["id"])
+    holders = [l["seat"] for l in leases[:limit]]
+    if not leases and a.role in CHECK_ROLES:
+        raise Refused("No live %s lease on %s. Take the lease first. Nothing was posted." % (a.role, a.sha[:8]))
+    if leases and a.seat not in holders:
+        raise Refused("The %s lease on %s is held by %s, not seat %s. Nothing was posted."
+                      % (a.role, a.sha[:8], ", ".join(str(h) for h in holders), a.seat))
+    done = results_for(comments, a.role, a.sha)
+    for r in done:
+        if r["seat"] == a.seat:
+            raise Refused("Seat %s already posted a %s result (%s) on %s. Nothing was posted."
+                          % (a.seat, a.role, r["verdict"], a.sha[:8]))
+    if len(done) >= limit and a.role in CHECK_ROLES:
+        raise Refused("This tip already has %d %s result(s) on %s. Nothing was posted." % (limit, a.role, a.sha[:8]))
+    notes = ""
+    if a.file:
+        with open(a.file, encoding="utf-8") as fh:
+            notes = fh.read()
+    elif a.notes:
+        notes = a.notes
+    body = build_result(a.role, a.sha, a.seat, a.provider, a.verdict, notes, a.pr, a.model, a.final)
+    if a.dry_run:
+        print(body)
+        print("\nDry run. Nothing was posted.")
+        return 0
+    check_head(a.repo, a.pr, a.sha, token)
+    cid = post_comment(a.repo, a.pr, token, body)
+    print("Result posted: %s %s on PR #%d at %s by seat %s (%s) (comment id %d)."
+          % (a.role, a.verdict, a.pr, a.sha, a.seat, a.provider, cid))
+    return 0
+
+
+GATE_ROLES = ("critic", "shield", "probe")
+
+
+def do_gate(a, token):
+    """Read-only. Says whether the current head has the role results a merge needs."""
+    pull = get_pull(a.repo, a.pr, token)
+    sha = pull["head"]["sha"].lower()
+    base = (pull.get("base") or {}).get("ref") or ""
+    into_main = base == "main"
+    seats, provs, where, risky, bmodels = builder_info(a.repo, a.pr, token)
+    comments = list_comments(a.repo, a.pr, token)
+    print("PR #%d head %s, base %s" % (a.pr, sha, base or "unknown"))
+    problems = []
+    if not seats:
+        problems.append("builder seat unknown: add 'Builder seat:', 'Builder provider:' and 'Builder model:' to the PR body")
+    if risky is None:
+        problems.append("risky not stated: add 'Risky: yes' or 'Risky: no' to the PR body")
+    print("Builder: seat %s, provider %s, model %s (from %s). Risky: %s"
+          % (", ".join(sorted(seats)) or "unknown", ", ".join(sorted(provs)) or "unknown",
+             ", ".join(sorted(bmodels)) or "unknown", where,
+             {True: "yes", False: "no", None: "not stated"}[risky]
+             + ("" if into_main or not risky else " (risky counts only on the section-to-main PR)")))
+    risky_final = bool(risky) and into_main
+    need = 2 if risky_final else 1
+    all_pass = []
+    for role in GATE_ROLES + ("compliance",):
+        res = [r for r in results_for(comments, role, sha) if r["seat"] not in seats]
+        if not risky_final and bmodels:
+            res = [r for r in res if not (r["verdict"] == "pass" and r["model"] in bmodels)] or \
+                  [dict(r, verdict="same-model") for r in res]
+        passes = [r for r in res if r["verdict"] == "pass"]
+        fails = [r for r in res if r["verdict"] == "fail"]
+        state = "ok"
+        if fails:
+            state = "fail by " + ", ".join(str(r["seat"]) for r in fails)
+        elif len(passes) < need:
+            state = "needs %d pass, has %d" % (need, len(passes))
+            if any(r["verdict"] == "same-model" for r in res):
+                state += " (a pass used the builder's model, which does not count on a normal PR)"
+        elif into_main and role in FINAL_ROLES and not any(r["final"] for r in passes):
+            state = "needs a final big pass (Final: yes)"
+        if role in GATE_ROLES and state != "ok":
+            problems.append("%s: %s" % (role, state))
+        if role == "compliance" and fails:
+            problems.append("compliance: %s" % state)
+        all_pass += passes
+        print("%s: %s%s" % (role, state, "".join(" [%s/%s/%s %s%s]" % (
+            r["seat"], r["provider"], r["model"], r["verdict"], " final" if r["final"] else "") for r in res)))
+    if risky_final:
+        ok_provider = any(r["provider"] == "human" or (provs and r["provider"] not in provs) for r in all_pass)
+        if not provs:
+            problems.append("builder provider unknown: add 'Builder provider:' to the PR body")
+        elif not ok_provider:
+            problems.append("risky: at least one passing reviewer must be from a different company than the builder, or a human")
+    if problems:
+        print("Gate: not ready")
+        for p in problems:
+            print("- " + p)
+        return 1
+    print("Gate: role results are ready on this head. Also check that every required CI check is green on it.")
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Post a lease or a tip-bound role result on a Questing PR, or check a tip.")
+    p.add_argument("action", choices=("lease", "result", "gate"))
+    p.add_argument("--pr", type=int, required=True)
+    p.add_argument("--role", choices=ROLES)
+    p.add_argument("--sha", help="full 40-character head SHA you worked on")
+    p.add_argument("--seat", help="your seat name, one per agent or person, like claude-2 or brother")
+    p.add_argument("--provider", choices=PROVIDERS, help="claude, gpt, grok or human")
+    p.add_argument("--model", help="the model you used, like opus or gpt-top. Use 'human' if you are a person")
+    p.add_argument("--final", action="store_true", help="this is the final big pass before merging to main")
+    p.add_argument("--verdict", choices=VERDICTS, help="required for result")
+    p.add_argument("--file", help="markdown file with the findings, added under the result")
+    p.add_argument("--notes", help="short findings text, if there is no file")
+    p.add_argument("--repo", default=DEFAULT_REPO)
+    p.add_argument("--dry-run", action="store_true", help="check and print, post nothing")
+    p.add_argument("--no-settle", action="store_true", help="skip the short wait after a lease (tests only)")
+    a = p.parse_args(argv)
+    try:
+        token = get_token()
+        if a.action == "gate":
+            if not token:
+                raise Refused("No GitHub token found (GH_TOKEN or gh login).")
+            return do_gate(a, token)
+        if not a.role or not a.sha or not a.seat or not a.provider:
+            raise Refused("--role, --sha, --seat and --provider are required. Nothing was posted.")
+        a.sha = a.sha.lower()
+        a.seat = a.seat.lower()
+        if not SHA_RE.match(a.sha):
+            raise Refused("--sha must be the full 40-character commit SHA. Nothing was posted.")
+        if not SEAT_RE.match(a.seat):
+            raise Refused("--seat must be lowercase letters, digits and dashes, like claude-2. Nothing was posted.")
+        if a.model:
+            a.model = a.model.strip().lower()
+        if a.action == "result" and not a.verdict:
+            raise Refused("--verdict pass or fail is required for a result. Nothing was posted.")
+        if not token and not a.dry_run:
+            raise Refused("No GitHub token found (GH_TOKEN or gh login). Nothing was posted.")
+        return do_lease(a, token) if a.action == "lease" else do_result(a, token)
+    except Refused as err:
+        print("Refused: %s" % err, file=sys.stderr)
+        return 1
+    except OSError as err:
+        print("Refused: %s. Nothing was posted." % err, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
