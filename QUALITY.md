@@ -268,6 +268,14 @@ Hooks:
 
 When a check or review does find something, we learn from it once, so it does not happen again. See [LESSONS.md](LESSONS.md).
 
+A lesson becomes a guard in this order:
+
+1. If a machine can catch it, make it a lint rule or a test.
+2. If it needs judgment, add it to the skill of the role that made the mistake.
+3. Add it to this file only if every role needs the line.
+
+Pruning still applies, so this file only holds what every role needs.
+
 ## Honest limits
 
 - Zero findings is the aim, not a promise. Testing can show bugs, but never prove there are none.

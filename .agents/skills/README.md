@@ -50,3 +50,13 @@ Use `cheap-ask/SKILL.md` in this folder as the example to copy.
 - A skill never contains secrets, keys, tokens or private data.
 - Never add a skill from a third-party pack without a review first.
 - A skill does not change the team rules in START-HERE.md.
+
+## Our skills and downloaded skills
+
+Skyy, Dec 22, 2026: keep our custom skills separate from downloaded ones, and check them weekly so they do not bloat and keep improving.
+
+- Our own skills stay here, in `.agents/skills/<name>/SKILL.md`.
+- Downloaded or third-party skills go in `.agents/vendor-skills/<name>/`, each with a short `SOURCE.md`: repo URL, commit or version, license, date added, security intake result, and who checked.
+- Never edit a downloaded skill in place. Put our tweaks in our own skill that points to it.
+- No downloaded skill is added without a security intake scan.
+- Once a week, any seat runs the [skills-check](skills-check/SKILL.md) skill.
