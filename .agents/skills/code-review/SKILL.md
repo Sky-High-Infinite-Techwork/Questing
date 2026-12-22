@@ -14,7 +14,7 @@ One code review result for the exact head SHA of the PR, from a seat other than 
 1. Check the PR body for the builder seat. If it is your seat, pick another PR.
 2. Take the lease for role critic.
 3. If this is the section-to-main PR, use your seat's top model. On a PR into a section branch, do a quick review on a cheaper model.
-4. Read the issue, the plan, the handoff note and the diff from the base to the head.
+4. Read the issue, the plan, the handoff note and the diff from the base to the head. Use [QUALITY.md](../../../QUALITY.md) and [COMPANY-GOAL.md](../../../COMPANY-GOAL.md) as the bar.
 5. Check:
    - The change does what the plan and the PR say.
    - It stays in scope. Extra changes are a finding.
@@ -22,6 +22,8 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    - No debug leftovers, dead code or copied code that should be shared.
    - The next change is not made harder.
    - The first gap a user would hit.
+   - The code meets the definition of done in QUALITY.md: simple design, clear names, strict types, handled errors, edge cases tested, server-side input and permission checks.
+   - None of the common AI mistakes listed in QUALITY.md are left in.
 6. Decide pass or fail. A fail lists every must-fix finding at once, so one fix round can cover them.
 7. Post the result with role critic. Add `--final` if this is the big final pass on the section-to-main PR.
 

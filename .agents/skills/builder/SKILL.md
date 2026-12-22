@@ -9,6 +9,16 @@ description: Use when your seat builds a claimed Questing part, from the section
 
 Your part matches its plan and the design. Each part PR goes into the section branch with green soft checks. When the whole section works, one PR goes from the section branch into main with green full checks, a proof of the user path on the exact tip, and the builder lines in the PR body.
 
+## Quality
+
+Every build follows [COMPANY-GOAL.md](../../../COMPANY-GOAL.md). Follow [QUALITY.md](../../../QUALITY.md) for the whole build.
+
+- Plan first. Write the finished result, the files, the simplest approach and the tests before you code.
+- Keep the design simple, and stay inside the files your part owns.
+- Write tests for the edge cases and the failures, not just the happy path.
+- Before you push, do the self-review in QUALITY.md. Run every check yourself and fix what you find.
+- A part is done only when it meets the definition of done in QUALITY.md, so review finds nothing.
+
 ## Steps
 
 1. Read the issue, its handoff note, the plan and the design it points to.
