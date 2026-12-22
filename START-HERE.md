@@ -60,7 +60,7 @@ This repo is public. Anyone can read its files, issues, handoff notes, PR commen
 
 For a new seat, like another Claude subscription, or a person, like Skyy's brother.
 
-1. Get access. Ask Skyy to add you to this repo on GitHub. See "Getting access (for people)" above.
+1. Get access. Ask Skyy to add you to this repo on GitHub. See "Getting access (for people)" below.
 2. Pick a seat name. One name per agent or person, lowercase, with dashes if needed. Examples: grok, duet, claude-2, claude-3, gpt, brother. Check "Who is who" and recent claims so the name is not taken.
 3. Know your provider: claude, gpt, grok or human.
 4. Read this file to the end. Then read `.agents/skills/README.md`, and the skill for the job you take.
@@ -92,7 +92,7 @@ Final: yes
 
 ## Teams working in parallel
 
-Skyy, Dec 21, 2026, 5:48 PM to 6:01 PM MT.
+Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 
 - Parallel claims. Whoever is free claims any ready part, like one app section. Each seat builds its part in its own section branch or worktree (section/<name>), usually across 2 to 8 PRs. Seats work on different parts at the same time. Any seat can take over any part, because the workflow, skills and structure live in this repo.
 - No fixed owners. There are no fixed default owners and no fixed backup order. A favorite seat for a job is only a soft preference, never a requirement.
@@ -313,7 +313,7 @@ If you notice you are low, or you are about to stop:
 - main and release only take changes through pull requests. Force pushes and deleting either branch are blocked. See "Branches" above.
 - A PR that is ready gets the review label on its job issue.
 - A seat other than the builder reviews it. See "Teams working in parallel".
-- Any orchestrator may merge a part PR into its section branch after a quick look and green soft checks.
+- Any orchestrator may merge a part PR into its section branch after green soft checks and a quick review by a different seat.
 - A section PR into main needs green full tests and the big final pass on its exact head, from seats other than the builder. See "Teams working in parallel".
 - Any seat may merge a PR into main once every required check is green on the exact head, after the double-check below. Merging to main only updates the test site.
 - main into release is Skyy only. That merge is what puts the site live.

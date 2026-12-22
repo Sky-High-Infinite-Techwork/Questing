@@ -7,7 +7,7 @@ description: Use when a Questing PR needs a code review (the Critic role), check
 
 ## Finished result
 
-One code review result for the exact head SHA of the PR, from a seat other than the builder, posted with the post-result script. It says pass or fail, names the model used, and lists each finding with a pointer to the file and line. A risky PR gets two such results from two different seats.
+One code review result for the exact head SHA of the PR, from a seat other than the builder, posted with the post-result script. It says pass or fail, names the model used, and lists each finding with a pointer to the file and line. A risky section-to-main PR gets two such results from two different seats.
 
 ## Steps
 
@@ -63,8 +63,8 @@ Work only stops if every seat is out of limits. Even then nothing merges. The wo
 The seat that built a PR never reviews it, QAs it, security-checks it or compliance-checks it.
 The checker must be a different seat from the builder.
 - Normal PR: any different seat that uses a different model is enough.
-- Risky PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. For example, if Claude built it, a GPT, Grok or human checker must pass.
-- Risky means the PR touches login, payments, the database or workflows.
+- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. For example, if Claude built it, a GPT, Grok or human checker must pass.
+- Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
 PRs into a section branch get only the smaller, faster checks: soft-checks plus a quick review by a different seat, on a cheaper model. Earlier checks and fix rounds may use cheaper models. A person checks by hand.
@@ -81,7 +81,9 @@ Risky: no
 ```
 
 A person writes `Builder provider: human` and `Builder model: human`.
-The post-result script reads these lines. If the builder seat is missing, it looks at the claim on the linked job issue.
+The post-result script reads these lines, and also the claim on the linked job issue. It treats every seat named in either place as a builder, so changing the PR body cannot hide who built it.
+Only comments from repo owners, members and collaborators count as leases, results or claims.
+A check result needs a live lease by the same seat.
 
 ## Take a lease first
 
@@ -96,8 +98,8 @@ A lease stops two seats from doing the same job on the same tip.
 
 3. If the script says "Lease won", do the job.
 4. If it says the lease is held or lost, stop. Another seat is doing it.
-5. On a risky PR, a check role has two lease slots, one for each checker seat.
-6. A lease dies when the head SHA changes, or when its seat has posted no update for 30 minutes. Then another seat may take the job, starting from what is already on the PR.
+5. On a risky section-to-main PR, a check role has two lease slots, one for each checker seat.
+6. A lease dies when the head SHA changes, or when its seat has posted no update for 30 minutes. An update is a PR comment whose first line starts with your seat in brackets, like [claude-2]. Then another seat may take the job, starting from what is already on the PR.
 
 ## Post the result, tied to the tip
 

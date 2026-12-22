@@ -4,13 +4,18 @@ Post a lease or a tip-bound role result on a Questing pull request, or check if 
 
 Any seat can run it from a normal terminal: a Grok, Claude or GPT agent, or a person. It needs Python 3 and a GitHub login, from `gh auth login` or GH_TOKEN. It uses only the Python standard library. It never prints the token.
 
+## Who counts
+
+Only comments from repo owners, members and collaborators count as leases, results or claims. Comments from other accounts on this public repo are ignored. A lease dies after 30 minutes unless its seat posts an update: a PR comment whose first line starts with its seat in brackets, like `[claude-2]`.
+
 ## What it refuses
 
 - A SHA that is not the PR head any more.
 - A closed or merged PR.
 - For check roles (critic, shield, probe, compliance): a post from the seat that built the PR, or a PR where the builder seat is unknown.
 - For check roles on a normal PR: a result that used the builder's model.
-- A lease when another seat already holds it. On a risky PR into main, each check role has two lease slots.
+- A lease when another seat already holds it. On a risky section-to-main PR, each check role has two lease slots.
+- A check result (critic, shield, probe, compliance) when the seat holds no live lease for that role and tip.
 
 ## Builder lines
 
@@ -23,7 +28,9 @@ Builder model: sonnet
 Risky: no
 ```
 
-If the builder seat is missing, the script looks at the claim on the linked job issue: its owner label, or the same lines there.
+The script also reads the claim on the linked job issue: its owner label, or the same lines there. It treats every seat named in the PR body or the claim as a builder, so editing the PR body cannot hide who built it.
+
+On a PR into main, the script also looks at the changed files. If they touch workflows, login, payments or the database, the PR is treated as risky even if the body says `Risky: no`. If the file list cannot be read, the PR is treated as risky.
 
 ## Commands
 

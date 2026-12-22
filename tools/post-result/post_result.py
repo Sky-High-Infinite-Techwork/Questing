@@ -40,6 +40,15 @@ SEAT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 VERDICTS = ("pass", "fail")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SETTLE_SECONDS = 10
+LEASE_MINUTES = 30
+# Only comments from these author associations count as leases, results or claims.
+# Anyone can comment on a public repo, so comments from outside accounts are ignored.
+TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+# A section-to-main PR whose files match these is treated as risky, even if its body says "Risky: no".
+RISKY_PATHS = re.compile(
+    r"(^|/)\.github/workflows/|(^|/)(auth|login|signin|signup|session|sessions|oauth|identity)(/|\.|$)|"
+    r"stripe|payment|payout|checkout|billing|wallet|(^|/)prisma/|migration|schema\.prisma|(^|/)db/",
+    re.I)
 # Roles that check someone else's work. The team that built the PR may never post these.
 CHECK_ROLES = ("critic", "shield", "probe", "compliance")
 LABEL_SEATS = {"orch:grok": ("grok", "grok"), "orch:duet": ("duet", "claude")}
@@ -92,11 +101,16 @@ def api(method, path, token, body=None):
         raise Refused("Could not reach GitHub (%s). Nothing was posted." % err.reason)
 
 
+def trusted(comment):
+    return (comment.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS
+
+
 def list_comments(repo, pr, token):
+    """Comments on an issue or PR, keeping only those from trusted accounts."""
     comments, page = [], 1
     while True:
         batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, pr, page), token)
-        comments.extend(batch or [])
+        comments.extend(c for c in (batch or []) if trusted(c))
         if not batch or len(batch) < 100:
             return comments
         page += 1
@@ -142,8 +156,7 @@ def builder_info(repo, pr, token):
     m = RISKY_LINE.search(body)
     if m:
         risky = m.group(1).lower() == "yes"
-    if seats:
-        return seats, provs, "PR body", risky, models
+    where = "PR body" if seats else "linked issue claim"
     models_found = set(models)
     for num in sorted(set(int(n) for n in ISSUE_LINK.findall(body))):
         try:
@@ -166,7 +179,28 @@ def builder_info(repo, pr, token):
             seats |= set(x.group(1).lower() for x in SEAT_LINE.finditer(t))
             provs |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(t))
             models_found |= set(x.group(1).lower() for x in MODEL_LINE.finditer(t))
-    return seats, provs, "linked issue claim", risky, models_found
+    if seats and where == "linked issue claim":
+        pass
+    if risky is not True and base_ref(repo, pr, token) == "main":
+        try:
+            files = list_files(repo, pr, token)
+        except Refused:
+            files = None
+        if files is None:
+            risky = True  # cannot read the files: fail safe
+        elif any(RISKY_PATHS.search(f) for f in files):
+            risky = True
+    return seats, provs, where + " and linked issue claim" if where == "PR body" else where, risky, models_found
+
+
+def list_files(repo, pr, token):
+    files, page = [], 1
+    while True:
+        batch = api("GET", "/repos/%s/pulls/%d/files?per_page=100&page=%d" % (repo, pr, page), token)
+        files.extend(f.get("filename") or "" for f in (batch or []))
+        if not batch or len(batch) < 100:
+            return files
+        page += 1
 
 
 def check_not_builder(a, token):
@@ -202,8 +236,40 @@ def leases_for(comments, role, sha):
     for c in comments:
         body = c.get("body") or ""
         if marker in body:
-            found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider")})
+            found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
+                          "at": c.get("created_at")})
     return found
+
+
+def live_leases(comments, role, sha):
+    """Leases that are not dead. A lease dies after LEASE_MINUTES with no update from its seat.
+    An update is a later trusted comment on the PR whose first line starts with [<seat>]."""
+    leases = leases_for(comments, role, sha)
+    now = datetime.now(timezone.utc)
+    live = []
+    for l in leases:
+        last = parse_time(l["at"])
+        if last is None:
+            live.append(l)
+            continue
+        for c in comments:
+            body = (c.get("body") or "").lstrip()
+            if l["seat"] and body.lower().startswith("[%s]" % l["seat"]):
+                t = parse_time(c.get("created_at"))
+                if t and t > last:
+                    last = t
+        if (now - last).total_seconds() <= LEASE_MINUTES * 60:
+            live.append(l)
+    return live
+
+
+def parse_time(value):
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
 def results_for(comments, role, sha):
@@ -255,7 +321,7 @@ def build_result(role, sha, seat, provider, verdict, notes, pr, model=None, fina
         "Posted: %s" % utc_now(),
     ]
     if notes.strip():
-        lines += ["", notes.strip()]
+        lines += ["", notes.strip().replace("<!--", "&lt;!--")]
     return "\n".join(lines)
 
 
@@ -275,7 +341,7 @@ def do_lease(a, token):
     risky = bool(risky) and base_ref(a.repo, a.pr, token) == "main"
     limit = slots(a, risky)
     comments = list_comments(a.repo, a.pr, token)
-    existing = leases_for(comments, a.role, a.sha)
+    existing = live_leases(comments, a.role, a.sha)
     if any(l["seat"] == a.seat for l in existing):
         print("Seat %s already holds a %s lease on %s. Nothing new was posted." % (a.seat, a.role, a.sha[:8]))
         return 0
@@ -295,7 +361,7 @@ def do_lease(a, token):
     mine = post_comment(a.repo, a.pr, token, body)
     if not a.no_settle:
         time.sleep(SETTLE_SECONDS)
-    leases = sorted(leases_for(list_comments(a.repo, a.pr, token), a.role, a.sha), key=lambda l: l["id"])
+    leases = sorted(live_leases(list_comments(a.repo, a.pr, token), a.role, a.sha), key=lambda l: l["id"])
     winners = [l["id"] for l in leases[:limit]]
     if mine not in winners:
         first = leases[0]["seat"] if leases else "another seat"
@@ -323,8 +389,10 @@ def do_result(a, token):
                           "Nothing was posted." % (a.model, a.pr))
     limit = slots(a, risky)
     comments = list_comments(a.repo, a.pr, token)
-    leases = sorted(leases_for(comments, a.role, a.sha), key=lambda l: l["id"])
+    leases = sorted(live_leases(comments, a.role, a.sha), key=lambda l: l["id"])
     holders = [l["seat"] for l in leases[:limit]]
+    if not leases and a.role in CHECK_ROLES:
+        raise Refused("No live %s lease on %s. Take the lease first. Nothing was posted." % (a.role, a.sha[:8]))
     if leases and a.seat not in holders:
         raise Refused("The %s lease on %s is held by %s, not seat %s. Nothing was posted."
                       % (a.role, a.sha[:8], ", ".join(str(h) for h in holders), a.seat))
