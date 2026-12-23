@@ -179,6 +179,9 @@ A part is done only when all of these are true:
 - The PR description has the plan, the check results and the proof of the user path on the full head SHA.
 - Your self-review found nothing left to fix.
 - The pre-flight check passed on the exact head commit, and its proof is in the PR.
+- It passes the test guard in [PRE-BUILD.md](PRE-BUILD.md), section 7.
+
+Before the first real build part, the dry run in [PRE-BUILD.md](PRE-BUILD.md), section 5, must pass.
 
 ## One real example of good work
 
