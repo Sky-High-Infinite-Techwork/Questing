@@ -50,6 +50,7 @@ Branch: section/foundation. Risky: yes (database). Blocked by: nothing. Merges f
 - F4. App shell: the tabs Home, Map, Quests and Profile, navigation, theme tokens. Owns: app/shell/, app/theme/.
 - F5. Test setup: seed data, test helpers, and fake outside services (payments, texts, push, ID check) behind the switch slots. Owns: tests/, server/src/services/.
 - F6. Feature flags helper, so unfinished work can merge hidden. Owns: shared/flags/.
+- F7. Phase 1 look: seasonal background, time of day, weather, sun and moon path, and the slim top bar. Start simple. Owns: app/look/.
 
 ## Wave 1
 
@@ -63,6 +64,7 @@ Finished result: a new adult can sign up, log in, verify ID, and land on Home.
 - A2. Screens: welcome, name and number, code, where you live, not there yet. Owns: app/screens/accounts/signup/.
 - A3. ID check through the provider. Owns: app/screens/accounts/id/, server/src/accounts/id/.
 - A4. Onboarding: what brings you here, emergency contact, promise, permissions. Owns: app/screens/accounts/onboarding/.
+- A5. Home screen: greeting, next step, current job, regular card, Find work, Post a quest. Owns: app/screens/home/.
 
 ### posting
 
