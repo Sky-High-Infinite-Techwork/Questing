@@ -28,6 +28,22 @@ When you think the work is done, run this before you call the PR ready. Full ste
 3. Do a quick bug hunt on edge cases, error paths and the common AI mistakes list in QUALITY.md.
 4. Mark the PR ready only when all of it is clean. Record the proof in the PR: the full commit SHA, the commands and results, and what you found and fixed.
 
+## Build habits
+
+- Before you retry a failed command, change something. After 2 identical failures, log it and try another way.
+- Give long commands a time limit that stops only that command, for example `timeout 300 <command>`. Keep needed background servers running.
+- When something fails, paste the exact error and what you expected. Never report done on an empty result.
+- Name screenshots by screen and mode, like `post-a-job-dark.png`. Only send images to vision models.
+
+## Pre-build safeguards
+
+Before you build, read [PRE-BUILD.md](../../../PRE-BUILD.md). It covers:
+- Section 1, handoff notes and commits: re-read the note before you save it, and never use git add -A or git commit -a.
+- Section 2, contract changes.
+- Section 3, test site and test keys.
+- Section 7, test guard.
+- Section 9, lockfiles, packages and junction files.
+
 ## Steps
 
 1. Read the issue, its handoff note, the plan and the design it points to.

@@ -1,9 +1,7 @@
-New here? Read START-HERE.md. It's the only file you need.
+[Questing — Sky High Infinite Techwork](https://shitechworks.com/questing/)
 
-# Questing
+See the Questing page and try the preview.
 
-Questing app build. The job board and team rules are in [START-HERE.md](START-HERE.md).
-
-This repo is public, so builds and tests run on free GitHub Actions minutes. Private details (decisions, designs and plans) stay in the private repo [SkyyPlayz/Questing-Ops](https://github.com/SkyyPlayz/Questing-Ops), which only opens for invited people.
+Contributors and bots: read [START-HERE.md](START-HERE.md).
 
 To report a security problem, see [SECURITY.md](SECURITY.md).

@@ -42,6 +42,7 @@ In this public repo:
 - [COMPANY-GOAL.md](COMPANY-GOAL.md) is the goal every build follows.
 - [QUALITY.md](QUALITY.md) is the code quality guide: build steps, self-review and definition of done.
 - [LESSONS.md](LESSONS.md) lists what checks and reviews found, and the guards made from them.
+- [PRE-BUILD.md](PRE-BUILD.md) has the safeguards in place before the first real build part: safe claiming, contract changes, test keys, usage limits and more.
 - [.agents/skills/README.md](.agents/skills/README.md) says where our own skills and downloaded skills live. The weekly [skills check](.agents/skills/skills-check/SKILL.md) keeps them short and current.
 - The Issues tab is the job board. Each issue is one whole section of the app, and keeps that job's handoff note.
 - Pull requests hold the build work.
@@ -260,6 +261,8 @@ If a test fails, fix the note rules here, and run that test again. When all 5 pa
 3. Add claimed and your owner label. Remove ready.
 4. Post a claim comment that names your seat and provider, plus Builder seat, Builder provider and Builder model lines. See the example in "Join the team". Old form: "[Duet] Claim 2026-12-20 03:10 UTC. Next check-in by 03:40 UTC."
 5. Re-read the issue again. If someone else posted an earlier claim that is still active, remove your labels and back off.
+
+Steps 2 to 5 above are replaced by the safe claim in [PRE-BUILD.md](PRE-BUILD.md), section 1. Step 1 stays the same.
 
 ## Check-ins
 
