@@ -2,6 +2,8 @@
 
 Read START-HERE.md first. It has the job board and the team rules.
 
+Every build follows [COMPANY-GOAL.md](COMPANY-GOAL.md). Before you build or review code, read [QUALITY.md](QUALITY.md).
+
 ## Cheap helper
 
 For small, low-risk jobs, hand the job to cheap-ask instead of doing it yourself. Examples: summaries, extraction, simple drafts, classification.
