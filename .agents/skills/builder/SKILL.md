@@ -46,19 +46,20 @@ Before you build, read [PRE-BUILD.md](../../../PRE-BUILD.md). It covers:
 
 ## Steps
 
-1. Read the issue, its handoff note, the plan and the design it points to.
-2. For the builder, the lease is the claim on the job issue. Follow "Claiming a job" in START-HERE.md. Post a check-in at least every 30 minutes, or another seat may take over.
-3. Work in your own git worktree on the section branch, section/<short-name>.
-4. Build in small steps. Test as you go. Never loosen or skip a test.
-5. Open part PRs into the section branch. Link the issue and the handoff note.
-6. When the section works, open the section PR into main. In its description, give the proof: the real user-path command or clicks, and what happened, on the full head SHA.
-7. Put the builder lines in the PR body: Builder seat, Builder provider, Builder model, and Risky: yes or no.
-8. Stop after that. Other seats check it. Fix rounds come back through the fix-round skill. Never check your own PR.
+1. Read the part issue, its section issue, its handoff note, the plan and the design it points to. Read the part's row in PARTS.md: its blocked-by list and the files it owns.
+2. Stay inside the files your part owns. If you must change a file another part owns, or the shared contract in shared/ or server/prisma/, stop and ask the orchestrator to order the parts or open a separate small PR for that change first.
+3. For the builder, the lease is the claim on the job issue. Follow "Claiming a job" in START-HERE.md. Post a check-in at least every 30 minutes, or another seat may take over.
+4. Work in your own git worktree on the section branch, section/<short-name>.
+5. Build in small steps. Test as you go. Never loosen or skip a test. Keep each part PR to about 400 changed lines or fewer.
+6. Open part PRs into the section branch. Link the issue and the handoff note.
+7. When the section works, open the section PR into main. In its description, give the proof: the real user-path command or clicks, and what happened, on the full head SHA.
+8. Put the builder lines in the PR body: Builder seat, Builder provider, Builder model, and Risky: yes or no.
+9. Stop after that. Other seats check it. Fix rounds come back through the fix-round skill. Never check your own PR.
 
 ## Example of good work
 
 ```
-Part 2 of 3. Handoff note: #12 (comment link)
+Part P2 of posting. Handoff note: #12 (comment link)
 Builder seat: duet
 Builder provider: claude
 Builder model: sonnet

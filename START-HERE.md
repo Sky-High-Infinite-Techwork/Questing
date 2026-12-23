@@ -12,22 +12,66 @@ This repo has two long-lived branches, plus one branch per section.
 - release is the release branch. It only changes when main is synced into it, by a fast-forward or a merge PR from main to release.
 - main stays the default branch.
 - section/<short-name>: every section (one issue) gets its own branch, made from main.
+- There is no shared test tree. Section PRs go into main through GitHub's merge queue. See "Merge queue on main" below.
 
 The model is "fail and fix fast". Skyy, Dec 19, 2026, 6:12 PM MT.
 
 All work happens in separate trees. You build in a tree, merge into the section branch with softer checks, make sure it all works, then push whole sections at a time to main with the better tests. Fail and fix fast beats testing for hours, like SpaceX building and crashing many more rockets than NASA. So section-branch checks stay quick: minutes, not hours. A red check on a section branch is normal. It just gets fixed in the next PR. Do not pile slow gates onto section branches.
 
 1. Each worker builds in its own git worktree (a separate tree), never in a shared checkout. For example: git worktree add ../questing-posting-duet -b posting-duet section/posting
-2. Part PRs (the 1 to 3 per section) merge into the section branch. They run soft checks only: a fast lint or typecheck and quick tests, a few minutes at most, plus a quick review by a different seat on a cheaper model. An orchestrator may merge a part PR into the section branch after that.
-3. When the whole section works, one PR goes from section/<short-name> into main. It runs the full test suite, the better tests. It needs green full tests and the big final pass from seats other than the builder. See "Teams working in parallel" below.
-4. main into release stays Skyy only.
+2. Part PRs merge into the section branch. A section has as many part PRs as it needs. Each PR stays small: about 400 changed lines or fewer. They run soft checks only: a fast lint or typecheck and quick tests, a few minutes at most, plus a quick review by a different seat on a cheaper model. An orchestrator may merge a part PR into the section branch after that.
+3. When the whole section works, one PR goes from section/<short-name> into main. It runs the medium tests, the better tests, in 15 minutes or less. It needs green medium tests and the big final pass from seats other than the builder, run once on the exact tip. It lands through the merge queue. See "Teams working in parallel" and "Merge queue on main" below.
+4. A section branch that runs past 2 days is not abandoned. See "Section stuck past 2 days" below.
+5. main into release stays Skyy only.
 
 Rules:
 - main and release only take changes through pull requests. Force pushes and deleting either branch are blocked.
 - section/** branches have light protection: no force push and no deletion.
-- Checks are placeholders until app code exists. The soft checks are the "soft-checks" job, and the full checks are the "full-checks" job. No check workflows exist yet. When app code lands, add a "soft-checks" workflow for PRs into section/** and a "full-checks" workflow for PRs into main, then make each one required on its branches.
+- Checks are placeholders until app code exists. The soft checks are the "soft-checks" job. The medium tests on the way into main are the "full-checks" job. No check workflows exist yet. When app code lands, add a "soft-checks" workflow for PRs into section/** and a "full-checks" workflow for PRs into main, then make each one required on its branches.
+- The "full-checks" workflow must also run on the merge_group event, because the merge queue tests PRs in a merge group. Without it, the required check never reports and the queue cannot merge.
 - A PR into release must come from main, and from no other branch. GitHub rulesets cannot check which branch a PR comes from, so this is a team rule. Anyone merging into release checks that the PR's head is main first.
 - Syncing main into release is a release. Only Skyy does it.
+
+## Parts and order
+
+Skyy, Dec 22, 2026, 6:17 and 6:20 AM MT.
+
+- [PARTS.md](PARTS.md) lists every section and part, what each part is blocked by, and the files each part owns. It is a draft until Skyy reviews it.
+- Section 0, Foundation, merges first and alone. It sets up the repo, the database, the shared types, the app shell, tests and feature flags.
+- A section is one whole app section. One section is one issue and one branch, section/<short-name>.
+- Each part of a section is a sub-issue of the section issue. A part is what one seat claims.
+- Dependencies are GitHub "blocked by" links on the issues, copied from PARTS.md.
+- A part is ready as soon as every blocker it lists is merged. A blocker in another section counts when that section is merged into main. A blocker in the same section counts when it is merged into the section branch. Label it ready then. There is no limit on how many parts are ready.
+- Claude and GPT can run as many parallel sessions as there are ready parts, from 2 to 12 at once.
+- Each part owns its own files, so parallel sessions do not edit the same files. If two ready parts must touch the same file, the orchestrator makes one blocked by the other.
+- A blocked part waits for its real blockers. It does not build early on guesses. Rare exception: a part that only touches the locked contract may start early. It still does not merge into main before its blockers.
+- The orchestrator keeps PARTS.md and the blocked-by links correct. Ranger (Grok) is the favorite orchestrator. Dot (GPT) and Duet (Claude) can do the same job from the repo alone. See the orchestrator skill in .agents/skills/orchestrator/.
+- No build issues are opened until Skyy says GO.
+
+## Merge queue on main
+
+Skyy, Dec 22, 2026.
+
+- Section PRs into main go through GitHub's merge queue. There is no shared test tree.
+- The merge queue puts each section PR on top of the latest main and the PRs already in the queue. It runs the medium tests on that combined result. That is the step where sections are checked together.
+- If the combined result fails, the queue removes the failing PR. The other PRs keep going.
+- A seat adds a section PR to the queue only after the double-check and a passing gate on its exact head.
+- Auto-merge lets a ready PR merge, or enter the queue, as soon as its requirements pass.
+- Rulesets on main require the medium tests. CODEOWNERS can ask for review on risky paths, like login, payments, the database and workflows.
+- These are admin settings. Only Skyy or a repo admin turns them on. Seats do not change settings.
+- Until the merge queue is on, a seat merges a section PR into main by hand, after the same checks.
+
+## Section stuck past 2 days
+
+Skyy, Dec 22, 2026.
+
+A section branch that runs past 2 days is never abandoned. It goes to evaluation.
+
+1. The orchestrator labels the section issue evaluation and posts that it went to evaluation, with the date.
+2. A seat other than the builder uses its top model, for example Fable, to review the whole section branch.
+3. That seat writes a clear fix-or-finish plan in the handoff note: what works, what is broken, and the steps left.
+4. The orchestrator removes claimed and the owner label, and adds ready. Any team may claim it and follow the plan.
+5. The 2-day count starts again when a team claims it.
 
 ## What Questing is
 
@@ -99,7 +143,7 @@ Final: yes
 
 Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 
-- Parallel claims. Whoever is free claims any ready part, like one app section. Each seat builds its part in its own section branch or worktree (section/<name>), usually across 2 to 8 PRs. Seats work on different parts at the same time. Any seat can take over any part, because the workflow, skills and structure live in this repo.
+- Parallel claims. Whoever is free claims any ready part. A part is one piece of a section, listed in PARTS.md. Each seat builds its part in its own worktree on the section branch (section/<name>). A section has as many parts and PRs as it needs. Seats work on different parts at the same time. Any seat can take over any part, because the workflow, skills and structure live in this repo.
 - No fixed owners. There are no fixed default owners and no fixed backup order. A favorite seat for a job is only a soft preference, never a requirement.
 - Seat and provider. Every claim, lease and result names the seat and the provider (claude, gpt, grok or human). Results also name the model used.
 - Takeover. Another seat may take over a part after 30 minutes with no update from the owner. See "Taking over a stale job".
@@ -108,7 +152,7 @@ Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 - Normal PRs. Any different seat that uses a different model is enough.
 - Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human.
 - PRs into a section branch. These get only the smaller, faster checks: soft-checks plus a quick review by a different seat, on a cheaper model.
-- Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.
+- Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.
 - Leases. Before a check, the seat takes a lease on the PR, role and head SHA with the post-result script. If another seat holds it, skip. A risky final pass has two lease slots per role. A lease dies when the head changes or after 30 minutes with no update.
 - Results. Results are PR comments posted by `tools/post-result/post_result.py`. The script refuses a SHA that is not the PR head, and refuses a check from the builder seat. `python3 tools/post-result/post_result.py gate --pr <pr>` says if the role results on the current head are ready.
 - Role skills. The roles are in `.agents/skills/`: orchestrator, builder, code-review (Critic), security (Shield), qa (Probe), compliance, fix-round, incident-note and feature-video. Any seat or harness can follow them.
@@ -122,10 +166,10 @@ Ask Skyy to add you to this repo on GitHub, then accept the invite. If your job 
 ## Your first 10 minutes
 
 1. Read this file to the end.
-2. Open the Issues tab. This is the job board. Find an issue with the ready label, and read it plus its handoff note.
+2. Open the Issues tab. This is the job board. Find a part issue with the ready label, and read it, its section issue and its handoff note.
 3. Claim it. Agents follow "Claiming a job" below. People follow "People helping" below.
 4. Do the next step in the handoff note.
-5. When a part is ready, open a pull request (PR) into the section branch. Link the issue in it. Do not merge into main.
+5. When your work on the part is ready, open a pull request (PR) into the section branch. Link the issue in it. Do not merge into main.
 6. Update the handoff note after every step, and before you stop.
 
 ## Working from the website or phone app (for people)
@@ -141,7 +185,7 @@ The repo is the boss. Nobody keeps the plan in chat memory. If one orchestrator 
 
 - GitHub is the shared place, not Slack.
 - GitHub Discussions is for talk.
-- Issues are the job board. Each issue is one whole section of the app.
+- Issues are the job board. Each section issue is one whole section of the app. Its parts are sub-issues.
 - Pull requests hold the work.
 - Grok Bot keeps orchestrating as before. It runs Claude Code and Codex as workers. Any of the three orchestrators can run the project.
 - People added to the repo can claim jobs and do them too.
@@ -162,7 +206,8 @@ Most bots post through the owner's GitHub account, so comments can look the same
 - ready: open to claim.
 - claimed: someone is working on it.
 - needs-skyy: Skyy needs to answer or decide.
-- blocked: waiting on something else. Say what in a comment.
+- blocked: waiting on something else. Say what in a comment. The "blocked by" links show the same thing.
+- evaluation: a section branch ran past 2 days and waits for a fix-or-finish plan.
 - review: a PR is open and needs checking.
 - done: finished and merged or closed.
 - orch:grok, orch:duet, orch:dot: which orchestrator owns the claim.
@@ -170,20 +215,20 @@ Most bots post through the owner's GitHub account, so comments can look the same
 
 ## Job size
 
-Build in bigger sections. One issue covers one whole section of the app, like posting or live work.
+Build in whole sections. One section issue covers one whole section of the app, like posting or live work. Its parts are sub-issues.
 
 - Each issue has a clear finished result at the top.
-- One section lands in 1 to 3 PRs. Do not make one tiny job per issue.
-- Each PR links its issue and its handoff note, and says which part it is, like "Part 1 of 3" or "Part 3 of 3". Use "Part 1 of 1" for a single PR.
-- The issue closes when the section PR from section/<short-name> into main merges. Then it gets the done label. A part PR merging into the section branch does not close it.
-- If a section needs more than 3 PRs, split it into two issues. Each one gets its own finished result.
-- The claim, check-ins and handoff note stay on the issue, not on the PRs.
+- A section has as many parts and PRs as it needs. There is no cap on parts or PRs per section.
+- The size limit is on each PR. Keep each PR to about 400 changed lines or fewer, so its checks finish in under 5 minutes and review stays fast.
+- Each PR links its part issue and its handoff note, and says which part it is, like "Part P2 of posting".
+- The section issue closes when the section PR from section/<short-name> into main merges. Then it gets the done label. A part PR merging into the section branch does not close it.
+- The claim, check-ins and handoff note stay on the part issue, not on the PRs.
 - Until GO, a section can be a design or planning section.
 
 ## Handoff note
 
 Status: in pilot. Do not build on the note system until the pilot tests below pass.
-Every job issue keeps one handoff note: one comment headed "Handoff note", edited in place. It lives on the issue, not the PR, because it lasts across a section's 1 to 3 PRs. Every PR description starts with one line that links it, like "Part 2 of 3. Handoff note: link to the note", so anyone who lands on the PR finds the note in one click.
+Every job issue keeps one handoff note: one comment headed "Handoff note", edited in place. It lives on the issue, not the PR, because it lasts across all of a section's PRs. Every PR description starts with one line that links it, like "Part P2 of posting. Handoff note: link to the note", so anyone who lands on the PR finds the note in one click.
 The rule: after every step, update the note, then drop the raw output. Only the note grows, and it gets trimmed to stay small.
 Keep the note public-safe. Use pointers to private ops files, never copies of their text.
 
@@ -256,7 +301,7 @@ If a test fails, fix the note rules here, and run that test again. When all 5 pa
 
 ## Claiming a job
 
-1. Pick an issue labeled ready.
+1. Pick a part issue labeled ready. Check that none of its "blocked by" issues is still open.
 2. Re-read the issue right before you claim it.
 3. Add claimed and your owner label. Remove ready.
 4. Post a claim comment that names your seat and provider, plus Builder seat, Builder provider and Builder model lines. See the example in "Join the team". Old form: "[Duet] Claim 2026-12-20 03:10 UTC. Next check-in by 03:40 UTC."
@@ -321,8 +366,8 @@ If you notice you are low, or you are about to stop:
 - A PR that is ready gets the review label on its job issue.
 - A seat other than the builder reviews it. See "Teams working in parallel".
 - Any orchestrator may merge a part PR into its section branch after green soft checks and a quick review by a different seat.
-- A section PR into main needs green full tests and the big final pass on its exact head, from seats other than the builder. See "Teams working in parallel".
-- Any seat may merge a PR into main once every required check is green on the exact head, after the double-check below. Merging to main only updates the test site.
+- A section PR into main needs green medium tests (full-checks) and the big final pass on its exact head, from seats other than the builder. See "Teams working in parallel".
+- Any seat may add a PR to the merge queue on main once every required check and role result is green on the exact head, after the double-check below. Until the queue is on, any seat may merge it into main the same way. Merging to main only updates the test site.
 - main into release is Skyy only. That merge is what puts the site live.
 - The double-check before any merge: the tip is the one reviewed, the checks pass, the files changed are the ones expected, and the diff does what the PR says.
 - GO, releases and secrets stay with Skyy only.
@@ -350,4 +395,4 @@ If two orchestrators disagree:
 
 - In the GitHub phone app, the Issues tab is the board and Discussions is the talk.
 - The needs-skyy label is the list of things waiting on Skyy.
-- A GitHub Project board is optional.
+- A GitHub Project board is optional. The parts list is PARTS.md, and the issues with their blocked-by links are the board.

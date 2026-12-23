@@ -23,4 +23,5 @@ Shared skills live in `.agents/skills/<name>/SKILL.md`. Claude does not load thi
 
 The team rules are in START-HERE.md, under "Join the team" and "Teams working in parallel".
 Role skills are in `.agents/skills/<role>/SKILL.md`, such as code-review, security and qa. Check that folder for the role you are doing.
+If you run the job board, follow `.agents/skills/orchestrator/SKILL.md` step by step. Any seat on any provider can do it. The parts and their order are in `PARTS.md`.
 Post leases and tip-bound results with `python3 tools/post-result/post_result.py`. See `tools/post-result/README.md`.
