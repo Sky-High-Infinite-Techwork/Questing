@@ -28,7 +28,7 @@ Builder model: sonnet
 Risky: no
 ```
 
-The script finds the linked job issues through GitHub itself: the issues GitHub closes for the PR (from `Fixes #N`, `Closes #N` or `Resolves #N`) and issues connected or cross-referenced to it, in this repo only. It reads the builder from those issues' claim history: the owner label, or the Builder lines in the issue or its trusted comments. A `Builder seat:` line in the PR body can add a builder, but it is never proof on its own.
+The script finds the linked job issues through GitHub itself: the issues GitHub closes for the PR (from `Fixes #N`, `Closes #N` or `Resolves #N`) and issues connected to it, in this repo only. A cross-reference is only a mention, so it is not a job link. GitHub ignores `Fixes #N` when the PR targets a branch other than the default branch, so a part PR into a section branch must be linked to its job issue from the Development sidebar. It reads the builder from those issues' claim history: the owner label, or the Builder lines in the issue or its trusted comments. A `Builder seat:` line in the PR body can add a builder, but it is never proof on its own.
 
 For a check role (critic, shield, probe, compliance), and for the gate, the script refuses when GitHub reports no linked job issue, when that lookup fails, or when the linked issues have no claim. The refusal for no linked issue says: link the job issue with 'Fixes #N' so the gate can find the builder. Roles that are not checks, like fix-round, are not blocked by this.
 

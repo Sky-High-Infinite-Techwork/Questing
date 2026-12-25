@@ -520,11 +520,10 @@ LINKED_ISSUES_QUERY = """query($owner: String!, $name: String!, $pr: Int!) {
         nodes { number repository { nameWithOwner } }
         pageInfo { hasNextPage }
       }
-      timelineItems(first: 100, itemTypes: [CONNECTED_EVENT, CROSS_REFERENCED_EVENT]) {
+      timelineItems(first: 100, itemTypes: [CONNECTED_EVENT]) {
         nodes {
           __typename
           ... on ConnectedEvent { subject { __typename ... on Issue { number repository { nameWithOwner } } } }
-          ... on CrossReferencedEvent { source { __typename ... on Issue { number repository { nameWithOwner } } } }
         }
         pageInfo { hasNextPage }
       }
@@ -537,8 +536,8 @@ NO_LINK_MESSAGE = ("PR #%d has no linked job issue. Link the job issue with 'Fix
 
 def linked_job_issues(repo, pr, token):
     """Job issue numbers GitHub links to this PR, in this repository only.
-    Uses closingIssuesReferences (set by 'Fixes #N' and similar) plus CONNECTED_EVENT and
-    CrossReferencedEvent timeline items whose source is an issue. Raises Refused if GitHub fails
+    Uses closingIssuesReferences (set by 'Fixes #N' and similar, or by a Development sidebar link)
+    plus CONNECTED_EVENT timeline items. A cross-reference is only a mention, so it is not a job link. Raises Refused if GitHub fails
     or answers with something malformed."""
     owner, _, name = repo.partition("/")
     try:
@@ -562,19 +561,21 @@ def linked_job_issues(repo, pr, token):
                     item = node
                 else:
                     kind = node.get("__typename")
-                    if kind == "ConnectedEvent":
-                        item = node.get("subject")
-                    elif kind == "CrossReferencedEvent":
-                        item = node.get("source")
-                    else:
+                    if kind != "ConnectedEvent":
                         raise ValueError("unexpected timeline item")
+                    item = node.get("subject")
                     if not isinstance(item, dict):
                         raise ValueError("timeline item without a subject")
+                    if item.get("__typename") not in ("Issue", "PullRequest"):
+                        raise ValueError("connected item without a readable type")
                     if item.get("__typename") != "Issue":
-                        continue  # a cross-reference from a pull request is not a job issue
+                        continue  # a connected pull request is not a job issue
                 if not isinstance(item.get("number"), int) or not isinstance(item.get("repository"), dict):
                     raise ValueError("linked item without a number or repository")
-                if str(item["repository"].get("nameWithOwner") or "").lower() == repo.lower():
+                repo_name = item["repository"].get("nameWithOwner")
+                if not isinstance(repo_name, str) or not repo_name:
+                    raise ValueError("linked item without a repository name")
+                if repo_name.lower() == repo.lower():
                     found.add(item["number"])
         return sorted(found)
     except (KeyError, TypeError, ValueError, AttributeError) as err:

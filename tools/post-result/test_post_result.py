@@ -633,7 +633,7 @@ class Tests(unittest.TestCase):
             code, out, err = run(fake, *R("fix-round", "claude-2", "claude", "pass"))
             self.assertEqual(code, 0, repr(links) + out + err)
 
-    def test_timeline_cross_reference_from_issue_counts_as_link(self):
+    def test_timeline_mention_from_issue_is_not_a_job_link(self):
         class Timeline(FakeGitHub):
             def __call__(self, method, path, token, body=None):
                 if method == "POST" and path == "/graphql":
@@ -652,7 +652,49 @@ class Tests(unittest.TestCase):
                                               "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
         self.assertEqual(code, 1)
+        self.assertIn("Refused:", err)
+        self.assertNotIn("built PR #24", err)
+        self.assertEqual(fake.posted, [])
+
+
+    def test_timeline_connected_issue_counts_as_link(self):
+        class Timeline(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "POST" and path == "/graphql":
+                    repo = {"nameWithOwner": pr.DEFAULT_REPO}
+                    return {"data": {"repository": {"pullRequest": {
+                        "closingIssuesReferences": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+                        "timelineItems": {"nodes": [
+                            {"__typename": "ConnectedEvent",
+                             "subject": {"__typename": "Issue", "number": 12, "repository": repo}}],
+                            "pageInfo": {"hasNextPage": False}}}}}}
+                return super().__call__(method, path, token, body)
+        fake = Timeline(body="Builder seat: someone-else\nRisky: no", issues={12: {"labels": [], "body": ""}},
+                        issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                              "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
         self.assertIn("built PR #24", err)
+
+    def test_malformed_linked_issue_metadata_refuses(self):
+        class Timeline(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "POST" and path == "/graphql":
+                    repo = {"nameWithOwner": pr.DEFAULT_REPO}
+                    return {"data": {"repository": {"pullRequest": {
+                        "closingIssuesReferences": {"nodes": [
+                            {"number": 12, "repository": repo},
+                            {"number": 13, "repository": {}}],
+                            "pageInfo": {"hasNextPage": False}},
+                        "timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
+                return super().__call__(method, path, token, body)
+        fake = Timeline(body="Builder seat: someone-else\nRisky: no", issues={12: {"labels": [], "body": ""}},
+                        issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                              "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("could not be read", err)
+        self.assertEqual(fake.posted, [])
 
     def test_untrusted_result_comment_ignored_by_gate(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", assoc="NONE"),

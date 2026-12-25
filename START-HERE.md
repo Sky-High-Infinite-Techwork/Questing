@@ -175,7 +175,7 @@ Ask Skyy to add you to this repo on GitHub, then accept the invite. If your job 
 ## Working from the website or phone app (for people)
 
 - Claim a job: open the ready issue. Set Assignees to yourself. Set Labels to claimed and who:human, and remove ready. Comment: "Claimed by me. I'll update when I can."
-- Edit a file on the website: open the file, tap the pencil icon, and make your change. Tap "Commit changes", choose "Create a new branch", and name it after the job. Tap "Propose changes", then open the pull request and link your issue, like "Part 1 of 2, #12". Builders must link the job issue with `Fixes #N` in the PR body, because the gate finds the linked job issue through GitHub and refuses a check when no job issue is linked.
+- Edit a file on the website: open the file, tap the pencil icon, and make your change. Tap "Commit changes", choose "Create a new branch", and name it after the job. Tap "Propose changes", then open the pull request and link your issue, like "Part 1 of 2, #12". Builders must link the job issue with `Fixes #N` in the PR body, because the gate finds the linked job issue through GitHub and refuses a check when no job issue is linked. GitHub ignores `Fixes #N` on a PR into a section branch, so link that PR to its job issue from the Development sidebar instead.
 - On the phone app you can comment, label, assign, and review. To edit a file from a phone, open github.com in your phone's browser.
 - If you work from a fork, your workflow runs wait for a team member to approve them. That is on purpose.
 
@@ -223,7 +223,7 @@ Build in whole sections. One section issue covers one whole section of the app, 
 - Each issue has a clear finished result at the top.
 - A section has as many parts and PRs as it needs. There is no cap on parts or PRs per section.
 - The size limit is on each PR. Keep each PR to about 400 changed lines or fewer, so its checks finish in under 5 minutes and review stays fast.
-- Each PR links its part issue and its handoff note, and says which part it is, like "Part P2 of posting". Builders must link the job issue with `Fixes #N` in the PR body, because the gate finds the linked job issue through GitHub and refuses a check when no job issue is linked.
+- Each PR links its part issue and its handoff note, and says which part it is, like "Part P2 of posting". Builders must link the job issue with `Fixes #N` in the PR body, because the gate finds the linked job issue through GitHub and refuses a check when no job issue is linked. GitHub ignores `Fixes #N` on a PR into a section branch, so link that PR to its job issue from the Development sidebar instead.
 - The section issue closes when the section PR from section/<short-name> into main merges. Then it gets the done label. A part PR merging into the section branch does not close it.
 - The claim, check-ins and handoff note stay on the part issue, not on the PRs.
 - Until GO, a section can be a design or planning section.
