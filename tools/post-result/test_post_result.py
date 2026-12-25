@@ -54,7 +54,7 @@ class FakeGitHub:
         if method == "GET" and "/issues/" in path and "/comments" not in path:
             num = int(path.rsplit("/", 1)[1])
             if num in self.issues:
-                return self.issues[num]
+                return dict({"number": num}, **self.issues[num])
             raise pr.Refused("404")
         if method == "GET" and "/comments" in path:
             num = int(path.split("/issues/")[1].split("/")[0])
@@ -434,6 +434,45 @@ class Tests(unittest.TestCase):
             self.assertEqual(code, 1, repr(bad))
             self.assertIn("Retry later", err, repr(bad))
             self.assertEqual(fake.posted, [], repr(bad))
+
+    def test_malformed_claim_records_refuse(self):
+        spoof = "Fixes #12\nBuilder seat: someone-else\nBuilder provider: gpt\nRisky: no"
+        claim = [{"id": 1, "body": "Builder seat: claude-2", "author_association": "OWNER"}]
+
+        class EmptyIssue(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "GET" and path.endswith("/issues/12"):
+                    return {}
+                return super().__call__(method, path, token, body)
+
+        class NoAssociation(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "GET" and "/issues/12/comments" in path:
+                    return [{"id": 1, "body": "Builder seat: claude-2"}] if "page=1" in path else []
+                return super().__call__(method, path, token, body)
+        for cls in (EmptyIssue, NoAssociation):
+            fake = cls(body=spoof, issues={12: {"labels": [], "body": ""}}, issue_comments={12: claim})
+            code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+            self.assertEqual(code, 1, cls.__name__)
+            self.assertIn("Retry later", err, cls.__name__)
+            self.assertEqual(fake.posted, [], cls.__name__)
+
+    def test_linked_pull_request_is_not_a_job_issue(self):
+        fake = FakeGitHub(body="Follows https://github.com/Sky-High-Infinite-Techwork/Questing/pull/9\nFixes #12",
+                          issues={9: {"labels": [], "body": "Builder seat: grok", "pull_request": {}},
+                                  12: {"labels": [], "body": ""}},
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                "author_association": "OWNER"}]})
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+    def test_external_issue_urls_are_not_local_job_issues(self):
+        for ref in ("https://gitlab.com/org/project/-/issues/800", "http://github.com/another/project/issues/800"):
+            fake = FakeGitHub(body="Fixes #12\nSee " + ref, issues={12: {"labels": [], "body": ""}},
+                              issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                    "author_association": "OWNER"}]})
+            code, out, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual(code, 0, ref + out + err)
 
     def test_untrusted_result_comment_ignored_by_gate(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", assoc="NONE"),

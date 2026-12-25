@@ -112,6 +112,21 @@ def api(method, path, token, body=None):
         raise Refused("GitHub sent an answer that is not valid JSON on %s %s. Nothing was posted." % (method, path))
 
 
+def claim_history(repo, num, token):
+    """Trusted comments on a linked job issue. A comment with no author association cannot be checked, so refuse."""
+    comments, page = [], 1
+    while True:
+        batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, num, page), token)
+        if not isinstance(batch, list) or not all(isinstance(c, dict) for c in batch):
+            raise Refused("GitHub sent a comment list that could not be read on issue #%d. Nothing was posted." % num)
+        if any(not isinstance(c.get("author_association"), str) for c in batch):
+            raise Refused("a comment on issue #%d does not say who wrote it" % num)
+        comments.extend(c for c in batch if trusted(c))
+        if len(batch) < 100:
+            return comments
+        page += 1
+
+
 def trusted(comment):
     return (comment.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS
 
@@ -176,9 +191,11 @@ def builder_info(repo, pr, token):
     for num in linked:
         try:
             issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
-            if not isinstance(issue, dict):
-                raise Refused("the answer was not an issue")
-            claim_comments = list_comments(repo, num, token)
+            if not isinstance(issue, dict) or issue.get("number") != num:
+                raise Refused("the answer was not issue #%d" % num)
+            if "pull_request" in issue:
+                continue  # a link to another PR is not a job issue, so it has no claim history
+            claim_comments = claim_history(repo, num, token)
         except Refused as err:
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
@@ -474,7 +491,7 @@ LOCAL_REF_RE = re.compile(
     r"(?:(?<![\w/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b)|(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))", re.I)
 
 
-LOCAL_PATH_RE = re.compile(r"(?:https://github\.com/([\w.-]+/[\w.-]+))?/(issues)/(\d+)\b", re.I)
+LOCAL_PATH_RE = re.compile(r"(?:^|[\s(<\[])/issues/(\d+)\b", re.I | re.M)
 
 
 def linked_job_issues(repo, body):
@@ -482,9 +499,7 @@ def linked_job_issues(repo, body):
     Links to other repositories and to discussions are not job issues here."""
     nums = set(local_issue_refs(repo, body))
     for m in LOCAL_PATH_RE.finditer(body or ""):
-        if m.group(1) and m.group(1).lower() != repo.lower():
-            continue
-        nums.add(int(m.group(3)))
+        nums.add(int(m.group(1)))
     return sorted(nums)
 
 
