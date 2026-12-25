@@ -83,7 +83,7 @@ Source: a message about a concurrent change recovered most cases where parts pas
 
 Before the first real build part, run the whole loop once on a tiny docs job. Use a docs fix that changes nothing about the build.
 
-Steps: claim it with the safe claim above, build it, run the pre-flight check, get a review from a different seat, land it through the merge queue on main, and add a lessons line to LESSONS.md (from PR #10). Until LESSONS.md is on main, put the lessons line on the dry run issue.
+Steps: claim it with the safe claim above, build it, run the pre-flight check, get a review from a different seat, land it through the merge queue on main, and add a lessons line to LESSONS.md (from PR #10). Follow the normal branch path: make a test section branch from main, open the part PR into it with `Fixes #N` on its own line, merge the part into the section branch, then open the section PR into main and land it through the merge queue. The gate needs a claim on a linked job issue. A section issue is not claimed by default, so the section PR also links a claimed part issue with its own `Fixes #N` line, or the section issue gets a claim first. LESSONS.md is on main now, so the lessons line goes there.
 
 The dry run must prove these 5 things:
 

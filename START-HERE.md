@@ -26,7 +26,7 @@ All work happens in separate trees. You build in a tree, merge into the section 
 
 Rules:
 - main and release only take changes through pull requests. Force pushes and deleting either branch are blocked.
-- section/** branches have light protection: no force push and no deletion.
+- section/** branches have light protection: no force push and no deletion. A finished or test section branch therefore stays on GitHub. Only a repo admin can remove that rule.
 - The soft checks are the "soft-checks" job. The medium tests on the way into main are the "full-checks" job. Both workflows exist now, and "full-checks" also runs on the merge_group event (updated Dec 25, 2026, PR #15). The ruleset on main requires "full-checks". "soft-checks" is not required on section/** yet, so the orchestrator checks it before merging a part PR.
 - The "full-checks" workflow must also run on the merge_group event, because the merge queue tests PRs in a merge group. Without it, the required check never reports and the queue cannot merge.
 - A PR into release must come from main, and from no other branch. GitHub rulesets cannot check which branch a PR comes from, so this is a team rule. Anyone merging into release checks that the PR's head is main first.
@@ -226,6 +226,7 @@ Build in whole sections. One section issue covers one whole section of the app, 
 - Each PR links its part issue and its handoff note, and says which part it is, like "Part P2 of posting". Put `Fixes #N` on its own line in the PR body.
 - The section issue closes when the section PR from section/<short-name> into main merges. Then it gets the done label. A part PR merging into the section branch does not close it.
 - The claim, check-ins and handoff note stay on the part issue, not on the PRs.
+- The gate finds the builder from a claim on a linked job issue. A section PR into main links its section issue. If that section issue has no claim, the section PR also puts `Fixes #N` on its own line for a claimed part issue of that section.
 - Until GO, a section can be a design or planning section.
 
 ## Handoff note
