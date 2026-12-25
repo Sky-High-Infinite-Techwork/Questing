@@ -47,11 +47,12 @@ TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 # A section-to-main PR whose files match these is treated as risky, even if its body says "Risky: no".
 RISKY_PATHS = re.compile(
     r"(^|/)\.github/workflows/|(^|/)(auth|login|signin|signup|session|sessions|oauth|identity)(/|\.|$)|"
-    r"stripe|payment|payout|checkout|billing|wallet|(^|/)prisma/|migration|schema\.prisma|(^|/)db/",
+    r"stripe|payment|payout|checkout|billing|wallet|(^|/)prisma/|migration|schema\.prisma|(^|/)db/|"
+    r"(^|/)shared/|(^|/)tools/post-result/|(^|/)\.claude/settings\.json$",
     re.I)
 # Roles that check someone else's work. The team that built the PR may never post these.
 CHECK_ROLES = ("critic", "shield", "probe", "compliance")
-LABEL_SEATS = {"orch:grok": ("grok", "grok"), "orch:duet": ("duet", "claude")}
+LABEL_SEATS = {"orch:grok": ("grok", "grok"), "orch:duet": ("duet", "claude"), "orch:dot": ("dot", "gpt")}
 SEAT_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -](?:seat|team)\s*:\s*\**\s*([A-Za-z0-9][A-Za-z0-9-]*)", re.I | re.M)
 PROVIDER_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]provider\s*:\s*\**\s*([A-Za-z]+)", re.I | re.M)
 RISKY_LINE = re.compile(r"^\s*(?:[-*]\s*)?risky\s*:\s*\**\s*(yes|no)\b", re.I | re.M)
@@ -61,7 +62,11 @@ ISSUE_LINK = re.compile(r"(?:#|/(?:issues|discussions)/)(\d+)")
 
 
 class Refused(Exception):
-    """The post must not happen. The message says why."""
+    """The post must not happen. The message says why. status is the HTTP status, when GitHub answered."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 def utc_now():
@@ -96,7 +101,7 @@ def api(method, path, token, body=None):
         with urllib.request.urlopen(req, timeout=30) as resp:
             return json.loads(resp.read().decode() or "null")
     except urllib.error.HTTPError as err:
-        raise Refused("GitHub answered %s on %s %s. Nothing was posted." % (err.code, method, path))
+        raise Refused("GitHub answered %s on %s %s. Nothing was posted." % (err.code, method, path), status=err.code)
     except urllib.error.URLError as err:
         raise Refused("Could not reach GitHub (%s). Nothing was posted." % err.reason)
 
@@ -334,7 +339,24 @@ def slots(a, risky):
     return 2 if (risky and a.role in CHECK_ROLES) else 1
 
 
+def pause_all_issues(repo, token):
+    """Return open issue/PR numbers carrying the pause-all kill-switch label."""
+    try:
+        items = api("GET", "/repos/%s/issues?labels=pause-all&state=open&per_page=5" % repo, token)
+    except Refused as err:
+        raise Refused("Could not check the pause-all kill switch (%s). Refusing until it can be checked." % err)
+    return [i.get("number") for i in (items or []) if i.get("number")]
+
+
+def check_pause_all(repo, token):
+    nums = pause_all_issues(repo, token)
+    if nums:
+        refs = ", ".join("#%s" % n for n in nums)
+        raise Refused("Kill switch active: pause-all is set on %s. No seat claims, pushes, or merges until Skyy removes it." % refs)
+
+
 def do_lease(a, token):
+    check_pause_all(a.repo, token)
     check_head(a.repo, a.pr, a.sha, token)
     check_not_builder(a, token)
     _, _, _, risky, _ = builder_info(a.repo, a.pr, token)
@@ -421,6 +443,140 @@ def do_result(a, token):
     return 0
 
 
+SPEED_PROOF_RE = re.compile(r"<!-- questing-speed-proof sha=([0-9a-f]{40}) -->")
+SPEED_BEFORE_RE = re.compile(r"Before: median ([0-9.]+) s over (\d+) runs")
+SPEED_AFTER_RE = re.compile(r"After: median ([0-9.]+) s over (\d+) runs")
+SPEED_BEFORE_SHA_RE = re.compile(r"Before: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{0,40})\)")
+SPEED_AFTER_SHA_RE = re.compile(r"After: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{7,40})\)")
+SPEED_MIN_RUNS = 3
+OK_CHECK_CONCLUSIONS = ("success", "skipped", "neutral")
+
+
+def label_names(item):
+    return set(((l.get("name") if isinstance(l, dict) else str(l)) or "").lower() for l in (item.get("labels") or []))
+
+
+LOCAL_REF_RE = re.compile(
+    r"(?:(?<![\w/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b)|(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))", re.I)
+
+
+def local_issue_refs(repo, body):
+    """Issue numbers this PR body refers to in this repository (bare #N, or a URL or owner/repo#N naming this repo)."""
+    nums = set()
+    for m in LOCAL_REF_RE.finditer(body or ""):
+        owner_repo = m.group(1) or m.group(3)
+        num = m.group(2) or m.group(4)
+        if owner_repo and owner_repo.lower() != repo.lower():
+            continue
+        nums.add(int(num))
+    return sorted(nums)
+
+
+def is_speed_fix(repo, pull, token):
+    """A speed-fix PR has the speed-fix label, links a speed-fix issue, or says 'Speed-fix: yes'."""
+    if "speed-fix" in label_names(pull):
+        return True
+    body = pull.get("body") or ""
+    if re.search(r"^\s*(?:[-*]\s*)?speed-fix\s*:\s*\**\s*yes\b", body, re.I | re.M):
+        return True
+    for num in local_issue_refs(repo, body):
+        try:
+            issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
+        except Refused as err:
+            if getattr(err, "status", None) == 404 or str(err) == "404":
+                continue  # no such issue in this repo, so not a speed-fix link
+            raise Refused("Could not read linked issue #%d to tell whether this is a speed-fix PR (%s). Gate not ready." % (num, err))
+        if "speed-fix" in label_names(issue):
+            return True
+    return False
+
+
+def speed_proof_problems(comments, sha, base_shas=()):
+    """Check the newest speed proof comment on this head. Empty list means proven faster."""
+    proofs = []
+    for c in comments:
+        m = SPEED_PROOF_RE.search(c.get("body") or "")
+        if m and m.group(1) == sha:
+            proofs.append(c)
+    if not proofs:
+        return ["speed-fix: no before and after benchmark posted for this head. Run tools/stage-metrics/bench.py and post its proof comment"]
+    body = proofs[-1].get("body") or ""
+    b, a = SPEED_BEFORE_RE.search(body), SPEED_AFTER_RE.search(body)
+    if not b or not a:
+        return ["speed-fix: the benchmark proof on this head is missing the before or after median"]
+    problems = []
+    if int(b.group(2)) < SPEED_MIN_RUNS or int(a.group(2)) < SPEED_MIN_RUNS:
+        problems.append("speed-fix: the benchmark needs a median of at least %d runs before and after" % SPEED_MIN_RUNS)
+    if float(a.group(1)) >= float(b.group(1)):
+        problems.append("speed-fix: not proven faster (before median %s s, after median %s s)" % (b.group(1), a.group(1)))
+    if "Proven faster: yes" not in body:
+        problems.append("speed-fix: the benchmark proof does not say 'Proven faster: yes'")
+    m = SPEED_AFTER_SHA_RE.search(body)
+    if not m:
+        problems.append("speed-fix: the benchmark proof does not name the commit measured after the change")
+    elif not sha.startswith(m.group(1)):
+        problems.append("speed-fix: the after benchmark was measured on %s, not on this head %s" % (m.group(1), sha[:12]))
+    b = SPEED_BEFORE_SHA_RE.search(body)
+    if not b or len(b.group(1)) < 7:
+        problems.append("speed-fix: the benchmark proof does not name the base commit measured before the change")
+    elif sha.startswith(b.group(1)):
+        problems.append("speed-fix: the before benchmark was measured on the head, not on the base")
+    elif not base_shas:
+        problems.append("speed-fix: could not find this PR's base commit to check the before benchmark")
+    elif not any(base.startswith(b.group(1)) for base in base_shas if base):
+        problems.append("speed-fix: the before benchmark was measured on %s, not on this PR's base (%s)"
+                        % (b.group(1), ", ".join(base[:12] for base in base_shas if base)))
+    return problems
+
+
+def base_commits(repo, pull, token):
+    """The PR base commit and the merge base of the head with it. Empty when they cannot be read."""
+    base_sha = ((pull.get("base") or {}).get("sha") or "").lower()
+    head = ((pull.get("head") or {}).get("sha") or "").lower()
+    found = [base_sha] if base_sha else []
+    if base_sha and head:
+        try:
+            cmp = api("GET", "/repos/%s/compare/%s...%s" % (repo, base_sha, head), token) or {}
+            mb = ((cmp.get("merge_base_commit") or {}).get("sha") or "").lower()
+            if mb and mb not in found:
+                found.append(mb)
+        except Refused:
+            pass
+    return found
+
+
+def ci_problems(repo, sha, token, base=""):
+    """Every check run on the head must be finished and pass. No checks means not proven."""
+    runs, page = [], 1
+    while True:
+        try:
+            data = api("GET", "/repos/%s/commits/%s/check-runs?per_page=100&page=%d" % (repo, sha, page), token) or {}
+        except Refused:
+            return ["speed-fix: could not read CI checks on this head"]
+        batch = data.get("check_runs") or []
+        runs.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    if not runs:
+        return ["speed-fix: no CI checks found on this head, so tests are not proven to pass"]
+    bad = []
+    for r in runs:
+        if r.get("status") != "completed":
+            bad.append("%s (not finished)" % r.get("name"))
+        elif (r.get("conclusion") or "") not in OK_CHECK_CONCLUSIONS:
+            bad.append("%s (%s)" % (r.get("name"), r.get("conclusion")))
+    if bad:
+        return ["speed-fix: CI checks not all passing: " + ", ".join(bad)]
+    # PRs into main (and the merge queue) need the full checks. Part PRs into a section branch need the soft checks.
+    wanted = ("full-checks",) if base == "main" else ("soft-checks", "full-checks")
+    tests = [r for r in runs if (r.get("name") or "") in wanted]
+    if not any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in tests):
+        return ["speed-fix: the %s test job did not run and pass on this head" % " or ".join(wanted)]
+    return []
+
+
+
 GATE_ROLES = ("critic", "shield", "probe")
 
 
@@ -430,10 +586,13 @@ def do_gate(a, token):
     sha = pull["head"]["sha"].lower()
     base = (pull.get("base") or {}).get("ref") or ""
     into_main = base == "main"
+    problems_base = []
+    if not into_main and not base.startswith("section/"):
+        problems_base.append("unsupported base %s: only PRs into main or section/** are gated here" % (base or "unknown"))
     seats, provs, where, risky, bmodels = builder_info(a.repo, a.pr, token)
     comments = list_comments(a.repo, a.pr, token)
     print("PR #%d head %s, base %s" % (a.pr, sha, base or "unknown"))
-    problems = []
+    problems = list(problems_base)
     if not seats:
         problems.append("builder seat unknown: add 'Builder seat:', 'Builder provider:' and 'Builder model:' to the PR body")
     if risky is None:
@@ -443,10 +602,14 @@ def do_gate(a, token):
              ", ".join(sorted(bmodels)) or "unknown", where,
              {True: "yes", False: "no", None: "not stated"}[risky]
              + ("" if into_main or not risky else " (risky counts only on the section-to-main PR)")))
+    paused = pause_all_issues(a.repo, token)
+    if paused:
+        problems.append("pause-all kill switch active on %s: no merges until Skyy removes it" % ", ".join("#%s" % n for n in paused))
     risky_final = bool(risky) and into_main
     need = 2 if risky_final else 1
-    all_pass = []
-    for role in GATE_ROLES + ("compliance",):
+    required_roles = GATE_ROLES if into_main else ("critic",)
+    role_passes = {}
+    for role in required_roles + ("compliance",):
         res = [r for r in results_for(comments, role, sha) if r["seat"] not in seats]
         if not risky_final and bmodels:
             res = [r for r in res if not (r["verdict"] == "pass" and r["model"] in bmodels)] or \
@@ -462,19 +625,35 @@ def do_gate(a, token):
                 state += " (a pass used the builder's model, which does not count on a normal PR)"
         elif into_main and role in FINAL_ROLES and not any(r["final"] for r in passes):
             state = "needs a final big pass (Final: yes)"
-        if role in GATE_ROLES and state != "ok":
+        if role in required_roles and state != "ok":
             problems.append("%s: %s" % (role, state))
         if role == "compliance" and fails:
             problems.append("compliance: %s" % state)
-        all_pass += passes
+        role_passes[role] = passes
         print("%s: %s%s" % (role, state, "".join(" [%s/%s/%s %s%s]" % (
             r["seat"], r["provider"], r["model"], r["verdict"], " final" if r["final"] else "") for r in res)))
+    if not into_main:
+        for role in GATE_ROLES:
+            if role in required_roles:
+                continue
+            fails = [r for r in results_for(comments, role, sha) if r["seat"] not in seats and r["verdict"] == "fail"]
+            if fails:
+                msg = "%s: fail by %s" % (role, ", ".join(str(r["seat"]) for r in fails))
+                problems.append(msg)
+                print(msg)
     if risky_final:
-        ok_provider = any(r["provider"] == "human" or (provs and r["provider"] not in provs) for r in all_pass)
         if not provs:
             problems.append("builder provider unknown: add 'Builder provider:' to the PR body")
-        elif not ok_provider:
-            problems.append("risky: at least one passing reviewer must be from a different company than the builder, or a human")
+        else:
+            for role in required_roles:
+                passes = role_passes.get(role, [])
+                ok_provider = any(r["provider"] == "human" or r["provider"] not in provs for r in passes)
+                if passes and not ok_provider:
+                    problems.append("risky (%s): at least one passing reviewer must be from a different company than the builder, or a human" % role)
+    if is_speed_fix(a.repo, pull, token):
+        speed = speed_proof_problems(comments, sha, base_commits(a.repo, pull, token)) + ci_problems(a.repo, sha, token, base)
+        print("speed-fix: %s" % ("benchmark proof and CI ok" if not speed else "; ".join(speed)))
+        problems.extend(speed)
     if problems:
         print("Gate: not ready")
         for p in problems:

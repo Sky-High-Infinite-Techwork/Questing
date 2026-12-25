@@ -48,7 +48,6 @@
       "Bash(rm -fr ..*)"
     ],
     "ask": [
-      "Bash(git push *)",
       "Bash(gh pr merge *)"
     ]
   }

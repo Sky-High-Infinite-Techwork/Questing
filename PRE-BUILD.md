@@ -75,7 +75,7 @@ Source: a message about a concurrent change recovered most cases where parts pas
 - Before it stops, it updates the handoff note on each job it holds, so any free seat can take over.
 - Kill switch: any seat can pause all work by adding the pause-all label to any open issue or PR.
   gh issue edit <number> --add-label pause-all
-- While any open issue or PR has pause-all, no seat claims, pushes, or merges. Seats finish saving their handoff notes, then stop.
+- While any open issue or PR has pause-all, no seat claims, pushes, or merges (tools/post-result/post_result.py also enforces this on lease and gate). Seats finish saving their handoff notes, then stop.
 - The seat that pauses posts why in Discussions.
 - Only Skyy removes pause-all.
 
@@ -102,7 +102,7 @@ If a step fails, fix the rule or the tool through a normal PR, then run that ste
 - Start wave 1 with fewer sessions. Two is a good start.
 - Add more sessions only while conflicts stay low.
 - A part goes to evaluation after 3 failed fix rounds. It does not wait for the 2-day limit.
-- Measure these per section: merge conflicts, fix rounds, merge queue failures, and CI and build cost.
+- Automatic stage-metrics loop (Skyy, Dec 25, 2026): tools/stage-metrics/stage_metrics.py measures claim wait, build time, review wait, review rounds, CI time, and queue wait on every merged PR against metrics/speed-baseline.json, flags the slowest stage, and auto-opens a deduplicated speed-fix issue when a stage breaches budget (zero model calls, zero Grok dependency).
 - Drop a rule that never catches anything. LESSONS.md already allows this.
 
 Source: [Cursor on scaling agents](https://cursor.com/blog/scaling-agents). Source on starting small: [DevDojo on parallel agents](https://devdojo.academy/en/blog/parallel-coding-agents-what-breaks-at-merge/).

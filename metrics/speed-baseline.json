@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "updated": "2026-12-25",
+  "note": "Quality-ratchet speed budgets (Skyy, Dec 25, 2026). Numbers may tighten; loosening requires Skyy's written approval. Never loosen a test, review, or gate to hit a budget.",
+  "budgets": {
+    "claim_wait_min": 30,
+    "build_min": 180,
+    "review_wait_min": 30,
+    "review_rounds": 2,
+    "ci_min": 15,
+    "queue_wait_min": 15
+  },
+  "open_issue_after_consecutive_breaches": 2
+}
