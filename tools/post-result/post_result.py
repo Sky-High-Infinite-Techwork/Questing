@@ -510,7 +510,7 @@ MD_REF_RE = re.compile(r"\[([^\]]+)\](?:\[([^\]]*)\])?")
 
 
 FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+?\1", re.S)
+INLINE_CODE_RE = re.compile(r"(?<!\\)(`+)(?:(?!\1)(?:(?!\n[ \t]*\n).))+?\1(?!`)", re.S)
 
 
 def strip_code(body):
@@ -564,7 +564,7 @@ def linked_job_issues(repo, body):
     other/project#9 in 'other/project#9,#12' does not hide #12. Links to other repositories or sites,
     discussions, code spans, and numeric HTML character references like &#39; are not job issues here."""
     body = strip_code(body or "")
-    body = re.sub(r"[*_]+", "", body)
+    body = re.sub(r"\*+", "", body)
     nums = set()
 
     def scan(text):

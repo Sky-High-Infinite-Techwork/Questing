@@ -491,7 +491,9 @@ class Tests(unittest.TestCase):
                     "See [handoff]\n\n[handoff]: https://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
                     "````\ncode\n````\nHandoff: #12 and `x`", "[handoff](/issues/12/)",
                     "[handoff][job]\n\n[job]: /issues/12\n[job]: https://example.org/",
-                    '```python\nprint("```")\n```\nHandoff: #12\n```\nx\n```'):
+                    '```python\nprint("```")\n```\nHandoff: #12\n```\nx\n```',
+                    "Use \\` here\n\nFixes #12\n\ncode `x`",
+                    "[task][job_id]\n\n[jobid]: https://example.org/\n[job_id]: /issues/12"):
             code, _, err = run(self.spoof_with_ref(ref), *L("critic", "claude-2", "claude"))
             self.assertEqual(code, 1, ref)
             self.assertIn("built PR #24", err, ref)
