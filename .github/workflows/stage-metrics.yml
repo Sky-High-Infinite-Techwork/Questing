@@ -50,14 +50,14 @@ jobs:
           python3 tools/stage-metrics/stage_metrics.py measure \
             --repo "$REPO" --pr "$PR_NUM"
           # Catch up any recent merge whose own run was dropped while another run was pending.
-          for n in $(gh pr list --repo "$REPO" --state merged --base main --limit 20 --json number,mergedAt --jq 'sort_by(.mergedAt) | .[].number'); do
+          for n in $(gh api "repos/$REPO/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100" --jq '[.[] | select(.merged_at != null)] | sort_by(.merged_at) | reverse | .[:20] | sort_by(.merged_at) | .[].number'); do
             if [ "$n" != "$PR_NUM" ] && ! grep -qE "\"pr\": $n[,}]" metrics/stage-times.jsonl 2>/dev/null; then
               python3 tools/stage-metrics/stage_metrics.py measure --repo "$REPO" --pr "$n" || true
             fi
           done
           python3 tools/stage-metrics/stage_metrics.py report --repo "$REPO" --open-issue
       - name: Save stage history
-        if: hashFiles('metrics/stage-times.jsonl') != ''
+        if: always() && hashFiles('metrics/stage-times.jsonl') != ''
         uses: actions/cache/save@v4
         with:
           path: metrics/stage-times.jsonl

@@ -3,9 +3,7 @@ name: Soft checks
 on:
   pull_request:
     branches:
-      - 'section/**'
-      - main
-      - release
+      - '**'
 
 concurrency:
   group: soft-checks-${{ github.ref }}
@@ -126,7 +124,11 @@ jobs:
             exit 0
           fi
           fail=0
+          # Python tests only run when unittest discovery finds them: test_*.py under tools/post-result or tools/stage-metrics.
           is_test() { [[ "$1" =~ (^|/)(test_[^/]*\.py|[^/]*_test\.py|[^/]*\.(test|spec)\.[cm]?[jt]sx?)$ ]]; }
+          runs_tests() {
+            [[ "$1" =~ ^tools/(post-result|stage-metrics)/(.*/)?test_[^/]*\.py$ ]] || [[ "$1" =~ (^|/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$ ]]
+          }
           while IFS=$'\t' read -r status p1 p2; do
             [ -z "$status" ] && continue
             if [[ "$status" == D* ]] && is_test "$p1"; then
@@ -135,14 +137,31 @@ jobs:
             elif [[ "$status" == R* ]] && is_test "$p1" && ! is_test "$p2"; then
               echo "::error::Test file renamed out of test naming: $p1 -> $p2"
               fail=1
+            elif [[ "$status" == R* ]] && runs_tests "$p1" && ! runs_tests "$p2"; then
+              echo "::error::Test file moved where the test runner does not find it: $p1 -> $p2"
+              fail=1
             fi
           done < <(git diff --name-status "$BASE"...HEAD)
           count() {
             if [ -n "$1" ]; then git grep -h -E "$2" "$1" -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' 2>/dev/null | wc -l
             else git grep -h -E "$2" -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' 2>/dev/null | wc -l; fi
           }
-          base_tests=$(count "$BASE" '^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test_|(^|[^.[:alnum:]_])(it|test)(\.[a-z]+)?\(')
-          head_tests=$(count "" '^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test_|(^|[^.[:alnum:]_])(it|test)(\.[a-z]+)?\(')
+          # Count only tests the runner actually discovers, so moving tests out of discovery lowers the count.
+          count_run() {
+            local ref="$1" n=0 f
+            local py='^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test_'
+            local js='(^|[^.[:alnum:]_])(it|test)(\.[a-z]+)?\('
+            if [ -n "$ref" ]; then
+              n=$(git grep -h -E "$py" "$ref" -- 'tools/post-result/**/test_*.py' 'tools/post-result/test_*.py' 'tools/stage-metrics/**/test_*.py' 'tools/stage-metrics/test_*.py' 2>/dev/null | wc -l)
+              n=$((n + $(git grep -h -E "$js" "$ref" -- '*.test.*' '*.spec.*' 2>/dev/null | wc -l)))
+            else
+              n=$(git grep -h -E "$py" -- 'tools/post-result/**/test_*.py' 'tools/post-result/test_*.py' 'tools/stage-metrics/**/test_*.py' 'tools/stage-metrics/test_*.py' 2>/dev/null | wc -l)
+              n=$((n + $(git grep -h -E "$js" -- '*.test.*' '*.spec.*' 2>/dev/null | wc -l)))
+            fi
+            echo "$n"
+          }
+          base_tests=$(count_run "$BASE")
+          head_tests=$(count_run "")
           base_skips=$(count "$BASE" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
           head_skips=$(count "" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
           echo "tests: base $base_tests, head $head_tests; skips: base $base_skips, head $head_skips"
@@ -154,6 +173,15 @@ jobs:
             echo "::error::New skipped or only-marked tests ($base_skips -> $head_skips). Never skip a test to make checks pass."
             fail=1
           fi
+          # Also flag each newly added skip marker, so removing one old skip cannot hide a new one.
+          skip_added='@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(|^\+[[:space:]]*@(skip|skipIf|skipUnless)\(|pytest\.skip\('
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            if grep -qE "$skip_added" <<< "$line"; then
+              echo "::error::New skipped test added: $line. Never skip a test to make checks pass."
+              fail=1
+            fi
+          done < <(git diff "$BASE"...HEAD -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' | grep -E '^\+' | grep -vE '^\+\+\+' || true)
           # New switched-off type or lint checks need a reason on the same line.
           while IFS= read -r line; do
             if grep -qE '@ts-ignore|@ts-expect-error|@ts-nocheck|eslint-disable|as any\b' <<< "$line" \
