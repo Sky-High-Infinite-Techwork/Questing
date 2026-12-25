@@ -1,0 +1,70 @@
+name: Stage metrics (auto-speedup)
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - main
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+  actions: read
+  checks: read
+
+# One measurement at a time, so two merges close together do not lose each other's history.
+jobs:
+  measure:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only merged PRs share this queue, so closing an unmerged PR cannot displace a measurement.
+    concurrency:
+      group: stage-metrics
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Keep the stage history between runs. The log is written on the runner only,
+      # so without this every run would see just one PR.
+      - name: Restore stage history
+        if: hashFiles('tools/stage-metrics/stage_metrics.py') != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: metrics/stage-times.jsonl
+          key: stage-times-${{ github.run_id }}
+          restore-keys: |
+            stage-times-
+      - name: Measurement tool must be on main
+        if: hashFiles('tools/stage-metrics/stage_metrics.py') == ''
+        run: echo "::warning::tools/stage-metrics/stage_metrics.py is not on main yet, so this merge was not measured."
+      - name: Measure stage times and flag slowest stage
+        if: hashFiles('tools/stage-metrics/stage_metrics.py') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 tools/stage-metrics/stage_metrics.py measure \
+            --repo "$REPO" --pr "$PR_NUM"
+          # Catch up any recent merge whose own run was dropped while another run was pending.
+          for n in $(gh api --paginate "repos/$REPO/pulls?state=closed&base=main&per_page=100" --jq '.[] | select(.merged_at != null) | "\(.merged_at) \(.number)"' | sort | tail -n 20 | awk '{print $2}'); do
+            if [ "$n" != "$PR_NUM" ] && ! grep -qE "\"pr\": $n[,}]" metrics/stage-times.jsonl 2>/dev/null; then
+              python3 tools/stage-metrics/stage_metrics.py measure --repo "$REPO" --pr "$n" || true
+            fi
+          done
+      - name: Save stage history
+        if: hashFiles('metrics/stage-times.jsonl') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: metrics/stage-times.jsonl
+          key: stage-times-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Report slowest stage and open a speed-fix issue
+        if: hashFiles('tools/stage-metrics/stage_metrics.py') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 tools/stage-metrics/stage_metrics.py report --repo "$REPO" --open-issue

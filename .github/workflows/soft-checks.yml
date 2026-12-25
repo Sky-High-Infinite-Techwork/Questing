@@ -1,0 +1,238 @@
+name: Soft checks
+
+on:
+  pull_request:
+    branches:
+      - '**'
+
+concurrency:
+  group: soft-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      heavy: ${{ steps.detect.outputs.heavy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decide whether this change needs the heavy checks
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Docs-only means every changed file is Markdown. Anything else, or any doubt, runs the heavy checks.
+          # The merge queue (merge_group) always runs the heavy checks.
+          heavy=true
+          if [ "$EVENT" = "pull_request" ] && [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            files=$(git diff --no-renames --name-only "$BASE"...HEAD)
+            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '\.(md|mdx|markdown)$'; then
+              heavy=false
+            fi
+            echo "Changed files:"
+            printf '%s\n' "$files"
+          fi
+          echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
+          echo "Run heavy checks: $heavy"
+
+  soft-checks-run:
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Cache pip downloads
+        if: hashFiles('requirements*.txt', 'pyproject.toml') != ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('requirements*.txt', 'pyproject.toml') }}
+          restore-keys: |
+            pip-${{ runner.os }}-
+      - name: Run repo tooling unit tests
+        run: |
+          python3 -m unittest discover -s tools/post-result -p 'test_*.py' -v
+          if [ -d tools/stage-metrics ]; then
+            python3 -m unittest discover -s tools/stage-metrics -p 'test_*.py' -v
+          fi
+      - name: Set up Node with dependency cache (when Foundation adds package.json)
+        if: hashFiles('package.json') != '' && hashFiles('package-lock.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Run app soft checks (when Foundation adds package.json)
+        if: hashFiles('package.json') != ''
+        run: |
+          if [ ! -f package-lock.json ]; then echo "::error::package.json exists but package-lock.json is missing. CI uses npm ci only."; exit 1; fi
+          npm ci
+          npm run lint --if-present
+          npm run typecheck --if-present
+          npm test --if-present
+
+  # Always reports. Docs-only pull requests pass here without running the heavy job.
+  soft-checks:
+    needs: [changes, soft-checks-run]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Secret file guard
+        run: |
+          if git ls-files | grep -qE '(^|/)\.env(\..*)?$|\.pem$|\.key$|\.p12$'; then
+            echo '::error::Forbidden secret file detected in repository'
+            git ls-files | grep -E '(^|/)\.env(\..*)?$|\.pem$|\.key$|\.p12$'
+            exit 1
+          fi
+      - name: Secret scan (gitleaks, pinned and checksum-verified)
+        env:
+          GL_VERSION: '8.30.1'
+          GL_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VERSION}/gitleaks_${GL_VERSION}_linux_x64.tar.gz"
+          echo "${GL_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          if [ -n "$BASE" ]; then
+            "$RUNNER_TEMP/gitleaks" git . --log-opts="$BASE..$HEAD_SHA" --redact --no-banner
+          else
+            "$RUNNER_TEMP/gitleaks" git . --redact --no-banner
+          fi
+      - name: Test guard (no deleted, skipped, or fewer tests)
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "No base commit to compare against; test guard skipped."
+            exit 0
+          fi
+          fail=0
+          # Python tests only run when unittest discovery finds them: test_*.py under tools/post-result or tools/stage-metrics.
+          is_test() { [[ "$1" =~ (^|/)(test_[^/]*\.py|[^/]*_test\.py|[^/]*\.(test|spec)\.[cm]?[jt]sx?)$ ]]; }
+          runs_tests() {
+            [[ "$1" =~ ^tools/(post-result|stage-metrics)/(.*/)?test_[^/]*\.py$ ]] || [[ "$1" =~ (^|/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$ ]]
+          }
+          while IFS=$'\t' read -r status p1 p2; do
+            [ -z "$status" ] && continue
+            if [[ "$status" == D* ]] && is_test "$p1"; then
+              echo "::error::Test file deleted: $p1. Never delete a test to make checks pass."
+              fail=1
+            elif [[ "$status" == R* ]] && is_test "$p1" && ! is_test "$p2"; then
+              echo "::error::Test file renamed out of test naming: $p1 -> $p2"
+              fail=1
+            elif [[ "$status" == R* ]] && runs_tests "$p1" && ! runs_tests "$p2"; then
+              echo "::error::Test file moved where the test runner does not find it: $p1 -> $p2"
+              fail=1
+            fi
+          done < <(git diff --name-status "$BASE"...HEAD)
+          count() {
+            if [ -n "$1" ]; then git grep -h -E "$2" "$1" -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' 2>/dev/null | wc -l
+            else git grep -h -E "$2" -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' 2>/dev/null | wc -l; fi
+          }
+          # Count only tests the runner actually discovers, so moving tests out of discovery lowers the count.
+          # Count the Python tests unittest discovery really finds, in a copy of each revision.
+          discover_py() {
+            local ref="$1" tmp d n total=0
+            tmp=$(mktemp -d)
+            if [ -n "$ref" ]; then git archive "$ref" | tar -x -C "$tmp"; else git archive HEAD | tar -x -C "$tmp"; fi
+            for d in tools/post-result tools/stage-metrics; do
+              if [ -d "$tmp/$d" ]; then
+                if ! n=$(cd "$tmp" && python3 -c "import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1], pattern='test_*.py').countTestCases())" "$d" 2>/dev/null); then
+                  echo "::error::Could not discover the Python tests in $d, so the test count is not proven." >&2
+                  rm -rf "$tmp"
+                  echo error
+                  return
+                fi
+                total=$((total + n))
+              fi
+            done
+            rm -rf "$tmp"
+            echo "$total"
+          }
+          count_run() {
+            local ref="$1" n js
+            n=$(discover_py "$ref")
+            [ "$n" = "error" ] && { echo error; return; }
+            js='(^|[^.[:alnum:]_])(it|test)(\.[a-z]+)?\('
+            if [ -n "$ref" ]; then
+              n=$((n + $(git grep -h -E "$js" "$ref" -- '*.test.js' '*.test.jsx' '*.test.ts' '*.test.tsx' '*.test.mjs' '*.test.cjs' '*.spec.js' '*.spec.jsx' '*.spec.ts' '*.spec.tsx' '*.spec.mjs' '*.spec.cjs' 2>/dev/null | wc -l)))
+            else
+              n=$((n + $(git grep -h -E "$js" -- '*.test.js' '*.test.jsx' '*.test.ts' '*.test.tsx' '*.test.mjs' '*.test.cjs' '*.spec.js' '*.spec.jsx' '*.spec.ts' '*.spec.tsx' '*.spec.mjs' '*.spec.cjs' 2>/dev/null | wc -l)))
+            fi
+            echo "$n"
+          }
+          base_tests=$(count_run "$BASE")
+          head_tests=$(count_run "")
+          base_skips=$(count "$BASE" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
+          head_skips=$(count "" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
+          echo "tests: base $base_tests, head $head_tests; skips: base $base_skips, head $head_skips"
+          if [ "$base_tests" = "error" ] || [ "$head_tests" = "error" ]; then
+            exit 1
+          fi
+          if [ "$head_tests" -eq 0 ]; then
+            echo "::error::No tests run on this head. A test run that runs zero tests counts as a failure."
+            fail=1
+          fi
+          if [ "$head_tests" -lt "$base_tests" ]; then
+            echo "::error::Test count dropped from $base_tests to $head_tests. List every test change at the top of the PR and explain it."
+            fail=1
+          fi
+          if [ "$head_skips" -gt "$base_skips" ]; then
+            echo "::error::New skipped or only-marked tests ($base_skips -> $head_skips). Never skip a test to make checks pass."
+            fail=1
+          fi
+          # Also flag each newly added skip marker, so removing one old skip cannot hide a new one.
+          skip_added='@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(|^\+[[:space:]]*@(skip|skipIf|skipUnless)([[:space:]]*\(|[[:space:]]*$)|pytest\.skip\('
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            if grep -qE "$skip_added" <<< "$line"; then
+              echo "::error::New skipped test added: $line. Never skip a test to make checks pass."
+              fail=1
+            fi
+          done < <(git diff "$BASE"...HEAD -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' | grep -E '^\+' | grep -vE '^\+\+\+' || true)
+          # New switched-off type or lint checks need a reason on the same line.
+          while IFS= read -r line; do
+            if grep -qE '@ts-ignore|@ts-expect-error|@ts-nocheck|eslint-disable|as any\b' <<< "$line" \
+               && ! grep -qiE '(reason|because|why)[:= ]' <<< "$line"; then
+              echo "::error::New type or lint suppression without a reason on the same line: $line"
+              fail=1
+            fi
+          done < <(git diff "$BASE"...HEAD -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' | grep -E '^\+' | grep -vE '^\+\+\+' || true)
+          exit $fail
+      - name: Require the checks unless this is a docs-only change
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          HEAVY: ${{ needs.changes.outputs.heavy }}
+          RUN: ${{ needs.soft-checks-run.result }}
+        run: |
+          echo "changes=$CHANGES heavy=$HEAVY soft-checks-run=$RUN"
+          if [ "$CHANGES" != "success" ]; then
+            echo "::error::Could not decide whether the change is docs-only."
+            exit 1
+          fi
+          if [ "$HEAVY" != "true" ]; then
+            echo "Docs-only change: heavy checks skipped."
+            exit 0
+          fi
+          if [ "$RUN" = "success" ]; then
+            exit 0
+          fi
+          echo "::error::soft-checks-run result: $RUN"
+          exit 1
