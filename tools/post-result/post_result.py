@@ -119,8 +119,6 @@ def claim_history(repo, num, token):
         batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, num, page), token)
         if not isinstance(batch, list) or not all(isinstance(c, dict) for c in batch):
             raise Refused("GitHub sent a comment list that could not be read on issue #%d. Nothing was posted." % num)
-        if any(not isinstance(c.get("author_association"), str) for c in batch):
-            raise Refused("a comment on issue #%d does not say who wrote it" % num)
         if any(trusted(c) and not isinstance(c.get("body"), str) for c in batch):
             raise Refused("a trusted comment on issue #%d has no readable body" % num)
         comments.extend(c for c in batch if trusted(c))
@@ -170,7 +168,7 @@ def base_ref(repo, pr, token):
     return (pull.get("base") or {}).get("ref") or ""
 
 
-def builder_info(repo, pr, token):
+def builder_info(repo, pr, token, fail_closed=True):
     """(seats, providers, where) that built this PR.
 
     From 'Builder seat:' and 'Builder provider:' lines in the PR body, or else from the
@@ -188,7 +186,14 @@ def builder_info(repo, pr, token):
         risky = m.group(1).lower() == "yes"
     where = "PR body" if seats else "linked issue claim"
     models_found = set(models)
-    linked = linked_job_issues(repo, body)
+    try:
+        linked = linked_job_issues(repo, pr, token)
+    except Refused:
+        if fail_closed:
+            raise
+        linked = []
+    if not linked and fail_closed:
+        raise Refused(NO_LINK_MESSAGE % pr)
     claimed = set()
     for num in linked:
         try:
@@ -201,12 +206,16 @@ def builder_info(repo, pr, token):
                 continue  # a link to another PR is not a job issue, so it has no claim history
             if issue.get("body") is not None and not isinstance(issue.get("body"), str):
                 raise Refused("issue #%d has a body that could not be read" % num)
-            labels = issue.get("labels") or []
+            labels = issue.get("labels")
+            if labels is None:
+                labels = []
             if not isinstance(labels, list) or not all(
                     isinstance(l, str) or (isinstance(l, dict) and isinstance(l.get("name"), str)) for l in labels):
                 raise Refused("issue #%d has labels that could not be read" % num)
             claim_comments = claim_history(repo, num, token)
         except Refused as err:
+            if not fail_closed:
+                continue
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
         texts = [issue.get("body") or ""]
@@ -225,8 +234,13 @@ def builder_info(repo, pr, token):
             seats |= found
             provs |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(t))
             models_found |= set(x.group(1).lower() for x in MODEL_LINE.finditer(t))
-    if seats and where == "linked issue claim":
-        pass
+    if fail_closed and linked and not claimed:
+        raise Refused("Cannot prove which seat built PR #%d from the claim history of its linked job issue (%s). "
+                      "A 'Builder seat:' line in the PR body is not proof on its own. Nothing was posted. "
+                      "Retry later, once the job issue has a claim." % (pr, ", ".join("#%d" % n for n in linked)))
+    if fail_closed:
+        seats = claimed | seats  # body lines can add a builder, but cannot replace the claim history
+        where = "linked issue claim"
     if risky is not True and base_ref(repo, pr, token) == "main":
         try:
             files = list_files(repo, pr, token)
@@ -254,10 +268,8 @@ def check_not_builder(a, token):
         return
     seats, _, where, _, _ = builder_info(a.repo, a.pr, token)
     if not seats:
-        raise Refused("Cannot tell which seat built PR #%d. Add these lines to the PR body: "
-                      "'Builder seat: <seat>', 'Builder provider: <claude|gpt|grok|human>' and "
-                      "'Builder model: <model>'. "
-                      "Nothing was posted." % a.pr)
+        raise Refused("Cannot tell which seat built PR #%d from the claim history of its linked job issue. "
+                      "A 'Builder seat:' line in the PR body is not proof on its own. Nothing was posted." % a.pr)
     if a.seat in seats:
         raise Refused("Seat %s built PR #%d (from the %s). A seat never reviews, QAs, security-checks "
                       "or compliance-checks a PR it built. Nothing was posted." % (a.seat, a.pr, where))
@@ -400,7 +412,7 @@ def do_lease(a, token):
     check_pause_all(a.repo, token)
     check_head(a.repo, a.pr, a.sha, token)
     check_not_builder(a, token)
-    _, _, _, risky, _ = builder_info(a.repo, a.pr, token)
+    _, _, _, risky, _ = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
     risky = bool(risky) and base_ref(a.repo, a.pr, token) == "main"
     limit = slots(a, risky)
     comments = list_comments(a.repo, a.pr, token)
@@ -441,7 +453,7 @@ def do_result(a, token):
     check_not_builder(a, token)
     if not a.model:
         raise Refused("--model is required for a result, so the model used can be checked. Nothing was posted.")
-    _, _, _, risky, bmodels = builder_info(a.repo, a.pr, token)
+    _, _, _, risky, bmodels = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
     risky = bool(risky) and base_ref(a.repo, a.pr, token) == "main"
     if a.role in CHECK_ROLES and not risky:
         if not bmodels:
@@ -501,169 +513,73 @@ LOCAL_REF_RE = re.compile(
     r"(?:(?<![\w/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b)|(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))", re.I)
 
 
-ISSUE_LINK = re.compile(r"(?:#|/(?:issues|discussions)/)(\d+)\b", re.I)
-MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
-TOKEN_RE = re.compile(r"\S+")
+LINKED_ISSUES_QUERY = """query($owner: String!, $name: String!, $pr: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $pr) {
+      closingIssuesReferences(first: 50) {
+        nodes { number repository { nameWithOwner } }
+        pageInfo { hasNextPage }
+      }
+      timelineItems(first: 100, itemTypes: [CONNECTED_EVENT, CROSS_REFERENCED_EVENT]) {
+        nodes {
+          __typename
+          ... on ConnectedEvent { subject { __typename ... on Issue { number repository { nameWithOwner } } } }
+          ... on CrossReferencedEvent { source { __typename ... on Issue { number repository { nameWithOwner } } } }
+        }
+        pageInfo { hasNextPage }
+      }
+    }
+  }
+}"""
+NO_LINK_MESSAGE = ("PR #%d has no linked job issue. Link the job issue with 'Fixes #N' so the gate can find the builder. "
+                   "Nothing was posted.")
 
 
-CODE_RE = re.compile(r"(?<!`)(`{3,}|~{3,})(?!\1).*?\1(?!\1)|(`+)(?:(?!\2).)+?\2", re.S)
-MD_LINK_FULL_RE = re.compile(r"\[([^\]]*)\]\(\s*([^)\s]*)[^)]*\)")
-REF_SPLIT_RE = re.compile(r"[,;|]+")
-BARE_REF_RE = re.compile(r"(?:^|[^\w/&#]|_)(?:([\w.-]+/[\w.-]+))?#(\d+)(?![0-9A-Za-z])")
-PATH_REF_RE = re.compile(r"/issues/(\d+)\b", re.I)
-MD_DEF_RE = re.compile(r"^[ \t]*\[([^\]]+)\]:\s*(\S+)", re.M)
-MD_REF_RE = re.compile(r"\[([^\]]+)\](?:\[([^\]]*)\])?")
-
-
-FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-INLINE_CODE_RE = re.compile(r"(?<!\\)(`+)(?:(?!\1)(?:(?!\n[ \t]*\n).))+?\1(?!`)", re.S)
-
-
-def strip_inline_code(text):
-    """Blank inline code spans. A span opens at a maximal backtick run and closes at the next run of
-    exactly the same length. Escaped backticks and spans crossing a blank line are not code."""
-    runs = []
-    i = 0
-    while i < len(text):
-        if text[i] == "`":
-            j = i
-            while j < len(text) and text[j] == "`":
-                j += 1
-            escaped = i > 0 and text[i - 1] == chr(92)
-            runs.append((i, j, escaped))
-            i = j
-        else:
-            i += 1
-    out, pos, k = [], 0, 0
-    while k < len(runs):
-        start, end, escaped = runs[k]
-        close = None
-        if not escaped:
-            for m in range(k + 1, len(runs)):
-                if runs[m][1] - runs[m][0] == end - start:
-                    close = m
-                    break
-        if close is not None and not re.search(r"\n[ \t]*\n", text[end:runs[close][0]]):
-            out.append(text[pos:start])
-            out.append(" ")
-            pos = runs[close][1]
-            k = close + 1
-        else:
-            k += 1
-    out.append(text[pos:])
-    return "".join(out)
-
-
-def strip_code(body):
-    """Blank out fenced code blocks and inline code spans. A fence closes only on a line that holds
-    nothing but a run of the same character, at least as long as the opening run."""
-    out, fence, inline = [], None, 0
-    for line in body.splitlines():
-        if fence is None:
-            m = FENCE_OPEN_RE.match(line)
-            # A backtick line that closes an open inline code span is not a fence.
-            closes_inline = bool(inline)
-            if m and not closes_inline and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-                fence = m.group(1)
-                out.append("")
-                continue
-            out.append(line)
-            for run in re.findall(r"`+", line):
-                if not inline:
-                    inline = len(run)
-                elif len(run) == inline:
-                    inline = 0
-        else:
-            close = line.strip()
-            if close and set(close) == {fence[0]} and len(close) >= len(fence) and len(line) - len(line.lstrip(" ")) <= 3:
-                fence = None
-            out.append("")
-    return strip_inline_code(chr(10).join(out))
-
-
-def other_repo_url(repo, url):
-    """True when a link destination names another repository, another site, or a discussion."""
-    low = url.lower()
-    if "/discussions/" in low:
-        return True
-    m = re.search(r"([\w.-]+\.[a-z]{2,})/([\w.-]+/[\w.-]+)", low)
-    if m:
-        return m.group(1) not in ("github.com", "www.github.com") or m.group(2) != repo.lower()
-    if "://" in low or low.startswith("//"):
-        return True
-    if re.match(r"^/issues/\d", low):
-        return False
-    m = re.match(r"^/([\w.-]+/[\w.-]+)/", low)
-    if m and not low.startswith("../") and not low.startswith("./"):
-        return m.group(1) != repo.lower()
-    return False
-
-
-def linked_job_issues(repo, body):
-    """Local issue numbers a PR body links: #N, owner/repo#N, /issues/N, ../issues/N, github.com issue
-    URLs, and Markdown links to any of those. Each reference is read on its own, so a neighbour like
-    other/project#9 in 'other/project#9,#12' does not hide #12. Links to other repositories or sites,
-    discussions, code spans, and numeric HTML character references like &#39; are not job issues here."""
-    body = strip_code(body or "")
-    body = re.sub(r"\*+", "", body)
-    body = re.sub(r"(^|[\s(\[])__?(?=[^\s_])", r"\1", body)
-    body = re.sub(r"(?<=[^\s_])__?(?=$|[\s)\].,;:!?])", "", body, flags=re.M)
-    nums = set()
-
-    def scan(text):
-        for m in BARE_REF_RE.finditer(text):
-            if m.group(1) and m.group(1).lower() != repo.lower():
-                continue
-            nums.add(int(m.group(2)))
-        for m in PATH_REF_RE.finditer(text):
-            before = re.split(r"\s", text[:m.start()])[-1]
-            low = before.lower()
-            if "://" in low or low.startswith("//"):
-                host = re.search(r"(?:https?://)?([\w.-]+)(/[\w./-]*?)(?:/-)?$", low)
-                if not host or host.group(1) not in ("github.com", "www.github.com"): 
-                    continue
-                if host.group(2).strip("/") != repo.lower():
-                    continue
-            else:
-                host = re.search(r"(?:^|[(<\[])([\w-]+(?:\.[\w-]+)*\.[a-z]{2,})(?:/|$)", low)
-                if host and host.group(1) not in ("github.com", "www.github.com"):
-                    continue
-                host = re.search(r"(?:^|[(<\[])(?:www\.)?github\.com/([\w.-]+/[\w.-]+)$", low)
-                if host and host.group(1) != repo.lower():
-                    continue
-                path = re.search(r"(?:^|[(<\[])/([\w.-]+/[\w.-]+)$", low)
-                if path and path.group(1) != repo.lower():
-                    continue
-            nums.add(int(m.group(1)))
-
-    def link(m):
-        label, dest = m.group(1), m.group(2)
-        if other_repo_url(repo, dest):
-            return " "
-        scan(label)
-        scan(dest)
-        return " "
-
-    defs = {}
-    for m in MD_DEF_RE.finditer(body):
-        defs.setdefault(" ".join(m.group(1).lower().split()), m.group(2))  # GitHub uses the first definition
-
-    def ref_link(m):
-        dest = defs.get(" ".join((m.group(2) or m.group(1)).lower().split()))
-        if dest is None and m.group(2) is None:
-            return m.group(0)
-        if dest is not None and other_repo_url(repo, dest):
-            return " "
-        scan(m.group(1))
-        if dest is not None:
-            scan(dest)
-        return " "
-
-    text = MD_REF_RE.sub(ref_link, MD_DEF_RE.sub(" ", body))
-    text = MD_LINK_FULL_RE.sub(link, text)
-    for piece in REF_SPLIT_RE.split(text):
-        scan(piece)
-    return sorted(nums)
+def linked_job_issues(repo, pr, token):
+    """Job issue numbers GitHub links to this PR, in this repository only.
+    Uses closingIssuesReferences (set by 'Fixes #N' and similar) plus CONNECTED_EVENT and
+    CrossReferencedEvent timeline items whose source is an issue. Raises Refused if GitHub fails
+    or answers with something malformed."""
+    owner, _, name = repo.partition("/")
+    try:
+        data = api("POST", "/graphql", token, {"query": LINKED_ISSUES_QUERY,
+                                               "variables": {"owner": owner, "name": name, "pr": pr}})
+    except Refused as err:
+        raise Refused("Could not read the job issues linked to PR #%d (%s). Cannot prove who built it, "
+                      "so the builder check fails closed. Nothing was posted. Retry later." % (pr, err))
+    try:
+        if not isinstance(data, dict) or data.get("errors"):
+            raise ValueError("GraphQL errors or no data")
+        pull = data["data"]["repository"]["pullRequest"]
+        found = set()
+        for key, field in (("closingIssuesReferences", None), ("timelineItems", None)):
+            conn = pull[key]
+            nodes = conn["nodes"]
+            if not isinstance(nodes, list) or conn["pageInfo"]["hasNextPage"] is not False:
+                raise ValueError("bad %s" % key)
+            for node in nodes:
+                if key == "closingIssuesReferences":
+                    item = node
+                else:
+                    kind = node.get("__typename")
+                    if kind == "ConnectedEvent":
+                        item = node.get("subject")
+                    elif kind == "CrossReferencedEvent":
+                        item = node.get("source")
+                    else:
+                        raise ValueError("unexpected timeline item")
+                    if not isinstance(item, dict):
+                        raise ValueError("timeline item without a subject")
+                    if item.get("__typename") != "Issue":
+                        continue  # a cross-reference from a pull request is not a job issue
+                if not isinstance(item.get("number"), int) or not isinstance(item.get("repository"), dict):
+                    raise ValueError("linked item without a number or repository")
+                if str(item["repository"].get("nameWithOwner") or "").lower() == repo.lower():
+                    found.add(item["number"])
+        return sorted(found)
+    except (KeyError, TypeError, ValueError, AttributeError) as err:
+        raise Refused("GitHub sent a linked-issue answer that could not be read for PR #%d (%s). Cannot prove who "
+                      "built it, so the builder check fails closed. Nothing was posted. Retry later." % (pr, err))
 
 
 def local_issue_refs(repo, body):

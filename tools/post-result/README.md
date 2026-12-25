@@ -28,7 +28,9 @@ Builder model: sonnet
 Risky: no
 ```
 
-The script also reads the claim on the linked job issue: its owner label, or the same lines there. It treats every seat named in the PR body or the claim as a builder, so editing the PR body cannot hide who built it.
+The script finds the linked job issues through GitHub itself: the issues GitHub closes for the PR (from `Fixes #N`, `Closes #N` or `Resolves #N`) and issues connected or cross-referenced to it, in this repo only. It reads the builder from those issues' claim history: the owner label, or the Builder lines in the issue or its trusted comments. A `Builder seat:` line in the PR body can add a builder, but it is never proof on its own.
+
+For a check role (critic, shield, probe, compliance), and for the gate, the script refuses when GitHub reports no linked job issue, when that lookup fails, or when the linked issues have no claim. The refusal for no linked issue says: link the job issue with 'Fixes #N' so the gate can find the builder. Roles that are not checks, like fix-round, are not blocked by this.
 
 On a PR into main, the script also looks at the changed files. If they touch workflows, login, payments or the database, the PR is treated as risky even if the body says `Risky: no`. If the file list cannot be read, the PR is treated as risky.
 
