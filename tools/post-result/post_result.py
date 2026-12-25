@@ -231,6 +231,7 @@ def builder_info(repo, pr, token, fail_closed=True):
                 continue
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
+        issue_trusted = (issue.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS
         texts = [issue.get("body") or ""]
         for label in labels:
             name = ((label.get("name") if isinstance(label, dict) else str(label)) or "").lower()
@@ -243,24 +244,33 @@ def builder_info(repo, pr, token, fail_closed=True):
                 provs.add("human")
                 human = True
                 real = True
-        texts += [c.get("body") or "" for c in claim_comments]
         for c in claim_comments:
-            if trusted(c) and HUMAN_CLAIM.search(c.get("body") or ""):
+            text = c.get("body") or ""
+            found = set(x.group(1).lower() for x in SEAT_LINE.finditer(text))
+            claimed |= found
+            seats |= found
+            if trusted(c):
+                if found:
+                    real = True
+                if HUMAN_CLAIM.search(text):
+                    human = True
+                    real = True
+                    provs.add("human")
+                provs |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(text))
+                models_found |= set(x.group(1).lower() for x in MODEL_LINE.finditer(text))
+        issue_text = issue.get("body") or ""
+        found = set(x.group(1).lower() for x in SEAT_LINE.finditer(issue_text))
+        claimed |= found
+        seats |= found
+        if issue_trusted:
+            if found:
+                real = True
+            if HUMAN_CLAIM.search(issue_text):
                 human = True
                 real = True
                 provs.add("human")
-        if HUMAN_CLAIM.search(issue.get("body") or ""):
-            human = True
-            real = True
-            provs.add("human")
-        for t in texts:
-            found = set(x.group(1).lower() for x in SEAT_LINE.finditer(t))
-            if found:
-                real = True
-            claimed |= found
-            seats |= found
-            provs |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(t))
-            models_found |= set(x.group(1).lower() for x in MODEL_LINE.finditer(t))
+            provs |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(issue_text))
+            models_found |= set(x.group(1).lower() for x in MODEL_LINE.finditer(issue_text))
     if fail_closed and not real:
         raise Refused(NO_LINK_MESSAGE % pr)
     if fail_closed:
@@ -297,6 +307,9 @@ def check_not_builder(a, token):
     if not seats and where != "human claim":
         raise Refused("Cannot tell which seat built PR #%d from the claim history of its linked job issue. "
                       "A 'Builder seat:' line in the PR body is not proof on its own. Nothing was posted." % a.pr)
+    if where == "human claim" and (a.provider or "").lower() == "human":
+        raise Refused("PR #%d was built by a person, and the gate cannot tell which person. "
+                      "Only a bot seat may check it. Nothing was posted." % a.pr)
     if a.seat in seats:
         raise Refused("Seat %s built PR #%d (from the %s). A seat never reviews, QAs, security-checks "
                       "or compliance-checks a PR it built. Nothing was posted." % (a.seat, a.pr, where))
@@ -776,6 +789,8 @@ def do_gate(a, token):
     role_passes = {}
     for role in required_roles + ("compliance",):
         res = [r for r in results_for(comments, role, sha) if r["seat"] not in seats]
+        if where == "human claim":
+            res = [r for r in res if not (r["verdict"] == "pass" and (r["provider"] or "").lower() == "human")]
         if not risky_final and bmodels:
             res = [r for r in res if not (r["verdict"] == "pass" and r["model"] in bmodels)] or \
                   [dict(r, verdict="same-model") for r in res]

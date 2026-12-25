@@ -73,7 +73,7 @@ class FakeGitHub:
             if num in self.issues:
                 return dict({"number": num}, **self.issues[num])
             if num == 1 and 12 not in self.issues:
-                return {"number": 1, "body": self.body, "labels": []}
+                return {"number": 1, "body": self.body, "labels": [], "author_association": "OWNER"}
             raise pr.Refused("404")
         if method == "GET" and "/comments" in path:
             num = int(path.split("/issues/")[1].split("/")[0])
@@ -511,10 +511,12 @@ class Tests(unittest.TestCase):
         fake = NoAssociation(body=spoof, issues={12: {"labels": [], "body": ""}}, issue_comments={12: claim})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
         self.assertEqual(code, 1)
-        self.assertIn("built PR #24", err)
+        self.assertIn("no linked job issue with a claim", err)
         self.assertEqual(fake.posted, [])
-        code, out, err = run(fake, *L("critic", "grok", "grok"))
-        self.assertEqual(code, 0, out + err)
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("no linked job issue with a claim", err)
+        self.assertEqual(fake.posted, [])
 
     def test_linked_pull_request_is_not_a_job_issue(self):
         fake = FakeGitHub(body="Follows #9\nFixes #12",
@@ -785,6 +787,21 @@ class Tests(unittest.TestCase):
         code, _, err = run(fake, *L("critic", "grok", "grok"))
         self.assertEqual(code, 1)
         self.assertIn("Retry later", err)
+        self.assertEqual(fake.posted, [])
+
+
+    def test_human_builder_cannot_be_checked_by_a_human_seat(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[12]),
+                               body="Fixes #12\nRisky: no",
+                               issues={12: {"labels": [{"name": "who:human"}], "body": "", "author_association": "OWNER"}},
+                               issue_comments={12: [{"id": 1, "body": "Claimed by me. I'll update when I can.",
+                                                     "author_association": "OWNER"}]})
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+        fake.posted = []
+        code, _, err = run(fake, *L("critic", "brother", "human"))
+        self.assertEqual(code, 1)
+        self.assertIn("Only a bot seat may check it", err)
         self.assertEqual(fake.posted, [])
 
     def test_untrusted_result_comment_ignored_by_gate(self):
