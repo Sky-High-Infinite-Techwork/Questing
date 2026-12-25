@@ -99,11 +99,15 @@ def api(method, path, token, body=None):
         req.add_header("Content-Type", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read().decode() or "null")
+            raw = resp.read().decode() or "null"
     except urllib.error.HTTPError as err:
         raise Refused("GitHub answered %s on %s %s. Nothing was posted." % (err.code, method, path), status=err.code)
     except urllib.error.URLError as err:
         raise Refused("Could not reach GitHub (%s). Nothing was posted." % err.reason)
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise Refused("GitHub sent an answer that is not valid JSON on %s %s. Nothing was posted." % (method, path))
 
 
 def trusted(comment):
@@ -163,25 +167,31 @@ def builder_info(repo, pr, token):
         risky = m.group(1).lower() == "yes"
     where = "PR body" if seats else "linked issue claim"
     models_found = set(models)
-    for num in sorted(set(int(n) for n in ISSUE_LINK.findall(body))):
+    linked = sorted(set(int(n) for n in ISSUE_LINK.findall(body)))
+    claimed = set()
+    for num in linked:
         try:
             issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
-        except Refused:
-            continue
+            if not isinstance(issue, dict):
+                raise Refused("the answer was not an issue")
+            claim_comments = list_comments(repo, num, token)
+        except Refused as err:
+            raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
+                          "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
         texts = [issue.get("body") or ""]
         for label in issue.get("labels") or []:
             name = ((label.get("name") if isinstance(label, dict) else str(label)) or "").lower()
             if name in LABEL_SEATS:
+                claimed.add(LABEL_SEATS[name][0])
                 seats.add(LABEL_SEATS[name][0])
                 provs.add(LABEL_SEATS[name][1])
             if name == "who:human":
                 provs.add("human")
-        try:
-            texts += [c.get("body") or "" for c in list_comments(repo, num, token)]
-        except Refused:
-            pass
+        texts += [c.get("body") or "" for c in claim_comments]
         for t in texts:
-            seats |= set(x.group(1).lower() for x in SEAT_LINE.finditer(t))
+            found = set(x.group(1).lower() for x in SEAT_LINE.finditer(t))
+            claimed |= found
+            seats |= found
             provs |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(t))
             models_found |= set(x.group(1).lower() for x in MODEL_LINE.finditer(t))
     if seats and where == "linked issue claim":
