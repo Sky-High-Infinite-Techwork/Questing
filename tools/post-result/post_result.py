@@ -121,6 +121,8 @@ def claim_history(repo, num, token):
             raise Refused("GitHub sent a comment list that could not be read on issue #%d. Nothing was posted." % num)
         if any(not isinstance(c.get("author_association"), str) for c in batch):
             raise Refused("a comment on issue #%d does not say who wrote it" % num)
+        if any(trusted(c) and not isinstance(c.get("body"), str) for c in batch):
+            raise Refused("a trusted comment on issue #%d has no readable body" % num)
         comments.extend(c for c in batch if trusted(c))
         if len(batch) < 100:
             return comments
@@ -493,35 +495,57 @@ LOCAL_REF_RE = re.compile(
     r"(?:(?<![\w/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b)|(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))", re.I)
 
 
-LOCAL_PATH_RE = re.compile(r"(?:^|[\s(<\[])/issues/(\d+)\b", re.I | re.M)
-REPO_PATH = r"[\w.-]+/[\w.-]+"
-# Issue links written as a URL: http(s)://github.com/owner/repo/issues/N, or /owner/repo/issues/N.
-ISSUE_URL_RE = re.compile(r"(?:https?://(?:www\.)?github\.com)?/(" + REPO_PATH + r")/issues/(\d+)\b", re.I)
-# A Markdown link, [label](destination).
+ISSUE_LINK = re.compile(r"(?:#|/(?:issues|discussions)/)(\d+)\b", re.I)
 MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
+TOKEN_RE = re.compile(r"\S+")
 
 
-def outside_repo(repo, url):
-    """True when a link destination points outside this repository."""
-    if url.startswith("#"):
-        return False
-    m = re.search(r"(?:https?://(?:www\.)?github\.com)?/(" + REPO_PATH + r")(?:/|$)", url, re.I)
-    if m and (url.startswith("/") or "github.com" in url.lower()):
-        return m.group(1).lower() != repo.lower()
-    return "://" in url or url.startswith("//") or ("/" in url and not url.startswith("/"))
+def link_context(body, start, end):
+    """The run of non-space text around a match, and the Markdown link destination if it sits in a label."""
+    for m in MD_LINK_RE.finditer(body):
+        if m.start(1) <= start and end <= m.end(1):
+            return m.group(1), m.group(2)
+    for m in TOKEN_RE.finditer(body):
+        if m.start() <= start and end <= m.end():
+            return m.group(0), None
+    return body[start:end], None
+
+
+def outside_or_discussion(repo, text):
+    """True when text names a discussion, or a repository or site other than this GitHub repository."""
+    low = text.lower().strip("()<>[]\"'.,;:")
+    if "/discussions/" in low:
+        return True
+    m = re.search(r"([\w.-]+\.[a-z]{2,})/([\w.-]+/[\w.-]+)", low)
+    if m:
+        return m.group(1) not in ("github.com", "www.github.com") or m.group(2) != repo.lower()
+    if "://" in low or low.startswith("//"):
+        return "github.com/" + repo.lower() not in low
+    m = re.match(r"^/?([\w.-]+/[\w.-]+)(?:#|/issues/)", low)
+    if m and "/" in m.group(1) and not low.startswith("/" + repo.lower()):
+        owner_repo = m.group(1)
+        if owner_repo != repo.lower() and not low.startswith("../") and not low.startswith("./"):
+            return True
+    return False
 
 
 def linked_job_issues(repo, body):
-    """Local issue numbers a PR body links: bare #N, owner/repo#N, and issue URLs or paths in this repo.
-    Links to other repositories and to discussions are not job issues here. In a Markdown link to
-    another repository, a #N in the label is not a local issue."""
+    """Local issue numbers a PR body links, in any form the old matcher knew: #N, owner/repo#N,
+    /issues/N, ../issues/N, and github.com issue URLs. Links to other repositories or sites,
+    discussions, and numeric HTML character references like &#39; are not job issues here."""
     body = body or ""
-    text = MD_LINK_RE.sub(lambda m: "" if outside_repo(repo, m.group(2)) else m.group(0), body)
-    nums = set(local_issue_refs(repo, text))
-    for m in ISSUE_URL_RE.finditer(body):
-        if m.group(1).lower() == repo.lower():
-            nums.add(int(m.group(2)))
-    for m in LOCAL_PATH_RE.finditer(body):
+    nums = set()
+    for m in ISSUE_LINK.finditer(body):
+        start = m.start()
+        if body[start:start + 1] == "#" and start > 0 and body[start - 1] == "&":
+            continue
+        if body[start:start + 1] == "/" and body[start:].lower().startswith("/discussions/"):
+            continue
+        text, dest = link_context(body, start, m.end())
+        if dest is not None and outside_or_discussion(repo, dest):
+            continue
+        if outside_or_discussion(repo, text):
+            continue
         nums.add(int(m.group(1)))
     return sorted(nums)
 

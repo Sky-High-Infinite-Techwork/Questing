@@ -483,7 +483,7 @@ class Tests(unittest.TestCase):
     def test_same_repo_issue_link_forms_still_find_the_claim(self):
         for ref in ("http://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
                     "[handoff](/Sky-High-Infinite-Techwork/Questing/issues/12#issuecomment-1)",
-                    "/issues/12"):
+                    "/issues/12", "[handoff](../issues/12)"):
             code, _, err = run(self.spoof_with_ref(ref), *L("critic", "claude-2", "claude"))
             self.assertEqual(code, 1, ref)
             self.assertIn("built PR #24", err, ref)
@@ -504,6 +504,28 @@ class Tests(unittest.TestCase):
             self.assertEqual(code, 1, repr(marker))
             self.assertIn("Retry later", err, repr(marker))
             self.assertEqual(fake.posted, [], repr(marker))
+
+    def test_text_that_only_looks_like_an_issue_link_is_ignored(self):
+        for ref in ("it&#39;s fine", "[#800](https://github.com/Sky-High-Infinite-Techwork/Questing/discussions/800)",
+                    "https://gitlab.com/Sky-High-Infinite-Techwork/Questing/issues/800", "color #123abc"):
+            fake = FakeGitHub(body="Fixes #12\n" + ref, issues={12: {"labels": [], "body": ""}},
+                              issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                    "author_association": "OWNER"}]})
+            code, out, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual(code, 0, ref + out + err)
+
+    def test_trusted_claim_comment_without_body_refuses(self):
+        class NoBody(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "GET" and "/issues/12/comments" in path:
+                    return [{"id": 1, "author_association": "OWNER"}] if "page=1" in path else []
+                return super().__call__(method, path, token, body)
+        fake = NoBody(body="Fixes #12\nBuilder seat: someone-else\nRisky: no",
+                      issues={12: {"labels": [], "body": ""}})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("Retry later", err)
+        self.assertEqual(fake.posted, [])
 
     def test_untrusted_result_comment_ignored_by_gate(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", assoc="NONE"),
