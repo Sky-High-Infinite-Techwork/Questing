@@ -43,9 +43,12 @@ class FakeGitHub:
             return [{"number": n} for n in self.paused_issues]
         if method == "GET" and "/files" in path:
             return [{"filename": f} for f in self.files] if "page=1" in path else []
+        if method == "GET" and "/compare/" in path:
+            return {"merge_base_commit": {"sha": getattr(self, "merge_base", "b" * 40)}}
         if method == "GET" and "/pulls/" in path:
             return {"head": {"sha": self.head}, "state": self.state, "merged": self.merged, "body": self.body,
-                    "base": {"ref": self.base}, "labels": [{"name": n} for n in self.labels]}
+                    "base": {"ref": self.base, "sha": getattr(self, "base_sha", "b" * 40)},
+                    "labels": [{"name": n} for n in self.labels]}
         if method == "GET" and "/check-runs" in path:
             return {"check_runs": list(self.checks or [])}
         if method == "GET" and "/issues/" in path and "/comments" not in path:
@@ -497,6 +500,41 @@ class Tests(unittest.TestCase):
         code, out, _ = run(fake, "gate", "--pr", "24")
         self.assertEqual(code, 1, out)
         self.assertIn("no before and after benchmark", out)
+
+    def test_speed_fix_before_benchmark_must_be_the_pr_base(self):
+        fake = FakeGitHub(comments=self.speed_comments(), base="section/posting", labels=["speed-fix"], checks=self.OK_CHECKS)
+        fake.base_sha = "c" * 40
+        fake.merge_base = "d" * 40
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("not on this PR's base", out)
+        fake = FakeGitHub(comments=self.speed_comments(), base="section/posting", labels=["speed-fix"], checks=self.OK_CHECKS)
+        fake.base_sha = "c" * 40
+        fake.merge_base = "b" * 40
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+
+    def test_speed_fix_into_main_needs_full_checks(self):
+        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=True),
+              result_comment(2, "shield", HEAD, "grok", "grok", "pass", final=True),
+              result_comment(3, "probe", HEAD, "grok", "grok", "pass", final=True)] + self.speed_comments()[1:]
+        soft = [{"name": "soft-checks", "status": "completed", "conclusion": "success"},
+                {"name": "full-checks", "status": "completed", "conclusion": "skipped"}]
+        code, out, _ = run(FakeGitHub(comments=cs, body=BODY, base="main", labels=["speed-fix"], checks=soft),
+                           "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("full-checks test job did not run and pass", out)
+
+    def test_speed_fix_lookup_error_naming_404_still_blocks(self):
+        class Flaky(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "GET" and path.endswith("/issues/404"):
+                    raise pr.Refused("GitHub answered 403 on GET %s. Nothing was posted." % path, status=403)
+                return super().__call__(method, path, token, body)
+        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
+        code, out, err = run(Flaky(comments=cs, body=BODY + "\nFixes #404", base="section/posting"), "gate", "--pr", "24")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("Could not read linked issue #404", out + err)
 
     def test_normal_pr_does_not_need_speed_proof(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]

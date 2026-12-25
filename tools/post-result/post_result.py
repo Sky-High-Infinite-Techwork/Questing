@@ -62,7 +62,11 @@ ISSUE_LINK = re.compile(r"(?:#|/(?:issues|discussions)/)(\d+)")
 
 
 class Refused(Exception):
-    """The post must not happen. The message says why."""
+    """The post must not happen. The message says why. status is the HTTP status, when GitHub answered."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 def utc_now():
@@ -97,7 +101,7 @@ def api(method, path, token, body=None):
         with urllib.request.urlopen(req, timeout=30) as resp:
             return json.loads(resp.read().decode() or "null")
     except urllib.error.HTTPError as err:
-        raise Refused("GitHub answered %s on %s %s. Nothing was posted." % (err.code, method, path))
+        raise Refused("GitHub answered %s on %s %s. Nothing was posted." % (err.code, method, path), status=err.code)
     except urllib.error.URLError as err:
         raise Refused("Could not reach GitHub (%s). Nothing was posted." % err.reason)
 
@@ -479,7 +483,7 @@ def is_speed_fix(repo, pull, token):
         try:
             issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
         except Refused as err:
-            if "404" in str(err):
+            if getattr(err, "status", None) == 404 or str(err) == "404":
                 continue  # no such issue in this repo, so not a speed-fix link
             raise Refused("Could not read linked issue #%d to tell whether this is a speed-fix PR (%s). Gate not ready." % (num, err))
         if "speed-fix" in label_names(issue):
@@ -487,7 +491,7 @@ def is_speed_fix(repo, pull, token):
     return False
 
 
-def speed_proof_problems(comments, sha):
+def speed_proof_problems(comments, sha, base_shas=()):
     """Check the newest speed proof comment on this head. Empty list means proven faster."""
     proofs = []
     for c in comments:
@@ -517,10 +521,31 @@ def speed_proof_problems(comments, sha):
         problems.append("speed-fix: the benchmark proof does not name the base commit measured before the change")
     elif sha.startswith(b.group(1)):
         problems.append("speed-fix: the before benchmark was measured on the head, not on the base")
+    elif not base_shas:
+        problems.append("speed-fix: could not find this PR's base commit to check the before benchmark")
+    elif not any(base.startswith(b.group(1)) for base in base_shas if base):
+        problems.append("speed-fix: the before benchmark was measured on %s, not on this PR's base (%s)"
+                        % (b.group(1), ", ".join(base[:12] for base in base_shas if base)))
     return problems
 
 
-def ci_problems(repo, sha, token):
+def base_commits(repo, pull, token):
+    """The PR base commit and the merge base of the head with it. Empty when they cannot be read."""
+    base_sha = ((pull.get("base") or {}).get("sha") or "").lower()
+    head = ((pull.get("head") or {}).get("sha") or "").lower()
+    found = [base_sha] if base_sha else []
+    if base_sha and head:
+        try:
+            cmp = api("GET", "/repos/%s/compare/%s...%s" % (repo, base_sha, head), token) or {}
+            mb = ((cmp.get("merge_base_commit") or {}).get("sha") or "").lower()
+            if mb and mb not in found:
+                found.append(mb)
+        except Refused:
+            pass
+    return found
+
+
+def ci_problems(repo, sha, token, base=""):
     """Every check run on the head must be finished and pass. No checks means not proven."""
     runs, page = [], 1
     while True:
@@ -543,9 +568,11 @@ def ci_problems(repo, sha, token):
             bad.append("%s (%s)" % (r.get("name"), r.get("conclusion")))
     if bad:
         return ["speed-fix: CI checks not all passing: " + ", ".join(bad)]
-    tests = [r for r in runs if (r.get("name") or "") in ("full-checks", "soft-checks")]
+    # PRs into main (and the merge queue) need the full checks. Part PRs into a section branch need the soft checks.
+    wanted = ("full-checks",) if base == "main" else ("soft-checks", "full-checks")
+    tests = [r for r in runs if (r.get("name") or "") in wanted]
     if not any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in tests):
-        return ["speed-fix: the full-checks or soft-checks test job did not run and pass on this head"]
+        return ["speed-fix: the %s test job did not run and pass on this head" % " or ".join(wanted)]
     return []
 
 
@@ -624,7 +651,7 @@ def do_gate(a, token):
                 if passes and not ok_provider:
                     problems.append("risky (%s): at least one passing reviewer must be from a different company than the builder, or a human" % role)
     if is_speed_fix(a.repo, pull, token):
-        speed = speed_proof_problems(comments, sha) + ci_problems(a.repo, sha, token)
+        speed = speed_proof_problems(comments, sha, base_commits(a.repo, pull, token)) + ci_problems(a.repo, sha, token, base)
         print("speed-fix: %s" % ("benchmark proof and CI ok" if not speed else "; ".join(speed)))
         problems.extend(speed)
     if problems:

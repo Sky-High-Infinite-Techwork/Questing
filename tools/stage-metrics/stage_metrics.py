@@ -382,6 +382,7 @@ def append_row_idempotent(log_path, row):
     with open(log_path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, sort_keys=True) + "\n")
     rows.append(row)
+    rows.sort(key=lambda r: r.get("merged_at") or "")
     return rows
 
 
@@ -509,6 +510,7 @@ def main(argv=None):
         rows = load_rows(a.log) if a.dry_run else append_row_idempotent(a.log, row)
         if a.dry_run and not any(r.get("pr") == row.get("pr") for r in rows):
             rows = rows + [row]
+        rows.sort(key=lambda r: r.get("merged_at") or "")
         if a.report or a.open_issue:
             analysis = analyze(rows, baseline, a.window)
             analysis["checklist"] = bottleneck_checklist(rows, analysis, a.window)
