@@ -14,7 +14,38 @@ permissions:
   contents: read
 
 jobs:
-  soft-checks:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      heavy: ${{ steps.detect.outputs.heavy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decide whether this change needs the heavy checks
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Docs-only means every changed file is Markdown. Anything else, or any doubt, runs the heavy checks.
+          # The merge queue (merge_group) always runs the heavy checks.
+          heavy=true
+          if [ "$EVENT" = "pull_request" ] && [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            files=$(git diff --name-only "$BASE"...HEAD)
+            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '\.(md|mdx|markdown)$'; then
+              heavy=false
+            fi
+            echo "Changed files:"
+            printf '%s\n' "$files"
+          fi
+          echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
+          echo "Run heavy checks: $heavy"
+
+  soft-checks-run:
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -22,6 +53,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Cache pip downloads
+        if: hashFiles('requirements*.txt', 'pyproject.toml') != ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('requirements*.txt', 'pyproject.toml') }}
+          restore-keys: |
+            pip-${{ runner.os }}-
       - name: Run repo tooling unit tests
         run: |
           python3 -m unittest discover -s tools/post-result -p 'test_*.py' -v
@@ -34,10 +73,44 @@ jobs:
             echo '::error::Forbidden secret file detected in repository'
             exit 1
           fi
+      - name: Set up Node with dependency cache (when Foundation adds package.json)
+        if: hashFiles('package.json') != '' && hashFiles('package-lock.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
       - name: Run app soft checks (when Foundation adds package.json)
         if: hashFiles('package.json') != ''
         run: |
-          npm ci
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
           npm run lint --if-present
           npm run typecheck --if-present
           npm test --if-present
+
+  # Always reports. Docs-only pull requests pass here without running the heavy job.
+  soft-checks:
+    needs: [changes, soft-checks-run]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the checks unless this is a docs-only change
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          HEAVY: ${{ needs.changes.outputs.heavy }}
+          RUN: ${{ needs.soft-checks-run.result }}
+        run: |
+          echo "changes=$CHANGES heavy=$HEAVY soft-checks-run=$RUN"
+          if [ "$CHANGES" != "success" ]; then
+            echo "::error::Could not decide whether the change is docs-only."
+            exit 1
+          fi
+          if [ "$HEAVY" != "true" ]; then
+            echo "Docs-only change: heavy checks skipped."
+            exit 0
+          fi
+          if [ "$RUN" = "success" ]; then
+            exit 0
+          fi
+          echo "::error::soft-checks-run result: $RUN"
+          exit 1

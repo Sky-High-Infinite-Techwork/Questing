@@ -16,6 +16,12 @@ permissions:
   contents: read
   issues: write
   pull-requests: read
+  actions: read
+
+# One measurement at a time, so two merges close together do not lose each other's history.
+concurrency:
+  group: stage-metrics
+  cancel-in-progress: false
 
 jobs:
   measure:
@@ -27,6 +33,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # Keep the stage history between runs. The log is written on the runner only,
+      # so without this every run would see just one PR.
+      - name: Restore stage history
+        if: hashFiles('tools/stage-metrics/stage_metrics.py') != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: metrics/stage-times.jsonl
+          key: stage-times-${{ github.run_id }}
+          restore-keys: |
+            stage-times-
       - name: Measure stage times and flag slowest stage
         if: hashFiles('tools/stage-metrics/stage_metrics.py') != ''
         env:
@@ -36,3 +52,9 @@ jobs:
         run: |
           python3 tools/stage-metrics/stage_metrics.py measure \
             --repo "$REPO" --pr "$PR_NUM" --report --open-issue
+      - name: Save stage history
+        if: hashFiles('metrics/stage-times.jsonl') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: metrics/stage-times.jsonl
+          key: stage-times-${{ github.run_id }}
