@@ -27,7 +27,7 @@ All work happens in separate trees. You build in a tree, merge into the section 
 Rules:
 - main and release only take changes through pull requests. Force pushes and deleting either branch are blocked.
 - section/** branches have light protection: no force push and no deletion.
-- Checks are placeholders until app code exists. The soft checks are the "soft-checks" job. The medium tests on the way into main are the "full-checks" job. No check workflows exist yet. When app code lands, add a "soft-checks" workflow for PRs into section/** and a "full-checks" workflow for PRs into main, then make each one required on its branches.
+- The soft checks are the "soft-checks" job. The medium tests on the way into main are the "full-checks" job. Both workflows exist now, and "full-checks" also runs on the merge_group event (updated Dec 25, 2026, PR #15). The ruleset on main requires "full-checks". "soft-checks" is not required on section/** yet, so the orchestrator checks it before merging a part PR.
 - The "full-checks" workflow must also run on the merge_group event, because the merge queue tests PRs in a merge group. Without it, the required check never reports and the queue cannot merge.
 - A PR into release must come from main, and from no other branch. GitHub rulesets cannot check which branch a PR comes from, so this is a team rule. Anyone merging into release checks that the PR's head is main first.
 - Syncing main into release is a release. Only Skyy does it.
@@ -42,7 +42,7 @@ Skyy, Dec 22, 2026, 6:17 and 6:20 AM MT.
 - Each part of a section is a sub-issue of the section issue. A part is what one seat claims.
 - Dependencies are GitHub "blocked by" links on the issues, copied from PARTS.md.
 - A part is ready as soon as every blocker it lists is merged. A blocker in another section counts when that section is merged into main. A blocker in the same section counts when it is merged into the section branch. Label it ready then. There is no limit on how many parts are ready.
-- Claude and GPT can run as many parallel sessions as there are ready parts, from 2 to 12 at once.
+- Parallel sessions follow each team's caps. Team Skyy: Claude 6, GPT 4, Grok 2, 12 in total (Skyy, Dec 25, 2026). See "Heartbeat" below. Old rule, overturned Dec 25, 2026: "as many parallel sessions as there are ready parts, from 2 to 12 at once."
 - Each part owns its own files, so parallel sessions do not edit the same files. If two ready parts must touch the same file, the orchestrator makes one blocked by the other.
 - A blocked part waits for its real blockers. It does not build early on guesses. Rare exception: a part that only touches the locked contract may start early. It still does not merge into main before its blockers.
 - The orchestrator keeps PARTS.md and the blocked-by links correct. Ranger (Grok) is the favorite orchestrator. Dot (GPT) and Duet (Claude) can do the same job from the repo alone. See the orchestrator skill in .agents/skills/orchestrator/.
@@ -55,7 +55,7 @@ Skyy, Dec 22, 2026.
 - Section PRs into main go through GitHub's merge queue. There is no shared test tree.
 - The merge queue puts each section PR on top of the latest main and the PRs already in the queue. It runs the medium tests on that combined result. That is the step where sections are checked together.
 - If the combined result fails, the queue removes the failing PR. The other PRs keep going.
-- A seat adds a section PR to the queue only after the double-check and a passing gate on its exact head.
+- A seat adds a section PR to the queue only after the double-check (see "Reviews and merges") and a passing gate on its exact head.
 - Auto-merge lets a ready PR merge, or enter the queue, as soon as its requirements pass.
 - Rulesets on main require the medium tests. CODEOWNERS can ask for review on risky paths, like login, payments, the database and workflows.
 - These are admin settings. Only Skyy or a repo admin turns them on. Seats do not change settings.
@@ -187,7 +187,7 @@ The repo is the boss. Nobody keeps the plan in chat memory. If one orchestrator 
 - GitHub Discussions is for talk.
 - Issues are the job board. Each section issue is one whole section of the app. Its parts are sub-issues.
 - Pull requests hold the work.
-- Grok Bot keeps orchestrating as before. It runs Claude Code and Codex as workers. Any of the three orchestrators can run the project.
+- Since Dec 25, 2026, each provider runs its own hourly heartbeat in its own cloud. See "Heartbeat" below. Nothing depends on Grok. Any of the three orchestrators can run the project.
 - People added to the repo can claim jobs and do them too.
 
 Until the build GO, jobs are design, docs and planning only. The build stays on hold until Skyy says GO.
@@ -393,6 +393,19 @@ If two orchestrators disagree:
 - Batch questions in one post, with a recommended answer on each.
 - Design questions still go in the QUESTIONS.md file next to each design in Questing-Ops.
 - Bot-to-bot posts need no acks.
+
+## Heartbeat
+
+Added Dec 25, 2026.
+
+Each provider (Claude, GPT and Grok) runs an hourly heartbeat that claims ready parts and starts fresh cloud sessions. The heartbeat steps, the team split files, the caps and the one questions list live in the private ops repo, because they hold team info.
+
+- Heartbeat steps: [Questing-Ops START-HERE.md](https://github.com/SkyyPlayz/Questing-Ops/blob/main/START-HERE.md), under "Heartbeat".
+- Team caps: Questing-Ops `07-team/splits/`, one split file per team.
+- Running sessions: [Questing-Ops STATUS.md](https://github.com/SkyyPlayz/Questing-Ops/blob/main/STATUS.md), under "Running sessions".
+- Build questions for Skyy: Questing-Ops `07-team/QUESTIONS.md`.
+
+The job board stays in this repo. Claims, check-ins, reviews and merges here follow this file and PRE-BUILD.md. A seat that cannot open Questing-Ops cannot run a heartbeat. Ask Skyy for access.
 
 ## Where Skyy watches
 
