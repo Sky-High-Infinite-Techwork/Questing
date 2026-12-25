@@ -1,0 +1,38 @@
+name: Stage metrics (auto-speedup)
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Merged PR number to measure'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  measure:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Measure stage times and flag slowest stage
+        if: hashFiles('tools/stage-metrics/stage_metrics.py') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUM: ${{ github.event.inputs.pr_number || github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 tools/stage-metrics/stage_metrics.py measure \
+            --repo "$REPO" --pr "$PR_NUM" --report --open-issue

@@ -1,0 +1,43 @@
+name: Soft checks
+
+on:
+  pull_request:
+    branches:
+      - 'section/**'
+      - main
+
+concurrency:
+  group: soft-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  soft-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run repo tooling unit tests
+        run: |
+          python3 -m unittest discover -s tools/post-result -p 'test_*.py' -v
+          if [ -d tools/stage-metrics ]; then
+            python3 -m unittest discover -s tools/stage-metrics -p 'test_*.py' -v
+          fi
+      - name: Secret file guard
+        run: |
+          if find . -maxdepth 3 -name '.env' -o -name '.env.local' -o -name '*.pem' -o -name '*.key' | grep -q .; then
+            echo '::error::Forbidden secret file detected in repository'
+            exit 1
+          fi
+      - name: Run app soft checks (when Foundation adds package.json)
+        if: hashFiles('package.json') != ''
+        run: |
+          npm ci
+          npm run lint --if-present
+          npm run typecheck --if-present
+          npm test --if-present
