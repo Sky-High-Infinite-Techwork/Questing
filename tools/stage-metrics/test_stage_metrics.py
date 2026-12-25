@@ -1,0 +1,73 @@
+"""Offline tests for stage_metrics.py. Run: python3 tools/stage-metrics/test_stage_metrics.py"""
+import importlib.util
+import os
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("stage_metrics", os.path.join(HERE, "stage_metrics.py"))
+sm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sm)
+
+BASELINE = {
+    "budgets": {
+        "claim_wait_min": 30,
+        "build_min": 180,
+        "review_wait_min": 30,
+        "review_rounds": 2,
+        "ci_min": 15,
+        "queue_wait_min": 15,
+    }
+}
+
+
+class Tests(unittest.TestCase):
+    def test_analyze_identifies_slowest_and_over_budget(self):
+        rows = [
+            {"pr": 1, "claim_wait_min": 10, "build_min": 60, "review_wait_min": 12, "review_rounds": 1, "ci_min": 22, "queue_wait_min": 5},
+            {"pr": 2, "claim_wait_min": 8, "build_min": 50, "review_wait_min": 15, "review_rounds": 2, "ci_min": 26, "queue_wait_min": 6},
+        ]
+        res = sm.analyze(rows, BASELINE)
+        self.assertEqual(res["slowest"][1], "ci_min")
+        self.assertEqual(len(res["over_budget"]), 1)
+        self.assertEqual(res["over_budget"][0][1], "ci_min")
+
+    def test_append_row_idempotent(self):
+        with tempfile.TemporaryDirectory() as td:
+            log = os.path.join(td, "stage-times.jsonl")
+            sm.append_row_idempotent(log, {"pr": 10, "ci_min": 5})
+            sm.append_row_idempotent(log, {"pr": 10, "ci_min": 99})
+            rows = sm.load_rows(log)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["ci_min"], 5)
+
+    def test_maybe_open_speed_issue_deduplicates(self):
+        calls = []
+        def fake_api(method, path, token, body=None):
+            calls.append((method, path, body))
+            if method == "GET":
+                return [{"number": 77, "title": "Speed fix: ci_min is over budget"}]
+            return {"number": 78, "html_url": "https://example/78"}
+        sm.api = fake_api
+        analysis = sm.analyze([{"pr": 1, "ci_min": 30}], BASELINE)
+        res = sm.maybe_open_speed_issue("org/repo", "tok", analysis)
+        self.assertEqual(res, {"skipped": "already open #77"})
+        self.assertEqual(len(calls), 1)
+
+    def test_maybe_open_speed_issue_opens_when_none_open(self):
+        calls = []
+        def fake_api(method, path, token, body=None):
+            calls.append((method, path, body))
+            if method == "GET":
+                return []
+            return {"number": 78, "html_url": "https://example/78"}
+        sm.api = fake_api
+        analysis = sm.analyze([{"pr": 1, "queue_wait_min": 40}], BASELINE)
+        res = sm.maybe_open_speed_issue("org/repo", "tok", analysis)
+        self.assertEqual(res["opened"], 78)
+        self.assertEqual(calls[1][0], "POST")
+        self.assertIn("speed-fix", calls[1][2]["labels"])
+
+
+if __name__ == "__main__":
+    unittest.main()

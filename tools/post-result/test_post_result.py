@@ -23,9 +23,10 @@ def now_iso(minutes_ago=0):
 class FakeGitHub:
     def __init__(self, head=HEAD, state="open", merged=False, comments=None, race=None,
                  body=BODY, issues=None, issue_comments=None,
-                 base="main", files=None):
+                 base="main", files=None, paused_issues=None):
         self.base = base
         self.files = files or []
+        self.paused_issues = paused_issues or []
         self.head, self.state, self.merged = head, state, merged
         self.body = body
         self.issues = issues or {}
@@ -36,6 +37,8 @@ class FakeGitHub:
         self.next_id = 1000
 
     def __call__(self, method, path, token, body=None):
+        if method == "GET" and "labels=pause-all" in path:
+            return [{"number": n} for n in self.paused_issues]
         if method == "GET" and "/files" in path:
             return [{"filename": f} for f in self.files] if "page=1" in path else []
         if method == "GET" and "/pulls/" in path:
@@ -384,6 +387,52 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("<!-- questing-result role=shield", fake.posted[-1]["body"])
 
+
+
+    def test_gate_part_pr_needs_critic_only(self):
+        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
+        code, out, _ = run(FakeGitHub(comments=cs, body=BODY, base="section/posting"), "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Gate: role results are ready", out)
+
+    def test_builder_from_dot_label(self):
+        fake = FakeGitHub(body="Fixes #12", issues={12: {"labels": [{"name": "orch:dot"}]}})
+        code, _, err = run(fake, *L("critic", "dot", "gpt"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+
+    def test_pause_all_blocks_lease_and_gate(self):
+        fake = FakeGitHub(paused_issues=[99])
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("pause-all", err)
+        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass")]
+        code, out, _ = run(FakeGitHub(comments=cs, body=BODY, base="section/posting", paused_issues=[99]), "gate", "--pr", "24")
+        self.assertEqual(code, 1)
+        self.assertIn("pause-all", out)
+
+    def test_risky_paths_include_shared_and_post_result(self):
+        cs = [result_comment(1, "critic", HEAD, "claude-3", "claude", "pass"),
+              result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),
+              result_comment(3, "probe", HEAD, "claude-3", "claude", "pass")]
+        for fpath in ("shared/actions.ts", "tools/post-result/post_result.py"):
+            code, out, _ = run(FakeGitHubMain(comments=cs, body=BODY, files=[fpath]), "gate", "--pr", "24")
+            self.assertEqual(code, 1, fpath)
+            self.assertIn("needs 2 pass", out)
+
+    def test_gate_risky_requires_cross_company_per_role(self):
+        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: sonnet\nRisky: yes"
+        cs = [
+            result_comment(1, "critic", HEAD, "claude-3", "claude", "pass"),
+            result_comment(2, "critic", HEAD, "claude-4", "claude", "pass"),
+            result_comment(3, "shield", HEAD, "claude-3", "claude", "pass"),
+            result_comment(4, "shield", HEAD, "gpt", "gpt", "pass"),
+            result_comment(5, "probe", HEAD, "claude-3", "claude", "pass"),
+            result_comment(6, "probe", HEAD, "gpt", "gpt", "pass"),
+        ]
+        code, out, _ = self.gate(cs, body)
+        self.assertEqual(code, 1)
+        self.assertIn("risky (critic)", out)
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -47,11 +47,12 @@ TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 # A section-to-main PR whose files match these is treated as risky, even if its body says "Risky: no".
 RISKY_PATHS = re.compile(
     r"(^|/)\.github/workflows/|(^|/)(auth|login|signin|signup|session|sessions|oauth|identity)(/|\.|$)|"
-    r"stripe|payment|payout|checkout|billing|wallet|(^|/)prisma/|migration|schema\.prisma|(^|/)db/",
+    r"stripe|payment|payout|checkout|billing|wallet|(^|/)prisma/|migration|schema\.prisma|(^|/)db/|"
+    r"(^|/)shared/|(^|/)tools/post-result/|(^|/)\.claude/settings\.json$",
     re.I)
 # Roles that check someone else's work. The team that built the PR may never post these.
 CHECK_ROLES = ("critic", "shield", "probe", "compliance")
-LABEL_SEATS = {"orch:grok": ("grok", "grok"), "orch:duet": ("duet", "claude")}
+LABEL_SEATS = {"orch:grok": ("grok", "grok"), "orch:duet": ("duet", "claude"), "orch:dot": ("dot", "gpt")}
 SEAT_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -](?:seat|team)\s*:\s*\**\s*([A-Za-z0-9][A-Za-z0-9-]*)", re.I | re.M)
 PROVIDER_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]provider\s*:\s*\**\s*([A-Za-z]+)", re.I | re.M)
 RISKY_LINE = re.compile(r"^\s*(?:[-*]\s*)?risky\s*:\s*\**\s*(yes|no)\b", re.I | re.M)
@@ -334,7 +335,24 @@ def slots(a, risky):
     return 2 if (risky and a.role in CHECK_ROLES) else 1
 
 
+def pause_all_issues(repo, token):
+    """Return open issue/PR numbers carrying the pause-all kill-switch label."""
+    try:
+        items = api("GET", "/repos/%s/issues?labels=pause-all&state=open&per_page=5" % repo, token)
+    except Refused:
+        return []
+    return [i.get("number") for i in (items or []) if i.get("number")]
+
+
+def check_pause_all(repo, token):
+    nums = pause_all_issues(repo, token)
+    if nums:
+        refs = ", ".join("#%s" % n for n in nums)
+        raise Refused("Kill switch active: pause-all is set on %s. No seat claims, pushes, or merges until Skyy removes it." % refs)
+
+
 def do_lease(a, token):
+    check_pause_all(a.repo, token)
     check_head(a.repo, a.pr, a.sha, token)
     check_not_builder(a, token)
     _, _, _, risky, _ = builder_info(a.repo, a.pr, token)
@@ -443,10 +461,14 @@ def do_gate(a, token):
              ", ".join(sorted(bmodels)) or "unknown", where,
              {True: "yes", False: "no", None: "not stated"}[risky]
              + ("" if into_main or not risky else " (risky counts only on the section-to-main PR)")))
+    paused = pause_all_issues(a.repo, token)
+    if paused:
+        problems.append("pause-all kill switch active on %s: no merges until Skyy removes it" % ", ".join("#%s" % n for n in paused))
     risky_final = bool(risky) and into_main
     need = 2 if risky_final else 1
-    all_pass = []
-    for role in GATE_ROLES + ("compliance",):
+    required_roles = GATE_ROLES if into_main else ("critic",)
+    role_passes = {}
+    for role in required_roles + ("compliance",):
         res = [r for r in results_for(comments, role, sha) if r["seat"] not in seats]
         if not risky_final and bmodels:
             res = [r for r in res if not (r["verdict"] == "pass" and r["model"] in bmodels)] or \
@@ -462,19 +484,22 @@ def do_gate(a, token):
                 state += " (a pass used the builder's model, which does not count on a normal PR)"
         elif into_main and role in FINAL_ROLES and not any(r["final"] for r in passes):
             state = "needs a final big pass (Final: yes)"
-        if role in GATE_ROLES and state != "ok":
+        if role in required_roles and state != "ok":
             problems.append("%s: %s" % (role, state))
         if role == "compliance" and fails:
             problems.append("compliance: %s" % state)
-        all_pass += passes
+        role_passes[role] = passes
         print("%s: %s%s" % (role, state, "".join(" [%s/%s/%s %s%s]" % (
             r["seat"], r["provider"], r["model"], r["verdict"], " final" if r["final"] else "") for r in res)))
     if risky_final:
-        ok_provider = any(r["provider"] == "human" or (provs and r["provider"] not in provs) for r in all_pass)
         if not provs:
             problems.append("builder provider unknown: add 'Builder provider:' to the PR body")
-        elif not ok_provider:
-            problems.append("risky: at least one passing reviewer must be from a different company than the builder, or a human")
+        else:
+            for role in required_roles:
+                passes = role_passes.get(role, [])
+                ok_provider = any(r["provider"] == "human" or r["provider"] not in provs for r in passes)
+                if passes and not ok_provider:
+                    problems.append("risky (%s): at least one passing reviewer must be from a different company than the builder, or a human" % role)
     if problems:
         print("Gate: not ready")
         for p in problems:

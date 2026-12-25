@@ -54,9 +54,10 @@ Any seat on any provider can do this job from the repo alone: Ranger (Grok), Dot
 
 ### Checks and merges
 
-13. Route checks. When a PR is ready, a free seat other than the builder takes each check role: critic, shield, probe, and compliance when needed. A risky section-to-main PR needs two checker seats, and the company rule below.
+13. Route checks. For a part PR into section/**, a free seat other than the builder takes critic only on a cheaper model (fast soft checks). For a section PR into main, free seats other than the builder take the big final pass: critic, shield, and probe with --final on their top model (plus compliance when needed). A risky section-to-main PR needs two checker seats per gate role, with at least one from a different company than the builder or a human.
 14. Route failures. A failed check or a fail result goes to the fix-round skill, back to the seat that built the part.
-15. Merge to main. Run the gate command. Then check: the tip is the one reviewed, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Then add the PR to the merge queue on main. Until the queue is on, merge with gh pr merge <pr> --squash --match-head-commit <full sha>.
+15. Merge to main. Run python3 tools/post-result/post_result.py gate --pr <pr>. Then check: the tip is the one reviewed, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Add the PR to the merge queue with gh pr merge <pr> --auto --match-head-commit <full sha>. Until required checks are turned on in the ruleset, merge with gh pr merge <pr> --squash --match-head-commit <full sha>.
+16a. Automatic speedups (Dec 25, 2026). After a section merges to main, tools/stage-metrics/stage_metrics.py measures stage times and opens a deduplicated speed-fix issue if a stage breaches budget. Zero Grok dependency.
 16. Never merge into release. main into release is Skyy only.
 17. If every seat is out of limits, stop. Leave PRs open. Nothing merges while nobody can check.
 4. Route checks. When a PR is ready, a free seat other than the builder takes each check role: critic, shield, probe, and compliance when needed. A risky section-to-main PR needs two checker seats, and the company rule below.

@@ -207,7 +207,10 @@ Most bots post through the owner's GitHub account, so comments can look the same
 - claimed: someone is working on it.
 - needs-skyy: Skyy needs to answer or decide.
 - blocked: waiting on something else. Say what in a comment. The "blocked by" links show the same thing.
-- evaluation: a section branch ran past 2 days and waits for a fix-or-finish plan.
+- evaluation: a section branch ran past 2 days or hit 3 failed fix rounds and waits for a fix-or-finish plan.
+- risky: touches login, payments, the database, shared contract, or workflows.
+- pause-all: kill switch. While on any open issue or PR, no seat claims, pushes, or merges (enforced by post_result.py). Only Skyy removes it.
+- speed-fix: automatic speedup item opened by tools/stage-metrics/stage_metrics.py when a build stage breaches budget.
 - review: a PR is open and needs checking.
 - done: finished and merged or closed.
 - orch:grok, orch:duet, orch:dot: which orchestrator owns the claim.
