@@ -28,9 +28,9 @@ Builder model: sonnet
 Risky: no
 ```
 
-The script finds the linked job issues through GitHub itself: the issues GitHub closes for the PR (from `Fixes #N`, `Closes #N` or `Resolves #N`) and issues connected to it, in this repo only. A cross-reference is only a mention, so it is not a job link. GitHub ignores `Fixes #N` when the PR targets a branch other than the default branch, so a part PR into a section branch must be linked to its job issue from the Development sidebar. It reads the builder from those issues' claim history: the owner label, or the Builder lines in the issue or its trusted comments. A `Builder seat:` line in the PR body can add a builder, but it is never proof on its own.
+The script builds an exclusion set of builder seats. Candidate job issues are the issues GitHub closes for the PR, issues connected to it, issues that mention it, and this repo's `#N` or `/issues/N` refs in the PR body. Extra candidates only exclude more seats. It reads each candidate's claims, including a seat named in a comment with no or unknown author association. A `Builder seat:` line in the PR body can add a builder, but it is never proof on its own. A human claim (`who:human` or "Claimed by me") means any bot seat may check.
 
-For a check role (critic, shield, probe, compliance), and for the gate, the script refuses when GitHub reports no linked job issue, when that lookup fails, or when the linked issues have no claim. The refusal for no linked issue says: link the job issue with 'Fixes #N' so the gate can find the builder. Roles that are not checks, like fix-round, are not blocked by this.
+For a check role (critic, shield, probe, compliance), and for the gate, the script refuses when no candidate job issue has a claim, or when a lookup fails for a reason other than not found. The refusal says: Link the job issue: 'Fixes #N' in the PR body, or the Development sidebar. Builders put `Fixes #N` in the PR body. On a section branch the body `#N` still works for the gate. Roles that are not checks, like fix-round, are not blocked by this.
 
 On a PR into main, the script also looks at the changed files. If they touch workflows, login, payments or the database, the PR is treated as risky even if the body says `Risky: no`. If the file list cannot be read, the PR is treated as risky.
 

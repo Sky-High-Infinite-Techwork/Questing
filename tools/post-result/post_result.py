@@ -113,15 +113,19 @@ def api(method, path, token, body=None):
 
 
 def claim_history(repo, num, token):
-    """Trusted comments on a linked job issue. A comment with no author association cannot be checked, so refuse."""
+    """Comments on a linked job issue, trusted or not.
+
+    Every named seat is excluded, even when the author association is missing or unknown.
+    Over-excluding is safe. Untrusted comments still grant nothing else.
+    """
     comments, page = [], 1
     while True:
         batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, num, page), token)
         if not isinstance(batch, list) or not all(isinstance(c, dict) for c in batch):
             raise Refused("GitHub sent a comment list that could not be read on issue #%d. Nothing was posted." % num)
-        if any(trusted(c) and not isinstance(c.get("body"), str) for c in batch):
-            raise Refused("a trusted comment on issue #%d has no readable body" % num)
-        comments.extend(c for c in batch if trusted(c))
+        if any(not isinstance(c.get("body"), str) for c in batch):
+            raise Refused("a comment on issue #%d has a body that could not be read" % num)
+        comments.extend(batch)
         if len(batch) < 100:
             return comments
         page += 1
@@ -171,9 +175,11 @@ def base_ref(repo, pr, token):
 def builder_info(repo, pr, token, fail_closed=True):
     """(seats, providers, where) that built this PR.
 
-    From 'Builder seat:' and 'Builder provider:' lines in the PR body, or else from the
-    claim on the linked job issue (its owner label, or the same lines in the issue or its comments).
-    'Builder team:' is accepted as an older name for 'Builder seat:'.
+    The exclusion set is every seat named in a claim on any candidate job issue: GitHub's
+    closing and connected issues, mentions, and this repo's #N or /issues/N refs in the PR body.
+    Including extra candidates only excludes more seats. A 'Builder seat:' line in the PR body
+    can add a builder, but it is never proof on its own.
+    where is "human claim" when a trusted human claim is the only builder evidence.
     """
     pull = get_pull(repo, pr, token)
     body = pull.get("body") or ""
@@ -192,23 +198,30 @@ def builder_info(repo, pr, token, fail_closed=True):
         if fail_closed:
             raise
         linked = []
-    if not linked and fail_closed:
-        raise Refused(NO_LINK_MESSAGE % pr)
+    linked = sorted(set(linked) | set(body_issue_refs(body)))
     claimed = set()
+    human = False
+    real = False
     for num in linked:
         try:
             issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
+        except Refused as err:
+            if getattr(err, "status", None) == 404 or str(err) == "404":
+                continue  # not found, so not a job issue
+            if not fail_closed:
+                continue
+            raise Refused("Could not read candidate issue #%d (%s). Cannot prove who built "
+                          "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
+        try:
             if not isinstance(issue, dict) or issue.get("number") != num:
                 raise Refused("the answer was not issue #%d" % num)
             if "pull_request" in issue:
                 if not isinstance(issue["pull_request"], dict):
                     raise Refused("issue #%d has a pull request marker that could not be read" % num)
-                continue  # a link to another PR is not a job issue, so it has no claim history
+                continue  # a pull request is not a job issue
             if issue.get("body") is not None and not isinstance(issue.get("body"), str):
                 raise Refused("issue #%d has a body that could not be read" % num)
             labels = issue.get("labels")
-            if labels is None:
-                labels = []
             if not isinstance(labels, list) or not all(
                     isinstance(l, str) or (isinstance(l, dict) and isinstance(l.get("name"), str)) for l in labels):
                 raise Refused("issue #%d has labels that could not be read" % num)
@@ -219,28 +232,42 @@ def builder_info(repo, pr, token, fail_closed=True):
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
         texts = [issue.get("body") or ""]
-        for label in issue.get("labels") or []:
+        for label in labels:
             name = ((label.get("name") if isinstance(label, dict) else str(label)) or "").lower()
             if name in LABEL_SEATS:
                 claimed.add(LABEL_SEATS[name][0])
                 seats.add(LABEL_SEATS[name][0])
                 provs.add(LABEL_SEATS[name][1])
+                real = True
             if name == "who:human":
                 provs.add("human")
+                human = True
+                real = True
         texts += [c.get("body") or "" for c in claim_comments]
+        for c in claim_comments:
+            if trusted(c) and HUMAN_CLAIM.search(c.get("body") or ""):
+                human = True
+                real = True
+                provs.add("human")
+        if HUMAN_CLAIM.search(issue.get("body") or ""):
+            human = True
+            real = True
+            provs.add("human")
         for t in texts:
             found = set(x.group(1).lower() for x in SEAT_LINE.finditer(t))
+            if found:
+                real = True
             claimed |= found
             seats |= found
             provs |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(t))
             models_found |= set(x.group(1).lower() for x in MODEL_LINE.finditer(t))
-    if fail_closed and linked and not claimed:
-        raise Refused("Cannot prove which seat built PR #%d from the claim history of its linked job issue (%s). "
-                      "A 'Builder seat:' line in the PR body is not proof on its own. Nothing was posted. "
-                      "Retry later, once the job issue has a claim." % (pr, ", ".join("#%d" % n for n in linked)))
+    if fail_closed and not real:
+        raise Refused(NO_LINK_MESSAGE % pr)
     if fail_closed:
         seats = claimed | seats  # body lines can add a builder, but cannot replace the claim history
         where = "linked issue claim"
+        if human and not claimed:
+            where = "human claim"
     if risky is not True and base_ref(repo, pr, token) == "main":
         try:
             files = list_files(repo, pr, token)
@@ -250,7 +277,7 @@ def builder_info(repo, pr, token, fail_closed=True):
             risky = True  # cannot read the files: fail safe
         elif any(RISKY_PATHS.search(f) for f in files):
             risky = True
-    return seats, provs, where + " and linked issue claim" if where == "PR body" else where, risky, models_found
+    return seats, provs, where, risky, models_found
 
 
 def list_files(repo, pr, token):
@@ -267,7 +294,7 @@ def check_not_builder(a, token):
     if a.role not in CHECK_ROLES:
         return
     seats, _, where, _, _ = builder_info(a.repo, a.pr, token)
-    if not seats:
+    if not seats and where != "human claim":
         raise Refused("Cannot tell which seat built PR #%d from the claim history of its linked job issue. "
                       "A 'Builder seat:' line in the PR body is not proof on its own. Nothing was posted." % a.pr)
     if a.seat in seats:
@@ -455,7 +482,8 @@ def do_result(a, token):
         raise Refused("--model is required for a result, so the model used can be checked. Nothing was posted.")
     _, _, _, risky, bmodels = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
     risky = bool(risky) and base_ref(a.repo, a.pr, token) == "main"
-    if a.role in CHECK_ROLES and not risky:
+    human_built = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)[2] == "human claim"
+    if a.role in CHECK_ROLES and not risky and not human_built:
         if not bmodels:
             raise Refused("Cannot tell which model built PR #%d. Add 'Builder model: <model>' to the PR body. "
                           "Nothing was posted." % a.pr)
@@ -520,18 +548,21 @@ LINKED_ISSUES_QUERY = """query($owner: String!, $name: String!, $pr: Int!) {
         nodes { number repository { nameWithOwner } }
         pageInfo { hasNextPage }
       }
-      timelineItems(first: 100, itemTypes: [CONNECTED_EVENT]) {
+      timelineItems(first: 100, itemTypes: [CONNECTED_EVENT, CROSS_REFERENCED_EVENT]) {
         nodes {
           __typename
           ... on ConnectedEvent { subject { __typename ... on Issue { number repository { nameWithOwner } } } }
+          ... on CrossReferencedEvent { source { __typename ... on Issue { number repository { nameWithOwner } } } }
         }
         pageInfo { hasNextPage }
       }
     }
   }
 }"""
-NO_LINK_MESSAGE = ("PR #%d has no linked job issue. Link the job issue with 'Fixes #N' so the gate can find the builder. "
-                   "Nothing was posted.")
+NO_LINK_MESSAGE = ("PR #%d has no linked job issue with a claim. Link the job issue: 'Fixes #N' in the PR body, "
+                   "or the Development sidebar. Nothing was posted.")
+HUMAN_CLAIM = re.compile(r"claimed by me\b", re.I)
+BODY_CANDIDATE_RE = re.compile(r"#(\d+)|/issues/(\d+)", re.I)
 
 
 def linked_job_issues(repo, pr, token):
@@ -561,9 +592,12 @@ def linked_job_issues(repo, pr, token):
                     item = node
                 else:
                     kind = node.get("__typename")
-                    if kind != "ConnectedEvent":
+                    if kind == "ConnectedEvent":
+                        item = node.get("subject")
+                    elif kind == "CrossReferencedEvent":
+                        item = node.get("source")
+                    else:
                         raise ValueError("unexpected timeline item")
-                    item = node.get("subject")
                     if not isinstance(item, dict):
                         raise ValueError("timeline item without a subject")
                     if item.get("__typename") not in ("Issue", "PullRequest"):
@@ -581,6 +615,14 @@ def linked_job_issues(repo, pr, token):
     except (KeyError, TypeError, ValueError, AttributeError) as err:
         raise Refused("GitHub sent a linked-issue answer that could not be read for PR #%d (%s). Cannot prove who "
                       "built it, so the builder check fails closed. Nothing was posted. Retry later." % (pr, err))
+
+
+def body_issue_refs(body):
+    """Candidate issue numbers named in the PR body. Over-matching is safe: extra candidates only exclude more seats."""
+    nums = set()
+    for m in BODY_CANDIDATE_RE.finditer(body or ""):
+        nums.add(int(m.group(1) or m.group(2)))
+    return sorted(nums)
 
 
 def local_issue_refs(repo, body):
@@ -716,7 +758,7 @@ def do_gate(a, token):
     comments = list_comments(a.repo, a.pr, token)
     print("PR #%d head %s, base %s" % (a.pr, sha, base or "unknown"))
     problems = list(problems_base)
-    if not seats:
+    if not seats and where != "human claim":
         problems.append("builder seat unknown: add 'Builder seat:', 'Builder provider:' and 'Builder model:' to the PR body")
     if risky is None:
         problems.append("risky not stated: add 'Risky: yes' or 'Risky: no' to the PR body")
