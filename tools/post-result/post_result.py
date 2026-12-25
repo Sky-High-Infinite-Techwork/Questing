@@ -500,7 +500,7 @@ MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
 TOKEN_RE = re.compile(r"\S+")
 
 
-CODE_RE = re.compile(r"```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
+CODE_RE = re.compile(r"```.*?```|~~~.*?~~~|(`+)(?:(?!\1).)+?\1", re.S)
 MD_LINK_FULL_RE = re.compile(r"\[([^\]]*)\]\(\s*([^)\s]*)[^)]*\)")
 REF_SPLIT_RE = re.compile(r"[,;|]+")
 BARE_REF_RE = re.compile(r"(?:^|[^\w/&#])(?:([\w.-]+/[\w.-]+))?#(\d+)\b")
@@ -548,8 +548,11 @@ def linked_job_issues(repo, body):
                 if host.group(2).strip("/") != repo.lower():
                     continue
             else:
-                host = re.search(r"(?:^|[(<\[])([\w.-]+\.[a-z]{2,})/([\w.-]+/[\w.-]+)$", low)
-                if host and (host.group(1) not in ("github.com", "www.github.com") or host.group(2) != repo.lower()):
+                host = re.search(r"(?:^|[(<\[])([\w-]+(?:\.[\w-]+)*\.[a-z]{2,})(?:/|$)", low)
+                if host and host.group(1) not in ("github.com", "www.github.com"):
+                    continue
+                host = re.search(r"(?:^|[(<\[])(?:www\.)?github\.com/([\w.-]+/[\w.-]+)$", low)
+                if host and host.group(1) != repo.lower():
                     continue
                 path = re.search(r"(?:^|[(<\[])/([\w.-]+/[\w.-]+)$", low)
                 if path and path.group(1) != repo.lower():
@@ -571,6 +574,8 @@ def linked_job_issues(repo, body):
         if dest is not None and other_repo_url(repo, dest):
             return " "
         scan(m.group(1))
+        if dest is not None:
+            scan(dest)
         return " "
 
     text = MD_REF_RE.sub(ref_link, MD_DEF_RE.sub(" ", body))
