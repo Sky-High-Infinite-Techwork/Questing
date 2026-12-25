@@ -5,13 +5,6 @@ on:
     types: [closed]
     branches:
       - main
-  workflow_dispatch:
-    inputs:
-      pr_number:
-        description: 'Merged PR number to measure'
-        required: true
-        type: string
-
 permissions:
   contents: read
   issues: write
@@ -25,7 +18,7 @@ concurrency:
 
 jobs:
   measure:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -43,15 +36,25 @@ jobs:
           key: stage-times-${{ github.run_id }}
           restore-keys: |
             stage-times-
+      - name: Measurement tool must be on main
+        if: hashFiles('tools/stage-metrics/stage_metrics.py') == ''
+        run: echo "::warning::tools/stage-metrics/stage_metrics.py is not on main yet, so this merge was not measured."
       - name: Measure stage times and flag slowest stage
         if: hashFiles('tools/stage-metrics/stage_metrics.py') != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUM: ${{ github.event.inputs.pr_number || github.event.pull_request.number }}
+          PR_NUM: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
           python3 tools/stage-metrics/stage_metrics.py measure \
-            --repo "$REPO" --pr "$PR_NUM" --report --open-issue
+            --repo "$REPO" --pr "$PR_NUM"
+          # Catch up any recent merge whose own run was dropped while another run was pending.
+          for n in $(gh pr list --repo "$REPO" --state merged --base main --limit 20 --json number --jq '.[].number'); do
+            if [ "$n" != "$PR_NUM" ] && ! grep -qE "\"pr\": $n[,}]" metrics/stage-times.jsonl 2>/dev/null; then
+              python3 tools/stage-metrics/stage_metrics.py measure --repo "$REPO" --pr "$n" || true
+            fi
+          done
+          python3 tools/stage-metrics/stage_metrics.py report --repo "$REPO" --open-issue
       - name: Save stage history
         if: hashFiles('metrics/stage-times.jsonl') != ''
         uses: actions/cache/save@v4

@@ -33,7 +33,7 @@ jobs:
           # The merge queue (merge_group) always runs the heavy checks.
           heavy=true
           if [ "$EVENT" = "pull_request" ] && [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            files=$(git diff --name-only "$BASE"...HEAD)
+            files=$(git diff --no-renames --name-only "$BASE"...HEAD)
             if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '\.(md|mdx|markdown)$'; then
               heavy=false
             fi
@@ -70,12 +70,6 @@ jobs:
       - name: Validate speed baseline JSON
         if: hashFiles('metrics/speed-baseline.json') != ''
         run: python3 -c "import json; d = json.load(open('metrics/speed-baseline.json')); assert 'budgets' in d"
-      - name: Secret file guard
-        run: |
-          if find . -maxdepth 3 -name '.env' -o -name '.env.local' -o -name '*.pem' -o -name '*.key' | grep -q .; then
-            echo '::error::Forbidden secret file detected in repository'
-            exit 1
-          fi
       - name: Set up Node with dependency cache (when Foundation adds package.json)
         if: hashFiles('package.json') != '' && hashFiles('package-lock.json') != ''
         uses: actions/setup-node@v4
@@ -96,9 +90,11 @@ jobs:
       - name: Run app full checks (when Foundation adds package.json)
         if: hashFiles('package.json') != ''
         run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+          if [ ! -f package-lock.json ]; then echo "::error::package.json exists but package-lock.json is missing. CI uses npm ci only."; exit 1; fi
+          npm ci
           npm run lint --if-present
           npm run typecheck --if-present
+          npm test --if-present
           npm run test:full --if-present
           npm run build --if-present
 
@@ -110,6 +106,71 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Secret file guard
+        run: |
+          if git ls-files | grep -qE '(^|/)\.env(\..*)?$|\.pem$|\.key$|\.p12$'; then
+            echo '::error::Forbidden secret file detected in repository'
+            git ls-files | grep -E '(^|/)\.env(\..*)?$|\.pem$|\.key$|\.p12$'
+            exit 1
+          fi
+      - name: Secret scan (gitleaks, pinned and checksum-verified)
+        env:
+          GL_VERSION: '8.30.1'
+          GL_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VERSION}/gitleaks_${GL_VERSION}_linux_x64.tar.gz"
+          echo "${GL_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          if [ -n "$BASE" ]; then
+            "$RUNNER_TEMP/gitleaks" git . --log-opts="$BASE..$HEAD_SHA" --redact --no-banner
+          else
+            "$RUNNER_TEMP/gitleaks" git . --redact --no-banner
+          fi
+      - name: Test guard (no deleted, skipped, or fewer tests)
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "No base commit to compare against; test guard skipped."
+            exit 0
+          fi
+          fail=0
+          is_test() { [[ "$1" =~ (^|/)(test_[^/]*\.py|[^/]*_test\.py|[^/]*\.(test|spec)\.[cm]?[jt]sx?)$ ]]; }
+          while IFS=$'\t' read -r status p1 p2; do
+            [ -z "$status" ] && continue
+            if [[ "$status" == D* ]] && is_test "$p1"; then
+              echo "::error::Test file deleted: $p1. Never delete a test to make checks pass."
+              fail=1
+            elif [[ "$status" == R* ]] && is_test "$p1" && ! is_test "$p2"; then
+              echo "::error::Test file renamed out of test naming: $p1 -> $p2"
+              fail=1
+            fi
+          done < <(git diff --name-status "$BASE"...HEAD)
+          count() {
+            if [ -n "$1" ]; then git grep -h -E "$2" "$1" -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' 2>/dev/null | wc -l
+            else git grep -h -E "$2" -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' 2>/dev/null | wc -l; fi
+          }
+          base_tests=$(count "$BASE" '^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test_|(^|[^.[:alnum:]_])(it|test)(\.[a-z]+)?\(')
+          head_tests=$(count "" '^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test_|(^|[^.[:alnum:]_])(it|test)(\.[a-z]+)?\(')
+          base_skips=$(count "$BASE" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only)\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
+          head_skips=$(count "" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only)\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
+          echo "tests: base $base_tests, head $head_tests; skips: base $base_skips, head $head_skips"
+          if [ "$head_tests" -lt "$base_tests" ]; then
+            echo "::error::Test count dropped from $base_tests to $head_tests. List every test change at the top of the PR and explain it."
+            fail=1
+          fi
+          if [ "$head_skips" -gt "$base_skips" ]; then
+            echo "::error::New skipped or only-marked tests ($base_skips -> $head_skips). Never skip a test to make checks pass."
+            fail=1
+          fi
+          exit $fail
       - name: Require the heavy checks unless this is a docs-only change
         env:
           CHANGES: ${{ needs.changes.result }}
