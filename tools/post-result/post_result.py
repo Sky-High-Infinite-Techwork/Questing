@@ -139,7 +139,7 @@ def list_comments(repo, pr, token):
     while True:
         batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, pr, page), token)
         if not isinstance(batch, list) or not all(isinstance(c, dict) for c in batch):
-            raise Refused("GitHub sent a comment list that could not be read on issue or PR #%d. Nothing was posted." % pr)
+            raise Refused("GitHub sent a comment list that could not be read on issue or PR #%d." % pr)
         comments.extend(c for c in batch if trusted(c))
         if not batch or len(batch) < 100:
             return comments
@@ -500,53 +500,70 @@ MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
 TOKEN_RE = re.compile(r"\S+")
 
 
-def link_context(body, start, end):
-    """The run of non-space text around a match, and the Markdown link destination if it sits in a label."""
-    for m in MD_LINK_RE.finditer(body):
-        if m.start(1) <= start and end <= m.end(1):
-            return m.group(1), m.group(2)
-    for m in TOKEN_RE.finditer(body):
-        if m.start() <= start and end <= m.end():
-            return m.group(0), None
-    return body[start:end], None
+CODE_RE = re.compile(r"```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)
+MD_LINK_FULL_RE = re.compile(r"\[([^\]]*)\]\(\s*([^)\s]*)[^)]*\)")
+REF_SPLIT_RE = re.compile(r"[,;|]+")
+BARE_REF_RE = re.compile(r"(?:^|[^\w/&#])(?:([\w.-]+/[\w.-]+))?#(\d+)\b")
+PATH_REF_RE = re.compile(r"/issues/(\d+)\b", re.I)
 
 
-def outside_or_discussion(repo, text):
-    """True when text names a discussion, or a repository or site other than this GitHub repository."""
-    low = text.lower().strip("()<>[]\"'.,;:")
+def other_repo_url(repo, url):
+    """True when a link destination names another repository, another site, or a discussion."""
+    low = url.lower()
     if "/discussions/" in low:
         return True
     m = re.search(r"([\w.-]+\.[a-z]{2,})/([\w.-]+/[\w.-]+)", low)
     if m:
         return m.group(1) not in ("github.com", "www.github.com") or m.group(2) != repo.lower()
     if "://" in low or low.startswith("//"):
-        return "github.com/" + repo.lower() not in low
-    m = re.match(r"^/?([\w.-]+/[\w.-]+)(?:#|/issues/)", low)
-    if m and "/" in m.group(1) and not low.startswith("/" + repo.lower()):
-        owner_repo = m.group(1)
-        if owner_repo != repo.lower() and not low.startswith("../") and not low.startswith("./"):
-            return True
+        return True
+    m = re.match(r"^/([\w.-]+/[\w.-]+)/", low)
+    if m and not low.startswith("../") and not low.startswith("./"):
+        return m.group(1) != repo.lower()
     return False
 
 
 def linked_job_issues(repo, body):
-    """Local issue numbers a PR body links, in any form the old matcher knew: #N, owner/repo#N,
-    /issues/N, ../issues/N, and github.com issue URLs. Links to other repositories or sites,
-    discussions, and numeric HTML character references like &#39; are not job issues here."""
-    body = body or ""
+    """Local issue numbers a PR body links: #N, owner/repo#N, /issues/N, ../issues/N, github.com issue
+    URLs, and Markdown links to any of those. Each reference is read on its own, so a neighbour like
+    other/project#9 in 'other/project#9,#12' does not hide #12. Links to other repositories or sites,
+    discussions, code spans, and numeric HTML character references like &#39; are not job issues here."""
+    body = CODE_RE.sub(" ", body or "")
     nums = set()
-    for m in ISSUE_LINK.finditer(body):
-        start = m.start()
-        if body[start:start + 1] == "#" and start > 0 and body[start - 1] == "&":
-            continue
-        if body[start:start + 1] == "/" and body[start:].lower().startswith("/discussions/"):
-            continue
-        text, dest = link_context(body, start, m.end())
-        if dest is not None and outside_or_discussion(repo, dest):
-            continue
-        if outside_or_discussion(repo, text):
-            continue
-        nums.add(int(m.group(1)))
+
+    def scan(text):
+        for m in BARE_REF_RE.finditer(text):
+            if m.group(1) and m.group(1).lower() != repo.lower():
+                continue
+            nums.add(int(m.group(2)))
+        for m in PATH_REF_RE.finditer(text):
+            before = text[:m.start()]
+            if "/discussions/" in before.lower():
+                continue
+            low = before.lower()
+            if "://" in low or low.startswith("//"):
+                host = re.search(r"(?:https?://)?([\w.-]+)(/[\w./-]*?)(?:/-)?$", low)
+                if not host or host.group(1) not in ("github.com", "www.github.com"): 
+                    continue
+                if host.group(2).strip("/") != repo.lower():
+                    continue
+            else:
+                path = re.search(r"(?:^|[\s(\[]|<)/([\w.-]+/[\w.-]+)$", low)
+                if path and path.group(1) != repo.lower():
+                    continue
+            nums.add(int(m.group(1)))
+
+    def link(m):
+        label, dest = m.group(1), m.group(2)
+        if other_repo_url(repo, dest):
+            return " "
+        scan(label)
+        scan(dest)
+        return " "
+
+    text = MD_LINK_FULL_RE.sub(link, body)
+    for piece in REF_SPLIT_RE.split(text):
+        scan(piece)
     return sorted(nums)
 
 
