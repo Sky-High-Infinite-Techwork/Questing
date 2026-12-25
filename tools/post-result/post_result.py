@@ -505,6 +505,9 @@ def do_result(a, token):
         if r["seat"] == a.seat:
             raise Refused("Seat %s already posted a %s result (%s) on %s. Nothing was posted."
                           % (a.seat, a.role, r["verdict"], a.sha[:8]))
+    if a.role in CHECK_ROLES:
+        excluded, _, _, _, _ = builder_info(a.repo, a.pr, token)
+        done = [r for r in done if not (r["verdict"] == "pass" and r["seat"] in excluded)]
     if len(done) >= limit and a.role in CHECK_ROLES:
         raise Refused("This tip already has %d %s result(s) on %s. Nothing was posted." % (limit, a.role, a.sha[:8]))
     notes = ""
@@ -599,7 +602,7 @@ def linked_job_issues(repo, pr, token):
                 conn = pull[key]
                 nodes = conn["nodes"]
                 page = conn["pageInfo"]
-                if not isinstance(nodes, list) or page["hasNextPage"] not in (True, False):
+                if not isinstance(nodes, list) or type(page["hasNextPage"]) is not bool:
                     raise ValueError("bad %s" % key)
                 for node in nodes:
                     connected = False
@@ -649,25 +652,18 @@ def linked_job_issues(repo, pr, token):
 
 
 def strict_body_refs(repo, body):
-    """Bare local body refs that can prove a job issue: #N, Fixes #N, or github.com/<this repo>/issues/N.
+    """Bare local #N tokens, including Fixes #N, that sit outside Markdown link syntax.
 
-    An owner/repo#N ref, or a URL on another repo or host, is never strict.
+    Any URL can only add exclusions. A #N inside [...] or (...) is not strict.
     """
     text = body or ""
+    spans = []
+    for m in re.finditer(r"\[[^\]]*\]|\([^)]*\)", text):
+        spans.append((m.start(), m.end()))
     nums = set()
-    # A Markdown link whose target is a URL takes strictness from the target only.
-    label_spans = []
-    for m in re.finditer(r"\[([^\]]*)\]\(([^)]+)\)", text):
-        target = m.group(2).strip()
-        if re.match(r"(?:[a-z][a-z0-9+.-]*:)?//|/", target, re.I) or "." in target.split("/")[0]:
-            label_spans.append((m.start(1), m.end(1)))
     for m in re.finditer(r"(?<![\w./-])#(\d+)\b", text):
-        if any(a <= m.start() < b for a, b in label_spans):
+        if any(a <= m.start() < b for a, b in spans):
             continue
-        nums.add(int(m.group(1)))
-    url = re.compile(
-        r"(?:(?<=://)|(?<![-\w.]))(?:www\.)?github\.com/" + re.escape(repo) + r"/issues/(\d+)\b", re.I)
-    for m in url.finditer(text):
         nums.add(int(m.group(1)))
     return sorted(nums)
 
