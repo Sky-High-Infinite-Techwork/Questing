@@ -193,15 +193,17 @@ def builder_info(repo, pr, token, fail_closed=True):
     where = "PR body" if seats else "linked issue claim"
     models_found = set(models)
     try:
-        linked = linked_job_issues(repo, pr, token)
+        strict_linked, loose_linked = linked_job_issues(repo, pr, token)
     except Refused:
         if fail_closed:
             raise
-        linked = []
-    linked = sorted(set(linked) | set(body_issue_refs(body)))
+        strict_linked, loose_linked = [], []
+    strict = set(strict_linked) | set(strict_body_refs(repo, body))
+    linked = sorted(strict | set(loose_linked) | set(body_issue_refs(body)))
     claimed = set()
     human = False
     real = False
+    bot_claim = False
     for num in linked:
         try:
             issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
@@ -231,16 +233,15 @@ def builder_info(repo, pr, token, fail_closed=True):
                 continue
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
-        issue_trusted = (issue.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS
-        texts = [issue.get("body") or ""]
+        is_strict = num in strict
         for label in labels:
             name = ((label.get("name") if isinstance(label, dict) else str(label)) or "").lower()
             if name in LABEL_SEATS:
                 claimed.add(LABEL_SEATS[name][0])
                 seats.add(LABEL_SEATS[name][0])
                 provs.add(LABEL_SEATS[name][1])
-                real = True
-            if name == "who:human":
+            if name == "who:human" and is_strict:
+                # Issue labels can only be set by collaborators, so this is a trusted actor's label.
                 provs.add("human")
                 human = True
                 real = True
@@ -249,34 +250,21 @@ def builder_info(repo, pr, token, fail_closed=True):
             found = set(x.group(1).lower() for x in SEAT_LINE.finditer(text))
             claimed |= found
             seats |= found
-            if trusted(c):
-                if found:
-                    real = True
-                if HUMAN_CLAIM.search(text):
-                    human = True
-                    real = True
-                    provs.add("human")
+            if trusted(c) and is_strict and found:
+                real = True
+                bot_claim = True
                 provs |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(text))
                 models_found |= set(x.group(1).lower() for x in MODEL_LINE.finditer(text))
         issue_text = issue.get("body") or ""
         found = set(x.group(1).lower() for x in SEAT_LINE.finditer(issue_text))
         claimed |= found
         seats |= found
-        if issue_trusted:
-            if found:
-                real = True
-            if HUMAN_CLAIM.search(issue_text):
-                human = True
-                real = True
-                provs.add("human")
-            provs |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(issue_text))
-            models_found |= set(x.group(1).lower() for x in MODEL_LINE.finditer(issue_text))
     if fail_closed and not real:
         raise Refused(NO_LINK_MESSAGE % pr)
     if fail_closed:
         seats = claimed | seats  # body lines can add a builder, but cannot replace the claim history
         where = "linked issue claim"
-        if human and not claimed:
+        if human and not bot_claim:
             where = "human claim"
     if risky is not True and base_ref(repo, pr, token) == "main":
         try:
@@ -554,80 +542,125 @@ LOCAL_REF_RE = re.compile(
     r"(?:(?<![\w/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b)|(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))", re.I)
 
 
-LINKED_ISSUES_QUERY = """query($owner: String!, $name: String!, $pr: Int!) {
+LINKED_ISSUES_QUERY = """query($owner: String!, $name: String!, $pr: Int!, $closingAfter: String, $timelineAfter: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $pr) {
-      closingIssuesReferences(first: 50) {
+      closingIssuesReferences(first: 50, after: $closingAfter) {
         nodes { number repository { nameWithOwner } }
-        pageInfo { hasNextPage }
+        pageInfo { hasNextPage endCursor }
       }
-      timelineItems(first: 100, itemTypes: [CONNECTED_EVENT, CROSS_REFERENCED_EVENT]) {
+      timelineItems(first: 100, after: $timelineAfter, itemTypes: [CONNECTED_EVENT, CROSS_REFERENCED_EVENT]) {
         nodes {
           __typename
           ... on ConnectedEvent { subject { __typename ... on Issue { number repository { nameWithOwner } } } }
           ... on CrossReferencedEvent { source { __typename ... on Issue { number repository { nameWithOwner } } } }
         }
-        pageInfo { hasNextPage }
+        pageInfo { hasNextPage endCursor }
       }
     }
   }
 }"""
 NO_LINK_MESSAGE = ("PR #%d has no linked job issue with a claim. Link the job issue: 'Fixes #N' in the PR body, "
                    "or the Development sidebar. Nothing was posted.")
-HUMAN_CLAIM = re.compile(r"claimed by me\b", re.I)
 BODY_CANDIDATE_RE = re.compile(r"#(\d+)|/issues/(\d+)", re.I)
 
 
 def linked_job_issues(repo, pr, token):
-    """Job issue numbers GitHub links to this PR, in this repository only.
-    Uses closingIssuesReferences (set by 'Fixes #N' and similar, or by a Development sidebar link)
-    plus CONNECTED_EVENT timeline items. A cross-reference is only a mention, so it is not a job link. Raises Refused if GitHub fails
-    or answers with something malformed."""
+    """(strict, loose) job issue numbers GitHub links to this PR, in this repository only.
+
+    Strict: closingIssuesReferences and CONNECTED_EVENT issues. They can prove a claimed job.
+    Loose: those plus CROSS_REFERENCED_EVENT mentions. Mentions only add exclusions.
+    Both connections are read page by page. Raises Refused if GitHub fails or answers badly.
+    """
     owner, _, name = repo.partition("/")
-    try:
-        data = api("POST", "/graphql", token, {"query": LINKED_ISSUES_QUERY,
-                                               "variables": {"owner": owner, "name": name, "pr": pr}})
-    except Refused as err:
-        raise Refused("Could not read the job issues linked to PR #%d (%s). Cannot prove who built it, "
-                      "so the builder check fails closed. Nothing was posted. Retry later." % (pr, err))
-    try:
-        if not isinstance(data, dict) or data.get("errors"):
-            raise ValueError("GraphQL errors or no data")
-        pull = data["data"]["repository"]["pullRequest"]
-        found = set()
-        for key, field in (("closingIssuesReferences", None), ("timelineItems", None)):
-            conn = pull[key]
-            nodes = conn["nodes"]
-            if not isinstance(nodes, list) or conn["pageInfo"]["hasNextPage"] is not False:
-                raise ValueError("bad %s" % key)
-            for node in nodes:
-                if key == "closingIssuesReferences":
-                    item = node
-                else:
-                    kind = node.get("__typename")
-                    if kind == "ConnectedEvent":
-                        item = node.get("subject")
-                    elif kind == "CrossReferencedEvent":
-                        item = node.get("source")
+    strict, loose = set(), set()
+    closing_after = None
+    timeline_after = None
+    closing_done = False
+    timeline_done = False
+    while not (closing_done and timeline_done):
+        try:
+            data = api("POST", "/graphql", token, {"query": LINKED_ISSUES_QUERY,
+                                                   "variables": {"owner": owner, "name": name, "pr": pr,
+                                                                  "closingAfter": closing_after,
+                                                                  "timelineAfter": timeline_after}})
+        except Refused as err:
+            raise Refused("Could not read the job issues linked to PR #%d (%s). Cannot prove who built it, "
+                          "so the builder check fails closed. Nothing was posted. Retry later." % (pr, err))
+        try:
+            if not isinstance(data, dict) or data.get("errors"):
+                raise ValueError("GraphQL errors or no data")
+            pull = data["data"]["repository"]["pullRequest"]
+            for key in ("closingIssuesReferences", "timelineItems"):
+                if key == "closingIssuesReferences" and closing_done:
+                    continue
+                if key == "timelineItems" and timeline_done:
+                    continue
+                conn = pull[key]
+                nodes = conn["nodes"]
+                page = conn["pageInfo"]
+                if not isinstance(nodes, list) or page["hasNextPage"] not in (True, False):
+                    raise ValueError("bad %s" % key)
+                for node in nodes:
+                    connected = False
+                    if key == "closingIssuesReferences":
+                        item = node
+                        connected = True
                     else:
-                        raise ValueError("unexpected timeline item")
-                    if not isinstance(item, dict):
-                        raise ValueError("timeline item without a subject")
-                    if item.get("__typename") not in ("Issue", "PullRequest"):
-                        raise ValueError("connected item without a readable type")
-                    if item.get("__typename") != "Issue":
-                        continue  # a connected pull request is not a job issue
-                if not isinstance(item.get("number"), int) or not isinstance(item.get("repository"), dict):
-                    raise ValueError("linked item without a number or repository")
-                repo_name = item["repository"].get("nameWithOwner")
-                if not isinstance(repo_name, str) or not repo_name:
-                    raise ValueError("linked item without a repository name")
-                if repo_name.lower() == repo.lower():
-                    found.add(item["number"])
-        return sorted(found)
-    except (KeyError, TypeError, ValueError, AttributeError) as err:
-        raise Refused("GitHub sent a linked-issue answer that could not be read for PR #%d (%s). Cannot prove who "
-                      "built it, so the builder check fails closed. Nothing was posted. Retry later." % (pr, err))
+                        kind = node.get("__typename")
+                        if kind == "ConnectedEvent":
+                            item = node.get("subject")
+                            connected = True
+                        elif kind == "CrossReferencedEvent":
+                            item = node.get("source")
+                        else:
+                            raise ValueError("unexpected timeline item")
+                        if not isinstance(item, dict):
+                            raise ValueError("timeline item without a subject")
+                        if item.get("__typename") not in ("Issue", "PullRequest"):
+                            raise ValueError("connected item without a readable type")
+                        if item.get("__typename") != "Issue":
+                            continue
+                    if not isinstance(item.get("number"), int) or not isinstance(item.get("repository"), dict):
+                        raise ValueError("linked item without a number or repository")
+                    repo_name = item["repository"].get("nameWithOwner")
+                    if not isinstance(repo_name, str) or not repo_name:
+                        raise ValueError("linked item without a repository name")
+                    if repo_name.lower() == repo.lower():
+                        loose.add(item["number"])
+                        if connected:
+                            strict.add(item["number"])
+                if page["hasNextPage"] is True:
+                    cursor = page.get("endCursor")
+                    if not isinstance(cursor, str) or not cursor:
+                        raise ValueError("missing cursor")
+                    if key == "closingIssuesReferences":
+                        closing_after = cursor
+                    else:
+                        timeline_after = cursor
+                elif key == "closingIssuesReferences":
+                    closing_done = True
+                else:
+                    timeline_done = True
+        except (KeyError, TypeError, ValueError, AttributeError) as err:
+            raise Refused("GitHub sent a linked-issue answer that could not be read for PR #%d (%s). Cannot prove who "
+                          "built it, so the builder check fails closed. Nothing was posted. Retry later." % (pr, err))
+    return sorted(strict), sorted(loose)
+
+
+def strict_body_refs(repo, body):
+    """Bare local body refs that can prove a job issue: #N, Fixes #N, or github.com/<this repo>/issues/N.
+
+    An owner/repo#N ref, or a URL on another repo or host, is never strict.
+    """
+    text = body or ""
+    nums = set()
+    for m in re.finditer(r"(?<![\w./-])#(\d+)\b", text):
+        nums.add(int(m.group(1)))
+    url = re.compile(r"(?:https?://)?(?:www\.)?github\.com/" + re.escape(repo) + r"/issues/(\d+)\b", re.I)
+    for m in url.finditer(text):
+        nums.add(int(m.group(1)))
+    return sorted(nums)
 
 
 def body_issue_refs(body):
