@@ -30,7 +30,7 @@ Risky: no
 
 The script builds an exclusion set of builder seats. Candidate job issues are the issues GitHub closes for the PR, issues connected to it, issues that mention it, and this repo's `#N` or `/issues/N` refs in the PR body. Extra candidates only exclude more seats. It reads each candidate's claims, including a seat named in a comment with no or unknown author association. A `Builder seat:` line in the PR body can add a builder, but it is never proof on its own. A human claim means any bot seat may check, and the `who:human` label is required for the gate to treat the builder as human.
 
-For a check role (critic, shield, probe, compliance), and for the gate, the script refuses when no candidate job issue has a claim, or when a lookup fails for a reason other than not found. The refusal says: Link the job issue: 'Fixes #N' in the PR body, or the Development sidebar. Builders put Fixes #N in the PR body. On a section branch the body `#N` still works for the gate. Roles that are not checks, like fix-round, are not blocked by this.
+For a check role (critic, shield, probe, compliance), and for the gate, the script refuses when no candidate job issue has a claim, or when a lookup fails for a reason other than not found. The refusal says: Link the job issue: 'Fixes #N' in the PR body, or the Development sidebar. Put `Fixes #N` on its own line in the PR body. Roles that are not checks, like fix-round, are not blocked by this.
 
 On a PR into main, the script also looks at the changed files. If they touch workflows, login, payments or the database, the PR is treated as risky even if the body says `Risky: no`. If the file list cannot be read, the PR is treated as risky.
 

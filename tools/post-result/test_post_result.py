@@ -733,7 +733,7 @@ class Tests(unittest.TestCase):
 
     def test_section_branch_body_ref_allows_non_builder_and_refuses_builder(self):
         fake = ExplicitGraphQL(graphql_response(closing=[]),
-                               body="Part 1 of 2. #12\nBuilder seat: someone-else\nBuilder provider: gpt\nRisky: no",
+                               body="Part 1 of 2.\nFixes #12\nBuilder seat: someone-else\nBuilder provider: gpt\nRisky: no",
                                base="section/posting",
                                issues={12: {"labels": [], "body": ""}},
                                issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
@@ -987,6 +987,36 @@ class Tests(unittest.TestCase):
                               {"id": 2, "body": "Builder seat: grok", "author_association": "NONE"}]})
         with_lease(fake, "critic", "dot", "gpt")
         code, out, err = run(fake, *R("critic", "dot", "gpt", "pass"))
+        self.assertEqual(code, 0, out + err)
+
+
+    def test_whole_line_fixes_is_strict_and_other_hash_refs_are_not(self):
+        claim = {12: [{"id": 1, "body": "Builder seat: claude-2", "author_association": "OWNER"}]}
+        issue = {12: {"labels": [], "body": ""}}
+        fake = ExplicitGraphQL(graphql_response(closing=[]), body="Fixes #12\nRisky: no",
+                               issues=issue, issue_comments=claim)
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+        for body in ("Part 1 of 2. #12\nRisky: no",
+                     "See https://example.org/?item=#12\nRisky: no",
+                     "Use `#12` here\nRisky: no",
+                     "<!-- #12 -->\nRisky: no"):
+            fake = ExplicitGraphQL(graphql_response(closing=[]), body=body, issues=issue, issue_comments=claim)
+            code, _, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual(code, 1, body)
+            self.assertIn("no linked job issue with a claim", err, body)
+            self.assertEqual(fake.posted, [], body)
+
+    def test_ignored_human_pass_does_not_fill_the_result_limit(self):
+        cs = [result_comment(1, "critic", HEAD, "brother", "human", "pass")]
+        fake = ExplicitGraphQL(graphql_response(closing=[12]), comments=cs,
+                               body="Fixes #12\nRisky: no",
+                               issues={12: {"labels": [{"name": "who:human"}], "body": ""}})
+        with_lease(fake, "critic", "grok", "grok")
+        code, out, err = run(fake, *R("critic", "grok", "grok", "pass"))
         self.assertEqual(code, 0, out + err)
 
     def test_untrusted_result_comment_ignored_by_gate(self):

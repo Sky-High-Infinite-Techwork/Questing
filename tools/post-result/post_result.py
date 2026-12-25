@@ -506,8 +506,10 @@ def do_result(a, token):
             raise Refused("Seat %s already posted a %s result (%s) on %s. Nothing was posted."
                           % (a.seat, a.role, r["verdict"], a.sha[:8]))
     if a.role in CHECK_ROLES:
-        excluded, _, _, _, _ = builder_info(a.repo, a.pr, token)
+        excluded, _, where, _, _ = builder_info(a.repo, a.pr, token)
         done = [r for r in done if not (r["verdict"] == "pass" and r["seat"] in excluded)]
+        if where == "human claim":
+            done = [r for r in done if not (r["verdict"] == "pass" and (r["provider"] or "").lower() == "human")]
     if len(done) >= limit and a.role in CHECK_ROLES:
         raise Refused("This tip already has %d %s result(s) on %s. Nothing was posted." % (limit, a.role, a.sha[:8]))
     notes = ""
@@ -651,21 +653,15 @@ def linked_job_issues(repo, pr, token):
     return sorted(strict), sorted(loose)
 
 
-def strict_body_refs(repo, body):
-    """Bare local #N tokens, including Fixes #N, that sit outside Markdown link syntax.
+STRICT_LINE = re.compile(r"^\s*(?:Fixes|Closes|Resolves) #(\d+)\s*$", re.I | re.M)
 
-    Any URL can only add exclusions. A #N inside [...] or (...) is not strict.
+
+def strict_body_refs(repo, body):
+    """A strict body ref is only a whole line: Fixes #N, Closes #N, or Resolves #N.
+
+    Nothing else in the body is strict. Other refs only add exclusions.
     """
-    text = body or ""
-    spans = []
-    for m in re.finditer(r"\[[^\]]*\]|\([^)]*\)", text):
-        spans.append((m.start(), m.end()))
-    nums = set()
-    for m in re.finditer(r"(?<![\w./-])#(\d+)\b", text):
-        if any(a <= m.start() < b for a, b in spans):
-            continue
-        nums.add(int(m.group(1)))
-    return sorted(nums)
+    return sorted(set(int(m.group(1)) for m in STRICT_LINE.finditer(body or "")))
 
 
 def body_issue_refs(body):
