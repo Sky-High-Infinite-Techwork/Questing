@@ -159,8 +159,8 @@ jobs:
           }
           base_tests=$(count "$BASE" '^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test_|(^|[^.[:alnum:]_])(it|test)(\.[a-z]+)?\(')
           head_tests=$(count "" '^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test_|(^|[^.[:alnum:]_])(it|test)(\.[a-z]+)?\(')
-          base_skips=$(count "$BASE" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only)\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
-          head_skips=$(count "" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only)\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
+          base_skips=$(count "$BASE" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
+          head_skips=$(count "" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
           echo "tests: base $base_tests, head $head_tests; skips: base $base_skips, head $head_skips"
           if [ "$head_tests" -lt "$base_tests" ]; then
             echo "::error::Test count dropped from $base_tests to $head_tests. List every test change at the top of the PR and explain it."
@@ -170,7 +170,22 @@ jobs:
             echo "::error::New skipped or only-marked tests ($base_skips -> $head_skips). Never skip a test to make checks pass."
             fail=1
           fi
+          # New switched-off type or lint checks need a reason on the same line.
+          while IFS= read -r line; do
+            if grep -qE '@ts-ignore|@ts-expect-error|@ts-nocheck|eslint-disable|as any\b' <<< "$line" \
+               && ! grep -qiE '(reason|because|why)[:= ]' <<< "$line"; then
+              echo "::error::New type or lint suppression without a reason on the same line: $line"
+              fail=1
+            fi
+          done < <(git diff "$BASE"...HEAD -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' | grep -E '^\+' | grep -vE '^\+\+\+' || true)
           exit $fail
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Security scan (bandit, pinned)
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check bandit==1.9.4
+          bandit -r . -x ./.git -q --severity-level high
       - name: Require the heavy checks unless this is a docs-only change
         env:
           CHANGES: ${{ needs.changes.result }}

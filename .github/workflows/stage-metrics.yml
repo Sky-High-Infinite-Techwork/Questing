@@ -10,17 +10,18 @@ permissions:
   issues: write
   pull-requests: read
   actions: read
+  checks: read
 
 # One measurement at a time, so two merges close together do not lose each other's history.
-concurrency:
-  group: stage-metrics
-  cancel-in-progress: false
-
 jobs:
   measure:
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    # Only merged PRs share this queue, so closing an unmerged PR cannot displace a measurement.
+    concurrency:
+      group: stage-metrics
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -49,7 +50,7 @@ jobs:
           python3 tools/stage-metrics/stage_metrics.py measure \
             --repo "$REPO" --pr "$PR_NUM"
           # Catch up any recent merge whose own run was dropped while another run was pending.
-          for n in $(gh pr list --repo "$REPO" --state merged --base main --limit 20 --json number --jq '.[].number'); do
+          for n in $(gh pr list --repo "$REPO" --state merged --base main --limit 20 --json number,mergedAt --jq 'sort_by(.mergedAt) | .[].number'); do
             if [ "$n" != "$PR_NUM" ] && ! grep -qE "\"pr\": $n[,}]" metrics/stage-times.jsonl 2>/dev/null; then
               python3 tools/stage-metrics/stage_metrics.py measure --repo "$REPO" --pr "$n" || true
             fi
