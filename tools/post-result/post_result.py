@@ -509,6 +509,37 @@ MD_DEF_RE = re.compile(r"^[ \t]*\[([^\]]+)\]:\s*(\S+)", re.M)
 MD_REF_RE = re.compile(r"\[([^\]]+)\](?:\[([^\]]*)\])?")
 
 
+FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)+?\1", re.S)
+
+
+def strip_code(body):
+    """Blank out fenced code blocks and inline code spans. A fence closes only on a line that holds
+    nothing but a run of the same character, at least as long as the opening run."""
+    out, fence, inline = [], None, 0
+    for line in body.splitlines():
+        if fence is None:
+            m = FENCE_OPEN_RE.match(line)
+            # A backtick line that closes an open inline code span is not a fence.
+            closes_inline = bool(inline)
+            if m and not closes_inline and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                fence = m.group(1)
+                out.append("")
+                continue
+            out.append(line)
+            for run in re.findall(r"`+", line):
+                if not inline:
+                    inline = len(run)
+                elif len(run) == inline:
+                    inline = 0
+        else:
+            close = line.strip()
+            if close and set(close) == {fence[0]} and len(close) >= len(fence) and len(line) - len(line.lstrip(" ")) <= 3:
+                fence = None
+            out.append("")
+    return INLINE_CODE_RE.sub(" ", chr(10).join(out))
+
+
 def other_repo_url(repo, url):
     """True when a link destination names another repository, another site, or a discussion."""
     low = url.lower()
@@ -532,7 +563,7 @@ def linked_job_issues(repo, body):
     URLs, and Markdown links to any of those. Each reference is read on its own, so a neighbour like
     other/project#9 in 'other/project#9,#12' does not hide #12. Links to other repositories or sites,
     discussions, code spans, and numeric HTML character references like &#39; are not job issues here."""
-    body = CODE_RE.sub(" ", body or "")
+    body = strip_code(body or "")
     body = re.sub(r"[*_]+", "", body)
     nums = set()
 
@@ -570,10 +601,12 @@ def linked_job_issues(repo, body):
         scan(dest)
         return " "
 
-    defs = dict((m.group(1).lower(), m.group(2)) for m in MD_DEF_RE.finditer(body))
+    defs = {}
+    for m in MD_DEF_RE.finditer(body):
+        defs.setdefault(" ".join(m.group(1).lower().split()), m.group(2))  # GitHub uses the first definition
 
     def ref_link(m):
-        dest = defs.get((m.group(2) or m.group(1)).lower())
+        dest = defs.get(" ".join((m.group(2) or m.group(1)).lower().split()))
         if dest is None and m.group(2) is None:
             return m.group(0)
         if dest is not None and other_repo_url(repo, dest):

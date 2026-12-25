@@ -475,7 +475,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(code, 0, ref + out + err)
 
     def spoof_with_ref(self, ref):
-        return FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nRisky: no\nHandoff: " + ref,
+        return FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nRisky: no\nHandoff:\n" + ref,
                           issues={12: {"labels": [], "body": ""}},
                           issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
                                                 "author_association": "OWNER"}]})
@@ -489,7 +489,9 @@ class Tests(unittest.TestCase):
                     "[#12][job]\n\n[job]: https://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
                     "[handoff][job]\n\n[job]: https://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
                     "See [handoff]\n\n[handoff]: https://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
-                    "````\ncode\n````\nHandoff: #12 and `x`", "[handoff](/issues/12/)"):
+                    "````\ncode\n````\nHandoff: #12 and `x`", "[handoff](/issues/12/)",
+                    "[handoff][job]\n\n[job]: /issues/12\n[job]: https://example.org/",
+                    '```python\nprint("```")\n```\nHandoff: #12\n```\nx\n```'):
             code, _, err = run(self.spoof_with_ref(ref), *L("critic", "claude-2", "claude"))
             self.assertEqual(code, 1, ref)
             self.assertIn("built PR #24", err, ref)
