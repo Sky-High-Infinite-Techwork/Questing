@@ -442,6 +442,7 @@ def do_result(a, token):
 SPEED_PROOF_RE = re.compile(r"<!-- questing-speed-proof sha=([0-9a-f]{40}) -->")
 SPEED_BEFORE_RE = re.compile(r"Before: median ([0-9.]+) s over (\d+) runs")
 SPEED_AFTER_RE = re.compile(r"After: median ([0-9.]+) s over (\d+) runs")
+SPEED_BEFORE_SHA_RE = re.compile(r"Before: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{0,40})\)")
 SPEED_AFTER_SHA_RE = re.compile(r"After: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{7,40})\)")
 SPEED_MIN_RUNS = 3
 OK_CHECK_CONCLUSIONS = ("success", "skipped", "neutral")
@@ -451,6 +452,22 @@ def label_names(item):
     return set(((l.get("name") if isinstance(l, dict) else str(l)) or "").lower() for l in (item.get("labels") or []))
 
 
+LOCAL_REF_RE = re.compile(
+    r"(?:(?<![\w/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b)|(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))", re.I)
+
+
+def local_issue_refs(repo, body):
+    """Issue numbers this PR body refers to in this repository (bare #N, or a URL or owner/repo#N naming this repo)."""
+    nums = set()
+    for m in LOCAL_REF_RE.finditer(body or ""):
+        owner_repo = m.group(1) or m.group(3)
+        num = m.group(2) or m.group(4)
+        if owner_repo and owner_repo.lower() != repo.lower():
+            continue
+        nums.add(int(num))
+    return sorted(nums)
+
+
 def is_speed_fix(repo, pull, token):
     """A speed-fix PR has the speed-fix label, links a speed-fix issue, or says 'Speed-fix: yes'."""
     if "speed-fix" in label_names(pull):
@@ -458,10 +475,12 @@ def is_speed_fix(repo, pull, token):
     body = pull.get("body") or ""
     if re.search(r"^\s*(?:[-*]\s*)?speed-fix\s*:\s*\**\s*yes\b", body, re.I | re.M):
         return True
-    for num in sorted(set(int(n) for n in ISSUE_LINK.findall(body))):
+    for num in local_issue_refs(repo, body):
         try:
             issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
         except Refused as err:
+            if "404" in str(err):
+                continue  # no such issue in this repo, so not a speed-fix link
             raise Refused("Could not read linked issue #%d to tell whether this is a speed-fix PR (%s). Gate not ready." % (num, err))
         if "speed-fix" in label_names(issue):
             return True
@@ -493,6 +512,11 @@ def speed_proof_problems(comments, sha):
         problems.append("speed-fix: the benchmark proof does not name the commit measured after the change")
     elif not sha.startswith(m.group(1)):
         problems.append("speed-fix: the after benchmark was measured on %s, not on this head %s" % (m.group(1), sha[:12]))
+    b = SPEED_BEFORE_SHA_RE.search(body)
+    if not b or len(b.group(1)) < 7:
+        problems.append("speed-fix: the benchmark proof does not name the base commit measured before the change")
+    elif sha.startswith(b.group(1)):
+        problems.append("speed-fix: the before benchmark was measured on the head, not on the base")
     return problems
 
 
@@ -519,8 +543,9 @@ def ci_problems(repo, sha, token):
             bad.append("%s (%s)" % (r.get("name"), r.get("conclusion")))
     if bad:
         return ["speed-fix: CI checks not all passing: " + ", ".join(bad)]
-    if not any(r.get("conclusion") == "success" for r in runs):
-        return ["speed-fix: no CI check on this head actually ran and passed (all skipped or neutral)"]
+    tests = [r for r in runs if (r.get("name") or "") in ("full-checks", "soft-checks")]
+    if not any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in tests):
+        return ["speed-fix: the full-checks or soft-checks test job did not run and pass on this head"]
     return []
 
 
@@ -534,10 +559,13 @@ def do_gate(a, token):
     sha = pull["head"]["sha"].lower()
     base = (pull.get("base") or {}).get("ref") or ""
     into_main = base == "main"
+    problems_base = []
+    if not into_main and not base.startswith("section/"):
+        problems_base.append("unsupported base %s: only PRs into main or section/** are gated here" % (base or "unknown"))
     seats, provs, where, risky, bmodels = builder_info(a.repo, a.pr, token)
     comments = list_comments(a.repo, a.pr, token)
     print("PR #%d head %s, base %s" % (a.pr, sha, base or "unknown"))
-    problems = []
+    problems = list(problems_base)
     if not seats:
         problems.append("builder seat unknown: add 'Builder seat:', 'Builder provider:' and 'Builder model:' to the PR body")
     if risky is None:

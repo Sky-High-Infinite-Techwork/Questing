@@ -38,7 +38,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 def run_once(cmd, cwd, timeout):
     start = time.perf_counter()
-    proc = subprocess.run(cmd, shell=True, cwd=cwd, timeout=timeout,
+    proc = subprocess.run(cmd, shell=True, cwd=cwd, timeout=timeout,  # nosec B602 - the benchmark command is chosen by the seat, like a shell alias
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return time.perf_counter() - start, proc.returncode
 
@@ -54,13 +54,19 @@ def do_run(a):
         secs, code = run_once(a.cmd, a.cwd, a.timeout)
         times.append(round(secs, 4))
         codes.append(code)
-    sha = a.sha
-    if not sha:
-        try:
-            sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=a.cwd, capture_output=True,
-                                 text=True, timeout=20).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            sha = ""
+    try:
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=a.cwd, capture_output=True,
+                             text=True, timeout=20).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=a.cwd,
+                               capture_output=True, text=True, timeout=20).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        sha, dirty = "", ""
+    if a.sha and a.sha.lower() != sha.lower():
+        print("Refused: --sha %s is not the checked-out commit %s." % (a.sha[:12], sha[:12] or "unknown"), file=sys.stderr)
+        return 2
+    if dirty:
+        print("Refused: the checkout has uncommitted changes, so the commit does not match what was measured.", file=sys.stderr)
+        return 2
     result = {
         "label": a.label,
         "cmd": a.cmd,
@@ -103,6 +109,14 @@ def judge(before, after):
             reasons.append("%s had a failed run" % name)
     if (before.get("cmd") or "") != (after.get("cmd") or ""):
         reasons.append("before and after ran different commands")
+    for key, label in (("machine", "machine"), ("cpus", "CPU count"), ("warmup", "warm-up setting")):
+        if before.get(key) != after.get(key):
+            reasons.append("before and after used a different %s" % label)
+    bsha = (before.get("sha") or "").lower()
+    if not SHA_RE.match(bsha):
+        reasons.append("before benchmark does not record the full commit it measured")
+    elif bsha == (after.get("sha") or "").lower():
+        reasons.append("before and after were measured on the same commit")
     if int(before.get("runs") or 0) != int(after.get("runs") or 0):
         reasons.append("before and after used different run counts")
     medians = {}

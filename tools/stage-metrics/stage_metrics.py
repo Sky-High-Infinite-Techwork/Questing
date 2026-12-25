@@ -214,6 +214,16 @@ def trusted_only(comments):
     return [c for c in comments if (c.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS]
 
 
+def all_comments(repo, num, token):
+    out, page = [], 1
+    while True:
+        batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, num, page), token) or []
+        out.extend(batch)
+        if len(batch) < 100:
+            return out
+        page += 1
+
+
 def all_check_runs(repo, sha, token):
     runs, page = [], 1
     while sha:
@@ -226,8 +236,8 @@ def all_check_runs(repo, sha, token):
     return runs
 
 
-def ready_time(repo, issue_num, issue_created, token):
-    """When the issue last became claimable: the latest 'ready' label before the claim, else issue creation.
+def ready_time(repo, issue_num, issue_created, token, before=None):
+    """When the issue became claimable for this claim: the latest 'ready' label before the claim, else issue creation.
 
     Uses the issue timeline. Falls back to issue creation if the timeline cannot be read.
     """
@@ -239,6 +249,8 @@ def ready_time(repo, issue_num, issue_created, token):
             for ev in events:
                 if ev.get("event") == "labeled" and ((ev.get("label") or {}).get("name") or "").lower() == "ready":
                     t = parse_iso(ev.get("created_at"))
+                    if t and before and t > before:
+                        continue
                     if t and (latest is None or t > latest):
                         latest = t
             if len(events) < 100:
@@ -255,7 +267,7 @@ def measure_pr(repo, pr_num, token):
     pr = api("GET", "/repos/%s/pulls/%d" % (repo, pr_num), token)
     if not pr.get("merged_at"):
         raise ValueError("PR #%d is not merged, so it is not measured." % pr_num)
-    comments = trusted_only(api("GET", "/repos/%s/issues/%d/comments?per_page=100" % (repo, pr_num), token) or [])
+    comments = trusted_only(all_comments(repo, pr_num, token))
     head_sha = (pr.get("head") or {}).get("sha") or ""
     check_runs = all_check_runs(repo, head_sha, token)
 
@@ -270,14 +282,18 @@ def measure_pr(repo, pr_num, token):
         issue_num = linked[0]
         try:
             issue = api("GET", "/repos/%s/issues/%d" % (repo, issue_num), token)
-            issue_comments = trusted_only(api("GET", "/repos/%s/issues/%d/comments?per_page=100" % (repo, issue_num), token) or [])
+            issue_comments = trusted_only(all_comments(repo, issue_num, token))
             issue_created = parse_iso(issue.get("created_at"))
-            ready_at = ready_time(repo, issue_num, issue_created, token)
+            # The claim that led to this PR is the latest claim posted before the PR was opened.
             claim_time = None
             for c in issue_comments:
                 if CLAIM_RE.search(c.get("body") or ""):
-                    claim_time = parse_iso(c.get("created_at"))
-                    break
+                    ct = parse_iso(c.get("created_at"))
+                    if ct and pr_created and ct > pr_created:
+                        continue
+                    if ct and (claim_time is None or ct > claim_time):
+                        claim_time = ct
+            ready_at = ready_time(repo, issue_num, issue_created, token, before=claim_time)
             if ready_at and claim_time:
                 claim_wait_min = mins_between(ready_at, claim_time)
             if claim_time and pr_created:
@@ -304,15 +320,29 @@ def measure_pr(repo, pr_num, token):
     review_wait_min = mins_between(pr_created, first_review_at)
     review_rounds = max(1, len(reviewed_shas)) if reviewed_shas else 0
 
-    ci_durations = []
-    for cr in check_runs:
-        s = parse_iso(cr.get("started_at"))
-        e = parse_iso(cr.get("completed_at"))
-        d = mins_between(s, e)
-        if d is not None:
-            ci_durations.append(d)
-    ci_min = round(max(ci_durations), 2) if ci_durations else None
-    queue_wait_min = mins_between(last_pass_at, pr_merged) if (last_pass_at and pr_merged) else None
+    # Elapsed CI time: from the first check starting to the last check finishing, so jobs that run one after another add up.
+    ci_starts = [parse_iso(cr.get("started_at")) for cr in check_runs if parse_iso(cr.get("started_at"))]
+    ci_ends = [parse_iso(cr.get("completed_at")) for cr in check_runs if parse_iso(cr.get("completed_at"))]
+    ci_min = mins_between(min(ci_starts), max(ci_ends)) if ci_starts and ci_ends else None
+    # Queue wait only exists for PRs merged into main through the merge queue.
+    queued_at = None
+    base_name = (pr.get("base") or {}).get("ref") or ""
+    if base_name == "main":
+        try:
+            page = 1
+            while True:
+                events = api("GET", "/repos/%s/issues/%d/timeline?per_page=100&page=%d" % (repo, pr_num, page), token) or []
+                for ev in events:
+                    if ev.get("event") == "added_to_merge_queue":
+                        t = parse_iso(ev.get("created_at"))
+                        if t and (queued_at is None or t > queued_at):
+                            queued_at = t
+                if len(events) < 100:
+                    break
+                page += 1
+        except Exception:
+            queued_at = None
+    queue_wait_min = mins_between(queued_at, pr_merged) if (queued_at and pr_merged) else None
 
     row = {
         "pr": pr_num,
@@ -340,6 +370,7 @@ def load_rows(log_path):
             line = line.strip()
             if line:
                 rows.append(json.loads(line))
+    rows.sort(key=lambda r: r.get("merged_at") or "")
     return rows
 
 
@@ -369,17 +400,18 @@ def analyze(rows, baseline, window=10):
         if not vals:
             continue
         med = round(statistics.median(vals), 2)
-        ratio = round(med / budget, 2) if budget else 0.0
+        ratio = (med / budget) if budget else 0.0
         breaches = sum(1 for v in vals if v > budget)
-        summary[stage] = {"median": med, "budget": budget, "ratio": ratio, "samples": len(vals), "breaches": breaches}
+        summary[stage] = {"median": med, "budget": budget, "ratio": round(ratio, 2), "samples": len(vals), "breaches": breaches}
         scored.append((ratio, stage, med, budget, breaches))
+        over_exact = ratio > 1.0
     scored.sort(reverse=True)
     slowest = scored[0] if scored else None
     # Open an issue only after the configured number of breaches in a row, counting back from the newest PR.
     need = int(baseline.get("open_issue_after_consecutive_breaches") or 1)
     over_budget = []
     for s in scored:
-        if s[0] <= 1.0:
+        if not (s[3] and s[2] > s[3]):
             continue
         stage, budget = s[1], s[3]
         streak = 0
