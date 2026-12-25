@@ -788,7 +788,8 @@ def do_gate(a, token):
     required_roles = GATE_ROLES if into_main else ("critic",)
     role_passes = {}
     for role in required_roles + ("compliance",):
-        res = [r for r in results_for(comments, role, sha) if r["seat"] not in seats]
+        res = [r for r in results_for(comments, role, sha)
+               if r["seat"] not in seats or r["verdict"] == "fail"]
         if where == "human claim":
             res = [r for r in res if not (r["verdict"] == "pass" and (r["provider"] or "").lower() == "human")]
         if not risky_final and bmodels:
@@ -816,7 +817,7 @@ def do_gate(a, token):
         for role in GATE_ROLES:
             if role in required_roles:
                 continue
-            fails = [r for r in results_for(comments, role, sha) if r["seat"] not in seats and r["verdict"] == "fail"]
+            fails = [r for r in results_for(comments, role, sha) if r["verdict"] == "fail"]
             if fails:
                 msg = "%s: fail by %s" % (role, ", ".join(str(r["seat"]) for r in fails))
                 problems.append(msg)

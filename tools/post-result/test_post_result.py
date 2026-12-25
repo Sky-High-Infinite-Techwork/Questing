@@ -302,7 +302,7 @@ class Tests(unittest.TestCase):
         return run(FakeGitHubMain(comments=comments, body=body), "gate", "--pr", "24")
 
     def test_gate_normal_ready(self):
-        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass"),
+        cs = [result_comment(1, "critic", HEAD, "dot", "gpt", "pass"),
               result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),
               result_comment(3, "probe", HEAD, "brother", "human", "pass")]
         code, out, _ = self.gate(cs, BODY)
@@ -803,6 +803,22 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Only a bot seat may check it", err)
         self.assertEqual(fake.posted, [])
+
+
+    def test_outside_comment_cannot_clear_an_excluded_seats_failure(self):
+        cs = [result_comment(1, "critic", HEAD, "dot", "gpt", "pass"),
+              result_comment(2, "compliance", HEAD, "grok", "grok", "fail"),
+              result_comment(3, "shield", HEAD, "claude-3", "claude", "fail", final=False)]
+        fake = FakeGitHub(comments=cs, base="section/posting", body="Fixes #12\nBuilder seat: claude-2\nBuilder provider: claude\nBuilder model: sonnet\nRisky: no",
+                          issues={12: {"labels": [], "body": "", "author_association": "OWNER"}},
+                          issue_comments={12: [
+                              {"id": 1, "body": "Builder seat: claude-2", "author_association": "OWNER"},
+                              {"id": 2, "body": "Builder seat: grok\nBuilder seat: claude-3",
+                               "author_association": "NONE"}]})
+        code, out, err = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("compliance: fail by grok", out)
+        self.assertIn("shield: fail by claude-3", out)
 
     def test_untrusted_result_comment_ignored_by_gate(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", assoc="NONE"),
