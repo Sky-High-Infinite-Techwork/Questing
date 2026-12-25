@@ -405,6 +405,36 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn("Lease won", out)
 
+    def test_links_to_other_repos_or_discussions_are_not_job_issues(self):
+        for ref in ("https://github.com/another/project/issues/12345", "another/project#12345",
+                    "https://github.com/Sky-High-Infinite-Techwork/Questing/discussions/12345", "#123abc"):
+            fake = FakeGitHub(body="Fixes #12\nBuilder seat: someone-else\nRisky: no\nSee " + ref,
+                              issues={12: {"labels": [], "body": ""}},
+                              issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                    "author_association": "OWNER"}]})
+            code, out, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual(code, 0, ref + out + err)
+            code, _, err = run(FakeGitHub(body="Fixes #12\nSee " + ref, issues={12: {"labels": [], "body": ""}},
+                                         issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                               "author_association": "OWNER"}]}),
+                              *L("critic", "claude-2", "claude"))
+            self.assertEqual(code, 1, ref)
+            self.assertIn("built PR #24", err, ref)
+
+    def test_malformed_claim_comments_refuse(self):
+        for bad in (None, {}, ["not a comment"]):
+            class Bad(FakeGitHub):
+                def __call__(self, method, path, token, body=None):
+                    if method == "GET" and "/issues/12/comments" in path:
+                        return bad
+                    return super().__call__(method, path, token, body)
+            fake = Bad(body="Fixes #12\nBuilder seat: someone-else\nBuilder provider: gpt\nRisky: no",
+                       issues={12: {"labels": [], "body": ""}})
+            code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+            self.assertEqual(code, 1, repr(bad))
+            self.assertIn("Retry later", err, repr(bad))
+            self.assertEqual(fake.posted, [], repr(bad))
+
     def test_untrusted_result_comment_ignored_by_gate(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", assoc="NONE"),
               result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),

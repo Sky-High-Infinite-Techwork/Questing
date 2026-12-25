@@ -58,7 +58,6 @@ PROVIDER_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]provider\s*:\s*\**\s*([A
 RISKY_LINE = re.compile(r"^\s*(?:[-*]\s*)?risky\s*:\s*\**\s*(yes|no)\b", re.I | re.M)
 MODEL_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]model\s*:\s*\**\s*(\S+)", re.I | re.M)
 FINAL_ROLES = ("critic", "shield", "probe")
-ISSUE_LINK = re.compile(r"(?:#|/(?:issues|discussions)/)(\d+)")
 
 
 class Refused(Exception):
@@ -107,6 +106,9 @@ def api(method, path, token, body=None):
     try:
         return json.loads(raw)
     except ValueError:
+        if method != "GET":
+            raise Refused("GitHub sent an answer that is not valid JSON on %s %s. The post may have gone through. "
+                          "Check the PR before you retry." % (method, path))
         raise Refused("GitHub sent an answer that is not valid JSON on %s %s. Nothing was posted." % (method, path))
 
 
@@ -119,7 +121,9 @@ def list_comments(repo, pr, token):
     comments, page = [], 1
     while True:
         batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, pr, page), token)
-        comments.extend(c for c in (batch or []) if trusted(c))
+        if not isinstance(batch, list) or not all(isinstance(c, dict) for c in batch):
+            raise Refused("GitHub sent a comment list that could not be read on issue or PR #%d. Nothing was posted." % pr)
+        comments.extend(c for c in batch if trusted(c))
         if not batch or len(batch) < 100:
             return comments
         page += 1
@@ -167,7 +171,7 @@ def builder_info(repo, pr, token):
         risky = m.group(1).lower() == "yes"
     where = "PR body" if seats else "linked issue claim"
     models_found = set(models)
-    linked = sorted(set(int(n) for n in ISSUE_LINK.findall(body)))
+    linked = linked_job_issues(repo, body)
     claimed = set()
     for num in linked:
         try:
@@ -468,6 +472,20 @@ def label_names(item):
 
 LOCAL_REF_RE = re.compile(
     r"(?:(?<![\w/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b)|(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))", re.I)
+
+
+LOCAL_PATH_RE = re.compile(r"(?:https://github\.com/([\w.-]+/[\w.-]+))?/(issues)/(\d+)\b", re.I)
+
+
+def linked_job_issues(repo, body):
+    """Local issue numbers a PR body links: local_issue_refs, plus /issues/N paths in this repo.
+    Links to other repositories and to discussions are not job issues here."""
+    nums = set(local_issue_refs(repo, body))
+    for m in LOCAL_PATH_RE.finditer(body or ""):
+        if m.group(1) and m.group(1).lower() != repo.lower():
+            continue
+        nums.add(int(m.group(3)))
+    return sorted(nums)
 
 
 def local_issue_refs(repo, body):
