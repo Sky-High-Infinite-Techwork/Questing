@@ -38,7 +38,24 @@ class FakeGitHub:
         self.race = race
         self.next_id = 1000
 
+    def graphql_links(self):
+        """Job issues GitHub links to the PR. Default: issue #12 when the test defines it, else issue #1."""
+        if hasattr(self, "links"):
+            return self.links
+        return [12] if 12 in self.issues else [1]
+
     def __call__(self, method, path, token, body=None):
+        if method == "POST" and path == "/graphql":
+            links = self.graphql_links()
+            if isinstance(links, Exception):
+                raise links
+            if links == "malformed":
+                return {"data": {"repository": None}}
+            repo = pr.DEFAULT_REPO
+            nodes = [{"number": n, "repository": {"nameWithOwner": repo}} for n in links]
+            return {"data": {"repository": {"pullRequest": {
+                "closingIssuesReferences": {"nodes": nodes, "pageInfo": {"hasNextPage": False}},
+                "timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
         if method == "GET" and "labels=pause-all" in path:
             return [{"number": n} for n in self.paused_issues]
         if method == "GET" and "/files" in path:
@@ -54,12 +71,16 @@ class FakeGitHub:
         if method == "GET" and "/issues/" in path and "/comments" not in path:
             num = int(path.rsplit("/", 1)[1])
             if num in self.issues:
-                return self.issues[num]
+                return dict({"number": num}, **self.issues[num])
+            if num == 1 and 12 not in self.issues:
+                return {"number": 1, "body": self.body, "labels": [], "author_association": "OWNER"}
             raise pr.Refused("404")
         if method == "GET" and "/comments" in path:
             num = int(path.split("/issues/")[1].split("/")[0])
             if num != 24 and num in self.issue_comments:
                 return list(self.issue_comments[num]) if "page=1" in path else []
+            if num == 1 and 12 not in self.issues and num not in self.issue_comments:
+                return [{"id": 1, "body": self.body, "author_association": "OWNER"}] if "page=1" in path else []
             return list(self.comments) if "page=1" in path else []
         if method == "POST" and "/comments" in path:
             self.next_id += 1
@@ -71,6 +92,20 @@ class FakeGitHub:
                                       "author_association": "OWNER"})
             return c
         raise AssertionError("unexpected call %s %s" % (method, path))
+
+
+
+def graphql_response(closing=(), timeline=()):
+    repo = {"nameWithOwner": pr.DEFAULT_REPO}
+    def issue(n, repo_name=None):
+        return {"number": n, "repository": {"nameWithOwner": repo_name or pr.DEFAULT_REPO}}
+    nodes = []
+    for item in timeline:
+        nodes.append(item)
+    return {"data": {"repository": {"pullRequest": {
+        "closingIssuesReferences": {"nodes": [issue(*c) if isinstance(c, tuple) else issue(c) for c in closing],
+                                    "pageInfo": {"hasNextPage": False}},
+        "timelineItems": {"nodes": nodes, "pageInfo": {"hasNextPage": False}}}}}}
 
 
 def run(fake, *args):
@@ -109,6 +144,17 @@ def R(role, seat, provider, verdict, sha=HEAD, model="checker-model"):
     return ["result", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider,
             "--verdict", verdict, "--model", model]
 
+
+
+class ExplicitGraphQL(FakeGitHub):
+    def __init__(self, response, **kw):
+        super().__init__(**kw)
+        self.response = response
+
+    def __call__(self, method, path, token, body=None):
+        if method == "POST" and path == "/graphql":
+            return self.response
+        return super().__call__(method, path, token, body)
 
 class Tests(unittest.TestCase):
     def test_short_sha_refused(self):
@@ -210,13 +256,13 @@ class Tests(unittest.TestCase):
         fake = FakeGitHub(body="Fixes #12", issues={12: {"labels": [{"name": "orch:grok"}]}})
         code, _, err = run(fake, *L("probe", "grok", "grok"))
         self.assertEqual(code, 1)
-        self.assertIn("built PR #24", err)
+        self.assertIn("no linked job issue with a claim", err)
 
     def test_unknown_builder_refuses_check_role(self):
         fake = FakeGitHub(body="No builder named here")
         code, _, err = run(fake, *L("critic", "grok", "grok"))
         self.assertEqual(code, 1)
-        self.assertIn("Cannot tell which seat built", err)
+        self.assertIn("no linked job issue with a claim", err)
 
     def test_builder_may_post_fix_round(self):
         fake = FakeGitHub()
@@ -258,7 +304,7 @@ class Tests(unittest.TestCase):
         return run(FakeGitHubMain(comments=comments, body=body), "gate", "--pr", "24")
 
     def test_gate_normal_ready(self):
-        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass"),
+        cs = [result_comment(1, "critic", HEAD, "dot", "gpt", "pass"),
               result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),
               result_comment(3, "probe", HEAD, "brother", "human", "pass")]
         code, out, _ = self.gate(cs, BODY)
@@ -356,6 +402,623 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("built PR #24", err)
 
+    def spoof_fake(self, mode):
+        """A PR whose body names a false builder, linked to job issue #12 claimed by claude-2."""
+        spoof = "Part 1 of 2. #12\nBuilder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no"
+        issues = {} if mode == "missing" else {12: {"labels": [], "body": ""}}
+        claim = {12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude",
+                       "author_association": "OWNER"}]}
+
+        class Lookup(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "GET" and "/issues/12" in path:
+                    if mode == "api" and "/comments" not in path:
+                        raise pr.Refused("GitHub answered 500 on GET %s. Nothing was posted." % path, status=500)
+                    if mode == "comments" and "/comments" in path:
+                        raise pr.Refused("GitHub answered 502 on GET %s. Nothing was posted." % path, status=502)
+                    if mode == "json" and "/comments" not in path:
+                        return ["not", "an", "issue"]
+                return super().__call__(method, path, token, body)
+        fake = Lookup(body=spoof, issues=issues, issue_comments=claim)
+        fake.links = [12]
+        return fake
+
+    def test_failed_linked_issue_lookup_refuses_check_lease_and_result(self):
+        for mode in ("api", "comments", "missing", "json"):
+            fake = self.spoof_fake(mode)
+            code, _, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual(code, 1, mode)
+            if mode == "missing":
+                self.assertIn("no linked job issue with a claim", err, mode)
+            else:
+                self.assertIn("issue #12", err, mode)
+                self.assertIn("Retry later", err, mode)
+            with_lease(fake, "critic", "grok", "grok")
+            code, _, err = run(fake, *R("critic", "grok", "grok", "pass"))
+            self.assertEqual(code, 1, mode)
+            if mode == "missing":
+                self.assertIn("no linked job issue with a claim", err, mode)
+            else:
+                self.assertIn("Retry later", err, mode)
+            self.assertEqual(fake.posted, [], mode)
+
+    def test_body_line_spoof_refused_when_claim_lookup_fails(self):
+        for mode in ("api", "comments", "missing", "json"):
+            fake = self.spoof_fake(mode)
+            code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+            self.assertEqual(code, 1, mode)
+            if mode == "missing":
+                self.assertIn("no linked job issue with a claim", err, mode)
+            else:
+                self.assertIn("fails closed", err, mode)
+            self.assertEqual(fake.posted, [], mode)
+
+    def test_linked_issue_claim_normal_path_still_passes(self):
+        fake = self.spoof_fake("ok")
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("Lease won", out)
+
+
+    def test_links_to_other_repos_or_discussions_are_not_job_issues(self):
+        foreign = graphql_response(closing=[(12, pr.DEFAULT_REPO), (800, "another/project")])
+        fake = ExplicitGraphQL(foreign, body="Builder seat: someone-else\nRisky: no",
+                               issues={12: {"labels": [], "body": ""},
+                                       800: {"labels": [{"name": "orch:grok"}], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+
+    def test_malformed_claim_comments_refuse(self):
+        for bad in (None, {}, ["not a comment"]):
+            class Bad(FakeGitHub):
+                def __call__(self, method, path, token, body=None):
+                    if method == "GET" and "/issues/12/comments" in path:
+                        return bad
+                    return super().__call__(method, path, token, body)
+            fake = Bad(body="Fixes #12\nBuilder seat: someone-else\nBuilder provider: gpt\nRisky: no",
+                       issues={12: {"labels": [], "body": ""}})
+            code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+            self.assertEqual(code, 1, repr(bad))
+            self.assertIn("Retry later", err, repr(bad))
+            self.assertEqual(fake.posted, [], repr(bad))
+
+    def test_malformed_claim_records_refuse(self):
+        spoof = "Fixes #12\nBuilder seat: someone-else\nBuilder provider: gpt\nRisky: no"
+        claim = [{"id": 1, "body": "Builder seat: claude-2", "author_association": "OWNER"}]
+
+        class EmptyIssue(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "GET" and path.endswith("/issues/12"):
+                    return {}
+                return super().__call__(method, path, token, body)
+
+        class NoAssociation(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "GET" and "/issues/12/comments" in path:
+                    return [{"id": 1, "body": "Builder seat: claude-2"}] if "page=1" in path else []
+                return super().__call__(method, path, token, body)
+        fake = EmptyIssue(body=spoof, issues={12: {"labels": [], "body": ""}}, issue_comments={12: claim})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("Retry later", err)
+        self.assertEqual(fake.posted, [])
+        fake = NoAssociation(body=spoof, issues={12: {"labels": [], "body": ""}}, issue_comments={12: claim})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("no linked job issue with a claim", err)
+        self.assertEqual(fake.posted, [])
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("no linked job issue with a claim", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_linked_pull_request_is_not_a_job_issue(self):
+        fake = FakeGitHub(body="Follows #9\nFixes #12",
+                          issues={9: {"labels": [], "body": "Builder seat: grok", "pull_request": {}},
+                                  12: {"labels": [], "body": ""}},
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                "author_association": "OWNER"}]})
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+
+    def test_external_issue_urls_are_not_local_job_issues(self):
+        response = graphql_response(closing=[(12, pr.DEFAULT_REPO), (800, "another/project")])
+        fake = ExplicitGraphQL(response, body="See https://gitlab.com/org/project/-/issues/800",
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+    def spoof_with_ref(self, ref):
+        return FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nRisky: no\nHandoff:\n" + ref,
+                          issues={12: {"labels": [], "body": ""}},
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                "author_association": "OWNER"}]})
+
+
+    def test_same_repo_issue_link_forms_still_find_the_claim(self):
+        response = graphql_response(closing=[12])
+        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nRisky: no",
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+
+    def test_markdown_link_to_other_repo_is_not_a_local_issue(self):
+        response = graphql_response(closing=[12], timeline=[
+            {"__typename": "CrossReferencedEvent",
+             "source": {"__typename": "PullRequest", "number": 9}}])
+        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nRisky: no",
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+    def test_malformed_pull_request_marker_refuses(self):
+        for marker in (None, False):
+            fake = FakeGitHub(body="Fixes #12\nBuilder seat: someone-else\nRisky: no",
+                              issues={12: {"labels": [], "body": "Builder seat: claude-2", "pull_request": marker}})
+            code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+            self.assertEqual(code, 1, repr(marker))
+            self.assertIn("Retry later", err, repr(marker))
+            self.assertEqual(fake.posted, [], repr(marker))
+
+
+    def test_text_that_only_looks_like_an_issue_link_is_ignored(self):
+        response = graphql_response(closing=[])
+        fake = ExplicitGraphQL(response, body="Builder seat: claude-2\nRisky: no",
+                               issues={})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("Link the job issue", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_trusted_claim_comment_without_body_refuses(self):
+        class NoBody(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "GET" and "/issues/12/comments" in path:
+                    return [{"id": 1, "author_association": "OWNER"}] if "page=1" in path else []
+                return super().__call__(method, path, token, body)
+        fake = NoBody(body="Fixes #12\nBuilder seat: someone-else\nRisky: no",
+                      issues={12: {"labels": [], "body": ""}})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("Retry later", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_unreadable_issue_labels_or_body_refuse(self):
+        for bad in ({"labels": "orch:duet", "body": None}, {"labels": [{"noname": 1}], "body": ""},
+                    {"labels": [], "body": ["x"]}):
+            issue = dict({"number": 12}, **bad)
+
+            class Bad(FakeGitHub):
+                def __call__(self, method, path, token, body=None):
+                    if method == "GET" and path.endswith("/issues/12"):
+                        return issue
+                    return super().__call__(method, path, token, body)
+            fake = Bad(body="Fixes #12\nBuilder seat: someone-else\nRisky: no", issues={12: {"labels": []}})
+            code, _, err = run(fake, *L("critic", "duet", "claude"))
+            self.assertEqual(code, 1, repr(bad))
+            self.assertIn("Retry later", err, repr(bad))
+            self.assertEqual(fake.posted, [], repr(bad))
+
+    def test_graphql_linked_issue_finds_builder(self):
+        fake = FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nRisky: no",
+                          issues={12: {"labels": [], "body": ""}},
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                "author_association": "OWNER"}]})
+        fake.links = [12]
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+    def test_graphql_no_linked_issue_refuses_check_even_with_body_builder(self):
+        fake = FakeGitHub(body=BODY)
+        fake.links = []
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("Fixes #N", err)
+        self.assertEqual(fake.posted, [])
+        code, _, err = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 1)
+        self.assertIn("Fixes #N", err)
+
+    def test_graphql_error_and_malformed_refuse_check(self):
+        for links in (pr.Refused("GitHub answered 502 on POST /graphql. Nothing was posted.", status=502), "malformed"):
+            fake = FakeGitHub(body=BODY)
+            fake.links = links
+            code, _, err = run(fake, *L("probe", "grok", "grok"))
+            self.assertEqual(code, 1, repr(links))
+            self.assertIn("Retry later", err, repr(links))
+            self.assertEqual(fake.posted, [], repr(links))
+
+    def test_body_spoof_does_not_hide_graphql_linked_builder(self):
+        fake = FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no",
+                          issues={12: {"labels": [], "body": ""}},
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                "author_association": "OWNER"}]})
+        fake.links = [12]
+        code, _, err = run(fake, *L("shield", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_fix_round_allowed_when_no_linked_issue_or_lookup_fails(self):
+        for links in ([], pr.Refused("GitHub answered 502 on POST /graphql. Nothing was posted.", status=502)):
+            fake = FakeGitHub(body=BODY)
+            fake.links = links
+            code, out, err = run(fake, *R("fix-round", "claude-2", "claude", "pass"))
+            self.assertEqual(code, 0, repr(links) + out + err)
+
+    def test_timeline_mention_from_issue_still_excludes_the_builder(self):
+        class Timeline(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "POST" and path == "/graphql":
+                    repo = {"nameWithOwner": pr.DEFAULT_REPO}
+                    return {"data": {"repository": {"pullRequest": {
+                        "closingIssuesReferences": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+                        "timelineItems": {"nodes": [
+                            {"__typename": "CrossReferencedEvent",
+                             "source": {"__typename": "Issue", "number": 12, "repository": repo}},
+                            {"__typename": "CrossReferencedEvent",
+                             "source": {"__typename": "PullRequest", "number": 9}}],
+                            "pageInfo": {"hasNextPage": False}}}}}}
+                return super().__call__(method, path, token, body)
+        fake = Timeline(body="Builder seat: someone-else\nRisky: no", issues={12: {"labels": [], "body": ""}},
+                        issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                              "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("no linked job issue with a claim", err)
+        self.assertEqual(fake.posted, [])
+
+
+    def test_timeline_connected_issue_counts_as_link(self):
+        class Timeline(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "POST" and path == "/graphql":
+                    repo = {"nameWithOwner": pr.DEFAULT_REPO}
+                    return {"data": {"repository": {"pullRequest": {
+                        "closingIssuesReferences": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+                        "timelineItems": {"nodes": [
+                            {"__typename": "ConnectedEvent",
+                             "subject": {"__typename": "Issue", "number": 12, "repository": repo}}],
+                            "pageInfo": {"hasNextPage": False}}}}}}
+                return super().__call__(method, path, token, body)
+        fake = Timeline(body="Builder seat: someone-else\nRisky: no", issues={12: {"labels": [], "body": ""}},
+                        issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                              "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+
+    def test_malformed_linked_issue_metadata_refuses(self):
+        class Timeline(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "POST" and path == "/graphql":
+                    repo = {"nameWithOwner": pr.DEFAULT_REPO}
+                    return {"data": {"repository": {"pullRequest": {
+                        "closingIssuesReferences": {"nodes": [
+                            {"number": 12, "repository": repo},
+                            {"number": 13, "repository": {}}],
+                            "pageInfo": {"hasNextPage": False}},
+                        "timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
+                return super().__call__(method, path, token, body)
+        fake = Timeline(body="Builder seat: someone-else\nRisky: no", issues={12: {"labels": [], "body": ""}},
+                        issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                              "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("could not be read", err)
+        self.assertEqual(fake.posted, [])
+
+
+    def test_section_branch_body_ref_allows_non_builder_and_refuses_builder(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[]),
+                               body="Part 1 of 2.\nFixes #12\nBuilder seat: someone-else\nBuilder provider: gpt\nRisky: no",
+                               base="section/posting",
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+    def test_disconnected_issue_still_excludes_the_builder(self):
+        repo = {"nameWithOwner": pr.DEFAULT_REPO}
+        response = graphql_response(closing=[], timeline=[
+            {"__typename": "ConnectedEvent",
+             "subject": {"__typename": "Issue", "number": 12, "repository": repo}}])
+        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nRisky: no",
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+
+    def test_human_claim_allows_a_bot_check(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[12]),
+                               body="Fixes #12\nRisky: no",
+                               issues={12: {"labels": [{"name": "who:human"}, {"name": "claimed"}], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Claimed by me. I'll update when I can.",
+                                                     "author_association": "OWNER"}]})
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+    def test_no_job_issue_refusal_names_both_link_ways(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[]), body="Builder seat: claude-2\nRisky: no")
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("Fixes #N", err)
+        self.assertIn("Development sidebar", err)
+        self.assertEqual(fake.posted, [])
+        code, out, err = run(fake, *R("fix-round", "claude-2", "claude", "pass"))
+        self.assertEqual(code, 0, out + err)
+
+    def test_missing_labels_refuse_a_check_role(self):
+        class NoLabels(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "GET" and path.endswith("/issues/12"):
+                    return {"number": 12, "body": ""}
+                return super().__call__(method, path, token, body)
+        fake = NoLabels(body="Fixes #12\nBuilder seat: someone-else\nRisky: no",
+                        issues={12: {"labels": [], "body": ""}},
+                        issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                              "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("Retry later", err)
+        self.assertEqual(fake.posted, [])
+
+
+    def test_human_builder_cannot_be_checked_by_a_human_seat(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[12]),
+                               body="Fixes #12\nRisky: no",
+                               issues={12: {"labels": [{"name": "who:human"}], "body": "", "author_association": "OWNER"}},
+                               issue_comments={12: [{"id": 1, "body": "Claimed by me. I'll update when I can.",
+                                                     "author_association": "OWNER"}]})
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+        fake.posted = []
+        code, _, err = run(fake, *L("critic", "brother", "human"))
+        self.assertEqual(code, 1)
+        self.assertIn("Only a bot seat may check it", err)
+        self.assertEqual(fake.posted, [])
+
+
+    def test_outside_comment_cannot_clear_an_excluded_seats_failure(self):
+        cs = [result_comment(1, "critic", HEAD, "dot", "gpt", "pass"),
+              result_comment(2, "compliance", HEAD, "grok", "grok", "fail"),
+              result_comment(3, "shield", HEAD, "claude-3", "claude", "fail", final=False)]
+        fake = FakeGitHub(comments=cs, base="section/posting", body="Fixes #12\nBuilder seat: claude-2\nBuilder provider: claude\nBuilder model: sonnet\nRisky: no",
+                          issues={12: {"labels": [], "body": "", "author_association": "OWNER"}},
+                          issue_comments={12: [
+                              {"id": 1, "body": "Builder seat: claude-2", "author_association": "OWNER"},
+                              {"id": 2, "body": "Builder seat: grok\nBuilder seat: claude-3",
+                               "author_association": "NONE"}]})
+        code, out, err = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("compliance: fail by grok", out)
+        self.assertIn("shield: fail by claude-3", out)
+
+
+    def test_untrusted_seat_does_not_clear_human_builder_protection(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[12]),
+                               body="Fixes #12\nRisky: no",
+                               issues={12: {"labels": [{"name": "who:human"}], "body": ""}},
+                               issue_comments={12: [
+                                   {"id": 1, "body": "Claimed by me. I'll update when I can.",
+                                    "author_association": "OWNER"},
+                                   {"id": 2, "body": "Builder seat: grok", "author_association": "NONE"}]})
+        code, out, err = run(fake, *L("critic", "dot", "gpt"))
+        self.assertEqual(code, 0, out + err)
+        fake.posted = []
+        code, _, err = run(fake, *L("critic", "brother", "human"))
+        self.assertEqual(code, 1)
+        self.assertIn("Only a bot seat may check it", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_foreign_body_ref_is_not_proof_of_a_job_issue(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[]),
+                               body="See https://github.com/another/project/issues/12\nBuilder seat: someone-else\nRisky: no",
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("no linked job issue with a claim", err)
+        self.assertEqual(fake.posted, [])
+        fake = ExplicitGraphQL(graphql_response(closing=[]),
+                               body="See another/project#12\nRisky: no",
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("no linked job issue with a claim", err)
+
+    def test_prose_claimed_by_me_is_not_a_human_claim(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[12]),
+                               body="Fixes #12\nRisky: no",
+                               issues={12: {"labels": [], "body": "This has not been claimed by me."}},
+                               issue_comments={12: [{"id": 1, "body": "This has not been claimed by me.",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("no linked job issue with a claim", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_mention_only_claim_is_not_proof(self):
+        repo = {"nameWithOwner": pr.DEFAULT_REPO}
+        response = graphql_response(closing=[], timeline=[
+            {"__typename": "CrossReferencedEvent",
+             "source": {"__typename": "Issue", "number": 12, "repository": repo}}])
+        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nRisky: no",
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("no linked job issue with a claim", err)
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.posted, [])
+
+    def test_timeline_pagination_reads_later_connected_issue(self):
+        repo = {"nameWithOwner": pr.DEFAULT_REPO}
+
+        class Pages(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "POST" and path == "/graphql":
+                    after = ((body or {}).get("variables") or {}).get("timelineAfter")
+                    if not after:
+                        return {"data": {"repository": {"pullRequest": {
+                            "closingIssuesReferences": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+                            "timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": "page2"}}}}}}
+                    return {"data": {"repository": {"pullRequest": {
+                        "closingIssuesReferences": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+                        "timelineItems": {"nodes": [
+                            {"__typename": "ConnectedEvent",
+                             "subject": {"__typename": "Issue", "number": 12, "repository": repo}}],
+                            "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}
+                return super().__call__(method, path, token, body)
+        fake = Pages(body="Builder seat: someone-else\nRisky: no",
+                     issues={12: {"labels": [], "body": ""}},
+                     issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                           "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+
+
+    def test_url_is_never_a_strict_body_ref(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[]),
+                               body="See https://github.com/%s/issues/12\nRisky: no" % pr.DEFAULT_REPO,
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("no linked job issue with a claim", err)
+        self.assertEqual(fake.posted, [])
+
+
+    def test_hash_ref_inside_markdown_link_is_not_strict(self):
+        for body in ("See [#12](https://github.com/other/project/issues/12)\nRisky: no",
+                     "See [job](#12)\nRisky: no"):
+            fake = ExplicitGraphQL(graphql_response(closing=[]), body=body,
+                                   issues={12: {"labels": [], "body": ""}},
+                                   issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                         "author_association": "OWNER"}]})
+            code, _, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual(code, 1, body)
+            self.assertIn("no linked job issue with a claim", err, body)
+        fake = ExplicitGraphQL(graphql_response(closing=[]), body="Fixes #12\nRisky: no",
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+    def test_human_label_still_protects_when_another_candidate_has_a_bot_claim(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[12, 13]),
+                               body="Fixes #12\nFixes #13\nRisky: no",
+                               issues={12: {"labels": [{"name": "who:human"}], "body": ""},
+                                       13: {"labels": [], "body": ""}},
+                               issue_comments={13: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "brother", "human"))
+        self.assertEqual(code, 1)
+        self.assertIn("Only a bot seat may check it", err)
+        self.assertEqual(fake.posted, [])
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+
+    def test_has_next_page_must_be_a_real_boolean(self):
+        class BadPage(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if method == "POST" and path == "/graphql":
+                    return {"data": {"repository": {"pullRequest": {
+                        "closingIssuesReferences": {"nodes": [], "pageInfo": {"hasNextPage": 1, "endCursor": None}},
+                        "timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}
+                return super().__call__(method, path, token, body)
+        fake = BadPage(body="Fixes #12\nRisky: no", issues={12: {"labels": [], "body": ""}},
+                       issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                             "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("could not be read", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_excluded_pass_does_not_fill_the_result_limit(self):
+        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass")]
+        fake = FakeGitHub(comments=cs, body="Fixes #12\nBuilder seat: claude-2\nBuilder provider: claude\nBuilder model: sonnet\nRisky: no",
+                          issues={12: {"labels": [], "body": ""}},
+                          issue_comments={12: [
+                              {"id": 1, "body": "Builder seat: claude-2", "author_association": "OWNER"},
+                              {"id": 2, "body": "Builder seat: grok", "author_association": "NONE"}]})
+        with_lease(fake, "critic", "dot", "gpt")
+        code, out, err = run(fake, *R("critic", "dot", "gpt", "pass"))
+        self.assertEqual(code, 0, out + err)
+
+
+    def test_whole_line_fixes_is_strict_and_other_hash_refs_are_not(self):
+        claim = {12: [{"id": 1, "body": "Builder seat: claude-2", "author_association": "OWNER"}]}
+        issue = {12: {"labels": [], "body": ""}}
+        fake = ExplicitGraphQL(graphql_response(closing=[]), body="Fixes #12\nRisky: no",
+                               issues=issue, issue_comments=claim)
+        code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("built PR #24", err)
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+        for body in ("Part 1 of 2. #12\nRisky: no",
+                     "See https://example.org/?item=#12\nRisky: no",
+                     "Use `#12` here\nRisky: no",
+                     "<!-- #12 -->\nRisky: no"):
+            fake = ExplicitGraphQL(graphql_response(closing=[]), body=body, issues=issue, issue_comments=claim)
+            code, _, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual(code, 1, body)
+            self.assertIn("no linked job issue with a claim", err, body)
+            self.assertEqual(fake.posted, [], body)
+
+    def test_ignored_human_pass_does_not_fill_the_result_limit(self):
+        cs = [result_comment(1, "critic", HEAD, "brother", "human", "pass")]
+        fake = ExplicitGraphQL(graphql_response(closing=[12]), comments=cs,
+                               body="Fixes #12\nRisky: no",
+                               issues={12: {"labels": [{"name": "who:human"}], "body": ""}})
+        with_lease(fake, "critic", "grok", "grok")
+        code, out, err = run(fake, *R("critic", "grok", "grok", "pass"))
+        self.assertEqual(code, 0, out + err)
+
     def test_untrusted_result_comment_ignored_by_gate(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", assoc="NONE"),
               result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),
@@ -406,7 +1069,7 @@ class Tests(unittest.TestCase):
         fake = FakeGitHub(body="Fixes #12", issues={12: {"labels": [{"name": "orch:dot"}]}})
         code, _, err = run(fake, *L("critic", "dot", "gpt"))
         self.assertEqual(code, 1)
-        self.assertIn("built PR #24", err)
+        self.assertIn("no linked job issue with a claim", err)
 
     def test_pause_all_blocks_lease_and_gate(self):
         fake = FakeGitHub(paused_issues=[99])
@@ -496,7 +1159,9 @@ class Tests(unittest.TestCase):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
         body = BODY + "\nFixes #12"
         fake = FakeGitHub(comments=cs, body=body, base="section/posting",
-                          issues={12: {"labels": [{"name": "speed-fix"}]}}, checks=self.OK_CHECKS)
+                          issues={12: {"labels": [{"name": "speed-fix"}]}},
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude",
+                                                "author_association": "OWNER"}]}, checks=self.OK_CHECKS)
         code, out, _ = run(fake, "gate", "--pr", "24")
         self.assertEqual(code, 1, out)
         self.assertIn("no before and after benchmark", out)
@@ -534,7 +1199,7 @@ class Tests(unittest.TestCase):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
         code, out, err = run(Flaky(comments=cs, body=BODY + "\nFixes #404", base="section/posting"), "gate", "--pr", "24")
         self.assertEqual(code, 1, out + err)
-        self.assertIn("Could not read linked issue #404", out + err)
+        self.assertIn("Could not read candidate issue #404", out + err)
 
     def test_normal_pr_does_not_need_speed_proof(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
