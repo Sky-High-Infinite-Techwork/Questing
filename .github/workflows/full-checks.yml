@@ -165,16 +165,34 @@ jobs:
             else git grep -h -E "$2" -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' 2>/dev/null | wc -l; fi
           }
           # Count only tests the runner actually discovers, so moving tests out of discovery lowers the count.
+          # Count the Python tests unittest discovery really finds, in a copy of each revision.
+          discover_py() {
+            local ref="$1" tmp d n total=0
+            tmp=$(mktemp -d)
+            if [ -n "$ref" ]; then git archive "$ref" | tar -x -C "$tmp"; else git archive HEAD | tar -x -C "$tmp"; fi
+            for d in tools/post-result tools/stage-metrics; do
+              if [ -d "$tmp/$d" ]; then
+                if ! n=$(cd "$tmp" && python3 -c "import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1], pattern='test_*.py').countTestCases())" "$d" 2>/dev/null); then
+                  echo "::error::Could not discover the Python tests in $d, so the test count is not proven." >&2
+                  rm -rf "$tmp"
+                  echo error
+                  return
+                fi
+                total=$((total + n))
+              fi
+            done
+            rm -rf "$tmp"
+            echo "$total"
+          }
           count_run() {
-            local ref="$1" n=0 f
-            local py='^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test_'
-            local js='(^|[^.[:alnum:]_])(it|test)(\.[a-z]+)?\('
+            local ref="$1" n js
+            n=$(discover_py "$ref")
+            [ "$n" = "error" ] && { echo error; return; }
+            js='(^|[^.[:alnum:]_])(it|test)(\.[a-z]+)?\('
             if [ -n "$ref" ]; then
-              n=$(git grep -h -E "$py" "$ref" -- 'tools/post-result/**/test_*.py' 'tools/post-result/test_*.py' 'tools/stage-metrics/**/test_*.py' 'tools/stage-metrics/test_*.py' 2>/dev/null | wc -l)
-              n=$((n + $(git grep -h -E "$js" "$ref" -- '*.test.*' '*.spec.*' 2>/dev/null | wc -l)))
+              n=$((n + $(git grep -h -E "$js" "$ref" -- '*.test.js' '*.test.jsx' '*.test.ts' '*.test.tsx' '*.test.mjs' '*.test.cjs' '*.spec.js' '*.spec.jsx' '*.spec.ts' '*.spec.tsx' '*.spec.mjs' '*.spec.cjs' 2>/dev/null | wc -l)))
             else
-              n=$(git grep -h -E "$py" -- 'tools/post-result/**/test_*.py' 'tools/post-result/test_*.py' 'tools/stage-metrics/**/test_*.py' 'tools/stage-metrics/test_*.py' 2>/dev/null | wc -l)
-              n=$((n + $(git grep -h -E "$js" -- '*.test.*' '*.spec.*' 2>/dev/null | wc -l)))
+              n=$((n + $(git grep -h -E "$js" -- '*.test.js' '*.test.jsx' '*.test.ts' '*.test.tsx' '*.test.mjs' '*.test.cjs' '*.spec.js' '*.spec.jsx' '*.spec.ts' '*.spec.tsx' '*.spec.mjs' '*.spec.cjs' 2>/dev/null | wc -l)))
             fi
             echo "$n"
           }
@@ -183,6 +201,13 @@ jobs:
           base_skips=$(count "$BASE" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
           head_skips=$(count "" '@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(')
           echo "tests: base $base_tests, head $head_tests; skips: base $base_skips, head $head_skips"
+          if [ "$base_tests" = "error" ] || [ "$head_tests" = "error" ]; then
+            exit 1
+          fi
+          if [ "$head_tests" -eq 0 ]; then
+            echo "::error::No tests run on this head. A test run that runs zero tests counts as a failure."
+            fail=1
+          fi
           if [ "$head_tests" -lt "$base_tests" ]; then
             echo "::error::Test count dropped from $base_tests to $head_tests. List every test change at the top of the PR and explain it."
             fail=1
@@ -192,7 +217,7 @@ jobs:
             fail=1
           fi
           # Also flag each newly added skip marker, so removing one old skip cannot hide a new one.
-          skip_added='@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(|^\+[[:space:]]*@(skip|skipIf|skipUnless)\(|pytest\.skip\('
+          skip_added='@unittest\.skip|pytest\.mark\.skip|unittest\.SkipTest|\.skipTest\(|(^|[^.[:alnum:]_])(it|test|describe)\.(skip|only|todo)(\.each)?\(|(^|[^.[:alnum:]_])xit\(|xdescribe\(|^\+[[:space:]]*@(skip|skipIf|skipUnless)([[:space:]]*\(|[[:space:]]*$)|pytest\.skip\('
           while IFS= read -r line; do
             [ -z "$line" ] && continue
             if grep -qE "$skip_added" <<< "$line"; then
