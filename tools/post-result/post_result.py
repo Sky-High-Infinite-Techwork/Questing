@@ -199,6 +199,12 @@ def builder_info(repo, pr, token):
                 if not isinstance(issue["pull_request"], dict):
                     raise Refused("issue #%d has a pull request marker that could not be read" % num)
                 continue  # a link to another PR is not a job issue, so it has no claim history
+            if issue.get("body") is not None and not isinstance(issue.get("body"), str):
+                raise Refused("issue #%d has a body that could not be read" % num)
+            labels = issue.get("labels") or []
+            if not isinstance(labels, list) or not all(
+                    isinstance(l, str) or (isinstance(l, dict) and isinstance(l.get("name"), str)) for l in labels):
+                raise Refused("issue #%d has labels that could not be read" % num)
             claim_comments = claim_history(repo, num, token)
         except Refused as err:
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
@@ -503,7 +509,7 @@ TOKEN_RE = re.compile(r"\S+")
 CODE_RE = re.compile(r"(?<!`)(`{3,}|~{3,})(?!\1).*?\1(?!\1)|(`+)(?:(?!\2).)+?\2", re.S)
 MD_LINK_FULL_RE = re.compile(r"\[([^\]]*)\]\(\s*([^)\s]*)[^)]*\)")
 REF_SPLIT_RE = re.compile(r"[,;|]+")
-BARE_REF_RE = re.compile(r"(?:^|[^\w/&#])(?:([\w.-]+/[\w.-]+))?#(\d+)\b")
+BARE_REF_RE = re.compile(r"(?:^|[^\w/&#]|_)(?:([\w.-]+/[\w.-]+))?#(\d+)(?![0-9A-Za-z])")
 PATH_REF_RE = re.compile(r"/issues/(\d+)\b", re.I)
 MD_DEF_RE = re.compile(r"^[ \t]*\[([^\]]+)\]:\s*(\S+)", re.M)
 MD_REF_RE = re.compile(r"\[([^\]]+)\](?:\[([^\]]*)\])?")

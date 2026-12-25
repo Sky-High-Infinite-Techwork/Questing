@@ -493,7 +493,8 @@ class Tests(unittest.TestCase):
                     "[handoff][job]\n\n[job]: /issues/12\n[job]: https://example.org/",
                     '```python\nprint("```")\n```\nHandoff: #12\n```\nx\n```',
                     "Use \\` here\n\nFixes #12\n\ncode `x`",
-                    "[task][job_id]\n\n[jobid]: https://example.org/\n[job_id]: /issues/12"):
+                    "[task][job_id]\n\n[jobid]: https://example.org/\n[job_id]: /issues/12",
+                    "__#12__", "_#12_"):
             code, _, err = run(self.spoof_with_ref(ref), *L("critic", "claude-2", "claude"))
             self.assertEqual(code, 1, ref)
             self.assertIn("built PR #24", err, ref)
@@ -542,6 +543,22 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Retry later", err)
         self.assertEqual(fake.posted, [])
+
+    def test_unreadable_issue_labels_or_body_refuse(self):
+        for bad in ({"labels": "orch:duet", "body": None}, {"labels": [{"noname": 1}], "body": ""},
+                    {"labels": [], "body": ["x"]}):
+            issue = dict({"number": 12}, **bad)
+
+            class Bad(FakeGitHub):
+                def __call__(self, method, path, token, body=None):
+                    if method == "GET" and path.endswith("/issues/12"):
+                        return issue
+                    return super().__call__(method, path, token, body)
+            fake = Bad(body="Fixes #12\nBuilder seat: someone-else\nRisky: no", issues={12: {"labels": []}})
+            code, _, err = run(fake, *L("critic", "duet", "claude"))
+            self.assertEqual(code, 1, repr(bad))
+            self.assertIn("Retry later", err, repr(bad))
+            self.assertEqual(fake.posted, [], repr(bad))
 
     def test_untrusted_result_comment_ignored_by_gate(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", assoc="NONE"),
