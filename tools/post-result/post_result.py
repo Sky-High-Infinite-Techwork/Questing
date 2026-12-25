@@ -264,7 +264,7 @@ def builder_info(repo, pr, token, fail_closed=True):
     if fail_closed:
         seats = claimed | seats  # body lines can add a builder, but cannot replace the claim history
         where = "linked issue claim"
-        if human and not bot_claim:
+        if human:
             where = "human claim"
     if risky is not True and base_ref(repo, pr, token) == "main":
         try:
@@ -655,9 +655,18 @@ def strict_body_refs(repo, body):
     """
     text = body or ""
     nums = set()
+    # A Markdown link whose target is a URL takes strictness from the target only.
+    label_spans = []
+    for m in re.finditer(r"\[([^\]]*)\]\(([^)]+)\)", text):
+        target = m.group(2).strip()
+        if re.match(r"(?:[a-z][a-z0-9+.-]*:)?//|/", target, re.I) or "." in target.split("/")[0]:
+            label_spans.append((m.start(1), m.end(1)))
     for m in re.finditer(r"(?<![\w./-])#(\d+)\b", text):
+        if any(a <= m.start() < b for a, b in label_spans):
+            continue
         nums.add(int(m.group(1)))
-    url = re.compile(r"(?:https?://)?(?:www\.)?github\.com/" + re.escape(repo) + r"/issues/(\d+)\b", re.I)
+    url = re.compile(
+        r"(?:(?<=://)|(?<![-\w.]))(?:www\.)?github\.com/" + re.escape(repo) + r"/issues/(\d+)\b", re.I)
     for m in url.finditer(text):
         nums.add(int(m.group(1)))
     return sorted(nums)

@@ -913,6 +913,43 @@ class Tests(unittest.TestCase):
         code, out, err = run(fake, *L("critic", "grok", "grok"))
         self.assertEqual(code, 0, out + err)
 
+
+    def test_lookalike_github_host_is_not_a_strict_ref(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[]),
+                               body="See https://evilgithub.com/%s/issues/12\nRisky: no" % pr.DEFAULT_REPO,
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("no linked job issue with a claim", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_markdown_label_with_foreign_target_is_not_strict(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[]),
+                               body="See [#12](https://github.com/other/project/issues/12)\nRisky: no",
+                               issues={12: {"labels": [], "body": ""}},
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 1)
+        self.assertIn("no linked job issue with a claim", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_human_label_still_protects_when_another_candidate_has_a_bot_claim(self):
+        fake = ExplicitGraphQL(graphql_response(closing=[12, 13]),
+                               body="Fixes #12\nFixes #13\nRisky: no",
+                               issues={12: {"labels": [{"name": "who:human"}], "body": ""},
+                                       13: {"labels": [], "body": ""}},
+                               issue_comments={13: [{"id": 1, "body": "Builder seat: claude-2",
+                                                     "author_association": "OWNER"}]})
+        code, _, err = run(fake, *L("critic", "brother", "human"))
+        self.assertEqual(code, 1)
+        self.assertIn("Only a bot seat may check it", err)
+        self.assertEqual(fake.posted, [])
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
     def test_untrusted_result_comment_ignored_by_gate(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", assoc="NONE"),
               result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),
