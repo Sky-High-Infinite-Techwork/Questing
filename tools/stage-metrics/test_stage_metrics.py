@@ -97,5 +97,16 @@ class Tests(unittest.TestCase):
         self.assertIn("Ranked bottleneck checklist", body)
 
 
+    def test_consecutive_breach_threshold_delays_issue(self):
+        base = dict(BASELINE, open_issue_after_consecutive_breaches=2)
+        one = sm.analyze([{"pr": 1, "ci_min": 5}, {"pr": 2, "ci_min": 30}], base)
+        self.assertEqual(one["over_budget"], [])
+        two = sm.analyze([{"pr": 1, "ci_min": 5}, {"pr": 2, "ci_min": 30}, {"pr": 3, "ci_min": 31}], base)
+        self.assertEqual([s[1] for s in two["over_budget"]], ["ci_min"])
+
+    def test_trusted_only_drops_outside_comments(self):
+        cs = [{"author_association": "OWNER"}, {"author_association": "NONE"}, {"author_association": "COLLABORATOR"}]
+        self.assertEqual(len(sm.trusted_only(cs)), 2)
+
 if __name__ == "__main__":
     unittest.main()

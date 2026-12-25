@@ -339,8 +339,8 @@ def pause_all_issues(repo, token):
     """Return open issue/PR numbers carrying the pause-all kill-switch label."""
     try:
         items = api("GET", "/repos/%s/issues?labels=pause-all&state=open&per_page=5" % repo, token)
-    except Refused:
-        return []
+    except Refused as err:
+        raise Refused("Could not check the pause-all kill switch (%s). Refusing until it can be checked." % err)
     return [i.get("number") for i in (items or []) if i.get("number")]
 
 
@@ -442,6 +442,7 @@ def do_result(a, token):
 SPEED_PROOF_RE = re.compile(r"<!-- questing-speed-proof sha=([0-9a-f]{40}) -->")
 SPEED_BEFORE_RE = re.compile(r"Before: median ([0-9.]+) s over (\d+) runs")
 SPEED_AFTER_RE = re.compile(r"After: median ([0-9.]+) s over (\d+) runs")
+SPEED_AFTER_SHA_RE = re.compile(r"After: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{7,40})\)")
 SPEED_MIN_RUNS = 3
 OK_CHECK_CONCLUSIONS = ("success", "skipped", "neutral")
 
@@ -460,8 +461,8 @@ def is_speed_fix(repo, pull, token):
     for num in sorted(set(int(n) for n in ISSUE_LINK.findall(body))):
         try:
             issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
-        except Refused:
-            continue
+        except Refused as err:
+            raise Refused("Could not read linked issue #%d to tell whether this is a speed-fix PR (%s). Gate not ready." % (num, err))
         if "speed-fix" in label_names(issue):
             return True
     return False
@@ -487,16 +488,27 @@ def speed_proof_problems(comments, sha):
         problems.append("speed-fix: not proven faster (before median %s s, after median %s s)" % (b.group(1), a.group(1)))
     if "Proven faster: yes" not in body:
         problems.append("speed-fix: the benchmark proof does not say 'Proven faster: yes'")
+    m = SPEED_AFTER_SHA_RE.search(body)
+    if not m:
+        problems.append("speed-fix: the benchmark proof does not name the commit measured after the change")
+    elif not sha.startswith(m.group(1)):
+        problems.append("speed-fix: the after benchmark was measured on %s, not on this head %s" % (m.group(1), sha[:12]))
     return problems
 
 
 def ci_problems(repo, sha, token):
     """Every check run on the head must be finished and pass. No checks means not proven."""
-    try:
-        data = api("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), token) or {}
-    except Refused:
-        return ["speed-fix: could not read CI checks on this head"]
-    runs = data.get("check_runs") or []
+    runs, page = [], 1
+    while True:
+        try:
+            data = api("GET", "/repos/%s/commits/%s/check-runs?per_page=100&page=%d" % (repo, sha, page), token) or {}
+        except Refused:
+            return ["speed-fix: could not read CI checks on this head"]
+        batch = data.get("check_runs") or []
+        runs.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
     if not runs:
         return ["speed-fix: no CI checks found on this head, so tests are not proven to pass"]
     bad = []
@@ -507,6 +519,8 @@ def ci_problems(repo, sha, token):
             bad.append("%s (%s)" % (r.get("name"), r.get("conclusion")))
     if bad:
         return ["speed-fix: CI checks not all passing: " + ", ".join(bad)]
+    if not any(r.get("conclusion") == "success" for r in runs):
+        return ["speed-fix: no CI check on this head actually ran and passed (all skipped or neutral)"]
     return []
 
 
@@ -563,6 +577,15 @@ def do_gate(a, token):
         role_passes[role] = passes
         print("%s: %s%s" % (role, state, "".join(" [%s/%s/%s %s%s]" % (
             r["seat"], r["provider"], r["model"], r["verdict"], " final" if r["final"] else "") for r in res)))
+    if not into_main:
+        for role in GATE_ROLES:
+            if role in required_roles:
+                continue
+            fails = [r for r in results_for(comments, role, sha) if r["seat"] not in seats and r["verdict"] == "fail"]
+            if fails:
+                msg = "%s: fail by %s" % (role, ", ".join(str(r["seat"]) for r in fails))
+                problems.append(msg)
+                print(msg)
     if risky_final:
         if not provs:
             problems.append("builder provider unknown: add 'Builder provider:' to the PR body")

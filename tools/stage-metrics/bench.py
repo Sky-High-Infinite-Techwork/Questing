@@ -21,6 +21,7 @@ Exit codes for compare: 0 proven faster, 1 not proven faster, 2 bad input.
 
 import argparse
 import json
+import math
 import os
 import platform
 import re
@@ -104,8 +105,23 @@ def judge(before, after):
         reasons.append("before and after ran different commands")
     if int(before.get("runs") or 0) != int(after.get("runs") or 0):
         reasons.append("before and after used different run counts")
-    b = float(before.get("median_s") or 0)
-    af = float(after.get("median_s") or 0)
+    medians = {}
+    for name, d in (("before", before), ("after", after)):
+        times = d.get("times_s") or []
+        codes = d.get("exit_codes") or []
+        good = (len(times) == int(d.get("runs") or 0) and len(codes) == len(times)
+                and all(isinstance(t, (int, float)) and math.isfinite(t) and t > 0 for t in times))
+        if not good:
+            reasons.append("%s samples are missing, mismatched, or not positive numbers" % name)
+            medians[name] = 0.0
+            continue
+        computed = round(statistics.median(times), 4)
+        stored = d.get("median_s")
+        if not isinstance(stored, (int, float)) or abs(float(stored) - computed) > 0.0001:
+            reasons.append("%s median does not match its own runs" % name)
+        medians[name] = computed
+    b = medians["before"]
+    af = medians["after"]
     if b <= 0:
         reasons.append("before median is missing or zero")
     elif af >= b:
@@ -143,9 +159,17 @@ def do_compare(a):
     except (OSError, ValueError) as err:
         print("Refused: cannot read benchmark files: %s" % err, file=sys.stderr)
         return 2
-    sha = (a.sha or after.get("sha") or "").lower()
+    measured = (after.get("sha") or "").lower()
+    if not SHA_RE.match(measured):
+        print("Refused: the after benchmark does not record the full commit it measured.", file=sys.stderr)
+        return 2
+    sha = (a.sha or measured).lower()
     if not SHA_RE.match(sha):
         print("Refused: --sha must be the full 40-character PR head SHA.", file=sys.stderr)
+        return 2
+    if sha != measured:
+        print("Refused: the after benchmark was measured on %s, not on %s. Rerun it on the PR head." % (measured[:12], sha[:12]),
+              file=sys.stderr)
         return 2
     ok, reasons = judge(before, after)
     print(proof_text(before, after, sha, ok, reasons))

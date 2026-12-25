@@ -504,5 +504,12 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertNotIn("speed-fix", out)
 
+    def test_part_pr_blocked_by_explicit_shield_fail(self):
+        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False),
+              result_comment(2, "shield", HEAD, "claude-3", "claude", "fail", final=False)]
+        code, out, _ = run(FakeGitHub(comments=cs, base="section/posting"), "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("shield: fail by", out)
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
