@@ -43,5 +43,3 @@ Line format:
 ## Lessons list
 
 No lessons yet. The first one is added when a check or review finds something.
-
-- 2026-12-25 | what: [DRY RUN] dry run lesson, removed after the dry run | why: testing the loop | root cause: none, test only | role: builder | repeats: 1
