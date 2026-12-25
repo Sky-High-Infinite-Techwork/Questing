@@ -487,7 +487,9 @@ class Tests(unittest.TestCase):
                     "https://github.com/Sky-High-Infinite-Techwork/Questing/discussions/5\n"
                     "https://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
                     "[#12][job]\n\n[job]: https://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
-                    "[handoff][job]\n\n[job]: https://github.com/Sky-High-Infinite-Techwork/Questing/issues/12"):
+                    "[handoff][job]\n\n[job]: https://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
+                    "See [handoff]\n\n[handoff]: https://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
+                    "````\ncode\n````\nHandoff: #12 and `x`", "[handoff](/issues/12/)"):
             code, _, err = run(self.spoof_with_ref(ref), *L("critic", "claude-2", "claude"))
             self.assertEqual(code, 1, ref)
             self.assertIn("built PR #24", err, ref)
@@ -516,7 +518,8 @@ class Tests(unittest.TestCase):
                     "[#800]( https://github.com/another/project/issues/800 )", "build#2026", "`#123456`",
                     "www.github.com/another/project/issues/800",
                     "[#800][upstream]\n\n[upstream]: https://github.com/another/project/issues/800",
-                    "gitlab.com/org/project/-/issues/800", "example.com/issues/800", "``code `#800` ``"):
+                    "gitlab.com/org/project/-/issues/800", "example.com/issues/800", "``code `#800` ``",
+                    "**github.com/another/project/issues/800**"):
             fake = FakeGitHub(body="Fixes #12\n" + ref, issues={12: {"labels": [], "body": ""}},
                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
                                                     "author_association": "OWNER"}]})

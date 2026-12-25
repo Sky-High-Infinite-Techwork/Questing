@@ -500,13 +500,13 @@ MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
 TOKEN_RE = re.compile(r"\S+")
 
 
-CODE_RE = re.compile(r"```.*?```|~~~.*?~~~|(`+)(?:(?!\1).)+?\1", re.S)
+CODE_RE = re.compile(r"(?<!`)(`{3,}|~{3,})(?!\1).*?\1(?!\1)|(`+)(?:(?!\2).)+?\2", re.S)
 MD_LINK_FULL_RE = re.compile(r"\[([^\]]*)\]\(\s*([^)\s]*)[^)]*\)")
 REF_SPLIT_RE = re.compile(r"[,;|]+")
 BARE_REF_RE = re.compile(r"(?:^|[^\w/&#])(?:([\w.-]+/[\w.-]+))?#(\d+)\b")
 PATH_REF_RE = re.compile(r"/issues/(\d+)\b", re.I)
 MD_DEF_RE = re.compile(r"^[ \t]*\[([^\]]+)\]:\s*(\S+)", re.M)
-MD_REF_RE = re.compile(r"\[([^\]]*)\]\[([^\]]*)\]")
+MD_REF_RE = re.compile(r"\[([^\]]+)\](?:\[([^\]]*)\])?")
 
 
 def other_repo_url(repo, url):
@@ -519,6 +519,8 @@ def other_repo_url(repo, url):
         return m.group(1) not in ("github.com", "www.github.com") or m.group(2) != repo.lower()
     if "://" in low or low.startswith("//"):
         return True
+    if re.match(r"^/issues/\d", low):
+        return False
     m = re.match(r"^/([\w.-]+/[\w.-]+)/", low)
     if m and not low.startswith("../") and not low.startswith("./"):
         return m.group(1) != repo.lower()
@@ -531,6 +533,7 @@ def linked_job_issues(repo, body):
     other/project#9 in 'other/project#9,#12' does not hide #12. Links to other repositories or sites,
     discussions, code spans, and numeric HTML character references like &#39; are not job issues here."""
     body = CODE_RE.sub(" ", body or "")
+    body = re.sub(r"[*_]+", "", body)
     nums = set()
 
     def scan(text):
@@ -571,6 +574,8 @@ def linked_job_issues(repo, body):
 
     def ref_link(m):
         dest = defs.get((m.group(2) or m.group(1)).lower())
+        if dest is None and m.group(2) is None:
+            return m.group(0)
         if dest is not None and other_repo_url(repo, dest):
             return " "
         scan(m.group(1))
