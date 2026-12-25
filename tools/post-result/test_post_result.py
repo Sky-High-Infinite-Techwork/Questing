@@ -474,6 +474,37 @@ class Tests(unittest.TestCase):
             code, out, err = run(fake, *L("critic", "grok", "grok"))
             self.assertEqual(code, 0, ref + out + err)
 
+    def spoof_with_ref(self, ref):
+        return FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nRisky: no\nHandoff: " + ref,
+                          issues={12: {"labels": [], "body": ""}},
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                "author_association": "OWNER"}]})
+
+    def test_same_repo_issue_link_forms_still_find_the_claim(self):
+        for ref in ("http://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
+                    "[handoff](/Sky-High-Infinite-Techwork/Questing/issues/12#issuecomment-1)",
+                    "/issues/12"):
+            code, _, err = run(self.spoof_with_ref(ref), *L("critic", "claude-2", "claude"))
+            self.assertEqual(code, 1, ref)
+            self.assertIn("built PR #24", err, ref)
+
+    def test_markdown_link_to_other_repo_is_not_a_local_issue(self):
+        fake = FakeGitHub(body="Fixes #12\nSee [#800](https://github.com/another/project/issues/800)",
+                          issues={12: {"labels": [], "body": ""}},
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
+                                                "author_association": "OWNER"}]})
+        code, out, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual(code, 0, out + err)
+
+    def test_malformed_pull_request_marker_refuses(self):
+        for marker in (None, False):
+            fake = FakeGitHub(body="Fixes #12\nBuilder seat: someone-else\nRisky: no",
+                              issues={12: {"labels": [], "body": "Builder seat: claude-2", "pull_request": marker}})
+            code, _, err = run(fake, *L("critic", "claude-2", "claude"))
+            self.assertEqual(code, 1, repr(marker))
+            self.assertIn("Retry later", err, repr(marker))
+            self.assertEqual(fake.posted, [], repr(marker))
+
     def test_untrusted_result_comment_ignored_by_gate(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", assoc="NONE"),
               result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),

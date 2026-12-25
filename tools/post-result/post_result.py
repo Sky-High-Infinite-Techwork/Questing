@@ -194,6 +194,8 @@ def builder_info(repo, pr, token):
             if not isinstance(issue, dict) or issue.get("number") != num:
                 raise Refused("the answer was not issue #%d" % num)
             if "pull_request" in issue:
+                if not isinstance(issue["pull_request"], dict):
+                    raise Refused("issue #%d has a pull request marker that could not be read" % num)
                 continue  # a link to another PR is not a job issue, so it has no claim history
             claim_comments = claim_history(repo, num, token)
         except Refused as err:
@@ -492,13 +494,34 @@ LOCAL_REF_RE = re.compile(
 
 
 LOCAL_PATH_RE = re.compile(r"(?:^|[\s(<\[])/issues/(\d+)\b", re.I | re.M)
+REPO_PATH = r"[\w.-]+/[\w.-]+"
+# Issue links written as a URL: http(s)://github.com/owner/repo/issues/N, or /owner/repo/issues/N.
+ISSUE_URL_RE = re.compile(r"(?:https?://(?:www\.)?github\.com)?/(" + REPO_PATH + r")/issues/(\d+)\b", re.I)
+# A Markdown link, [label](destination).
+MD_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]*)[^)]*\)")
+
+
+def outside_repo(repo, url):
+    """True when a link destination points outside this repository."""
+    if url.startswith("#"):
+        return False
+    m = re.search(r"(?:https?://(?:www\.)?github\.com)?/(" + REPO_PATH + r")(?:/|$)", url, re.I)
+    if m and (url.startswith("/") or "github.com" in url.lower()):
+        return m.group(1).lower() != repo.lower()
+    return "://" in url or url.startswith("//") or ("/" in url and not url.startswith("/"))
 
 
 def linked_job_issues(repo, body):
-    """Local issue numbers a PR body links: local_issue_refs, plus /issues/N paths in this repo.
-    Links to other repositories and to discussions are not job issues here."""
-    nums = set(local_issue_refs(repo, body))
-    for m in LOCAL_PATH_RE.finditer(body or ""):
+    """Local issue numbers a PR body links: bare #N, owner/repo#N, and issue URLs or paths in this repo.
+    Links to other repositories and to discussions are not job issues here. In a Markdown link to
+    another repository, a #N in the label is not a local issue."""
+    body = body or ""
+    text = MD_LINK_RE.sub(lambda m: "" if outside_repo(repo, m.group(2)) else m.group(0), body)
+    nums = set(local_issue_refs(repo, text))
+    for m in ISSUE_URL_RE.finditer(body):
+        if m.group(1).lower() == repo.lower():
+            nums.add(int(m.group(2)))
+    for m in LOCAL_PATH_RE.finditer(body):
         nums.add(int(m.group(1)))
     return sorted(nums)
 
