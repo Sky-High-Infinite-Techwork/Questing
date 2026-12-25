@@ -458,7 +458,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(fake.posted, [], cls.__name__)
 
     def test_linked_pull_request_is_not_a_job_issue(self):
-        fake = FakeGitHub(body="Follows https://github.com/Sky-High-Infinite-Techwork/Questing/pull/9\nFixes #12",
+        fake = FakeGitHub(body="Follows #9\nFixes #12",
                           issues={9: {"labels": [], "body": "Builder seat: grok", "pull_request": {}},
                                   12: {"labels": [], "body": ""}},
                           issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
@@ -483,7 +483,10 @@ class Tests(unittest.TestCase):
     def test_same_repo_issue_link_forms_still_find_the_claim(self):
         for ref in ("http://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
                     "[handoff](/Sky-High-Infinite-Techwork/Questing/issues/12#issuecomment-1)",
-                    "/issues/12", "[handoff](../issues/12)", "other/project#9,#12"):
+                    "/issues/12", "[handoff](../issues/12)", "other/project#9,#12",
+                    "https://github.com/Sky-High-Infinite-Techwork/Questing/discussions/5\n"
+                    "https://github.com/Sky-High-Infinite-Techwork/Questing/issues/12",
+                    "[#12][job]\n\n[job]: https://github.com/Sky-High-Infinite-Techwork/Questing/issues/12"):
             code, _, err = run(self.spoof_with_ref(ref), *L("critic", "claude-2", "claude"))
             self.assertEqual(code, 1, ref)
             self.assertIn("built PR #24", err, ref)
@@ -509,7 +512,9 @@ class Tests(unittest.TestCase):
         for ref in ("it&#39;s fine", "[#800](https://github.com/Sky-High-Infinite-Techwork/Questing/discussions/800)",
                     "https://gitlab.com/Sky-High-Infinite-Techwork/Questing/issues/800", "color #123abc",
                     "https://gitlab.com/org/project/-/issues/800", "[upstream](/other/project/issues/800)",
-                    "[#800]( https://github.com/another/project/issues/800 )", "build#2026", "`#123456`"):
+                    "[#800]( https://github.com/another/project/issues/800 )", "build#2026", "`#123456`",
+                    "www.github.com/another/project/issues/800",
+                    "[#800][upstream]\n\n[upstream]: https://github.com/another/project/issues/800"):
             fake = FakeGitHub(body="Fixes #12\n" + ref, issues={12: {"labels": [], "body": ""}},
                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
                                                     "author_association": "OWNER"}]})

@@ -505,6 +505,8 @@ MD_LINK_FULL_RE = re.compile(r"\[([^\]]*)\]\(\s*([^)\s]*)[^)]*\)")
 REF_SPLIT_RE = re.compile(r"[,;|]+")
 BARE_REF_RE = re.compile(r"(?:^|[^\w/&#])(?:([\w.-]+/[\w.-]+))?#(\d+)\b")
 PATH_REF_RE = re.compile(r"/issues/(\d+)\b", re.I)
+MD_DEF_RE = re.compile(r"^[ \t]*\[([^\]]+)\]:\s*(\S+)", re.M)
+MD_REF_RE = re.compile(r"\[([^\]]*)\]\[([^\]]*)\]")
 
 
 def other_repo_url(repo, url):
@@ -537,9 +539,7 @@ def linked_job_issues(repo, body):
                 continue
             nums.add(int(m.group(2)))
         for m in PATH_REF_RE.finditer(text):
-            before = text[:m.start()]
-            if "/discussions/" in before.lower():
-                continue
+            before = re.split(r"\s", text[:m.start()])[-1]
             low = before.lower()
             if "://" in low or low.startswith("//"):
                 host = re.search(r"(?:https?://)?([\w.-]+)(/[\w./-]*?)(?:/-)?$", low)
@@ -548,7 +548,10 @@ def linked_job_issues(repo, body):
                 if host.group(2).strip("/") != repo.lower():
                     continue
             else:
-                path = re.search(r"(?:^|[\s(\[]|<)/([\w.-]+/[\w.-]+)$", low)
+                host = re.search(r"(?:^|[(<\[])([\w.-]+\.[a-z]{2,})/([\w.-]+/[\w.-]+)$", low)
+                if host and (host.group(1) not in ("github.com", "www.github.com") or host.group(2) != repo.lower()):
+                    continue
+                path = re.search(r"(?:^|[(<\[])/([\w.-]+/[\w.-]+)$", low)
                 if path and path.group(1) != repo.lower():
                     continue
             nums.add(int(m.group(1)))
@@ -561,7 +564,17 @@ def linked_job_issues(repo, body):
         scan(dest)
         return " "
 
-    text = MD_LINK_FULL_RE.sub(link, body)
+    defs = dict((m.group(1).lower(), m.group(2)) for m in MD_DEF_RE.finditer(body))
+
+    def ref_link(m):
+        dest = defs.get((m.group(2) or m.group(1)).lower())
+        if dest is not None and other_repo_url(repo, dest):
+            return " "
+        scan(m.group(1))
+        return " "
+
+    text = MD_REF_RE.sub(ref_link, MD_DEF_RE.sub(" ", body))
+    text = MD_LINK_FULL_RE.sub(link, text)
     for piece in REF_SPLIT_RE.split(text):
         scan(piece)
     return sorted(nums)
