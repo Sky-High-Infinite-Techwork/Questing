@@ -439,6 +439,78 @@ def do_result(a, token):
     return 0
 
 
+SPEED_PROOF_RE = re.compile(r"<!-- questing-speed-proof sha=([0-9a-f]{40}) -->")
+SPEED_BEFORE_RE = re.compile(r"Before: median ([0-9.]+) s over (\d+) runs")
+SPEED_AFTER_RE = re.compile(r"After: median ([0-9.]+) s over (\d+) runs")
+SPEED_MIN_RUNS = 3
+OK_CHECK_CONCLUSIONS = ("success", "skipped", "neutral")
+
+
+def label_names(item):
+    return set(((l.get("name") if isinstance(l, dict) else str(l)) or "").lower() for l in (item.get("labels") or []))
+
+
+def is_speed_fix(repo, pull, token):
+    """A speed-fix PR has the speed-fix label, links a speed-fix issue, or says 'Speed-fix: yes'."""
+    if "speed-fix" in label_names(pull):
+        return True
+    body = pull.get("body") or ""
+    if re.search(r"^\s*(?:[-*]\s*)?speed-fix\s*:\s*\**\s*yes\b", body, re.I | re.M):
+        return True
+    for num in sorted(set(int(n) for n in ISSUE_LINK.findall(body))):
+        try:
+            issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
+        except Refused:
+            continue
+        if "speed-fix" in label_names(issue):
+            return True
+    return False
+
+
+def speed_proof_problems(comments, sha):
+    """Check the newest speed proof comment on this head. Empty list means proven faster."""
+    proofs = []
+    for c in comments:
+        m = SPEED_PROOF_RE.search(c.get("body") or "")
+        if m and m.group(1) == sha:
+            proofs.append(c)
+    if not proofs:
+        return ["speed-fix: no before and after benchmark posted for this head. Run tools/stage-metrics/bench.py and post its proof comment"]
+    body = proofs[-1].get("body") or ""
+    b, a = SPEED_BEFORE_RE.search(body), SPEED_AFTER_RE.search(body)
+    if not b or not a:
+        return ["speed-fix: the benchmark proof on this head is missing the before or after median"]
+    problems = []
+    if int(b.group(2)) < SPEED_MIN_RUNS or int(a.group(2)) < SPEED_MIN_RUNS:
+        problems.append("speed-fix: the benchmark needs a median of at least %d runs before and after" % SPEED_MIN_RUNS)
+    if float(a.group(1)) >= float(b.group(1)):
+        problems.append("speed-fix: not proven faster (before median %s s, after median %s s)" % (b.group(1), a.group(1)))
+    if "Proven faster: yes" not in body:
+        problems.append("speed-fix: the benchmark proof does not say 'Proven faster: yes'")
+    return problems
+
+
+def ci_problems(repo, sha, token):
+    """Every check run on the head must be finished and pass. No checks means not proven."""
+    try:
+        data = api("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), token) or {}
+    except Refused:
+        return ["speed-fix: could not read CI checks on this head"]
+    runs = data.get("check_runs") or []
+    if not runs:
+        return ["speed-fix: no CI checks found on this head, so tests are not proven to pass"]
+    bad = []
+    for r in runs:
+        if r.get("status") != "completed":
+            bad.append("%s (not finished)" % r.get("name"))
+        elif (r.get("conclusion") or "") not in OK_CHECK_CONCLUSIONS:
+            bad.append("%s (%s)" % (r.get("name"), r.get("conclusion")))
+    if bad:
+        return ["speed-fix: CI checks not all passing: " + ", ".join(bad)]
+    return []
+
+
+
 GATE_ROLES = ("critic", "shield", "probe")
 
 
@@ -500,6 +572,10 @@ def do_gate(a, token):
                 ok_provider = any(r["provider"] == "human" or r["provider"] not in provs for r in passes)
                 if passes and not ok_provider:
                     problems.append("risky (%s): at least one passing reviewer must be from a different company than the builder, or a human" % role)
+    if is_speed_fix(a.repo, pull, token):
+        speed = speed_proof_problems(comments, sha) + ci_problems(a.repo, sha, token)
+        print("speed-fix: %s" % ("benchmark proof and CI ok" if not speed else "; ".join(speed)))
+        problems.extend(speed)
     if problems:
         print("Gate: not ready")
         for p in problems:

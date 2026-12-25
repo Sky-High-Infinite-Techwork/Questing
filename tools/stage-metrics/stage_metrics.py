@@ -12,6 +12,7 @@ Built into the Questing build engine (Skyy, Dec 25, 2026):
 """
 
 import argparse
+import shutil
 import json
 import os
 import re
@@ -37,6 +38,127 @@ STAGE_HINTS = {
     "ci_min": "Check CI caching, test parallelism, flaky tests, and soft-checks vs full-checks split.",
     "queue_wait_min": "Check merge queue wait-minutes, batch size, and flaky test ejections.",
 }
+
+
+PROOF_CMD = "python3 tools/stage-metrics/bench.py"
+TEN_X = "There's a 10x speedup in here, find it, prove it with the benchmark."
+
+
+def _secs(start, end):
+    s, e = parse_iso(start), parse_iso(end)
+    if not s or not e:
+        return None
+    return round(max(0.0, (e - s).total_seconds()), 1)
+
+
+def collect_ci_detail(repo, head_sha, token):
+    """CI job and step times for a commit, plus test step times. Best effort, never raises."""
+    jobs_out, steps_out, tests_out = [], [], []
+    if not head_sha:
+        return {"ci_jobs": jobs_out, "ci_steps": steps_out, "test_steps": tests_out}
+    try:
+        runs = api("GET", "/repos/%s/actions/runs?head_sha=%s&per_page=50" % (repo, head_sha), token) or {}
+    except Exception:
+        return {"ci_jobs": jobs_out, "ci_steps": steps_out, "test_steps": tests_out}
+    for run in (runs.get("workflow_runs") or [])[:20]:
+        try:
+            jobs = api("GET", "/repos/%s/actions/runs/%s/jobs?per_page=100" % (repo, run.get("id")), token) or {}
+        except Exception:
+            continue
+        for job in jobs.get("jobs") or []:
+            jname = "%s / %s" % (run.get("name") or "workflow", job.get("name") or "job")
+            d = _secs(job.get("started_at"), job.get("completed_at"))
+            if d is not None:
+                jobs_out.append({"name": jname, "seconds": d})
+            for st in job.get("steps") or []:
+                sd = _secs(st.get("started_at"), st.get("completed_at"))
+                if sd is None:
+                    continue
+                sname = "%s / %s" % (jname, st.get("name") or "step")
+                steps_out.append({"name": sname, "seconds": sd})
+                if re.search(r"test|lint|typecheck|build", st.get("name") or "", re.I):
+                    tests_out.append({"name": sname, "seconds": sd})
+    return {"ci_jobs": jobs_out, "ci_steps": steps_out, "test_steps": tests_out}
+
+
+def collect_resources(repo, token, path="."):
+    """Disk use of the checkout and Actions cache use, where they can be read. Best effort."""
+    out = {}
+    try:
+        du = shutil.disk_usage(path)
+        out["disk_free_gb"] = round(du.free / 1e9, 2)
+        out["disk_used_pct"] = round(du.used / du.total * 100, 1) if du.total else None
+    except Exception:
+        pass
+    try:
+        total = 0
+        for root, _dirs, files in os.walk(path):
+            if ".git" in root.split(os.sep):
+                continue
+            for f in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+        out["checkout_mb"] = round(total / 1e6, 2)
+    except Exception:
+        pass
+    try:
+        usage = api("GET", "/repos/%s/actions/cache/usage" % repo, token) or {}
+        if "active_caches_size_in_bytes" in usage:
+            out["actions_cache_mb"] = round(int(usage["active_caches_size_in_bytes"]) / 1e6, 2)
+            out["actions_caches"] = usage.get("active_caches_count")
+    except Exception:
+        pass
+    return out
+
+
+def _rank(items):
+    agg = {}
+    for it in items:
+        agg.setdefault(it["name"], []).append(float(it["seconds"]))
+    ranked = [(round(statistics.median(v), 1), name, len(v)) for name, v in agg.items()]
+    ranked.sort(reverse=True)
+    return ranked
+
+
+def bottleneck_checklist(rows, analysis, window=10):
+    """Ranked bottleneck checklist: stages, CI jobs, CI steps, test steps, disk and cache."""
+    recent = rows[-window:] if window else rows
+    lines = ["Ranked bottleneck checklist:"]
+    n = 0
+    stages = sorted(((info["ratio"], stage, info) for stage, info in analysis["stages"].items()), reverse=True)
+    if stages:
+        lines.append("Stages (median vs budget, slowest first):")
+        for ratio, stage, info in stages:
+            n += 1
+            flag = " [OVER BUDGET]" if ratio > 1.0 else ""
+            lines.append("%d. %s: median %s vs budget %s (%.2fx)%s" % (n, stage, info["median"], info["budget"], ratio, flag))
+    for key, title in (("ci_jobs", "CI jobs (median seconds, slowest first)"),
+                       ("ci_steps", "CI steps (median seconds, slowest first)"),
+                       ("test_steps", "Test, lint, typecheck and build steps (median seconds, slowest first)")):
+        items = [it for r in recent for it in (r.get(key) or [])]
+        ranked = _rank(items)[:5]
+        if ranked:
+            lines.append(title + ":")
+            for med, name, count in ranked:
+                n += 1
+                lines.append("%d. %s: %s s (n=%d)" % (n, name, med, count))
+    res = [r.get("resources") for r in recent if r.get("resources")]
+    if res:
+        last = res[-1]
+        parts = []
+        if last.get("checkout_mb") is not None:
+            parts.append("checkout %s MB" % last["checkout_mb"])
+        if last.get("disk_used_pct") is not None:
+            parts.append("disk %s%% used, %s GB free" % (last["disk_used_pct"], last.get("disk_free_gb")))
+        if last.get("actions_cache_mb") is not None:
+            parts.append("Actions cache %s MB in %s caches" % (last["actions_cache_mb"], last.get("actions_caches")))
+        if parts:
+            lines.append("Disk and cache (latest): " + ", ".join(parts))
+    if n == 0:
+        lines.append("- No timing data yet.")
+    return "\n".join(lines)
 
 
 def parse_iso(value):
@@ -145,7 +267,7 @@ def measure_pr(repo, pr_num, token):
     ci_min = round(max(ci_durations), 2) if ci_durations else None
     queue_wait_min = mins_between(last_pass_at, pr_merged) if (last_pass_at and pr_merged) else None
 
-    return {
+    row = {
         "pr": pr_num,
         "base": (pr.get("base") or {}).get("ref") or "",
         "merged_at": pr.get("merged_at") or "",
@@ -157,6 +279,9 @@ def measure_pr(repo, pr_num, token):
         "ci_min": ci_min,
         "queue_wait_min": queue_wait_min,
     }
+    row.update(collect_ci_detail(repo, head_sha, token))
+    row["resources"] = collect_resources(repo, token)
+    return row
 
 
 def load_rows(log_path):
@@ -213,6 +338,9 @@ def format_report(analysis):
         flag = " [OVER BUDGET]" if info["ratio"] > 1.0 else ""
         lines.append("- %s: median %s vs budget %s (%.2fx, n=%d)%s" % (
             stage, info["median"], info["budget"], info["ratio"], info["samples"], flag))
+    if analysis.get("checklist"):
+        lines.append("")
+        lines.append(analysis["checklist"])
     if analysis["slowest"]:
         ratio, stage, med, budget, _ = analysis["slowest"]
         lines.append("Slowest stage: %s (median %s vs budget %s, %.2fx). Next look: %s" % (
@@ -229,15 +357,23 @@ def maybe_open_speed_issue(repo, token, analysis, dry_run=False):
     for iss in existing:
         if stage in (iss.get("title") or ""):
             return {"skipped": "already open #%d" % iss["number"]}
+    checklist = analysis.get("checklist") or ""
     body = (
+        "## %s\n\n"
         "## Finished result\n\n"
         "Bring %s back under its speed budget (%s) without loosening any test, review, or gate.\n\n"
         "## Data (last %d merged PRs)\n\n"
         "- Stage: %s\n"
         "- Median: %s (budget: %s, ratio: %.2fx, breaches: %d)\n"
         "- Suggested place to look: %s\n\n"
+        "%s\n\n"
+        "## Proof required before merge\n\n"
+        "Post a before and after benchmark on the PR, as a median of at least 3 runs, with %s. "
+        "The gate lets a speed-fix PR merge only when the proof is on the current head, the after median is faster, "
+        "and every CI check on that head passed.\n\n"
         "Opened automatically by tools/stage-metrics/stage_metrics.py (no model calls).\n"
-    ) % (stage, budget, analysis["window"], stage, med, budget, ratio, breaches, STAGE_HINTS.get(stage, ""))
+    ) % (TEN_X, stage, budget, analysis["window"], stage, med, budget, ratio, breaches,
+         STAGE_HINTS.get(stage, ""), checklist, PROOF_CMD)
     if dry_run:
         return {"dry_run": True, "title": title, "body": body}
     created = api("POST", "/repos/%s/issues" % repo, token, {
@@ -274,6 +410,7 @@ def main(argv=None):
             rows = rows + [row]
         if a.report or a.open_issue:
             analysis = analyze(rows, baseline, a.window)
+            analysis["checklist"] = bottleneck_checklist(rows, analysis, a.window)
             print(format_report(analysis))
             if a.open_issue:
                 res = maybe_open_speed_issue(a.repo, token, analysis, dry_run=a.dry_run)
@@ -283,6 +420,7 @@ def main(argv=None):
 
     rows = load_rows(a.log)
     analysis = analyze(rows, baseline, a.window)
+    analysis["checklist"] = bottleneck_checklist(rows, analysis, a.window)
     print(format_report(analysis))
     if a.open_issue:
         res = maybe_open_speed_issue(a.repo, token, analysis, dry_run=a.dry_run)

@@ -23,7 +23,9 @@ def now_iso(minutes_ago=0):
 class FakeGitHub:
     def __init__(self, head=HEAD, state="open", merged=False, comments=None, race=None,
                  body=BODY, issues=None, issue_comments=None,
-                 base="main", files=None, paused_issues=None):
+                 base="main", files=None, paused_issues=None, labels=None, checks=None):
+        self.labels = labels or []
+        self.checks = checks
         self.base = base
         self.files = files or []
         self.paused_issues = paused_issues or []
@@ -43,7 +45,9 @@ class FakeGitHub:
             return [{"filename": f} for f in self.files] if "page=1" in path else []
         if method == "GET" and "/pulls/" in path:
             return {"head": {"sha": self.head}, "state": self.state, "merged": self.merged, "body": self.body,
-                    "base": {"ref": self.base}}
+                    "base": {"ref": self.base}, "labels": [{"name": n} for n in self.labels]}
+        if method == "GET" and "/check-runs" in path:
+            return {"check_runs": list(self.checks or [])}
         if method == "GET" and "/issues/" in path and "/comments" not in path:
             num = int(path.rsplit("/", 1)[1])
             if num in self.issues:
@@ -433,6 +437,72 @@ class Tests(unittest.TestCase):
         code, out, _ = self.gate(cs, body)
         self.assertEqual(code, 1)
         self.assertIn("risky (critic)", out)
+
+    def speed_comments(self, before="10.0", after="4.0", runs=5, sha=HEAD, proven="yes"):
+        proof = ("<!-- questing-speed-proof sha=%s -->\n## Speed benchmark (median of several runs)\n\n"
+                 "- Before: median %s s over %d runs (commit bbbbbbbbbbbb)\n"
+                 "- After: median %s s over %d runs (commit aaaaaaaaaaaa)\n"
+                 "- Proven faster: %s\n") % (sha, before, runs, after, runs, proven)
+        return [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False),
+                {"id": 2, "body": proof, "created_at": now_iso(), "author_association": "OWNER"}]
+
+    OK_CHECKS = [{"name": "full-checks", "status": "completed", "conclusion": "success"}]
+
+    def test_speed_fix_needs_benchmark_proof(self):
+        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
+        code, out, _ = run(FakeGitHub(comments=cs, base="section/posting", labels=["speed-fix"], checks=self.OK_CHECKS),
+                           "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no before and after benchmark", out)
+
+    def test_speed_fix_passes_with_faster_proof_and_green_ci(self):
+        code, out, _ = run(FakeGitHub(comments=self.speed_comments(), base="section/posting", labels=["speed-fix"],
+                                      checks=self.OK_CHECKS), "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+        self.assertIn("benchmark proof and CI ok", out)
+
+    def test_speed_fix_blocks_when_not_faster_or_too_few_runs(self):
+        code, out, _ = run(FakeGitHub(comments=self.speed_comments(before="4.0", after="4.5", proven="no"),
+                                      base="section/posting", labels=["speed-fix"], checks=self.OK_CHECKS),
+                           "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("not proven faster", out)
+        code, out, _ = run(FakeGitHub(comments=self.speed_comments(runs=2), base="section/posting",
+                                      labels=["speed-fix"], checks=self.OK_CHECKS), "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("at least 3 runs", out)
+
+    def test_speed_fix_proof_must_be_on_current_head(self):
+        code, out, _ = run(FakeGitHub(comments=self.speed_comments(sha=OLD), base="section/posting",
+                                      labels=["speed-fix"], checks=self.OK_CHECKS), "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no before and after benchmark", out)
+
+    def test_speed_fix_blocks_on_failed_or_missing_ci(self):
+        bad = [{"name": "full-checks", "status": "completed", "conclusion": "failure"}]
+        code, out, _ = run(FakeGitHub(comments=self.speed_comments(), base="section/posting", labels=["speed-fix"],
+                                      checks=bad), "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("CI checks not all passing", out)
+        code, out, _ = run(FakeGitHub(comments=self.speed_comments(), base="section/posting", labels=["speed-fix"],
+                                      checks=[]), "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no CI checks", out)
+
+    def test_speed_fix_detected_from_linked_issue_label(self):
+        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
+        body = BODY + "\nFixes #12"
+        fake = FakeGitHub(comments=cs, body=body, base="section/posting",
+                          issues={12: {"labels": [{"name": "speed-fix"}]}}, checks=self.OK_CHECKS)
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no before and after benchmark", out)
+
+    def test_normal_pr_does_not_need_speed_proof(self):
+        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
+        code, out, _ = run(FakeGitHub(comments=cs, base="section/posting"), "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("speed-fix", out)
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

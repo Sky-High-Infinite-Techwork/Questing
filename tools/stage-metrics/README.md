@@ -6,8 +6,14 @@ Automatic build-speed measurement built into the Questing engine (Skyy, Dec 25, 
 - Measures per-PR stage times from GitHub timestamps: claim_wait_min, build_min, review_wait_min, review_rounds, ci_min, queue_wait_min.
 - Compares rolling medians against metrics/speed-baseline.json.
 - Flags the slowest stage and opens one deduplicated ready issue labeled speed-fix when a stage breaches budget.
+- Prints a ranked bottleneck checklist: stages, CI job and step times, test step times, and disk and Actions cache use where it can read them.
+- Speed-fix issues open with: "There's a 10x speedup in here, find it, prove it with the benchmark."
+- bench.py times a command several times and writes a before and after proof comment (median of at least 3 runs). The gate (tools/post-result/post_result.py gate) lets a speed-fix PR merge only when that proof is on the current head, the after median is faster, and every CI check on the head passed.
 - Never loosens a test, review, or gate.
 
 Usage:
   python3 tools/stage-metrics/stage_metrics.py measure --pr 24 --report
   python3 tools/stage-metrics/stage_metrics.py report
+  python3 tools/stage-metrics/bench.py run --label before --cmd "<command>" --runs 5 --out before.json
+  python3 tools/stage-metrics/bench.py run --label after --cmd "<command>" --runs 5 --out after.json
+  python3 tools/stage-metrics/bench.py compare --before before.json --after after.json --sha <head sha>

@@ -69,5 +69,33 @@ class Tests(unittest.TestCase):
         self.assertIn("speed-fix", calls[1][2]["labels"])
 
 
+    def test_checklist_ranks_ci_jobs_steps_and_tests(self):
+        rows = [{"pr": 1, "ci_min": 30, "build_min": 20,
+                 "ci_jobs": [{"name": "slow-job", "seconds": 200}, {"name": "fast-job", "seconds": 10}],
+                 "ci_steps": [{"name": "slow-job / npm ci", "seconds": 150}],
+                 "test_steps": [{"name": "slow-job / test", "seconds": 40}],
+                 "resources": {"checkout_mb": 3.0, "actions_cache_mb": 12.0, "actions_caches": 2}}]
+        an = sm.analyze(rows, BASELINE)
+        text = sm.bottleneck_checklist(rows, an)
+        self.assertLess(text.index("slow-job: 200"), text.index("fast-job: 10"))
+        self.assertIn("npm ci", text)
+        self.assertIn("Actions cache 12.0 MB", text)
+
+    def test_speed_issue_uses_10x_framing_and_requires_proof(self):
+        calls = []
+        def fake_api(method, path, token, body=None):
+            calls.append((method, path, body))
+            return [] if method == "GET" else {"number": 78, "html_url": "u"}
+        sm.api = fake_api
+        rows = [{"pr": 1, "ci_min": 30}]
+        an = sm.analyze(rows, BASELINE)
+        an["checklist"] = sm.bottleneck_checklist(rows, an)
+        sm.maybe_open_speed_issue("org/repo", "tok", an)
+        body = calls[1][2]["body"]
+        self.assertIn("There's a 10x speedup in here, find it, prove it with the benchmark.", body)
+        self.assertIn("bench.py", body)
+        self.assertIn("Ranked bottleneck checklist", body)
+
+
 if __name__ == "__main__":
     unittest.main()
