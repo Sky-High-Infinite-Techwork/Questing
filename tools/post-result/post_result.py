@@ -519,6 +519,41 @@ FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 INLINE_CODE_RE = re.compile(r"(?<!\\)(`+)(?:(?!\1)(?:(?!\n[ \t]*\n).))+?\1(?!`)", re.S)
 
 
+def strip_inline_code(text):
+    """Blank inline code spans. A span opens at a maximal backtick run and closes at the next run of
+    exactly the same length. Escaped backticks and spans crossing a blank line are not code."""
+    runs = []
+    i = 0
+    while i < len(text):
+        if text[i] == "`":
+            j = i
+            while j < len(text) and text[j] == "`":
+                j += 1
+            escaped = i > 0 and text[i - 1] == chr(92)
+            runs.append((i, j, escaped))
+            i = j
+        else:
+            i += 1
+    out, pos, k = [], 0, 0
+    while k < len(runs):
+        start, end, escaped = runs[k]
+        close = None
+        if not escaped:
+            for m in range(k + 1, len(runs)):
+                if runs[m][1] - runs[m][0] == end - start:
+                    close = m
+                    break
+        if close is not None and not re.search(r"\n[ \t]*\n", text[end:runs[close][0]]):
+            out.append(text[pos:start])
+            out.append(" ")
+            pos = runs[close][1]
+            k = close + 1
+        else:
+            k += 1
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def strip_code(body):
     """Blank out fenced code blocks and inline code spans. A fence closes only on a line that holds
     nothing but a run of the same character, at least as long as the opening run."""
@@ -543,7 +578,7 @@ def strip_code(body):
             if close and set(close) == {fence[0]} and len(close) >= len(fence) and len(line) - len(line.lstrip(" ")) <= 3:
                 fence = None
             out.append("")
-    return INLINE_CODE_RE.sub(" ", chr(10).join(out))
+    return strip_inline_code(chr(10).join(out))
 
 
 def other_repo_url(repo, url):
@@ -571,6 +606,8 @@ def linked_job_issues(repo, body):
     discussions, code spans, and numeric HTML character references like &#39; are not job issues here."""
     body = strip_code(body or "")
     body = re.sub(r"\*+", "", body)
+    body = re.sub(r"(^|[\s(\[])__?(?=[^\s_])", r"\1", body)
+    body = re.sub(r"(?<=[^\s_])__?(?=$|[\s)\].,;:!?])", "", body, flags=re.M)
     nums = set()
 
     def scan(text):
