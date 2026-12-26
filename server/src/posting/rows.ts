@@ -59,7 +59,7 @@ export function toSharedFields(quest: Quest & Pick<SavedQuest, "tools"> & { repe
 type Repeat = Pick<NonNullable<SavedQuest["repeat"]>, "rule" | "endedAt"> | null;
 
 /** The database keeps no order for tools, so they are always read by name. */
-export function sortTools(tools: QuestDetails["tools"]): QuestDetails["tools"] {
+function sortTools(tools: QuestDetails["tools"]): QuestDetails["tools"] {
   return tools.toSorted((a, b) => (a.name < b.name ? -1 : 1));
 }
 
