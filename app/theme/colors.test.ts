@@ -11,12 +11,22 @@ function contrast(one: string, other: string): number {
 }
 
 function luminance(hex: string): number {
+  // Without this, a mistyped color gives NaN, which is never "too faint".
+  if (!/^#[0-9A-F]{6}$/i.test(hex)) throw new Error(`"${hex}" is not a six-digit hex color.`);
   const [red = 0, green = 0, blue = 0] = [1, 3, 5].map((start) => {
     const share = Number.parseInt(hex.slice(start, start + 2), 16) / 255;
     return share <= 0.04045 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4;
   });
   return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
 }
+
+test.each(["", "#FFF", "#GGGGGG", "#FFFFFF00", "white"])(
+  "the contrast check refuses the mistyped color %j",
+  (typo) => {
+    expect(() => contrast(typo, "#FFFFFF")).toThrow("hex color");
+    expect(() => contrast("#FFFFFF", typo)).toThrow("hex color");
+  },
+);
 
 const readableOn: [text: keyof Colors, behind: (keyof Colors)[]][] = [
   ["ink", ["background", "surface", "surfaceSoft", "segment"]],
