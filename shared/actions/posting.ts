@@ -1,9 +1,19 @@
-// The contracts for posting a quest, editing it, and adding work to a live one.
+// The contracts for posting a quest, editing it, adding work to a live one, and loading quests.
 import { z } from "zod";
 
 import { defineAction } from "../action.ts";
-import { materialsPlan, payUnit, questStatus, repeatRule, toolSource } from "../choices.ts";
-import { cents, id, jobPlace, moment, words } from "../fields.ts";
+import {
+  audience as audienceKind,
+  extraWorkStatus,
+  hiringMode,
+  materialsPlan,
+  payUnit,
+  questKind,
+  questStatus,
+  repeatRule,
+  toolSource,
+} from "../choices.ts";
+import { cents, cursor, id, jobPlace, moment, roughPosition, words } from "../fields.ts";
 
 const wholeNumber = z.int32().min(1);
 
@@ -45,6 +55,11 @@ const questFields = z.object({
   repeats: repeatRule.nullable(),
   proof: z.object({ photos: z.boolean(), video: z.boolean(), note: z.boolean() }),
   idVerifiedOnly: z.boolean(),
+  /**
+   * The job is inside a home or cares for a person, so the worker needs a background check.
+   * An app from before this field sends nothing, which means no.
+   */
+  needsCheck: z.boolean().default(false),
   materials: materialsPlan,
   workerMaterialsAllowed: z.boolean(),
   tools: z.array(z.object({ name: words(60), source: toolSource })).max(50),
@@ -89,21 +104,130 @@ export type QuestDetails = z.output<typeof questDetails>;
 
 export const postQuest = defineAction({
   /** The app makes one postKey per post, so sending it twice posts once. */
-  input: z.object({ postKey: id, quest: questDetails }),
+  input: z.object({
+    postKey: id,
+    quest: questDetails,
+    /** Extra work the worker denied, when this post turns it into its own quest. */
+    fromExtraWorkId: id.nullable().default(null),
+  }),
   output: z.object({ questId: id, status: questStatus }),
-  failures: ["id_not_verified", "outside_area", "starts_in_past"],
+  failures: [
+    "id_not_verified",
+    "outside_area",
+    "starts_in_past",
+    "worker_unavailable",
+    "extra_work_not_open",
+  ],
 });
 
 /** Sends the whole quest as it should now read, so the same rules check a post and an edit. */
 export const editQuest = defineAction({
   input: z.object({ questId: id, quest: questDetails }),
   output: z.object({ questId: id }),
-  failures: ["already_hired", "kind_cannot_change", "outside_area", "starts_in_past"],
+  failures: [
+    "already_hired",
+    "quest_closed",
+    "kind_cannot_change",
+    /** Someone has offered, so the terms an offer does not record are fixed. */
+    "offers_waiting",
+    "outside_area",
+    "starts_in_past",
+    "worker_unavailable",
+  ],
 });
 
 /** The worker then accepts it, or denies it and it can become its own quest. */
 export const addExtraWork = defineAction({
   input: z.object({ questId: id, description: words(1000), addedPayCents: cents }),
   output: z.object({ extraWorkId: id }),
-  failures: ["job_not_live"],
+  failures: ["job_not_live", "extra_work_waiting"],
+});
+
+const pay = z.object({ cents, unit: payUnit });
+const firstName = z.string();
+const count = z.int().min(0);
+
+/** One of the poster's own quests, as a card in their list. */
+export const postCard = z.object({
+  questId: id,
+  kind: questKind,
+  status: questStatus,
+  title: z.string(),
+  jobType: z.string(),
+  /** The posted pay. Null on a help request. */
+  pay: pay.nullable(),
+  startsAt: moment,
+  endsAt: moment,
+  town: z.string(),
+  hiringMode,
+  repeats: repeatRule.nullable(),
+  audience: audienceKind,
+  /** When everyone nearby can see it, for favorites first. Null for any other audience. */
+  publicAt: moment.nullable(),
+  /** The one favorite picked, or the primary regular. */
+  pickedFirstName: firstName.nullable(),
+  waitingOffers: count,
+  hiredFirstName: firstName.nullable(),
+  /** What was agreed at the hire. Null before it, and on a help request. */
+  hiredPay: pay.nullable(),
+});
+export type PostCard = z.output<typeof postCard>;
+
+/** The poster's own quests, newest first, a page at a time until nextCursor is null. */
+export const listMyPosts = defineAction({
+  input: z.object({
+    /** Finished means done or canceled. Every other status is active. */
+    show: z.enum(["active", "finished"]),
+    /** From the page before. Null for the first page. */
+    cursor: cursor.nullable(),
+  }),
+  output: z.object({ posts: z.array(postCard), nextCursor: cursor.nullable() }),
+  failures: [],
+});
+
+/** One of the poster's own quests, with everything needed to edit it. */
+export const loadMyPost = defineAction({
+  input: z.object({ questId: id }),
+  output: z.object({
+    questId: id,
+    status: questStatus,
+    /** The same shape an edit sends. */
+    quest: questDetails,
+    /** The people named in the quest's audience, in the same order. */
+    picked: z.array(z.object({ workerId: id, firstName })),
+    waitingOffers: count,
+    hired: z.object({ workerId: id, firstName }).nullable(),
+    /** What was agreed at the hire. It can differ from the posted pay after a counter-offer. */
+    hiredPay: pay.nullable(),
+    /** Newest first. */
+    extraWork: z.array(
+      z.object({
+        extraWorkId: id,
+        description: z.string(),
+        addedPayCents: cents,
+        status: extraWorkStatus,
+      }),
+    ),
+  }),
+  failures: [],
+});
+
+/** One quest, for anyone who may see it. A quest they may not see looks like one that is gone. */
+export const loadQuest = defineAction({
+  input: z.object({ questId: id }),
+  output: questFields.omit({ place: true, audience: true }).extend({
+    questId: id,
+    status: questStatus,
+    kind: questKind,
+    /** Null on a help request. */
+    pay: pay.nullable(),
+    town: z.string(),
+    roughSpot: roughPosition,
+    /** Only for the poster, and for the hired worker until the job is done or canceled. */
+    exactPlace: jobPlace.nullable(),
+    posterId: id,
+    posterFirstName: firstName,
+    posterIdVerified: z.boolean(),
+  }),
+  failures: [],
 });
