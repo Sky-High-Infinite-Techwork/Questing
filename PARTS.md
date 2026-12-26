@@ -33,7 +33,7 @@ Plans and decisions live in the private repo SkyyPlayz/Questing-Ops: 06-plans/bu
 Parts in the same wave can run at the same time, once their blockers are on main.
 
 - Wave 0: Section 0 Foundation. Alone.
-- Wave 1: shared-base, accounts, posting, payments-services part A.
+- Wave 1: shared-base, phone-build, accounts, posting, payments-services part A.
 - Wave 2: map-and-search, hiring, chat-and-notifications, settings-help, safety-sos.
 - Wave 3: live-work, profile-and-portfolio, offline-maps.
 - Wave 4: confirm-pay-rate, disputes-and-admin.
@@ -56,23 +56,30 @@ Branch: section/foundation. Risky: yes (database). Blocked by: nothing. Merges f
 
 ### shared-base
 
-Branch: section/shared-base. Risky: yes (database, workflows, native). Blocked by: Foundation.
+Branch: section/shared-base. Risky: yes (database, native). Blocked by: Foundation.
 
-Finished result: every screen can show saved data with no signal, an action can wait on the phone and send once when the signal is back, the app installs on a real phone, and the full run-through tests exist.
+Finished result: every screen can show saved data with no signal, an action can wait on the phone and send once when the signal is back, and the run-through test runner exists.
 
-Server parts in other sections do not wait for this section. A screen part that has not started waits for E2, E3, E4 and E7.
+Server parts in other sections do not wait for this section. A screen part that has not started waits for this section on main, because it needs E2, E3, E4 and E7.
 
-- E1. Phone build: app ids and config, a build for Android and for iPhone, a simulator build for the automatic tests, the install link and TestFlight, and the update channel. Owns: app config, .github/workflows/phone-build.yml.
-- E2. Phone storage and session: the encrypted database, the secure token, the wipe on sign out. Owns: app/store/.
+- E2. Phone storage and session: the encrypted database, the secure token, the wipe on sign out, and the sealed end-session note. Owns: app/store/.
 - E3. Saved answers: save every read with its time, show saved first, show the age. Owns: app/data/.
-- E4. Outbox: queued actions with request ids, order, retry, and the "Waiting to send" states. Owns: app/outbox/.
+- E4. Outbox: queued actions with request ids, order, retry, the "Waiting to send" states, and sending one action with a named token. Owns: app/outbox/.
 - E5. Server: safe repeats by request id, and the app version check. A contract change. Owns: server/src/actions/repeat/.
-- E6. Files: the upload link on the server, the file store slot and its fake, upload from the outbox, and GPS stripped on the phone. Owns: server/src/files/, app/files/.
+- E6. Files: the upload link on the server, the file store slot and its fake, upload from the outbox, and GPS stripped on the phone. The only owner of the file store's fake. Owns: server/src/files/, server/src/services/files/, app/files/.
 - E7. Shared screen parts and the UI rules file: button, field, sheet, skeleton, empty, error, offline line, toast. Owns: app/ui/.
-- E8. Run-through tests: the seed world, the server journey runner, the phone journey runner, and the first journey. Owns: tests/journeys/, .maestro/.
+- E8. Run-through tests: the seed world, the server journey runner, the phone journey runner for Android and iPhone, and a smoke journey that opens the app to its tabs. Each section adds its own journeys. Owns: tests/journeys/, .maestro/.
 - E9. Timed work on the server, and the one way to notify. Owns: server/src/jobs/, server/src/notify/.
 - E10. Location: permission, one reading when asked, and the on-site distance. Owns: app/location/.
 - E11. Feature flags from the server, saved on the phone. Owns: server/src/flags/, app/flags/.
+
+### phone-build
+
+Branch: section/phone-build. Risky: yes (workflows, native). Blocked by: Foundation. Nothing waits for this section except the real phone test.
+
+Finished result: the app installs on a real iPhone and a real Android phone, and talks to a test site that uses the fake services.
+
+- E1. Phone build: app ids and config, a build for Android and for iPhone, a simulator build for the automatic tests, the install link and TestFlight, and the update channel. Owns: app config, .github/workflows/phone-build.yml.
 - E12. Test site: main deploys the server with the fake services. Waits for Skyy's hosting accounts. Owns: server/deploy/test/.
 
 ### accounts
@@ -131,12 +138,12 @@ Finished result: a worker can apply or claim. A poster can pick, counter, or hir
 
 - H1. Server: apply, offer to help, decline. Owns: server/src/hiring/offers/.
 - H2. Server: counter-offer, accept, hire, with the card hold at hire. Owns: server/src/hiring/hire/.
-- H3. Server: on my way and first-come claim inside the poster's range. Owns: server/src/hiring/claims/.
+- H3. Server: on my way, first-come claim inside the poster's range, and release, which opens the quest again and releases the hold. Owns: server/src/hiring/claims/.
 - H4. Screens: offers, counter-offer sheet, quest details actions. Owns: app/screens/hiring/.
 
 ### chat-and-notifications
 
-Branch: section/chat-and-notifications. Risky: no. Blocked by: hiring, accounts.
+Branch: section/chat-and-notifications. Risky: no. Blocked by: hiring, accounts. It starts after hiring is on main, later than the rest of its wave.
 
 Finished result: each quest has its own chat. Alerts open the right quest.
 
@@ -151,7 +158,7 @@ Branch: section/settings-help. Risky: yes (database, on delete). Blocked by: acc
 Finished result: a person can change theme, service area, help, sign out, or delete the account.
 
 - T1. Settings, appearance and help screens. Owns: app/screens/settings/.
-- T2. Sign out and delete account, with the keep rules. Owns: server/src/settings/, app/screens/settings/delete/.
+- T2. Sign out, download my data, and delete account, with the keep rules. Owns: server/src/settings/, app/screens/settings/delete/.
 
 ### safety-sos
 
@@ -159,7 +166,7 @@ Branch: section/safety-sos. Risky: no. Blocked by: accounts.
 
 Finished result: a person can open Safety, use the silent panic button, the workplace-accident button, or trip share.
 
-- Y1. Server: safety alerts and emergency contact. Owns: server/src/safety/.
+- Y1. Server: safety alerts, emergency contact, stop sharing, and reading the state rules. Owns: server/src/safety/.
 - Y2. Safety and SOS screen. Owns: app/screens/safety/.
 
 ## Wave 3
@@ -203,9 +210,9 @@ Branch: section/confirm-pay-rate. Risky: yes (payments). Blocked by: live-work, 
 
 Finished result: the poster can confirm, pay, tip, and rate. The worker can rate.
 
-- K1. Server: confirm and pay, capturing the hold, with re-authorize. Owns: server/src/pay/confirm/.
+- K1. Server: confirm and pay, capturing the hold, with re-authorize, and set up payouts. Owns: server/src/pay/confirm/, server/src/pay/payouts/.
 - K2. Server: tip and two-way rating. Owns: server/src/pay/tip/, server/src/pay/rating/.
-- K3. Screens: review the work, pay and rate, job complete, payouts. Owns: app/screens/pay/.
+- K3. Screens: review the work, pay and rate, job complete, payouts, paying for quests, and receipt. Owns: app/screens/pay/.
 
 ### disputes-and-admin
 
