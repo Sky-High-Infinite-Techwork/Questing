@@ -1,0 +1,24 @@
+// The one address the app sends actions to: POST /actions/<name>.
+import { connectDatabase } from "../../../prisma/client.ts";
+import { createAccountActions } from "../../../src/accounts/actions.ts";
+import { createFindPerson } from "../../../src/accounts/sessions.ts";
+import { answerAction, type ActionSetup } from "../../../src/actions/answer.ts";
+
+const clock = () => new Date();
+// Connects on the first question it is asked, so the build and the tests need no database.
+const db = connectDatabase(process.env.DATABASE_URL ?? "");
+// The texts service replaces this. Until then every code is refused with "We couldn't text you".
+const sms = { sendCode: () => Promise.reject(new Error("There is no texts service yet")) };
+
+const setup: ActionSetup = {
+  // Each section adds its registered actions here.
+  actions: { ...createAccountActions({ db, sms, clock }) },
+  findPerson: createFindPerson(db, clock),
+};
+
+export async function POST(
+  request: Request,
+  { params }: { params: Promise<{ name: string }> },
+): Promise<Response> {
+  return answerAction(request, (await params).name, setup);
+}

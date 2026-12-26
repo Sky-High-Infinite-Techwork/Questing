@@ -99,6 +99,22 @@ test("a picked theme wins over the phone, and the phone's own controls match it"
   expect(PhoneAppearance.setColorScheme).toHaveBeenLastCalledWith("dark");
 });
 
+test("going back to Auto follows the phone again", async () => {
+  setPhone({ mode: "dark" });
+  await show({ colorMode: "light" });
+  await fireEvent.press(screen.getByText("Mow the lawn"));
+  expect(textStyle().color).toBe(themeColors.harbor.light.ink);
+
+  await screen.rerender(
+    <ThemeProvider>
+      <Sample change={{ colorMode: "auto" }} />
+    </ThemeProvider>,
+  );
+  await fireEvent.press(screen.getByText("Mow the lawn"));
+  expect(textStyle().color).toBe(themeColors.harbor.dark.ink);
+  expect(PhoneAppearance.setColorScheme).toHaveBeenLastCalledWith("unspecified");
+});
+
 test("changing one choice keeps the others", async () => {
   await show({ largerText: true });
   await fireEvent.press(screen.getByText("Mow the lawn"));
