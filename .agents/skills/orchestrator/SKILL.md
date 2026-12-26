@@ -35,7 +35,7 @@ Any seat on any provider can do this job from the repo alone: Ranger (Grok), Dot
    A section is merged when its section/<short-name> PR into main is merged. A part inside the same section is merged when its part PRs are merged into the section branch.
    Read each open part's blockers:
    gh issue view <part issue> --json blockedBy,labels
-4. Mark parts ready. If every blocker of an open, unclaimed part is merged (into main for another section, or into the section branch for a part of the same section), and it is not labeled ready, claimed, evaluation or done:
+4. Mark parts ready. If every blocker of an open, unclaimed part is merged (into main for another section, or into the section branch for a part of the same section), its section plan has passed its check (see "Planning" in START-HERE.md; accounts had already started, so it does not wait), and it is not labeled ready, claimed, evaluation or done:
    gh issue edit <part issue> --add-label ready
    If a blocker is not merged, make sure the part is not labeled ready, and add blocked.
    Mark every such part ready. There is no limit on how many parts are ready.
@@ -54,14 +54,14 @@ Any seat on any provider can do this job from the repo alone: Ranger (Grok), Dot
 
 ### Checks and merges
 
-13. Route checks. For a part PR into section/**, a free seat other than the builder takes critic only on a cheaper model (fast soft checks). For a section PR into main, free seats other than the builder take the big final pass: critic, shield, and probe with --final on their top model (plus compliance when needed). A risky section-to-main PR needs two checker seats per gate role, with at least one from a different company than the builder or a human.
+13. Route checks. A part PR into section/** needs only green soft checks. Its builder may merge it, with no review and without asking Skyy. Sections follow the four steps in "Section into main" in START-HERE.md. For a section PR into main, free seats other than the builder take the big final pass: critic, shield, and probe with --final on their top model (plus compliance when needed). A risky section-to-main PR needs two checker seats per gate role, with at least one from a different company than the builder or a human.
 14. Route failures. A failed check or a fail result goes to the fix-round skill, back to the seat that built the part.
-15. Merge to main. Run python3 tools/post-result/post_result.py gate --pr <pr>. Then check: the tip is the one reviewed, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Add the PR to the merge queue with gh pr merge <pr> --auto --match-head-commit <full sha>. Until required checks are turned on in the ruleset, merge with gh pr merge <pr> --squash --match-head-commit <full sha>.
+15. Merge to main. Run python3 tools/post-result/post_result.py gate --pr <pr> from main's copy, not from the PR's branch, because a part PR can change the gate. For a section PR, check that the section issue has the passed plan check and the phone test. Then check: the tip is the one reviewed, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Add the PR to the merge queue with gh pr merge <pr> --auto --match-head-commit <full sha>. Until required checks are turned on in the ruleset, merge with gh pr merge <pr> --squash --match-head-commit <full sha>.
 16a. Automatic speedups (Dec 25, 2026). After a section merges to main, tools/stage-metrics/stage_metrics.py measures stage times and opens a deduplicated speed-fix issue if a stage breaches budget. Zero Grok dependency.
 16b. Speed-fix proof (Dec 25, 2026). A speed-fix issue says: there's a 10x speedup in here, find it, prove it with the benchmark. The seat that takes it benchmarks the base commit and the PR head with tools/stage-metrics/bench.py (median of at least 3 runs, same command both times) and posts the proof comment from bench.py compare. Before merging a speed-fix PR, the gate must show the proof on the current head, a faster after median, and every CI check green. A speed-fix PR without that proof does not merge.
 16. Never merge into release. main into release is Skyy only.
 17. If every seat is out of limits, stop. Leave PRs open. Nothing merges while nobody can check.
-4. Route checks. When a PR is ready, a free seat other than the builder takes each check role: critic, shield, probe, and compliance when needed. A risky section-to-main PR needs two checker seats, and the company rule below.
+4. Route checks. When a PR into main is ready, a free seat other than the builder takes each check role: critic, shield, probe, and compliance when needed. A risky section-to-main PR needs two checker seats, and the company rule below.
 5. Route failures. A failed check or a fail result goes to the fix-round skill, back to the seat that built the part.
 6. Merge to main. Run the gate command. Then check: the tip is the one reviewed, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Then merge with `gh pr merge <pr> --squash --match-head-commit <full sha>`.
 7. Never merge into release. main into release is Skyy only.
@@ -102,7 +102,7 @@ The checker must be a different seat from the builder.
 - Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
-PRs into a section branch get only the smaller, faster checks: soft-checks plus a quick review by a different seat, on a cheaper model. Earlier checks and fix rounds may use cheaper models. A person checks by hand.
+PRs into a section branch need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026). Earlier checks and fix rounds may use cheaper models. A person checks by hand.
 
 ## Name the builder on every PR
 

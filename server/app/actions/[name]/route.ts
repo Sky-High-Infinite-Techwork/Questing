@@ -1,6 +1,7 @@
 // The one address the app sends actions to: POST /actions/<name>.
 import { connectDatabase } from "../../../prisma/client.ts";
 import { createAccountActions } from "../../../src/accounts/actions.ts";
+import { createOnboardingActions } from "../../../src/accounts/onboarding.ts";
 import { createFindPerson } from "../../../src/accounts/sessions.ts";
 import { answerAction, type ActionSetup } from "../../../src/actions/answer.ts";
 
@@ -12,7 +13,7 @@ const sms = { sendCode: () => Promise.reject(new Error("There is no texts servic
 
 const setup: ActionSetup = {
   // Each section adds its registered actions here.
-  actions: { ...createAccountActions({ db, sms, clock }) },
+  actions: { ...createAccountActions({ db, sms, clock }), ...createOnboardingActions(db) },
   findPerson: createFindPerson(db, clock),
 };
 

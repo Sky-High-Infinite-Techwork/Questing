@@ -1,4 +1,5 @@
 // Where a new person lives and how far they will go, or the waitlist if Questing is not there yet.
+import { serviceTowns } from "@questing/shared/service-area";
 import { useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
@@ -21,28 +22,6 @@ interface Props {
   picked: HomeArea | null;
   onPicked: (area: HomeArea) => void;
 }
-
-/** Every town in Lincoln County, Wyoming. */
-const TOWNS = [
-  "Afton",
-  "Alpine",
-  "Auburn",
-  "Bedford",
-  "Cokeville",
-  "Diamondville",
-  "Etna",
-  "Fairview",
-  "Freedom",
-  "Grover",
-  "Kemmerer",
-  "La Barge",
-  "Opal",
-  "Osmond",
-  "Smoot",
-  "Star Valley Ranch",
-  "Thayne",
-  "Turnerville",
-];
 
 /** What the waitlist keeps as the town. The design does not ask for a real one. */
 const ELSEWHERE = "somewhere else";
@@ -88,7 +67,7 @@ export function HomeAreaStep({ joinWaitlist, picked, onPicked }: Props) {
       }}
     >
       <View accessibilityRole="radiogroup" accessibilityLabel="Your town" style={styles.towns}>
-        {TOWNS.map((name) => {
+        {serviceTowns.map((name) => {
           const isPicked = name === town;
           return (
             <Pressable
