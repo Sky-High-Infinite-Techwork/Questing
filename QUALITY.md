@@ -175,7 +175,7 @@ A part is done only when all of these are true:
 - Loading, empty, error and offline states are handled where the part has a screen.
 - Input and permission checks are on the server where the part has a server action.
 - No secrets, debug leftovers or dead code.
-- Anything people will see that the design doesn't show has a design note, and the PR body has the `Design note:` line.
+- Anything people will see that the design doesn't show has a design note, and the PR body has the `Design note:` line with its link, not `pending`.
 - Only files the part owns were changed.
 - The PR description has the plan, the check results and the proof of the user path on the full head SHA.
 - Your self-review found nothing left to fix.
