@@ -5,7 +5,15 @@ import { defineConfig, globalIgnores } from "eslint/config";
 import { configs } from "typescript-eslint";
 
 export default defineConfig([
-  globalIgnores(["**/node_modules/", "**/.next/", "**/.expo/", "**/dist/", "**/*.d.ts", "tools/"]),
+  globalIgnores([
+    "**/node_modules/",
+    "**/.next/",
+    "**/.expo/",
+    "**/dist/",
+    "**/*.d.ts",
+    "tools/",
+    "server/prisma/generated/",
+  ]),
   expo,
   {
     files: ["**/*.{ts,tsx}"],
@@ -17,6 +25,11 @@ export default defineConfig([
       "@typescript-eslint/ban-ts-comment": [
         "error",
         { "ts-ignore": true, "ts-expect-error": true, "ts-nocheck": true },
+      ],
+      // Node's test runner waits for each test() itself.
+      "@typescript-eslint/no-floating-promises": [
+        "error",
+        { allowForKnownSafeCalls: [{ from: "package", package: "node:test", name: "test" }] },
       ],
     },
   },

@@ -55,7 +55,7 @@ module.exports = {
   ],
   options: {
     doNotFollow: { path: "node_modules" },
-    exclude: { path: "(^|/)(\\.next|\\.expo|dist)/" },
+    exclude: { path: "(^|/)(\\.next|\\.expo|dist|prisma/generated)/" },
     tsPreCompilationDeps: true,
   },
 };

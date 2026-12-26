@@ -7,3 +7,4 @@
 metrics/
 tools/
 package-lock.json
+server/prisma/generated/
