@@ -30,7 +30,7 @@ async function open() {
   const onPicked = jest.fn();
   await render(
     <ThemeProvider>
-      <HomeAreaStep joinWaitlist={joinWaitlist} onPicked={onPicked} />
+      <HomeAreaStep joinWaitlist={joinWaitlist} picked={null} onPicked={onPicked} />
     </ThemeProvider>,
   );
   return { joinWaitlist, onPicked };

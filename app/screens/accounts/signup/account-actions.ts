@@ -2,6 +2,7 @@
 // without a server.
 import type { Action, ActionInput, ActionResult } from "@questing/shared/action";
 import type {
+  finishOnboarding,
   joinWaitlist,
   logIn,
   requestLogInCode,
@@ -22,3 +23,4 @@ export interface AccountActions {
 }
 
 export type JoinWaitlist = Ask<typeof joinWaitlist>;
+export type FinishOnboarding = Ask<typeof finishOnboarding>;
