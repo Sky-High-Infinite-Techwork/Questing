@@ -28,7 +28,7 @@ Builder model: sonnet
 Risky: no
 ```
 
-The script builds an exclusion set of builder seats. Candidate job issues are the issues GitHub closes for the PR, issues connected to it, issues that mention it, and this repo's `#N` or `/issues/N` refs in the PR body. Extra candidates only exclude more seats. It reads each candidate's claims, including a seat named in a comment with no or unknown author association. A `Builder seat:` line in the PR body can add a builder, but it is never proof on its own. A human claim means any bot seat may check, and the `who:human` label is required for the gate to treat the builder as human.
+The script builds an exclusion set of builder seats. Candidate job issues are the issues GitHub closes for the PR, issues connected to it, and this repo's `#N` or `/issues/N` refs in the PR body. An issue that only mentions the PR counts when the "Branch or PR" line of its handoff note names the PR. Extra candidates only exclude more seats. It reads each candidate's claims, including a seat named in a comment with no or unknown author association. A `Builder seat:` line in the PR body can add a builder, but it is never proof on its own. A human claim means any bot seat may check, and the `who:human` label is required for the gate to treat the builder as human.
 
 For a check role (critic, shield, probe, compliance), and for the gate, the script refuses when no candidate job issue has a claim, or when a lookup fails for a reason other than not found. The refusal says: Link the job issue: 'Fixes #N' in the PR body, or the Development sidebar. Put `Fixes #N` on its own line in the PR body. Roles that are not checks, like fix-round, are not blocked by this.
 

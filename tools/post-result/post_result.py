@@ -57,6 +57,7 @@ SEAT_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -](?:seat|team)\s*:\s*\**\s*([
 PROVIDER_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]provider\s*:\s*\**\s*([A-Za-z]+)", re.I | re.M)
 RISKY_LINE = re.compile(r"^\s*(?:[-*]\s*)?risky\s*:\s*\**\s*(yes|no)\b", re.I | re.M)
 MODEL_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]model\s*:\s*\**\s*(\S+)", re.I | re.M)
+NOTE_PR_LINE = re.compile(r"^\s*(?:[-*]\s+)?\**branch or pr\b.*", re.I | re.M)
 FINAL_ROLES = ("critic", "shield", "probe")
 
 
@@ -176,8 +177,8 @@ def builder_info(repo, pr, token, fail_closed=True):
     """(seats, providers, where) that built this PR.
 
     The exclusion set is every seat named in a claim on any candidate job issue: GitHub's
-    closing and connected issues, mentions, and this repo's #N or /issues/N refs in the PR body.
-    Including extra candidates only excludes more seats. A 'Builder seat:' line in the PR body
+    closing and connected issues, this repo's #N or /issues/N refs in the PR body, and issues that
+    mention the PR and name it in their handoff note. A 'Builder seat:' line in the PR body
     can add a builder, but it is never proof on its own.
     where is "human claim" when a trusted human claim is the only builder evidence.
     """
@@ -199,7 +200,8 @@ def builder_info(repo, pr, token, fail_closed=True):
             raise
         strict_linked, loose_linked = [], []
     strict = set(strict_linked) | set(strict_body_refs(repo, body))
-    linked = sorted(strict | set(loose_linked) | set(body_issue_refs(body)))
+    named = strict | set(body_issue_refs(body))
+    linked = sorted(named | set(loose_linked))
     claimed = set()
     human = False
     real = False
@@ -233,6 +235,8 @@ def builder_info(repo, pr, token, fail_closed=True):
                 continue
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
+        if num not in named and not note_names_pr(claim_comments, pr):
+            continue  # another job that only talks about this PR did not build it
         is_strict = num in strict
         for label in labels:
             name = ((label.get("name") if isinstance(label, dict) else str(label)) or "").lower()
@@ -276,6 +280,12 @@ def builder_info(repo, pr, token, fail_closed=True):
         elif any(RISKY_PATHS.search(f) for f in files):
             risky = True
     return seats, provs, where, risky, models_found
+
+
+def note_names_pr(comments, pr):
+    """True when a handoff note's 'Branch or PR:' line names this PR, so that job built it."""
+    named = re.compile(r"(?:#|/pull/)%d\b" % pr)
+    return any(named.search(line) for c in comments for line in NOTE_PR_LINE.findall(c["body"]))
 
 
 def list_files(repo, pr, token):
@@ -574,7 +584,7 @@ def linked_job_issues(repo, pr, token):
     """(strict, loose) job issue numbers GitHub links to this PR, in this repository only.
 
     Strict: closingIssuesReferences and CONNECTED_EVENT issues. They can prove a claimed job.
-    Loose: those plus CROSS_REFERENCED_EVENT mentions. Mentions only add exclusions.
+    Loose: those plus CROSS_REFERENCED_EVENT mentions. builder_info decides which mentions count.
     Both connections are read page by page. Raises Refused if GitHub fails or answers badly.
     """
     owner, _, name = repo.partition("/")

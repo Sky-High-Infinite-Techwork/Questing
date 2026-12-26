@@ -926,6 +926,47 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(fake.posted, [])
 
+    def mentioned_by(self, note, body_ref=""):
+        """A risky GPT-built PR with two Claude passes per role. Claude's own job, #13, mentions the PR in its note."""
+        mention = {"__typename": "CrossReferencedEvent",
+                   "source": {"__typename": "Issue", "number": 13, "repository": {"nameWithOwner": pr.DEFAULT_REPO}}}
+        claim = "Builder seat: %s\nBuilder provider: %s"
+        passes = [result_comment(10 + i, role, HEAD, seat, "claude", "pass")
+                  for i, (role, seat) in enumerate((r, s) for r in pr.GATE_ROLES for s in ("duet", "claude-3"))]
+        return ExplicitGraphQL(graphql_response(closing=[12], timeline=[mention]), comments=passes,
+                               body="Fixes #12\n%s\nBuilder seat: dot\nBuilder provider: gpt\nRisky: yes" % body_ref,
+                               issues={12: {"labels": ["orch:dot"]}, 13: {"labels": ["orch:duet"]}},
+                               issue_comments={12: [{"id": 1, "body": claim % ("dot", "gpt"), "author_association": "OWNER"}],
+                                               13: [{"id": 2, "body": claim % ("duet", "claude"), "author_association": "OWNER"},
+                                                    {"id": 3, "body": note, "author_association": "OWNER"}]})
+
+    def test_job_that_only_mentions_the_pr_is_not_its_builder(self):
+        for note in ("Next step: merge #24 first.", "Branch or PR: section/other, PR #25.\nNext step: merge #24 first.",
+                     "Branch or PR: PR #240.", "Branch or PR: https://github.com/%s/pull/240" % pr.DEFAULT_REPO):
+            code, out, err = run(self.mentioned_by(note), "gate", "--pr", "24")
+            self.assertEqual(code, 0, note + out + err)
+            fake = self.mentioned_by(note)
+            fake.comments = []
+            self.assertEqual(run(fake, *L("critic", "duet", "claude"))[0], 0, note)
+            self.assertEqual(run(fake, *L("critic", "dot", "gpt"))[0], 1, note)
+
+    def test_job_whose_note_names_the_pr_is_its_builder(self):
+        for note in ("Branch or PR: section/x, PR #24, commit abc.", "- **Branch or PR:** #24",
+                     "Goal: x\nBranch or PR: https://github.com/%s/pull/24" % pr.DEFAULT_REPO):
+            code, out, _ = run(self.mentioned_by(note), "gate", "--pr", "24")
+            self.assertEqual(code, 1, note)
+            self.assertIn("different company", out)
+            fake = self.mentioned_by(note)
+            fake.comments = []
+            code, _, err = run(fake, *L("critic", "duet", "claude"))
+            self.assertEqual(code, 1, note)
+            self.assertIn("built PR #24", err)
+
+    def test_job_named_in_the_pr_body_still_counts_as_a_builder(self):
+        code, out, _ = run(self.mentioned_by("Next step: wait.", body_ref="Part of #13"), "gate", "--pr", "24")
+        self.assertEqual(code, 1)
+        self.assertIn("different company", out)
+
     def test_timeline_pagination_reads_later_connected_issue(self):
         repo = {"nameWithOwner": pr.DEFAULT_REPO}
 
