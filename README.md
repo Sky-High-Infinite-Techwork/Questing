@@ -8,7 +8,7 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Run the code
 
-You need Node 22.18 or newer. The tests run TypeScript directly, which older versions refuse.
+Use Node 22.18 or later in the 22.x line, 24.3 or later in the 24.x line, or 26 and above. The tests run TypeScript directly. React Native and Prisma also limit which Node versions work.
 
 1. `npm ci` installs everything for the app and the server.
 2. `npm run app` starts the phone app (Expo).
