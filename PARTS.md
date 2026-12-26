@@ -62,7 +62,7 @@ Finished result: every screen can show saved data with no signal, an action can 
 
 Server parts in other sections do not wait for this section. A screen part that has not started waits for E2, E3, E4 and E7.
 
-- E1. Phone build: app ids and config, a development build for Android and the iOS simulator, an install link, and the update channel. Owns: app config, .github/workflows/phone-build.yml.
+- E1. Phone build: app ids and config, a build for Android and for iPhone, a simulator build for the automatic tests, the install link and TestFlight, and the update channel. Owns: app config, .github/workflows/phone-build.yml.
 - E2. Phone storage and session: the encrypted database, the secure token, the wipe on sign out. Owns: app/store/.
 - E3. Saved answers: save every read with its time, show saved first, show the age. Owns: app/data/.
 - E4. Outbox: queued actions with request ids, order, retry, and the "Waiting to send" states. Owns: app/outbox/.
