@@ -5,6 +5,7 @@ import { Directory, Paths } from "expo-file-system";
 
 import { type Database, OlderAppError, openDatabase } from "./database";
 import { createInOrder } from "./in-order";
+import { forgetOldKept } from "./kept";
 import { DamagedKeysError, type People, type Person, readPeople, writePeople } from "./phone-keys";
 import { steps } from "./tables";
 
@@ -116,6 +117,7 @@ export function createPeopleStore(
     const database = await openDatabase(folder.uri, key, steps);
     const { read, write } = database;
     const store: Store = { accountId, folder, read, write };
+    void forgetOldKept(store);
     current = { accountId, database, store };
     return { ok: true, store, neverSent: person.neverSent };
   }
