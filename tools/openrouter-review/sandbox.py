@@ -17,10 +17,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 NOBODY = 65534
 OUTPUT_LIMIT = 12_000
+DISK_LIMIT = 10 << 30  # all a review may write. Installing and building the whole app takes about 2 GB.
 # No attributes from the change itself: they can tell git to show a file as "binary" and hide what is in it.
 NO_ATTRIBUTES = "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's empty tree
 GIT = ["git", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null"]
@@ -126,6 +128,31 @@ def prisma_engine(repo, folder):
     return path
 
 
+def lock_changes(old, new):
+    """What a new package-lock.json changes, one line per package, or None when it can't be told.
+
+    The raw change to a lock file is too long to read well: mostly checksums, which npm checks itself.
+    """
+    try:
+        old, new = json.loads(old or "{}"), json.loads(new or "{}")
+        was, now = old.pop("packages", {}), new.pop("packages", {})
+        lines = ["Written by this script: every package this change adds (+), removes (-) or alters (~)."]
+        if old != new:
+            lines.append("Outside the package list, these also changed: " + ", ".join(
+                sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))))
+        for path in sorted(was.keys() | now.keys()):
+            a, b = was.get(path), now.get(path)
+            if a != b:
+                line = "%s %s %s" % ("+" if a is None else "-" if b is None else "~", path or "(this repo)",
+                                     " -> ".join(str(p.get("version")) for p in (a, b) if p is not None))
+                if a is not None and b is not None:
+                    line += ", changed: " + ", ".join(sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k)))
+                lines.append(line + (", runs an install script" if (b or {}).get("hasInstallScript") else ""))
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return "\n".join(lines) + "\n" if len(lines) > 1 else None
+
+
 def check_packages(repo):
     """Refuse packages from anywhere but the public npm registry.
 
@@ -166,6 +193,7 @@ class Sandbox:
         os.mkdir(self.home)
         os.mkdir(self.tools)
         os.mkdir(self.root)
+        self.free = shutil.disk_usage(self.dir).free
         try:
             self._checkout(url, head, base)
             self._give_away()
@@ -203,6 +231,11 @@ class Sandbox:
         self.diffs, self.stat = self.changes(merge_base, head)
         self._git("update-ref", "refs/heads/review-base", merge_base)
 
+    def _file(self, version, path):
+        """A file's text in one version, or nothing when it is not there."""
+        there = self._git("ls-tree", "-z", version, "--", path)
+        return self._git("cat-file", "blob", "%s:%s" % (version, path)) if there else ""
+
     def changes(self, base, head):
         """({path: its diff} for every changed file, a summary). Git gives the names, so an odd one can't hide a file."""
         diff = [NO_ATTRIBUTES, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--submodule=short"]
@@ -210,6 +243,9 @@ class Sandbox:
         diffs = {path: self._git(*diff, base, head, "--", path) for path in paths}
         if not all(diffs.values()):
             raise SandboxError("a changed file has no diff, so the change can't be read in full")
+        for path in paths:
+            if os.path.basename(path) == "package-lock.json":
+                diffs[path] = lock_changes(*(self._file(version, path) for version in (base, head))) or diffs[path]
         return diffs, self._git(*diff, "--stat=200", base, head)
 
     def _give_away(self):
@@ -251,12 +287,7 @@ class Sandbox:
         log = tempfile.TemporaryFile()
         proc = subprocess.Popen(args, cwd=self.repo, env=env, stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            code = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-            code = 124
+        code = self._wait(proc, timeout)
         size = log.seek(0, os.SEEK_END)
         log.seek(0)
         if size <= OUTPUT_LIMIT:
@@ -267,6 +298,24 @@ class Sandbox:
             text += "\n... output cut ...\n" + log.read().decode("utf-8", "replace")
         log.close()
         return code, text
+
+    def _wait(self, proc, timeout):
+        """The exit code, or 124 when time ran out. Ends the review when the box fills the disk."""
+        end = time.monotonic() + timeout
+        code = None
+        while code is None:
+            try:
+                code = proc.wait(timeout=max(0, min(1, end - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                pass
+            full = self.free - shutil.disk_usage(self.dir).free > DISK_LIMIT
+            if code is None and (full or time.monotonic() >= end):
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                code = 124
+            if full:
+                raise SandboxError("the code under review filled the disk, so the review stopped")
+        return code
 
     def close(self):
         shutil.rmtree(self.dir, ignore_errors=True)

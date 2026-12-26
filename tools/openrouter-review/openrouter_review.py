@@ -13,6 +13,7 @@ Exit code: 0 every role passed, 2 a role failed, 1 no complete review.
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -40,7 +41,6 @@ MIN_CREDIT = 0.40  # a small review costs about $0.15, and each step sets aside 
 MAX_TURNS = 80
 MAX_SECONDS = 25 * 60  # a lease dies after 30 minutes
 PAGE = 40_000  # characters of diff per read
-GENERATED = re.compile(r"(^|/)package-lock\.json$")
 
 RULES = """You are an outside code reviewer for Questing. You did not write this change. Someone will merge it on your word,
 so find what is wrong before users do. You are the %s, one role at a time.
@@ -127,7 +127,7 @@ class Review:
         self.budget, self.call, self.clock = budget, call or openrouter.http_json, clock
         self.started = clock()
         self.spent = 0.0
-        self.unread = {(path, page) for path, diff in box.diffs.items() if not GENERATED.search(path)
+        self.unread = {(path, page) for path, diff in box.diffs.items()
                        for page in range(1, self.pages(diff) + 1)}
         self.commands = []
         self.results = {}
@@ -219,7 +219,7 @@ class Review:
                     raise Stopped("OpenRouter refused: %s" % err)
                 time.sleep(wait)
         cost = (reply.get("usage") or {}).get("cost")
-        self.spent += cost if isinstance(cost, (int, float)) else worst
+        self.spent += cost if isinstance(cost, (int, float)) and 0 <= cost < math.inf else worst
         if openrouter.base_of(reply.get("model") or "", {self.model}) is None:
             raise Stopped("another model answered (%s), so nothing it said counts" % reply.get("model"))
         if self.spent > self.budget:
@@ -370,13 +370,21 @@ def review(a):
     return 0 if all(r["verdict"] == "pass" for r in work.results.values()) else 2
 
 
+def dollars(text):
+    """A real amount of money. "nan" would switch the limit off, because nothing is more than it."""
+    amount = float(text)
+    if not 0 < amount < math.inf:
+        raise ValueError(text)
+    return amount
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Review a Questing PR with an outside model on OpenRouter.")
     p.add_argument("--pr", type=int, required=True)
     p.add_argument("--roles", default="critic,shield,probe", help="comma list of critic, shield and probe")
     p.add_argument("--final", action="store_true", help="this is the big final pass on a section-to-main PR")
     p.add_argument("--model", choices=[m[0] for m in MODELS], help="use this model instead of the best one that is up")
-    p.add_argument("--max-price", type=float, default=2.0, help="most this review may cost, in dollars")
+    p.add_argument("--max-price", type=dollars, default=2.0, help="most this review may cost, in dollars")
     p.add_argument("--post", action="store_true", help="take leases and post results on the PR")
     a = p.parse_args(argv)
     a.roles = a.roles.split(",")

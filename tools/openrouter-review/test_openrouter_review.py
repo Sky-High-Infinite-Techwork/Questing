@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -33,7 +34,7 @@ class FakeBox:
         self.repo = tempfile.mkdtemp()
         with open(os.path.join(self.repo, "app.py"), "w", encoding="utf-8") as fh:
             fh.write("one\ntwo\n")
-        self.diffs = {"app.py": "+two\n", "package-lock.json": "+lock\n"}
+        self.diffs = {"app.py": "+two\n"}
         self.stat, self.closed, self.exit = "app.py | 1 +\n", False, 0
 
     def install(self):
@@ -135,6 +136,24 @@ class ResultTests(unittest.TestCase):
             talk(Model(PROOF + [call("read_diff", path="big.py", page=1)], [verdict("critic")]), box=box)
         pages = [call("read_diff", path="big.py", page=n) for n in (1, 2)]
         self.assertTrue(talk(Model(PROOF + pages, [verdict("critic")]), box=box).results)
+
+    def test_a_change_to_only_the_lock_file_must_be_read(self):
+        box = FakeBox()
+        box.diffs = {"package-lock.json": "+lock\n"}
+        worked = [call("run", command="npm test")]
+        with self.assertRaises(tool.Stopped):
+            talk(Model(worked, [verdict("critic")]), box=box)
+        self.assertTrue(talk(Model(worked + [call("read_diff", path="package-lock.json", page=1)], [verdict("critic")]),
+                             box=box).results)
+
+    def test_a_limit_that_is_not_a_real_amount_is_refused(self):
+        for price in ("nan", "inf", "0", "-1", "two"):
+            with self.subTest(price), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                tool.main(["--pr", "24", "--max-price", price])
+        for cost in (float("nan"), float("inf"), -1, "0.01", None):  # counted as the most it could have cost
+            work = talk(Model(PROOF, [verdict("critic")], cost=cost), budget=5.0)
+            self.assertGreater(work.spent, 0.3)
+            self.assertLess(work.spent, 5)
 
     def test_fail_needs_a_problem_and_keeps_its_place(self):
         with self.assertRaises(tool.Stopped):
@@ -343,19 +362,40 @@ class BoxTests(unittest.TestCase):
 
     def open_box(self, seen):
         """Start a box whose first command reports this user and these top folders."""
-        with mock.patch.object(sandbox.os, "geteuid", lambda: 0), \
+        folder = tempfile.mkdtemp()
+        self.addCleanup(sandbox.shutil.rmtree, folder, ignore_errors=True)
+        with mock.patch.object(sandbox.tempfile, "mkdtemp", lambda **_: folder), mock.patch.object(sandbox.os, "geteuid", lambda: 0), \
                 mock.patch.object(sandbox.shutil, "which", lambda n: "/usr/bin/" + n), \
                 mock.patch.multiple(sandbox.Sandbox, _checkout=lambda *_: None, _give_away=lambda *_: None,
                                     run=lambda *_: (0, seen)):
             sandbox.Sandbox("url", "head", "base").close()
 
     def test_a_box_that_shows_more_than_it_should_is_refused(self):
-        folders = "bin dev etc lib lib64 proc sbin tmp usr var"
+        folders = "bin dev etc lib lib64 proc sbin tmp usr"
         self.open_box("65534\n" + folders)
         for seen in ("0\n" + folders, "65534\n%s home" % folders, "65534\n%s mnt" % folders,
                      "65534\n%s\nonline" % folders, ""):
             with self.subTest(seen), self.assertRaises(sandbox.SandboxError):
                 self.open_box(seen)
+
+    def wait(self, command, timeout, written=0):
+        """Wait for a real command, on a disk that has lost this many bytes since the review began."""
+        box = sandbox.Sandbox.__new__(sandbox.Sandbox)
+        box.dir, box.free = "/", 100 << 30
+        proc = subprocess.Popen(["bash", "-c", command], start_new_session=True)
+        disk = mock.Mock(free=box.free - written)
+        try:
+            with mock.patch.object(sandbox.shutil, "disk_usage", lambda _: disk):
+                return box._wait(proc, timeout)
+        finally:
+            self.assertIsNotNone(proc.poll())  # nothing is left running
+
+    def test_time_and_disk_limits_end_a_command(self):
+        self.assertEqual(self.wait("exit 3", 20, written=sandbox.DISK_LIMIT), 3)
+        self.assertEqual(self.wait("sleep 30", 0.1), 124)
+        for command in ("sleep 30", "true"):
+            with self.assertRaisesRegex(sandbox.SandboxError, "filled the disk"):
+                self.wait(command, 20, written=sandbox.DISK_LIMIT + 1)
 
     def git_box(self, before, after):
         """A box that is only a real git checkout, and its two versions. No root or lock is needed for this part."""
@@ -390,6 +430,25 @@ class BoxTests(unittest.TestCase):
             self.assertIn("Not taken", work.submit("critic", "pass", "ok", "", []))
             self.assertIn("+text of %r" % name, work.read_diff(name, 1))
         self.assertIn("Taken", work.submit("critic", "pass", "ok", "", []))
+
+    def test_a_lock_file_is_shown_package_by_package(self):
+        def lock(**packages):
+            return json.dumps({"lockfileVersion": 3, "packages": packages})
+        same = {"version": "1.0.0", "integrity": "a"}
+        old = lock(same=same, up=same, gone=same, swapped=same)
+        new = lock(same=same, up=dict(same, version="2.0.0"), swapped=dict(same, integrity="b"),
+                   fresh=dict(same, hasInstallScript=True))
+        box, versions = self.git_box({"package-lock.json": old, "x/package-lock.json": "{}"},
+                                     {"package-lock.json": new, "x/package-lock.json": "not json"})
+        diffs = box.changes(*versions)[0]
+        self.assertEqual(diffs["package-lock.json"].splitlines()[1:], [
+            "+ fresh 1.0.0, runs an install script", "- gone 1.0.0", "~ swapped 1.0.0 -> 1.0.0, changed: integrity",
+            "~ up 1.0.0 -> 2.0.0, changed: version"])
+        self.assertIn("+not json", diffs["x/package-lock.json"])
+        self.assertIn("+ fresh", sandbox.lock_changes("", new))  # a new lock file
+        self.assertIn("- same", sandbox.lock_changes(new, ""))  # a removed one
+        self.assertIsNone(sandbox.lock_changes(old, old + "\n"))  # nothing to list, so the raw change is shown
+        self.assertIn("lockfileVersion", sandbox.lock_changes(old, old.replace("3", "2")))
 
     def test_a_change_cannot_mark_its_own_files_as_binary(self):
         box, versions = self.git_box({"a.py": "one\n"}, {"a.py": "two\n", ".gitattributes": "*.py -diff\n"})
