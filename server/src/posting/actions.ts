@@ -4,6 +4,7 @@ import * as contracts from "@questing/shared/actions/posting";
 import type { PrismaClient } from "../../prisma/generated/client.ts";
 import { registerActions, type RegisteredActions } from "../actions/handlers.ts";
 import { editQuest } from "./edit.ts";
+import { addExtraWork } from "./extra-work.ts";
 import { postQuest } from "./post.ts";
 import { listMyPosts, loadMyPost, loadQuest } from "./reads.ts";
 
@@ -21,6 +22,10 @@ export function createPostingActions({ db, clock }: Setup): RegisteredActions {
     editQuest: {
       who: "signed_in",
       run: (input, { accountId }) => editQuest(db, input, accountId, clock()),
+    },
+    addExtraWork: {
+      who: "signed_in",
+      run: (input, { accountId }) => addExtraWork(db, input, accountId, clock()),
     },
     listMyPosts: {
       who: "signed_in",

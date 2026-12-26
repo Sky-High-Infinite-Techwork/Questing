@@ -28,7 +28,12 @@ export function postQuest(
     if (!profile?.idVerifiedAt) return refusals.idNotVerified;
     const problem = await findProblem(tx, posterId, quest, allParts, now);
     if (problem) return problem;
-    if (fromExtraWorkId !== null) return refusals.extraWorkNotOpen;
+    if (fromExtraWorkId !== null) {
+      const denied = await tx.extraWork.findFirst({
+        where: { id: fromExtraWorkId, status: "denied", quest: { posterId } },
+      });
+      if (!denied) return refusals.extraWorkNotOpen;
+    }
 
     const repeatId = await saveRepeatRule(tx, { posterId, repeatId: null }, quest.repeats, now);
     if (repeatId !== null) await saveRegulars(tx, repeatId, regularIds(quest), now);
@@ -42,6 +47,12 @@ export function postQuest(
         tools: { create: quest.tools },
       },
     });
+    if (fromExtraWorkId !== null) {
+      await tx.extraWork.update({
+        where: { id: fromExtraWorkId, status: "denied" },
+        data: { status: "posted_as_new", newQuestId: id },
+      });
+    }
     return { ok: true, data: { questId: id, status } };
   });
 }
