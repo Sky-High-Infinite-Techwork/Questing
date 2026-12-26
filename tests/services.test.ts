@@ -97,7 +97,7 @@ await test("an ID check is opened again until it ends, always on a fresh page", 
   assert.equal(await identity.result(next.check), "photos_missing");
 });
 
-await test("an ID check belongs to one person, and a passed one has no page", async () => {
+await test("an ID check belongs to one person, and has no page while running or once decided", async () => {
   const {
     services: { identity },
     idChecks,
@@ -109,8 +109,24 @@ await test("an ID check belongs to one person, and a passed one has no page", as
   await assert.rejects(identity.result({ ...check, provider: "another" }), /unknown/);
   const held = idChecks.get(check.id);
   assert.ok(held);
-  held.result = "passed";
-  await assert.rejects(identity.openPage("person", check), /already passed/);
+  for (const result of ["still_checking", "passed", "under_18"] as const) {
+    held.result = result;
+    await assert.rejects(identity.openPage("person", check), /can't be reopened/, result);
+  }
+});
+
+await test("forgetting an ID check deletes only that one, and can be repeated", async () => {
+  const {
+    services: { identity },
+    idChecks,
+  } = fakeServices();
+  const { check } = await identity.openPage("person", null);
+  const { check: other } = await identity.openPage("other", null);
+  await identity.forget(check);
+  await identity.forget(check);
+  assert.deepEqual([...idChecks.keys()], [other.id]);
+  await assert.rejects(identity.result(check), /unknown/);
+  await assert.rejects(identity.forget({ ...other, provider: "another" }), /unknown/);
 });
 
 await test("separate fixtures never share messages, ID checks or holds", async () => {
@@ -139,6 +155,7 @@ await test("outages reject without effects and recovery allows a retry", async (
   await assert.rejects(services.push.send("person", "Hello"), /offline/);
   await assert.rejects(services.identity.openPage("person", null), /offline/);
   assert.equal(idChecks.size, 0);
+  await assert.rejects(services.identity.forget({ provider: "fake", id: "any" }), /offline/);
   assert.deepEqual([texts, notifications, payouts], [[], [], []]);
   offline.clear();
   await services.payments.payout(id, "worker");

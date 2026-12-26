@@ -16,7 +16,8 @@ type FakeIdCheck = {
 
 export function fakeServices() {
   const offline = new Set<keyof Services>();
-  // By check id, oldest first. A test sets a result to stand for the person using the page.
+  // What the provider holds, by check id, oldest first. A test sets a result to stand for the
+  // person using the page.
   const idChecks = new Map<string, FakeIdCheck>();
   let pagesOpened = 0;
   const texts: { phone: string; code: string }[] = [];
@@ -99,15 +100,23 @@ export function fakeServices() {
           const previous = last && lookupIdCheck(last);
           if (previous && previous.person !== person) throw new Error("someone else's ID check");
           // Named after what was asked, so asking twice finds the same check.
-          const id = last && !previous?.isEnded ? last.id : `${last?.id ?? person}:next`;
+          const id =
+            last && !previous?.isEnded ? last.id : last ? `after:${last.id}` : `first:${person}`;
           const check = idChecks.get(id) ?? { person, result: "photos_missing", isEnded: false };
-          if (check.result === "passed") throw new Error("ID check already passed");
+          if (check.result !== "photos_missing" && check.result !== "check_failed") {
+            throw new Error("ID check can't be reopened");
+          }
           idChecks.set(id, check);
           pagesOpened += 1;
           const pageUrl = `https://id.example/${encodeURIComponent(id)}/${String(pagesOpened)}`;
           return { check: { provider: "fake", id }, pageUrl };
         }),
       result: (check) => call("identity", () => lookupIdCheck(check).result),
+      forget: (check) =>
+        call("identity", () => {
+          if (check.provider !== "fake") throw new Error("unknown ID check");
+          idChecks.delete(check.id);
+        }),
     },
   };
   return { services, offline, idChecks, texts, notifications, payouts };
