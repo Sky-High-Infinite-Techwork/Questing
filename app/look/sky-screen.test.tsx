@@ -73,7 +73,8 @@ test("the valley moves, unless Reduce Motion is on or the screen is out of sight
 
 test("the light follows the clock each minute, and stops while out of sight", async () => {
   const paint = jest.spyOn(painter, "paint");
-  const { rerender } = await open();
+  // Without motion, or the test would step through every frame of the minute.
+  const { rerender } = await open({ reduceMotion: true });
   const lastSunHeight = () => paint.mock.lastCall?.[0].sky.sunHeight;
   const atFirst = lastSunHeight();
   await act(() => jest.advanceTimersByTimeAsync(60_000));
