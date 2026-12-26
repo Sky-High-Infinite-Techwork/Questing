@@ -55,16 +55,21 @@ The plans are private, so they live in Questing-Ops. How they are written and ch
 
 ## Section into main
 
-Skyy, Dec 26, 2026. Every section does these four steps, in this order, before it merges into main. Steps 1 and 2 come before the PR into main opens. Steps 3 and 4 happen on that PR.
+Skyy, Dec 26, 2026 (step 4 changed later that day). Every section does these four steps, in this order, before it merges into main. Steps 1 and 2 come before the PR into main opens. Steps 3 and 4 happen on that PR.
 
 1. Finished plan. The section plan passed its check, and it matches what was built.
-2. Up to date. Bring the latest main into the section branch, fix what breaks, and get the soft checks green. Do it before the full test, and whenever a shared piece the section uses lands on main. Never force push.
+2. Up to date. Bring the latest main into the section branch through a pull request: make a branch from the section branch, merge main into it, fix what breaks, and open a PR into the section branch. When the soft checks are green, merge it with a merge commit, not a squash, so later updates do not bring back old conflicts. GitHub refuses a direct push to a section branch unless soft-checks already passed on that commit. Creating a new section branch still works by push. The size limit for part PRs does not apply here. Do it before the full test, and whenever a shared piece the section uses lands on main. Never force push.
 3. Full test. A seat that did not build the section runs the whole section in the app, start to finish, as part of the big final pass. That includes errors, going back, and no signal. The main paths are also automatic run-through tests that stay in this repo, so later sections run them too.
-4. Real phone. Someone installs the app on a real phone and uses the section, once with a signal and once in airplane mode. A browser or a web page does not count. Ask Skyy for this once, last, when everything else is green.
+4. Simulated phones. GitHub Actions builds the app and runs the section's main paths on a simulated iPhone and a simulated Android, once with a signal and once with none. Both must be green on the exact head that merges. A browser or a web page does not count. It can run at the same time as step 3, and it needs nothing from Skyy. The iPhone simulator has no airplane mode, so cut the app off from the server another way, and say how in the run.
 
-The section issue records the proof: a link to the passed plan check, and the phone test's date, phone, head SHA and result. Whoever merges the section PR checks that both are there.
-If a step cannot be done yet, the section waits on its branch. Do not skip the step. Say what is missing on the section issue.
+The section issue records the proof: a link to the passed plan check, and a link to the simulated phone run with its head SHA. Whoever merges the section PR checks that both are there.
+If a step cannot be done yet, for example because the simulated phone run is not built, the section waits on its branch. Do not skip the step. Say what is missing on the section issue.
 A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks.
+
+## Real phone test
+
+Skyy uses the app on a real phone once per batch of sections, and before each release (Skyy, Dec 26, 2026). It never holds up a section on its way to main. A batch is one wave in PARTS.md.
+Ask once, when the whole batch is on main, with one install link and a short list of what to tap and what should happen. Each problem Skyy finds becomes a fix job. No release goes out until this test has passed on what is being released.
 
 ## Merge queue on main
 
