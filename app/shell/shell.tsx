@@ -67,6 +67,11 @@ function HomeComingSoon() {
     <SkyScreen
       // The live weather feed is not built yet, so the sky follows the season and the hour.
       weather="clear"
+      title={
+        <Text kind="heading" style={skyWords}>
+          Questing
+        </Text>
+      }
       heading={
         <>
           <Text kind="screenTitle" accessibilityRole="header" style={skyWords}>
