@@ -296,9 +296,20 @@ def check_own_copy():
 
 
 def money_left():
-    """Dollars of credit left on the OpenRouter account."""
-    data = openrouter.http_json("https://openrouter.ai/api/v1/credits", auth=True)["data"]
-    return data["total_credits"] - data["total_usage"]
+    """Dollars this key can still spend: the smallest limit on it, or the account's credit if that is less.
+
+    A key from an organization account may not read the credit. Running out then shows up as a refused call,
+    which ends the review with no result.
+    """
+    key = openrouter.http_json(openrouter.KEY_URL, auth=True)["data"]
+    amounts = [key.get("limit_remaining")] + [b.get("remaining_usd") for b in key.get("budgets") or []]
+    try:
+        credit = openrouter.http_json("https://openrouter.ai/api/v1/credits", auth=True)["data"]
+        amounts.append(credit["total_credits"] - credit["total_usage"])
+    except openrouter.Refused as err:
+        if "HTTP 403" not in str(err):
+            raise
+    return min((n for n in amounts if n is not None), default=float("inf"))
 
 
 def outside_check_exists(comments, sha, roles):
@@ -318,8 +329,8 @@ def review(a):
         raise Stopped("%s is not public, so its code must not be sent to an outside model" % REPO)
     left = money_left()
     if left < MIN_CREDIT:
-        raise Stopped("the OpenRouter account has $%.2f left and a review needs $%.2f. Skyy can add credit at "
-                      "https://openrouter.ai/settings/credits" % (left, MIN_CREDIT))
+        raise Stopped("the OpenRouter key can spend $%.2f more and a review needs $%.2f. Skyy can add credit at "
+                      "https://openrouter.ai/settings/credits or raise the key's limit" % (left, MIN_CREDIT))
     board.check_pause_all(REPO, token)
     pull = board.get_pull(REPO, a.pr, token)
     sha = pull["head"]["sha"].lower()

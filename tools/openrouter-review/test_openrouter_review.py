@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -277,7 +278,6 @@ class WholeRunTests(unittest.TestCase):
             self.assertEqual(self.run_tool(fake, model)[0], 1)
             self.assertEqual((model.sent, fake.posted), ([], []))
 
-
     def test_a_second_outside_check_never_starts(self):
         busy = github.lease_comment(50, "critic", HEAD, "openrouter-minimax", "openrouter")
         done = github.result_comment(51, "probe", HEAD, "openrouter-minimax", "openrouter", "pass", model=MINIMAX)
@@ -300,6 +300,38 @@ class WholeRunTests(unittest.TestCase):
             code, _, out = self.run_tool(fake, model, **case)
             self.assertEqual((code, model.sent, fake.posted), (1, [], []))
             self.assertIn("No result: ", out)
+
+
+class MoneyTests(unittest.TestCase):
+    """The real request code runs here. Only the network is fake."""
+
+    def left(self, key, credit):
+        def network(request, timeout):
+            answer = key if request.full_url.endswith("/key") else credit
+            if isinstance(answer, int):
+                body = io.BytesIO(b'{"error": {"message": "Only management keys can do this"}}')
+                raise urllib.error.HTTPError(request.full_url, answer, "", {}, body)
+            return io.BytesIO(json.dumps({"data": answer}).encode())
+        with mock.patch.object(tool.openrouter, "api_key", lambda: "test"), \
+                mock.patch.object(tool.openrouter.urllib.request, "urlopen", network):
+            return tool.money_left()
+
+    def test_the_smallest_known_limit_counts(self):
+        key = {"limit_remaining": 9, "budgets": [{"remaining_usd": 7}, {"remaining_usd": None}]}
+        open_key = {"limit_remaining": None}
+        credit = {"total_credits": 50, "total_usage": 48}
+        self.assertEqual(self.left(key, credit), 2)
+        self.assertEqual(self.left(open_key, credit), 2)
+        self.assertEqual(self.left(dict(key, limit_remaining=0), credit), 0)
+        # An organization's key may not read the credit.
+        self.assertEqual(self.left(key, 403), 7)
+        self.assertEqual(self.left(open_key, 403), float("inf"))
+
+    def test_a_bad_key_or_a_broken_answer_stops_the_review(self):
+        with self.assertRaisesRegex(tool.openrouter.Refused, "HTTP 401.*Only management keys can do this"):
+            self.left(401, 403)
+        with self.assertRaisesRegex(tool.openrouter.Refused, "HTTP 500"):
+            self.left({"limit_remaining": 9}, 500)
 
 
 class BoxTests(unittest.TestCase):
