@@ -57,6 +57,9 @@ SEAT_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -](?:seat|team)\s*:\s*\**\s*([
 PROVIDER_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]provider\s*:\s*\**\s*([A-Za-z]+)", re.I | re.M)
 RISKY_LINE = re.compile(r"^\s*(?:[-*]\s*)?risky\s*:\s*\**\s*(yes|no)\b", re.I | re.M)
 MODEL_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]model\s*:\s*\**\s*(\S+)", re.I | re.M)
+NOTE_PR_LINE = re.compile(r"^[\s>#*-]*branch(?: or pr)?[\s*]*:.*", re.I | re.M)
+NOTE_WAITS_FOR = re.compile(r"\b(?:depends on|blocked by|waits? for|after|before)\s+(?:PR\s*)?#?\d+", re.I)
+NOTE_PR_NAME = re.compile(r"/pull/\d+|\bPRs?\s*#?\d+", re.I)
 FINAL_ROLES = ("critic", "shield", "probe")
 
 
@@ -176,9 +179,10 @@ def builder_info(repo, pr, token, fail_closed=True):
     """(seats, providers, where) that built this PR.
 
     The exclusion set is every seat named in a claim on any candidate job issue: GitHub's
-    closing and connected issues, mentions, and this repo's #N or /issues/N refs in the PR body.
-    Including extra candidates only excludes more seats. A 'Builder seat:' line in the PR body
-    can add a builder, but it is never proof on its own.
+    closing and connected issues, this repo's #N or /issues/N refs in the PR body, and issues that
+    mention the PR. A mention is skipped only when that job is not a part (sub-issue) of a linked
+    job and its handoff note names a different PR. A 'Builder seat:' line in the PR body can add
+    a builder, but it is never proof on its own.
     where is "human claim" when a trusted human claim is the only builder evidence.
     """
     pull = get_pull(repo, pr, token)
@@ -199,7 +203,8 @@ def builder_info(repo, pr, token, fail_closed=True):
             raise
         strict_linked, loose_linked = [], []
     strict = set(strict_linked) | set(strict_body_refs(repo, body))
-    linked = sorted(strict | set(loose_linked) | set(body_issue_refs(body)))
+    named = strict | set(body_issue_refs(body))
+    linked = sorted(named | set(loose_linked))
     claimed = set()
     human = False
     real = False
@@ -233,6 +238,8 @@ def builder_info(repo, pr, token, fail_closed=True):
                 continue
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
+        if num not in named and not is_part_of(issue, strict) and builds_other_pr(claim_comments, pull, pr):
+            continue  # another job that only talks about this PR did not build it
         is_strict = num in strict
         for label in labels:
             name = ((label.get("name") if isinstance(label, dict) else str(label)) or "").lower()
@@ -276,6 +283,31 @@ def builder_info(repo, pr, token, fail_closed=True):
         elif any(RISKY_PATHS.search(f) for f in files):
             risky = True
     return seats, provs, where, risky, models_found
+
+
+def is_part_of(issue, jobs):
+    """True when the issue is a sub-issue of one of these jobs, like a part of the section a PR brings into main."""
+    parent = re.search(r"/issues/(\d+)$", issue.get("parent_issue_url") or "")
+    return bool(parent) and int(parent.group(1)) in jobs
+
+
+def builds_other_pr(comments, pull, pr):
+    """True only when a trusted handoff note's 'Branch or PR:' line names another PR, and no such line may mean this one.
+
+    An unclear or missing note gives False, so the job still counts as a builder.
+    """
+    this_pr = r"\b%d\b" % pr
+    branch = (pull.get("head") or {}).get("ref")
+    if branch:
+        this_pr += r"|(?<![\w/-])%s(?![\w/-])" % re.escape(branch)
+    names_other = False
+    for c in comments:
+        for line in NOTE_PR_LINE.findall(c["body"]):
+            line = NOTE_WAITS_FOR.sub("", line)
+            if re.search(this_pr, line, re.I):
+                return False
+            names_other = names_other or (trusted(c) and bool(NOTE_PR_NAME.search(line)))
+    return names_other
 
 
 def list_files(repo, pr, token):
@@ -574,7 +606,7 @@ def linked_job_issues(repo, pr, token):
     """(strict, loose) job issue numbers GitHub links to this PR, in this repository only.
 
     Strict: closingIssuesReferences and CONNECTED_EVENT issues. They can prove a claimed job.
-    Loose: those plus CROSS_REFERENCED_EVENT mentions. Mentions only add exclusions.
+    Loose: those plus CROSS_REFERENCED_EVENT mentions. builder_info decides which mentions count.
     Both connections are read page by page. Raises Refused if GitHub fails or answers badly.
     """
     owner, _, name = repo.partition("/")
