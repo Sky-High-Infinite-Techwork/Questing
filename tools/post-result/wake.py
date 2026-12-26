@@ -108,10 +108,12 @@ def do_send(a, token):
     if ((pull.get("base") or {}).get("ref") or "") != "main":
         raise pr.Refused("PR #%d does not go into main. A part PR needs no review, so it wakes nobody." % a.pr)
     pr.check_pause_all(a.repo, token)
-    builders = [m.group(1) for m in pr.SEAT_LINE.finditer(pull.get("body") or "")]
-    if not builders:
-        raise pr.Refused("the PR body has no 'Builder seat:' line, so the reviewer can't take a lease.")
-    if any(is_seat(b, a.to) for b in builders):
+    # The same proof of who built it that the lease needs, so nobody is asked for a review they can't take.
+    seat = argparse.Namespace(repo=a.repo, pr=a.pr, sha=a.sha, seat=a.to, provider=SEATS[a.to]["provider"])
+    seat.role = a.roles[0]
+    pr.check_not_builder(seat, token)
+    builders = pr.builder_info(a.repo, a.pr, token)
+    if any(is_seat(b, a.to) for b in builders[0]):
         raise pr.Refused("seat %s built this PR, so it can't review it." % a.to)
     problems = pr.ci_problems(a.repo, a.sha, token, base="main", label="checks")
     if problems:
@@ -126,6 +128,12 @@ def do_send(a, token):
     # The label starts duet. An ask without it started nobody, so only the label is still missing.
     if asked and (a.to != "duet" or on):
         raise pr.Refused("seat %s already has a complete ask for this head. Leave it for the heartbeat." % a.to)
+    for seat.role in a.roles:
+        # A risky PR has two places for each role, so one other checker's claim leaves room for this seat.
+        held, places = pr.review_slots(seat, comments, builders, bool(builders[3]))
+        if len(held) >= places:
+            raise pr.Refused("every %s place on this head is taken (%s)." % (seat.role, ", ".join(
+                str(l["seat"]) for l in held)))
 
     body = build_ask(a)
     if a.dry_run:

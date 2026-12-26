@@ -28,6 +28,7 @@ def result(seat):
                    (wake.pr.result_marker("critic", HEAD, seat), seat), 200)
 
 
+DOT_BUILT = {"body": "Builder seat: dot", "claim": "Builder seat: dot"}
 ASK = "[wake dot] Please review PR #28 as seat dot, provider gpt, for the critic role. Head %s. Round 1." % HEAD
 
 
@@ -35,12 +36,16 @@ class Board:
     """A fake GitHub that remembers every change, in order."""
 
     def __init__(self, comments=(), labels=(), checks=GREEN, base="main", draft=False, state="open", paused=(),
-                 body="Builder seat: duet\nBuilder provider: claude"):
+                 body="Builder seat: duet\nBuilder provider: claude", claim="Builder seat: duet", risky=False):
+        self.claims = [comment("[claim]\n" + claim)] if claim else []
         self.comments, self.checks, self.paused, self.changes = list(comments), checks, paused, []
         self.pull = {"head": {"sha": HEAD}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft,
-                     "body": body, "labels": [{"name": n} for n in labels]}
+                     "body": body + ("\nRisky: yes" if risky else "") + "\n\nFixes #5",
+                     "labels": [{"name": n} for n in labels]}
 
     def __call__(self, method, path, token, body=None):
+        if path == "/graphql":
+            raise wake.pr.Refused("blocked", status=403)
         if method != "GET":
             self.changes.append((method, path.split("/issues/28/")[1], body))
             return {"html_url": "https://example.test/1", "id": 2}
@@ -48,6 +53,12 @@ class Board:
             return [{"number": n} for n in self.paused]
         if "/check-runs" in path:
             return {"check_runs": self.checks}
+        if "/issues/5/comments" in path:
+            return self.claims
+        if path.endswith("/issues/5"):
+            return {"number": 5, "body": "", "labels": []}
+        if "/timeline" in path or "/files" in path:
+            return []
         if "/comments" in path:
             return self.comments
         if path.endswith("/pulls/28"):
@@ -60,7 +71,7 @@ class Live(Board):
     fail = None
 
     def __call__(self, method, path, token, body=None):
-        if method == "GET":
+        if method == "GET" or path == "/graphql":
             return super().__call__(method, path, token, body)
         broken = self.fail if self.fail and self.fail[0] == len(self.changes) else None
         if broken:
@@ -116,7 +127,7 @@ class SendTests(unittest.TestCase):
         self.assertEqual([c[1] for c in board.changes], ["comments"])
 
     def test_duet_gets_the_ask_first_and_a_fresh_label(self):
-        board = Board(labels=["wake:duet"], body="Builder seat: dot")
+        board = Board(labels=["wake:duet"], **DOT_BUILT)
         self.assertEqual(send(board, to="duet", sender="dot")[0], 0)
         self.assertEqual([c[:2] for c in board.changes],
                          [("DELETE", "labels/wake%3Aduet"), ("POST", "comments"), ("POST", "labels")])
@@ -124,15 +135,15 @@ class SendTests(unittest.TestCase):
     def test_a_failed_step_is_reported_and_a_retry_finishes_the_job(self):
         """Break each step in turn, both when GitHub refuses it and when it goes through but the answer is lost."""
         for to, labels in (("duet", ["wake:duet"]), ("duet", []), ("dot", []), ("grok", [])):
-            sender, body = ("dot", "Builder seat: dot") if to == "duet" else ("duet", "Builder seat: duet")
-            clean = Board(labels=labels, body=body)
+            sender, built = ("dot", DOT_BUILT) if to == "duet" else ("duet", {})
+            clean = Board(labels=labels, **built)
             self.assertEqual(send(clean, to=to, sender=sender)[0], 0)
             for step in range(len(clean.changes)):
                 for error, applied, says in ((wake.pr.Refused("no", status=403), False, "failed (GitHub answered 403)"),
                                              (wake.pr.Refused("no", status=502), True, "may not have gone through"),
                                              (TimeoutError("slow"), True, "may not have gone through")):
                     with self.subTest(to=to, labels=labels, step=step, says=says, applied=applied):
-                        board = Live(labels=labels, body=body)
+                        board = Live(labels=labels, **built)
                         board.fail = (step, error, applied)
                         code, out = send(board, to=to, sender=sender)
                         self.assertEqual(code, 1)
@@ -188,7 +199,24 @@ class SendTests(unittest.TestCase):
         self.refused(Board(base="section/accounts"), "part PR")
         self.refused(Board(paused=[9]), "pause-all")
         self.refused(Board(body="Builder seat: dot-2"), "built this PR")
-        self.refused(Board(body="no lines"), "Builder seat")
+
+    def test_who_built_it_comes_from_the_job_claim_like_the_lease(self):
+        self.refused(Board(claim="Builder seat: dot"), "built PR #28")
+        self.refused(Board(claim="Builder seat: dot-2"), "built this PR")
+        self.refused(Board(claim=None), "Nothing was posted")
+
+    def test_one_checker_does_not_fill_both_places_on_a_risky_pr(self):
+        one = [lease("duet-5")]
+        two = one + [lease("grok")]
+        self.assertEqual(send(Board(one, risky=True))[0], 0)
+        self.refused(Board(two, risky=True), "every critic place on this head is taken (duet-5, grok)")
+        self.assertEqual(send(Board(two, risky=True), roles="shield,probe")[0], 0)
+        self.refused(Board(one), "every critic place on this head is taken (duet-5)")
+
+    def test_a_failed_head_is_not_reviewed_again(self):
+        failed = result("duet-5")
+        failed["body"] = failed["body"].replace("Verdict: pass", "Verdict: fail")
+        self.refused(Board([failed], risky=True), "Review the fix on a new head")
 
     def test_no_second_ask_for_the_same_head(self):
         self.refused(Board([comment(ASK, 90)]), "already has a complete ask")
@@ -197,7 +225,7 @@ class SendTests(unittest.TestCase):
 
     def test_an_ask_that_could_not_start_anyone_does_not_block(self):
         no_round = ASK.replace(" Round 1.", "")
-        for old in (comment(no_round), comment(ASK.replace(HEAD, "b" * 40)), comment(ASK, who="NONE"), lease("grok"),
+        for old in (comment(no_round), comment(ASK.replace(HEAD, "b" * 40)), comment(ASK, who="NONE"),
                     comment("This did not work:\n" + ASK)):
             self.assertEqual(send(Board([old]))[0], 0)
 
