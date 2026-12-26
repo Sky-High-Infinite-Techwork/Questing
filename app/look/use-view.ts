@@ -1,0 +1,48 @@
+// What the valley looks like right now. It is worked out again each minute, and when the app comes
+// back to the front.
+import { useEffect, useMemo, useState } from "react";
+import { AppState } from "react-native";
+
+import { useTheme } from "../theme/theme";
+import { paint, type Scene, type Weather } from "./paint";
+import { lookAt, type Season, seasonOf } from "./seasons";
+import { type Sky, skyAt } from "./sun";
+
+const MINUTE = 60_000;
+
+export interface ValleyView {
+  season: Season;
+  sky: Sky;
+  scene: Scene;
+}
+
+export function useView(weather: Weather, isPaused: boolean): ValleyView {
+  const { appearance, colorMode } = useTheme();
+  const { palette } = appearance;
+  const now = useNow(isPaused);
+  return useMemo(() => {
+    const season = seasonOf(lookAt(now));
+    const sky = skyAt(now);
+    return { season, sky, scene: paint({ season, sky, weather, palette, colorMode }) };
+  }, [colorMode, now, palette, weather]);
+}
+
+function useNow(isPaused: boolean): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (isPaused) return;
+    const refresh = () => {
+      setNow(new Date());
+    };
+    refresh();
+    const timer = setInterval(refresh, MINUTE);
+    const change = AppState.addEventListener("change", (state) => {
+      if (state === "active") refresh();
+    });
+    return () => {
+      clearInterval(timer);
+      change.remove();
+    };
+  }, [isPaused]);
+  return now;
+}

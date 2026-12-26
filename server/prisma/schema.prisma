@@ -1,0 +1,964 @@
+// The stored data for the app. Follows the stored data plan in the ops repo.
+// Rules used throughout:
+// - Money is whole cents. Time is UTC with a time zone.
+// - An Account row is never deleted. Deleting an account removes its Profile and stamps deletedAt,
+//   so job records stay whole without personal data.
+// - Card, bank and ID documents are never stored, only the provider's reference.
+// - Rules that a type cannot hold are CHECK constraints at the end of the first migration.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "./generated"
+  moduleFormat        = "esm"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------- People ----------
+
+enum Palette {
+  harbor
+  sage
+}
+
+enum ColorMode {
+  light
+  dark
+}
+
+enum CheckStatus {
+  running
+  passed
+  adverse_action
+}
+
+model Account {
+  id        String    @id @default(uuid()) @db.Uuid
+  isAdmin   Boolean   @default(false)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  deletedAt DateTime? @db.Timestamptz(3)
+
+  profile          Profile?
+  sessions         Session[]
+  backgroundChecks BackgroundCheck[]
+  publicScore      PublicScore?
+  scoreMarks       ScoreMark[]
+  files            StoredFile[]
+  postedQuests     Quest[]             @relation("poster")
+  hiredQuests      Quest[]             @relation("hiredWorker")
+  directedQuests   Quest[]             @relation("directedTo")
+  canceledQuests   Quest[]             @relation("canceledBy")
+  questRepeats     QuestRepeat[]
+  savedQuests      SavedQuest[]
+  offers           Offer[]
+  claims           Claim[]
+  shifts           Shift[]
+  extraWork        ExtraWork[]
+  posterChats      Chat[]              @relation("chatPoster")
+  workerChats      Chat[]              @relation("chatWorker")
+  messages         ChatMessage[]
+  ratingsGiven     Rating[]            @relation("ratingFrom")
+  ratingsReceived  Rating[]            @relation("ratingTo")
+  portfolio        PortfolioItem[]
+  favorites        Favorite[]          @relation("favoriteOwner")
+  favoritedBy      Favorite[]          @relation("favoritePerson")
+  blocking         BlockedPerson[]     @relation("blocker")
+  blockedBy        BlockedPerson[]     @relation("blocked")
+  regularJobs      Regular[]
+  historyAsFirst   SharedHistory[]     @relation("historyFirst")
+  historyAsSecond  SharedHistory[]     @relation("historySecond")
+  reportsMade      Report[]            @relation("reportFrom")
+  reportsAbout     Report[]            @relation("reportAbout")
+  disputesDecided  Dispute[]           @relation("decidingAdmin")
+  disputesAppealed Dispute[]           @relation("appealedBy")
+  appealsDecided   Dispute[]           @relation("appealAdmin")
+  evidence         DisputeEvidence[]
+  adminEntries     DisputeAdminEntry[]
+  notifications    Notification[]
+  offlineAreas     OfflineArea[]
+  safetyAlerts     SafetyAlert[]
+  dataExports      DataExport[]
+}
+
+/// Everything personal about an account. Deleting the account deletes this row.
+model Profile {
+  accountId                String    @id @db.Uuid
+  account                  Account   @relation(fields: [accountId], references: [id])
+  firstName                String
+  lastName                 String
+  phone                    String    @unique
+  /// Only for emailed receipts and exports. Login never uses it.
+  email                    String?
+  headline                 String?
+  bio                      String?
+  town                     String?
+  travelRadiusMiles        Int?
+  findsWork                Boolean   @default(false)
+  postsQuests              Boolean   @default(false)
+  jobTypes                 String[]
+  tools                    String[]
+  idVerifiedAt             DateTime? @db.Timestamptz(3)
+  idProvider               String?
+  idProviderRef            String?
+  emergencyName            String?
+  emergencyPhone           String?
+  emergencyRelationship    String?
+  palette                  Palette   @default(harbor)
+  colorMode                ColorMode @default(light)
+  largerText               Boolean   @default(false)
+  notifyNearby             Boolean   @default(true)
+  notifyMessages           Boolean   @default(true)
+  notifyPayouts            Boolean   @default(true)
+  notifyFavorites          Boolean   @default(true)
+  /// For paying. The provider holds the cards.
+  stripeCustomerId         String?   @unique
+  /// For getting paid. Created the first time the worker turns on paid jobs.
+  stripeConnectedAccountId String?   @unique
+  instantPayouts           Boolean   @default(false)
+}
+
+/// A texted code for sign up or log in. Only its hash is stored.
+model LoginCode {
+  id        String   @id @default(uuid()) @db.Uuid
+  phone     String
+  codeHash  String
+  attempts  Int      @default(0)
+  expiresAt DateTime @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([phone, createdAt])
+}
+
+/// One signed-in device. Signing out deletes the row.
+model Session {
+  id         String   @id @default(uuid()) @db.Uuid
+  accountId  String   @db.Uuid
+  account    Account  @relation(fields: [accountId], references: [id])
+  tokenHash  String   @unique
+  /// Null while push is off on this device.
+  pushToken  String?
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  lastUsedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([accountId])
+}
+
+/// One yearly check. The full report stays with the provider. No row means none was started.
+model BackgroundCheck {
+  id          String      @id @default(uuid()) @db.Uuid
+  accountId   String      @db.Uuid
+  account     Account     @relation(fields: [accountId], references: [id])
+  status      CheckStatus @default(running)
+  provider    String
+  reportRef   String      @unique
+  consentAt   DateTime    @db.Timestamptz(3)
+  feeCents    Int
+  completedAt DateTime?   @db.Timestamptz(3)
+
+  @@index([accountId])
+}
+
+model WaitlistEntry {
+  id        String   @id @default(uuid()) @db.Uuid
+  phone     String   @unique
+  town      String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+}
+
+// ---------- Quests ----------
+
+enum QuestKind {
+  paid
+  help
+}
+
+enum QuestStatus {
+  open
+  private
+  booked
+  on_the_way
+  working
+  proof_sent
+  fix_asked
+  dispute
+  done
+  canceled
+}
+
+enum PayUnit {
+  job
+  hour
+}
+
+enum HiringMode {
+  apply
+  first_come
+}
+
+enum Audience {
+  everyone
+  favorites_first
+  regulars
+}
+
+enum MaterialsPlan {
+  none
+  poster_supplies
+  worker_buys
+}
+
+enum ToolSource {
+  worker_brings
+  poster_has
+}
+
+enum RepeatRule {
+  weekly
+  every_two_weeks
+  monthly
+}
+
+model Quest {
+  id                      String        @id @default(uuid()) @db.Uuid
+  posterId                String        @db.Uuid
+  poster                  Account       @relation("poster", fields: [posterId], references: [id])
+  /// The app makes this once per post, so a repeated send cannot post twice.
+  postKey                 String        @db.Uuid
+  kind                    QuestKind
+  status                  QuestStatus   @default(open)
+  title                   String
+  description             String        @default("")
+  jobType                 String
+  payCents                Int?
+  payUnit                 PayUnit?
+  startsAt                DateTime      @db.Timestamptz(3)
+  endsAt                  DateTime      @db.Timestamptz(3)
+  place                   String
+  town                    String
+  state                   String        @db.Char(2)
+  latitude                Float
+  longitude               Float
+  hiringMode              HiringMode
+  claimingAllowed         Boolean       @default(false)
+  /// How close a worker must be to claim, as travel time.
+  claimRangeMinutes       Int?
+  audience                Audience      @default(everyone)
+  favoritesHeadStartHours Int?
+  regularResponseHours    Int?
+  /// Set by Hire again, when the quest is aimed at one worker.
+  directedToId            String?       @db.Uuid
+  directedTo              Account?      @relation("directedTo", fields: [directedToId], references: [id])
+  /// Set for one visit of a repeating job.
+  repeatId                String?       @db.Uuid
+  repeat                  QuestRepeat?  @relation(fields: [repeatId], references: [id])
+  asksPhotos              Boolean       @default(false)
+  asksVideo               Boolean       @default(false)
+  asksNote                Boolean       @default(false)
+  counterOffersAllowed    Boolean       @default(false)
+  idVerifiedOnly          Boolean       @default(false)
+  backgroundCheckRequired Boolean       @default(false)
+  materials               MaterialsPlan @default(none)
+  workerMaterialsAllowed  Boolean       @default(false)
+  dontShowcase            Boolean       @default(false)
+  hiredWorkerId           String?       @db.Uuid
+  hiredWorker             Account?      @relation("hiredWorker", fields: [hiredWorkerId], references: [id])
+  createdAt               DateTime      @default(now()) @db.Timestamptz(3)
+  finishedAt              DateTime?     @db.Timestamptz(3)
+  canceledAt              DateTime?     @db.Timestamptz(3)
+  canceledById            String?       @db.Uuid
+  canceledBy              Account?      @relation("canceledBy", fields: [canceledById], references: [id])
+
+  tools         QuestTool[]
+  savedBy       SavedQuest[]
+  offers        Offer[]
+  claims        Claim[]
+  shifts        Shift[]
+  proof         Proof[]
+  materialItems MaterialsItem[]
+  extraWork     ExtraWork[]     @relation("extraWorkOn")
+  splitFrom     ExtraWork?      @relation("extraWorkAsQuest")
+  files         StoredFile[]
+  chats         Chat[]
+  payment       Payment?
+  ratings       Rating[]
+  portfolio     PortfolioItem[]
+  visits        RegularVisit[]
+  reports       Report[]
+  disputes      Dispute[]
+  notifications Notification[]
+  safetyAlerts  SafetyAlert[]
+
+  @@unique([posterId, postKey])
+  @@index([status, latitude, longitude])
+  @@index([hiredWorkerId, status])
+  @@index([repeatId, startsAt])
+}
+
+model QuestTool {
+  questId String     @db.Uuid
+  quest   Quest      @relation(fields: [questId], references: [id])
+  name    String
+  source  ToolSource
+
+  @@id([questId, name])
+}
+
+model SavedQuest {
+  accountId String   @db.Uuid
+  account   Account  @relation(fields: [accountId], references: [id])
+  questId   String   @db.Uuid
+  quest     Quest    @relation(fields: [questId], references: [id])
+  savedAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([accountId, questId])
+  @@index([questId])
+}
+
+// ---------- Hiring ----------
+
+enum OfferStatus {
+  waiting
+  hired
+  declined
+  withdrawn
+}
+
+/// One per worker and quest. Applying again after withdrawing reuses the row.
+model Offer {
+  id          String      @id @default(uuid()) @db.Uuid
+  questId     String      @db.Uuid
+  quest       Quest       @relation(fields: [questId], references: [id])
+  workerId    String      @db.Uuid
+  worker      Account     @relation(fields: [workerId], references: [id])
+  amountCents Int?
+  note        String?
+  isCounter   Boolean     @default(false)
+  status      OfferStatus @default(waiting)
+  createdAt   DateTime    @default(now()) @db.Timestamptz(3)
+
+  @@unique([questId, workerId])
+  @@index([workerId, status])
+}
+
+/// An on-my-way mark, and the claim it may become. The live location is never stored.
+model Claim {
+  questId        String    @db.Uuid
+  quest          Quest     @relation(fields: [questId], references: [id])
+  workerId       String    @db.Uuid
+  worker         Account   @relation(fields: [workerId], references: [id])
+  onMyWayAt      DateTime? @db.Timestamptz(3)
+  etaAt          DateTime? @db.Timestamptz(3)
+  claimedAt      DateTime? @db.Timestamptz(3)
+  arrivedAt      DateTime? @db.Timestamptz(3)
+  gpsCheckPassed Boolean?
+  releasedAt     DateTime? @db.Timestamptz(3)
+
+  @@id([questId, workerId])
+  @@index([workerId])
+}
+
+// ---------- Live work ----------
+
+enum ProofKind {
+  before_photo
+  after_photo
+  video
+  note
+}
+
+enum MaterialsKind {
+  receipt
+  own_materials
+}
+
+enum MaterialsStatus {
+  waiting
+  approved
+  countered
+  declined
+}
+
+enum ExtraWorkStatus {
+  pending
+  accepted
+  denied
+  posted_as_new
+}
+
+/// One unbroken stretch of work. Pausing ends it and resuming starts the next.
+model Shift {
+  id        String    @id @default(uuid()) @db.Uuid
+  questId   String    @db.Uuid
+  quest     Quest     @relation(fields: [questId], references: [id])
+  workerId  String    @db.Uuid
+  worker    Account   @relation(fields: [workerId], references: [id])
+  startedAt DateTime  @db.Timestamptz(3)
+  endedAt   DateTime? @db.Timestamptz(3)
+  /// True when the stretch ended in a pause, not the end of the shift.
+  paused    Boolean   @default(false)
+
+  @@index([questId, startedAt])
+  @@index([workerId])
+}
+
+/// A file in the one private store. The owner and the quest decide who may open it.
+model StoredFile {
+  id          String   @id @default(uuid()) @db.Uuid
+  ownerId     String   @db.Uuid
+  owner       Account  @relation(fields: [ownerId], references: [id])
+  questId     String?  @db.Uuid
+  quest       Quest?   @relation(fields: [questId], references: [id])
+  storageKey  String   @unique
+  contentType String
+  sizeBytes   Int
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  proof             Proof?
+  receiptFor        MaterialsItem?   @relation("receiptFile")
+  materialsPhotoFor MaterialsItem?   @relation("materialsPhoto")
+  portfolioItem     PortfolioItem?
+  report            Report?
+  evidence          DisputeEvidence?
+  appeal            Dispute?
+
+  @@index([ownerId])
+  @@index([questId])
+}
+
+model Proof {
+  id              String      @id @default(uuid()) @db.Uuid
+  questId         String      @db.Uuid
+  quest           Quest       @relation(fields: [questId], references: [id])
+  kind            ProofKind
+  fileId          String?     @unique @db.Uuid
+  file            StoredFile? @relation(fields: [fileId], references: [id])
+  note            String?
+  takenAt         DateTime    @db.Timestamptz(3)
+  locationChecked Boolean     @default(false)
+
+  @@index([questId])
+}
+
+model MaterialsItem {
+  id            String          @id @default(uuid()) @db.Uuid
+  questId       String          @db.Uuid
+  quest         Quest           @relation(fields: [questId], references: [id])
+  kind          MaterialsKind
+  name          String
+  amountCents   Int
+  counterCents  Int?
+  status        MaterialsStatus @default(waiting)
+  photoFileId   String          @unique @db.Uuid
+  photoFile     StoredFile      @relation("materialsPhoto", fields: [photoFileId], references: [id])
+  receiptFileId String?         @unique @db.Uuid
+  receiptFile   StoredFile?     @relation("receiptFile", fields: [receiptFileId], references: [id])
+
+  @@index([questId])
+}
+
+/// Work added to a live job. The poster is the quest's poster.
+model ExtraWork {
+  id            String          @id @default(uuid()) @db.Uuid
+  questId       String          @db.Uuid
+  quest         Quest           @relation("extraWorkOn", fields: [questId], references: [id])
+  workerId      String          @db.Uuid
+  worker        Account         @relation(fields: [workerId], references: [id])
+  description   String
+  addedPayCents Int
+  status        ExtraWorkStatus @default(pending)
+  newQuestId    String?         @unique @db.Uuid
+  newQuest      Quest?          @relation("extraWorkAsQuest", fields: [newQuestId], references: [id])
+  createdAt     DateTime        @default(now()) @db.Timestamptz(3)
+
+  @@index([questId])
+}
+
+// ---------- Chat ----------
+
+/// One chat per quest and worker, or per repeating job and worker. Never both.
+model Chat {
+  id         String       @id @default(uuid()) @db.Uuid
+  posterId   String       @db.Uuid
+  poster     Account      @relation("chatPoster", fields: [posterId], references: [id])
+  workerId   String       @db.Uuid
+  worker     Account      @relation("chatWorker", fields: [workerId], references: [id])
+  questId    String?      @db.Uuid
+  quest      Quest?       @relation(fields: [questId], references: [id], onDelete: Restrict)
+  repeatId   String?      @db.Uuid
+  repeat     QuestRepeat? @relation(fields: [repeatId], references: [id], onDelete: Restrict)
+  archivedAt DateTime?    @db.Timestamptz(3)
+
+  messages ChatMessage[]
+
+  @@unique([questId, workerId])
+  @@unique([repeatId, workerId])
+  @@index([posterId])
+  @@index([workerId])
+}
+
+model ChatMessage {
+  /// Made on the phone, so a message sent again from offline is stored once.
+  id       String   @id @db.Uuid
+  chatId   String   @db.Uuid
+  chat     Chat     @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  /// Null for a line the app wrote.
+  senderId String?  @db.Uuid
+  sender   Account? @relation(fields: [senderId], references: [id])
+  text     String
+  sentAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([chatId, sentAt])
+}
+
+// ---------- Pay ----------
+
+enum PaymentStatus {
+  hold_placed
+  hold_failed
+  hold_released
+  waiting_on_confirm
+  paused_for_dispute
+  paid
+  split
+  refunded
+}
+
+/// The one payment for a quest. Placing a new hold updates this row.
+model Payment {
+  id                    String        @id @default(uuid()) @db.Uuid
+  questId               String        @unique @db.Uuid
+  quest                 Quest         @relation(fields: [questId], references: [id])
+  status                PaymentStatus
+  laborCents            Int
+  materialsCents        Int           @default(0)
+  tipCents              Int           @default(0)
+  feeCents              Int           @default(0)
+  instantPayoutFeeCents Int           @default(0)
+  stripePaymentId       String?       @unique
+  /// A tip is its own charge, made after the hold is captured.
+  stripeTipPaymentId    String?       @unique
+  holdPlacedAt          DateTime?     @db.Timestamptz(3)
+  holdExpiresAt         DateTime?     @db.Timestamptz(3)
+  holdCapturedAt        DateTime?     @db.Timestamptz(3)
+  paidAt                DateTime?     @db.Timestamptz(3)
+
+  @@index([status, holdExpiresAt])
+}
+
+// ---------- Reputation ----------
+
+enum RatingMeasure {
+  quality_of_work
+  on_time
+  communication
+  professionalism
+  friendliness
+  clear_instructions
+  pays_promptly
+  accurate_posting
+  respectful
+}
+
+enum ScoreMarkKind {
+  strike
+  no_show
+}
+
+model Rating {
+  id          String    @id @default(uuid()) @db.Uuid
+  questId     String    @db.Uuid
+  quest       Quest     @relation(fields: [questId], references: [id])
+  fromId      String    @db.Uuid
+  from        Account   @relation("ratingFrom", fields: [fromId], references: [id])
+  toId        String    @db.Uuid
+  to          Account   @relation("ratingTo", fields: [toId], references: [id])
+  words       String?
+  submittedAt DateTime  @default(now()) @db.Timestamptz(3)
+  /// Set on both ratings once both people have rated.
+  shownAt     DateTime? @db.Timestamptz(3)
+
+  scores RatingScore[]
+
+  @@unique([questId, fromId])
+  @@index([toId])
+}
+
+model RatingScore {
+  ratingId String        @db.Uuid
+  rating   Rating        @relation(fields: [ratingId], references: [id], onDelete: Cascade)
+  measure  RatingMeasure
+  score    Int           @db.SmallInt
+
+  @@id([ratingId, measure])
+}
+
+/// Saved totals of the shown ratings. A null score shows as new.
+model PublicScore {
+  accountId   String   @id @db.Uuid
+  account     Account  @relation(fields: [accountId], references: [id])
+  overall     Decimal? @db.Decimal(3, 2)
+  workerScore Decimal? @db.Decimal(3, 2)
+  posterScore Decimal? @db.Decimal(3, 2)
+}
+
+/// A strike or no-show line on the public score. It is time stamped and does not expire.
+model ScoreMark {
+  id        String        @id @default(uuid()) @db.Uuid
+  accountId String        @db.Uuid
+  account   Account       @relation(fields: [accountId], references: [id])
+  kind      ScoreMarkKind
+  reason    String
+  disputeId String?       @db.Uuid
+  dispute   Dispute?      @relation(fields: [disputeId], references: [id])
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
+
+  @@index([accountId])
+}
+
+/// Proven work. It never names the person who hired.
+model PortfolioItem {
+  id                 String     @id @default(uuid()) @db.Uuid
+  workerId           String     @db.Uuid
+  worker             Account    @relation(fields: [workerId], references: [id])
+  questId            String     @db.Uuid
+  quest              Quest      @relation(fields: [questId], references: [id])
+  fileId             String     @unique @db.Uuid
+  file               StoredFile @relation(fields: [fileId], references: [id])
+  jobTitle           String
+  town               String
+  score              Decimal?   @db.Decimal(3, 2)
+  showcase           Boolean    @default(true)
+  posterDontShowcase Boolean    @default(false)
+
+  @@index([workerId])
+  @@index([questId])
+}
+
+// ---------- Regulars and favorites ----------
+
+enum VisitAnswer {
+  waiting
+  yes
+  pass
+  blocked
+}
+
+/// A repeating job. Each visit is its own quest.
+model QuestRepeat {
+  id       String     @id @default(uuid()) @db.Uuid
+  posterId String     @db.Uuid
+  poster   Account    @relation(fields: [posterId], references: [id])
+  rule     RepeatRule
+  endedAt  DateTime?  @db.Timestamptz(3)
+
+  quests   Quest[]
+  regulars Regular[]
+  chats    Chat[]
+
+  @@index([posterId])
+}
+
+model Regular {
+  id       String      @id @default(uuid()) @db.Uuid
+  repeatId String      @db.Uuid
+  repeat   QuestRepeat @relation(fields: [repeatId], references: [id])
+  workerId String      @db.Uuid
+  worker   Account     @relation(fields: [workerId], references: [id])
+  /// 0 is the primary. Backups follow in order from 1.
+  position Int         @db.SmallInt
+  endedAt  DateTime?   @db.Timestamptz(3)
+
+  visits RegularVisit[]
+
+  @@unique([repeatId, workerId])
+  @@index([workerId])
+}
+
+model RegularVisit {
+  id        String      @id @default(uuid()) @db.Uuid
+  regularId String      @db.Uuid
+  regular   Regular     @relation(fields: [regularId], references: [id], onDelete: Cascade)
+  date      DateTime    @db.Date
+  /// Set once the visit's quest exists. A future date can be blocked before that.
+  questId   String?     @db.Uuid
+  quest     Quest?      @relation(fields: [questId], references: [id])
+  answer    VisitAnswer @default(waiting)
+  passNote  String?     @db.VarChar(160)
+  /// Set when the poster skips the visit.
+  skippedAt DateTime?   @db.Timestamptz(3)
+
+  @@unique([regularId, date])
+  @@index([questId])
+}
+
+model Favorite {
+  accountId String   @db.Uuid
+  account   Account  @relation("favoriteOwner", fields: [accountId], references: [id])
+  personId  String   @db.Uuid
+  person    Account  @relation("favoritePerson", fields: [personId], references: [id])
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([accountId, personId])
+  @@index([personId])
+}
+
+model BlockedPerson {
+  blockerId String   @db.Uuid
+  blocker   Account  @relation("blocker", fields: [blockerId], references: [id])
+  blockedId String   @db.Uuid
+  blocked   Account  @relation("blocked", fields: [blockedId], references: [id])
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([blockerId, blockedId])
+  @@index([blockedId])
+}
+
+/// Jobs two people did together. The smaller id is always first, so a pair has one row.
+model SharedHistory {
+  firstId   String   @db.Uuid
+  first     Account  @relation("historyFirst", fields: [firstId], references: [id])
+  secondId  String   @db.Uuid
+  second    Account  @relation("historySecond", fields: [secondId], references: [id])
+  jobsDone  Int
+  lastJobAt DateTime @db.Timestamptz(3)
+
+  @@id([firstId, secondId])
+  @@index([secondId])
+}
+
+// ---------- Reports and disputes ----------
+
+enum ReportReason {
+  work_not_right
+  no_show
+  payment_problem
+  unsafe
+  harassment
+  not_as_described
+  other
+}
+
+enum DisputeStatus {
+  reported
+  fix_requested
+  fix_refused
+  open
+  decided
+  appealed
+  finished
+}
+
+enum DisputeOutcome {
+  pay_worker
+  split
+  refund_poster
+  close_case
+}
+
+enum StrikeChoice {
+  worker
+  poster
+  both
+  neither
+}
+
+enum AdminEntryKind {
+  team_note
+  action
+}
+
+model Report {
+  id           String       @id @default(uuid()) @db.Uuid
+  fromId       String       @db.Uuid
+  from         Account      @relation("reportFrom", fields: [fromId], references: [id])
+  questId      String?      @db.Uuid
+  quest        Quest?       @relation(fields: [questId], references: [id])
+  personId     String?      @db.Uuid
+  person       Account?     @relation("reportAbout", fields: [personId], references: [id])
+  disputeId    String?      @db.Uuid
+  dispute      Dispute?     @relation(fields: [disputeId], references: [id])
+  reason       ReportReason
+  whatHappened String
+  note         String?
+  wish         String?
+  photoFileId  String?      @unique @db.Uuid
+  photoFile    StoredFile?  @relation(fields: [photoFileId], references: [id])
+  createdAt    DateTime     @default(now()) @db.Timestamptz(3)
+  closedAt     DateTime?    @db.Timestamptz(3)
+
+  @@index([fromId])
+  @@index([questId])
+  @@index([personId])
+  @@index([disputeId])
+}
+
+model Dispute {
+  id               String          @id @default(uuid()) @db.Uuid
+  questId          String          @db.Uuid
+  quest            Quest           @relation(fields: [questId], references: [id])
+  status           DisputeStatus
+  openedAt         DateTime        @default(now()) @db.Timestamptz(3)
+  fixReason        String?
+  fixNote          String?
+  outcome          DisputeOutcome?
+  splitWorkerCents Int?
+  strike           StrikeChoice?
+  strikeReason     String?
+  decisionReason   String?
+  decidedAt        DateTime?       @db.Timestamptz(3)
+  decidingAdminId  String?         @db.Uuid
+  decidingAdmin    Account?        @relation("decidingAdmin", fields: [decidingAdminId], references: [id])
+  appealedAt       DateTime?       @db.Timestamptz(3)
+  appealedById     String?         @db.Uuid
+  appealedBy       Account?        @relation("appealedBy", fields: [appealedById], references: [id])
+  appealReason     String?
+  appealFileId     String?         @unique @db.Uuid
+  appealFile       StoredFile?     @relation(fields: [appealFileId], references: [id])
+  appealAdminId    String?         @db.Uuid
+  appealAdmin      Account?        @relation("appealAdmin", fields: [appealAdminId], references: [id])
+  /// The keep period counts from here.
+  finishedAt       DateTime?       @db.Timestamptz(3)
+
+  reports      Report[]
+  marks        ScoreMark[]
+  evidence     DisputeEvidence[]
+  adminEntries DisputeAdminEntry[]
+
+  @@index([questId])
+  @@index([status, openedAt])
+}
+
+/// What the two people added. Both of them and the admins can read it.
+model DisputeEvidence {
+  id        String      @id @default(uuid()) @db.Uuid
+  disputeId String      @db.Uuid
+  dispute   Dispute     @relation(fields: [disputeId], references: [id], onDelete: Cascade)
+  authorId  String      @db.Uuid
+  author    Account     @relation(fields: [authorId], references: [id])
+  note      String?
+  fileId    String?     @unique @db.Uuid
+  file      StoredFile? @relation(fields: [fileId], references: [id])
+  createdAt DateTime    @default(now()) @db.Timestamptz(3)
+
+  @@index([disputeId, createdAt])
+}
+
+/// Team notes and the action log. Admins only, so it is kept apart from the evidence.
+model DisputeAdminEntry {
+  id        String         @id @default(uuid()) @db.Uuid
+  disputeId String         @db.Uuid
+  dispute   Dispute        @relation(fields: [disputeId], references: [id], onDelete: Cascade)
+  adminId   String         @db.Uuid
+  admin     Account        @relation(fields: [adminId], references: [id])
+  kind      AdminEntryKind
+  text      String
+  createdAt DateTime       @default(now()) @db.Timestamptz(3)
+
+  @@index([disputeId, createdAt])
+}
+
+// ---------- Alerts, safety and maps ----------
+
+enum SafetyAlertKind {
+  silent_panic
+  workplace_accident
+  trip_share
+}
+
+model Notification {
+  id         String    @id @default(uuid()) @db.Uuid
+  accountId  String    @db.Uuid
+  account    Account   @relation(fields: [accountId], references: [id])
+  questId    String?   @db.Uuid
+  quest      Quest?    @relation(fields: [questId], references: [id])
+  kind       String
+  newestLine String
+  readAt     DateTime? @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([accountId, createdAt])
+}
+
+/// A safety alert or trip share. Locations go to contacts encrypted and are never stored here.
+model SafetyAlert {
+  id                String          @id @default(uuid()) @db.Uuid
+  accountId         String          @db.Uuid
+  account           Account         @relation(fields: [accountId], references: [id])
+  questId           String?         @db.Uuid
+  quest             Quest?          @relation(fields: [questId], references: [id])
+  kind              SafetyAlertKind
+  contactNotifiedAt DateTime?       @db.Timestamptz(3)
+  /// Only for a workplace accident. A silent panic never tells the other person.
+  posterNotifiedAt  DateTime?       @db.Timestamptz(3)
+  checkInMinutes    Int?
+  checkInDueAt      DateTime?       @db.Timestamptz(3)
+  missedCheckInAt   DateTime?       @db.Timestamptz(3)
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  closedAt          DateTime?       @db.Timestamptz(3)
+
+  @@index([accountId])
+  @@index([closedAt, checkInDueAt])
+}
+
+model OfflineArea {
+  id           String   @id @default(uuid()) @db.Uuid
+  accountId    String   @db.Uuid
+  account      Account  @relation(fields: [accountId], references: [id])
+  name         String
+  sizeBytes    BigInt
+  south        Float
+  west         Float
+  north        Float
+  east         Float
+  downloadedAt DateTime @db.Timestamptz(3)
+
+  @@index([accountId])
+}
+
+// ---------- Service records ----------
+
+enum ExportKind {
+  proven_work
+  full_data
+}
+
+enum ExportStatus {
+  queued
+  ready
+  sent
+  failed
+}
+
+enum RecordingConsent {
+  one_party
+  all_party
+}
+
+model DataExport {
+  id        String       @id @default(uuid()) @db.Uuid
+  accountId String       @db.Uuid
+  account   Account      @relation(fields: [accountId], references: [id])
+  kind      ExportKind
+  status    ExportStatus @default(queued)
+  createdAt DateTime     @default(now()) @db.Timestamptz(3)
+  sentAt    DateTime?    @db.Timestamptz(3)
+
+  @@index([accountId])
+}
+
+/// One row per state in service. Changing a rule needs no app update.
+model StateRule {
+  state            String           @id @db.Char(2)
+  recordingConsent RecordingConsent
+  updatedAt        DateTime         @updatedAt @db.Timestamptz(3)
+}
+
+/// Which provider each service slot uses now, such as texts or maps.
+model ProviderSwitch {
+  slot      String   @id
+  provider  String
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+}

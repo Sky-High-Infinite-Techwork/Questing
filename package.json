@@ -1,0 +1,39 @@
+{
+  "name": "questing",
+  "private": true,
+  "workspaces": [
+    "app",
+    "server",
+    "shared",
+    "tests"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "app": "npm run start --workspace app",
+    "server": "npm run dev --workspace server",
+    "format": "prettier --write .",
+    "lint": "npm run lint:format && npm run lint:code && npm run lint:boundaries && npm run lint:unused",
+    "lint:format": "prettier --check .",
+    "lint:code": "eslint . --max-warnings 0",
+    "lint:boundaries": "depcruise app server shared tests --config .dependency-cruiser.cjs",
+    "lint:unused": "knip",
+    "typecheck": "npm run typecheck --workspaces",
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "devDependencies": {
+    "dependency-cruiser": "^18.9.1",
+    "eslint": "^9.39.5",
+    "eslint-config-expo": "~58.0.4",
+    "eslint-config-prettier": "^10.2.0",
+    "knip": "^6.58.0",
+    "prettier": "^3.10.3",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.77.0"
+  },
+  "overrides": {
+    "mysql2": "^3.26.1"
+  }
+}

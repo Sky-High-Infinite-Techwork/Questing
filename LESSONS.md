@@ -42,4 +42,8 @@ Line format:
 
 ## Lessons list
 
-No lessons yet. The first one is added when a check or review finds something.
+- 2026-12-26 | what: a mistyped color passed the contrast test | why: its ratio was NaN, and NaN is never below the limit | root cause: the test helper did not check its input | role: builder | repeats: 1
+- 2026-12-26 | what: a tab tapped right after opening could animate with Reduce Motion on | why: the setting is read a moment late, and the code assumed it was off until then | root cause: no test for the time before a phone setting is known | role: builder | repeats: 1
+- 2026-12-26 | what: a card hold retried after its release came back as if it were live | why: the retry check compared the amount but not the state | root cause: no test for a retry after each final state | role: builder | repeats: 1
+- 2026-12-26 | what: the stated Node minimum could not run the TypeScript tests | why: checks only ran on the newest Node 22 | root cause: no check ran on the oldest version we promise | role: builder | repeats: 1 | guarded: soft checks run on the minimum
+- 2026-12-26 | what: the merge gate counted one checker's repeated pass as two checkers | why: it counted comments, not seats | root cause: no test for the same seat posting twice | role: builder | repeats: 1

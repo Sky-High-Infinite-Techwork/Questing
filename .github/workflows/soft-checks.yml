@@ -71,7 +71,7 @@ jobs:
         if: hashFiles('package.json') != '' && hashFiles('package-lock.json') != ''
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.18.0'  # The oldest version package.json allows. Full checks use the newest 22.
           cache: npm
       - name: Run app soft checks (when Foundation adds package.json)
         if: hashFiles('package.json') != ''
