@@ -11,7 +11,8 @@ const wentWrong = {
 const noSignal = {
   ok: false,
   code: "no_signal",
-  message: "That didn't send. Nothing was lost. Try again.",
+  message:
+    "No answer came back, so this may not have gone through. Check your signal and try again.",
 };
 const fetchMock = jest.spyOn(globalThis, "fetch");
 
@@ -78,6 +79,7 @@ test("anything outside the contract comes back as a kind error", async () => {
     { ok: false, code: "chat_closed", message: "Not one of this action's failures." },
     { ok: false, code: "toString", message: "Not a failure at all." },
     { ok: false, code: "not_found" },
+    { ok: false, code: "not_found", message: "  " },
   ];
   for (const answer of strange) {
     serverSays(answer);
@@ -90,10 +92,12 @@ test("no signal is its own failure", async () => {
   expect(await sender()("updateProfile", {})).toEqual(noSignal);
 });
 
-test("losing signal halfway through the answer counts as no signal", async () => {
+test("losing signal halfway through the answer never says the action did not happen", async () => {
   const text = () => Promise.reject(new TypeError("Network request failed"));
   fetchMock.mockResolvedValue(response(200, text));
-  expect(await sender()("updateProfile", {})).toEqual(noSignal);
+  const result = await sender()("updateProfile", {});
+  expect(result).toEqual(noSignal);
+  expect(result).toMatchObject({ message: expect.stringContaining("may not have") as string });
 });
 
 test("stops waiting after 20 seconds", async () => {

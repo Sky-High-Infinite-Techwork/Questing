@@ -1,8 +1,12 @@
 // Answers one action sent by the app. It checks who is asking and what they sent before any
 // section's code runs, and checks the answer before it leaves.
+import { constants } from "node:os";
+
 import type { Action, ActionResult, CommonFailure } from "@questing/shared/action";
 
 import type { FindPerson, RegisteredAction, RegisteredActions } from "./handlers.ts";
+
+const { errno } = constants;
 
 /** Far above the longest real input. Photos and videos never travel inside an action. */
 const longestBody = 100_000;
@@ -58,14 +62,24 @@ async function runAction(
 }
 
 /** Keeps only what the contract lists, so a private field cannot slip out. */
-function checkResult(contract: Action, result: ActionResult<Action>): ActionResult<Action> {
-  if (result.ok) return { ok: true, data: contract.output.parse(result.data) };
-  const { code, message } = result;
-  const isListed = contract.failures.includes(code) || Object.hasOwn(refusals, code);
-  if (!isListed || typeof message !== "string" || message.trim() === "") {
-    throw new TypeError("A handler gave a failure that is not in its contract");
+function checkResult(contract: Action, result: unknown): ActionResult<Action> {
+  if (typeof result === "object" && result !== null && "ok" in result) {
+    if (result.ok === true && "data" in result) {
+      return { ok: true, data: contract.output.parse(result.data) };
+    }
+    if (
+      result.ok === false &&
+      "code" in result &&
+      typeof result.code === "string" &&
+      (contract.failures.includes(result.code) || Object.hasOwn(refusals, result.code)) &&
+      "message" in result &&
+      typeof result.message === "string" &&
+      result.message.trim() !== ""
+    ) {
+      return { ok: false, code: result.code, message: result.message };
+    }
   }
-  return { ok: false, code, message };
+  throw new TypeError("A handler gave an answer that is not in its contract");
 }
 
 function readSessionToken(request: Request): string | undefined {
@@ -105,13 +119,39 @@ function statusOf(code: string): number {
   return Object.hasOwn(refusals, code) ? refusals[code as CommonFailure].status : 422;
 }
 
-/** Logs only what looks like a built-in label and the places in our code. The rest can hold what a person typed. */
+/** Error kinds and codes from our tools. Nothing else is logged, because it can hold what a person typed. */
+const knownErrors = new Set([
+  "Error",
+  "TypeError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "AbortError",
+  "TimeoutError",
+  "ZodError",
+  "PrismaClientInitializationError",
+  "PrismaClientKnownRequestError",
+  "PrismaClientUnknownRequestError",
+  "PrismaClientValidationError",
+]);
+
 function describeSafely(error: unknown): string {
   if (!(error instanceof Error)) return "something other than an error was thrown";
-  const name = /^[A-Za-z]{0,60}Error$/.test(error.name) ? error.name : "Error";
-  const hasCode =
-    "code" in error && typeof error.code === "string" && /^[A-Z][A-Z0-9_]{1,40}$/.test(error.code);
-  const stack = error.stack?.replace(error.message, () => "") ?? "";
-  const places = stack.split("\n").filter((line) => /^\s+at /.test(line));
-  return [hasCode ? `${name} ${String(error.code)}` : name, ...places].join("\n");
+  const name = knownErrors.has(error.name) ? error.name : "unknown error";
+  const code = "code" in error && isKnownCode(error.code) ? ` ${error.code}` : "";
+  return [name + code, ...placesInServer(error.stack ?? "")].join("\n  at ");
+}
+
+/** Prisma's codes, like P2002, and the system's, like ECONNREFUSED. */
+function isKnownCode(code: unknown): code is string {
+  return typeof code === "string" && (/^P\d{4}$/.test(code) || Object.hasOwn(errno, code));
+}
+
+/** The file, line and column of each step inside the server's folder, and nothing else from the line. */
+function placesInServer(stack: string): string[] {
+  const folder = `${process.cwd()}/`;
+  return stack.split("\n").flatMap((line) => {
+    const place = /^ {4}at (?:.* \()?(?:file:\/\/)?(\/[\w./@[\]-]+:\d+:\d+)\)?$/.exec(line)?.[1];
+    return place?.startsWith(folder) ? [place.slice(folder.length)] : [];
+  });
 }

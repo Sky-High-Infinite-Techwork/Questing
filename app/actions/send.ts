@@ -34,7 +34,8 @@ const commonFailures: Record<CommonFailure, true> = {
 const noSignal: NoSignal = {
   ok: false,
   code: "no_signal",
-  message: "That didn't send. Nothing was lost. Try again.",
+  message:
+    "No answer came back, so this may not have gone through. Check your signal and try again.",
 };
 const wentWrong = {
   ok: false,
@@ -105,7 +106,8 @@ function readResult(contract: Action, body: string): ActionResult<Action> {
     typeof answer.code === "string" &&
     (contract.failures.includes(answer.code) || Object.hasOwn(commonFailures, answer.code)) &&
     "message" in answer &&
-    typeof answer.message === "string"
+    typeof answer.message === "string" &&
+    answer.message.trim() !== ""
   ) {
     return { ok: false, code: answer.code, message: answer.message };
   }

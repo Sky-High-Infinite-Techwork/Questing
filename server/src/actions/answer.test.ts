@@ -155,12 +155,17 @@ await test("a failure sends only its code and words, and one outside the contrac
   assert.equal(status, 422);
   assert.deepEqual(answer, { ok: false, code: "chat_closed", message: "This chat has ended." });
   assert.equal((await answerWith({ code: "not_allowed" })).status, 403);
-  for (const broken of [
+  const strange = [
     { code: "wrong_code" },
     { code: "toString" },
+    { code: ["not_found"] },
     { message: 7 },
     { message: " " },
-  ]) {
+    { ok: "false" },
+    { ok: 1, data: {} },
+    { ok: true },
+  ];
+  for (const broken of strange) {
     const refused = await answerWith(broken);
     assert.equal(refused.status, 500, JSON.stringify(broken));
     assert.equal(code(refused.answer), "server_error", JSON.stringify(broken));
@@ -185,20 +190,39 @@ await test("a crash tells the app nothing and keeps typed words out of the log",
     code: "server_error",
     message: "That didn't go through. Try again.",
   });
-  assert.match(logged(), /^Action sendMessage failed: Error P2002\n\s+at /);
+  assert.match(
+    logged(),
+    /^Action sendMessage failed: Error P2002\n {2}at src\/actions\/answer\.test\.ts:/,
+  );
   assert.doesNotMatch(logged(), /3075550100|Afton/);
 });
 
-await test("an error's name and code are logged only when they look like labels", async (t) => {
+await test("the log holds only known labels and places in the server's folder", async (t) => {
   const logged = silenceLog(t);
-  const labels = { name: "Rowan Hale", code: "+13075550100" };
-  const crash = Object.assign(new Error("bad value"), labels);
-  const actions = registerActions(chat, {
-    sendMessage: { who: "signed_in", run: () => Promise.reject(crash) },
-  });
-  await send(actions, "sendMessage", { input: message });
-  assert.match(logged(), /^Action sendMessage failed: Error\n\s+at /);
-  assert.doesNotMatch(logged(), /Rowan|3075550100/);
+  const typed = "Rowan\n    at Hale (/home/rowan/afton.ts:1:2)\n    at 1 Main Street";
+  const crashes = [
+    {
+      error: Object.assign(new Error(typed), { name: "HaleError", code: "ROWAN" }),
+      label: "unknown error",
+    },
+    {
+      error: Object.assign(new TypeError(typed), { code: "ECONNREFUSED" }),
+      label: "TypeError ECONNREFUSED",
+    },
+    { error: Object.assign(new Error(typed), { code: 3075550100 }), label: "Error" },
+    { error: Object.assign(new Error(typed), { message: "changed later" }), label: "Error" },
+  ];
+  for (const { error, label } of crashes) {
+    const actions = registerActions(chat, {
+      sendMessage: { who: "signed_in", run: () => Promise.reject(error) },
+    });
+    await send(actions, "sendMessage", { input: message });
+    const [first, ...places] = (logged().split("Action ").at(-1) ?? "").trimEnd().split("\n");
+    assert.ok(places.length > 0);
+    assert.equal(first, `sendMessage failed: ${label}`);
+    for (const place of places) assert.match(place, /^ {2}at src\/actions\/[a-z.]+\.ts:\d+:\d+$/);
+  }
+  assert.doesNotMatch(logged(), /rowan|hale|afton|main street|3075550100/i);
 });
 
 await test("a failed sign-in lookup is a server error, never a way in", async (t) => {
