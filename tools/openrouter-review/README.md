@@ -30,7 +30,7 @@ These end with exit code 1 and no result. If some roles finish and others don't,
 
 - Linux as root, with `unshare` and `setpriv`. Claude's cloud has these. If the box can't be locked, it refuses to run.
 - `OPENROUTER_API_KEY`, and `openrouter.ai` and `binaries.prisma.sh` allowed on the network. `binaries.prisma.sh` is for the database tool the app's checks use.
-- Credit on the OpenRouter account, and a key whose own limit is not used up. A small PR costs about $0.15. A key from an organization account cannot read the credit, so there only the limits are checked first.
+- Credit on the OpenRouter account, and a key whose own limit is not used up. A small PR costs about $0.15. All of Foundation cost $0.67 and took 7 minutes. A key from an organization account cannot read the credit, so there only the limits are checked first.
 - A GitHub login for the script. The model never sees it.
 
 Only this public repo is sent. The script can't be pointed at another one, and stops if this one becomes private. Never paste anything from Questing-Ops into a PR to give the reviewer more to go on.

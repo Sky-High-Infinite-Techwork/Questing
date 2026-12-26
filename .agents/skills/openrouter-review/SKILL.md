@@ -26,13 +26,14 @@ It does one of the two seats. The other seat is a fresh session of a provider th
    python3 tools/openrouter-review/openrouter_review.py --pr <pr> --final --post
    ```
 
-3. Read the exit code. 0: every role passed. 2: a role failed, so follow the fix-round skill. 1: no result, and the last line says why.
+3. Read the exit code. 0: every role passed. 2: a role failed, so check each problem, then follow the fix-round skill. 1: no result, and the last line says why.
 4. After a 1, fix the cause and run it once more. If it still ends with 1, say so on the PR and leave the PR open. Never post a result for it by hand.
-5. Run the gate as usual. This skill never merges.
+5. The model can't see the private plan, so it may fail something the plan decided on purpose. If the plan settles a problem, say it is a decision in a comment beside that code, without copying private text. That makes a new version to check. Never ignore a fail or post over it.
+6. Run the gate as usual. This skill never merges.
 
 ## Example
 
-On a version of PR #115 with a known bug, the reviewer failed it and named the right line and fix, for $0.11. On the fixed version it passed all three roles, for $0.14.
+On a version of PR #115 with a known bug, the reviewer failed it and named the right line and fix, for $0.11. On the fixed version it passed all three roles, for $0.14. On all of PR #113 it found three real problems the earlier checks missed, and one that the plan had decided on purpose, for $0.67.
 
 ## How to check the result
 
