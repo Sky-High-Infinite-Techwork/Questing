@@ -107,11 +107,14 @@ jobs:
         run: npm run test:full
       - name: Make the iPhone project
         working-directory: app
+        env: &wrong
+          QUESTING_COMMIT: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
         run: |
           npx expo prebuild --platform ios --no-install
           cd ios && pod install
       - name: Build the iPhone app
         working-directory: app/ios
+        env: *wrong
         run: |
           workspace=$(ls -d ./*.xcworkspace)
           xcodebuild -workspace "$workspace" -scheme "$(basename "$workspace" .xcworkspace)" \
@@ -196,9 +199,11 @@ jobs:
         run: npm run test:full
       - name: Make the Android project
         working-directory: app
+        env: *wrong
         run: npx expo prebuild --platform android --no-install
       - name: Build the Android app
         working-directory: app/android
+        env: *wrong
         run: |
           ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain
           echo "APP_FILE=$PWD/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
