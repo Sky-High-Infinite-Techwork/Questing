@@ -359,10 +359,61 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
         code, _, err = run(fake, *L("critic", "brother", "human"))
-        self.assertEqual(code, 0, err)
+        self.assertEqual(code, 1, err)
+        # Even a lease taken before the pair finished cannot post a third result.
+        with_lease(fake, "critic", "brother", "human")
         code, _, err = run(fake, *R("critic", "brother", "human", "pass"))
         self.assertEqual(code, 1)
         self.assertIn("already has 2 critic result(s)", err)
+
+    def test_repair_incomplete_risky_pairs(self):
+        for company, final in (("claude", True), ("grok", False), ("claude", False)):
+            for age in (0, 31):
+                with self.subTest(company=company, final=final, age=age):
+                    fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nRisky: yes")
+                    for role in pr.GATE_ROLES:
+                        for seat, provider in (("first", "claude"), ("second", company)):
+                            fake.comments.append(lease_comment(len(fake.comments), role, HEAD, seat, provider, age))
+                            fake.comments.append(result_comment(len(fake.comments), role, HEAD, seat,
+                                                                provider, "pass", final=final))
+                    self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
+                    for role in pr.GATE_ROLES:
+                        if company == "claude":
+                            self.assertEqual(run(fake, *L(role, "other", "claude"))[0], 1)
+                        code, _, err = run(fake, *L(role, "dot", "gpt"))
+                        self.assertEqual(code, 0, err)
+                        self.assertEqual(run(fake, *L(role, "fourth", "human"))[0], 1)
+                        if not final:
+                            self.assertEqual(run(fake, *R(role, "dot", "gpt", "pass"))[0], 1)
+                        code, _, err = run(fake, *R(role, "dot", "gpt", "pass"), "--final")
+                        self.assertEqual(code, 0, err)
+                        self.assertEqual(run(fake, *L(role, "fourth", "human"))[0], 1)
+                    code, out, _ = run(fake, "gate", "--pr", "24")
+                    self.assertEqual(code, 0, out)
+
+    def test_repair_lease_loses_to_earlier_qualified_checker(self):
+        comments = [result_comment(i, "critic", HEAD, seat, "claude", "pass")
+                    for i, seat in enumerate(("first", "second"))]
+        race = pr.build_lease("critic", HEAD, "other", "grok", 24, True)
+        fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nRisky: yes",
+                          comments=comments, race=race)
+        code, _, err = run(fake, *L("critic", "dot", "gpt"))
+        self.assertEqual(code, 1)
+        self.assertIn("Lease lost", err)
+        self.assertEqual(run(fake, *R("critic", "dot", "gpt", "pass"), "--final")[0], 1)
+        self.assertEqual(run(fake, *R("critic", "other", "grok", "pass"), "--final")[0], 0)
+
+    def test_risky_failure_cannot_be_displaced(self):
+        fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nRisky: yes")
+        for role in pr.GATE_ROLES:
+            for seat in ("first", "second"):
+                fake.comments.append(result_comment(len(fake.comments), role, HEAD, seat, "claude", "pass"))
+        self.assertEqual(run(fake, *L("critic", "dot", "gpt"))[0], 0)
+        self.assertEqual(run(fake, *R("critic", "dot", "gpt", "fail"))[0], 0)
+        self.assertEqual(run(fake, *L("critic", "fourth", "human"))[0], 1)
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 1)
+        self.assertIn("critic: fail by dot", out)
 
     def test_gate_risky_with_human_ready(self):
         body = "Builder seat: claude-2\nBuilder provider: claude\nRisky: yes"
