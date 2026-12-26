@@ -5,7 +5,11 @@ import {
   Animated,
   AppState,
   type RefreshControlProps,
+  type StyleProp,
+  StyleSheet,
   Text,
+  useColorScheme,
+  type ViewStyle,
 } from "react-native";
 
 import { ThemeProvider } from "../theme/theme";
@@ -17,6 +21,10 @@ jest.mock(
   "react-native-safe-area-context",
   () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
 );
+jest.mock("react-native/Libraries/Utilities/useColorScheme", () => ({
+  __esModule: true,
+  default: jest.fn(() => "light"),
+}));
 
 beforeEach(() => {
   jest.useFakeTimers({ now: new Date("2027-01-10T12:30:00-07:00") });
@@ -101,6 +109,49 @@ test("the light follows the clock each minute, and stops while out of sight", as
   await rerender(<Valley />);
   expect(lastSunHeight()).not.toBe(aMinuteLater);
 });
+
+/** Where the sun or moon is drawn, in the 390 by 490 scene, and how strongly. */
+function drawn(name: "sun" | "moon") {
+  const { style } = screen.getByTestId(name, { includeHiddenElements: true }).props as {
+    style: StyleProp<ViewStyle>;
+  };
+  const { transform, opacity } = StyleSheet.flatten(style) ?? {};
+  const [{ translateX: x }, { translateY: y }] = transform as unknown as [
+    { translateX: number },
+    { translateY: number },
+  ];
+  return { x, y, opacity: Number(opacity) };
+}
+
+test.each([
+  ["sunrise", "2026-12-26T08:20:00-07:00", "sun", "left"],
+  ["midday", "2026-12-26T12:24:00-07:00", "sun", "middle"],
+  ["sunset", "2026-12-26T16:30:00-07:00", "sun", "right"],
+  ["nightfall", "2026-12-26T19:00:00-07:00", "moon", "left"],
+  ["midnight", "2026-12-27T00:24:00-07:00", "moon", "middle"],
+  ["the end of the night", "2026-12-27T06:00:00-07:00", "moon", "right"],
+] as const)(
+  "at %s the sky follows the clock, the same in light and dark mode",
+  async (...moment) => {
+    const [, time, up, side] = moment;
+    const seen = [];
+    for (const mode of ["light", "dark"] as const) {
+      jest.setSystemTime(new Date(time));
+      jest.mocked(useColorScheme).mockReturnValue(mode);
+      await open({ reduceMotion: true });
+      seen.push({ sun: drawn("sun"), moon: drawn("moon") });
+      await screen.unmount();
+    }
+    const [light, dark] = seen;
+    expect(dark).toEqual(light);
+
+    const [shown, hidden] = up === "sun" ? [light?.sun, light?.moon] : [light?.moon, light?.sun];
+    expect(shown?.opacity).toBeGreaterThan(0.9);
+    expect(hidden?.opacity).toBe(0);
+    const third = Math.floor((shown?.x ?? 0) / 130);
+    expect(["left", "middle", "right"][third]).toBe(side);
+  },
+);
 
 test("coming back to the app shows the right hour at once", async () => {
   const listen = jest.spyOn(AppState, "addEventListener");

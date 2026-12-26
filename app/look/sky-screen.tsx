@@ -7,7 +7,6 @@ import {
   Platform,
   RefreshControl,
   StyleSheet,
-  type TextStyle,
   useAnimatedValue,
   useWindowDimensions,
   View,
@@ -26,14 +25,6 @@ const LIFT = -5;
 const SMALL = 0.773;
 /** The bar folds between these two scroll distances. */
 const FOLDING = [4, 60];
-
-/** For white words over the sky: keeps them clear when the sun or moon passes behind. */
-export const skyWords: TextStyle = {
-  color: "#FFFFFF",
-  textShadowColor: "rgba(3, 12, 34, 0.95)",
-  textShadowOffset: { width: 0, height: 0 },
-  textShadowRadius: 4,
-};
 
 interface Props {
   weather: Weather;
