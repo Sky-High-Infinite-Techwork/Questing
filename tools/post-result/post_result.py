@@ -904,7 +904,9 @@ def do_gate(a, token):
         passing_seats = {r["seat"] for r in passes if r["seat"]}  # one seat counts once, however often it posts
         fails = [r for r in res if r["verdict"] == "fail"]
         state = "ok"
-        if fails:
+        if role not in required_roles and not res:
+            state = "no result, and none is needed"
+        elif fails:
             state = "fail by " + ", ".join(str(r["seat"]) for r in fails)
         elif len(passing_seats) < need:
             state = "needs %d pass, has %d" % (need, len(passing_seats))

@@ -20,7 +20,7 @@ All work happens in separate trees. You build in a tree, merge into the section 
 
 1. Each worker builds in its own git worktree (a separate tree), never in a shared checkout. For example: git worktree add ../questing-posting-duet -b posting-duet section/posting
 2. Part PRs merge into the section branch. A section has as many part PRs as it needs. Each PR stays small: about 400 changed lines or fewer. They run soft checks only: a fast lint or typecheck and quick tests, a few minutes at most. The seat that built a part PR may merge it into the section branch once the soft checks are green on its exact head. No other AI reviews it, and nobody asks Skyy (Skyy, Dec 26, 2026).
-3. When the whole section works, it does the four steps in "Section into main" below. Then one PR goes from section/<short-name> into main. It runs the medium tests, the better tests, in 15 minutes or less. It needs green medium tests and the big final pass from seats other than the builder, run once on the exact tip. It lands through the merge queue. See "Teams working in parallel" and "Merge queue on main" below.
+3. When the whole section works, one PR goes from section/<short-name> into main. The four steps in "Section into main" below say what happens before and after that PR opens. It runs the medium tests, the better tests, in 15 minutes or less. It needs green medium tests and the big final pass from seats other than the builder, run once on the exact tip. It lands through the merge queue. See "Teams working in parallel" and "Merge queue on main" below.
 4. A section branch that runs past 2 days is not abandoned. See "Section stuck past 2 days" below.
 5. main into release stays Skyy only.
 
@@ -55,13 +55,14 @@ The plans are private, so they live in Questing-Ops. How they are written and ch
 
 ## Section into main
 
-Skyy, Dec 26, 2026. Every section does these four steps before it merges into main.
+Skyy, Dec 26, 2026. Every section does these four steps, in this order, before it merges into main. Steps 1 and 2 come before the PR into main opens. Steps 3 and 4 happen on that PR.
 
 1. Finished plan. The section plan passed its check, and it matches what was built.
 2. Up to date. Bring the latest main into the section branch, fix what breaks, and get the soft checks green. Do it before the full test, and whenever a shared piece the section uses lands on main. Never force push.
 3. Full test. A seat that did not build the section runs the whole section in the app, start to finish, as part of the big final pass. That includes errors, going back, and no signal. The main paths are also automatic run-through tests that stay in this repo, so later sections run them too.
 4. Real phone. Someone installs the app on a real phone and uses the section, once with a signal and once in airplane mode. A browser or a web page does not count. Ask Skyy for this once, last, when everything else is green.
 
+The section issue records the proof: a link to the passed plan check, and the phone test's date, phone, head SHA and result. Whoever merges the section PR checks that both are there.
 If a step cannot be done yet, the section waits on its branch. Do not skip the step. Say what is missing on the section issue.
 A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks.
 
@@ -387,7 +388,7 @@ If you notice you are low, or you are about to stop:
 - A PR into main that is ready gets the review label on its job issue.
 - A seat other than the builder reviews it. See "Teams working in parallel".
 - The seat that built a part PR may merge it into its section branch after green soft checks. It needs no review and no okay from Skyy. Any seat may create a section branch from main.
-- A section PR into main needs the four steps in "Section into main", green medium tests (full-checks) and the big final pass on its exact head, from seats other than the builder. See "Teams working in parallel".
+- A section PR into main needs all four steps in "Section into main" done, green medium tests (full-checks) and the big final pass on its exact head, from seats other than the builder. See "Teams working in parallel".
 - Any seat may add a PR to the merge queue on main once every required check and role result is green on the exact head, after the double-check below. Until the queue is on, any seat may merge it into main the same way. Merging to main only updates the test site.
 - main into release is Skyy only. That merge is what puts the site live.
 - The double-check before any merge: the tip is the one reviewed, the checks pass, the files changed are the ones expected, and the diff does what the PR says.

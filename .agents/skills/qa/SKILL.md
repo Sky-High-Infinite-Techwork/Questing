@@ -34,7 +34,7 @@ Provider: gpt
 Model: gpt-top
 Final: yes
 
-What ran: npm test (full checks) green. Local run of this head in a phone-size browser.
+What ran: npm test (full checks) green. This head's app on an Android emulator, whole section start to finish, then again with no signal.
 - Post a help request, leave the town empty, tap Post. Expected: a clear error. Got: the page froze. Repro: open Post, choose Help, leave town empty, tap Post.
 Not tested: the iPhone app build.
 ```

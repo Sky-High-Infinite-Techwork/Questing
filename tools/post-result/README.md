@@ -62,7 +62,7 @@ Add `--dry-run` to check and print without posting.
 
 - On a PR into main, critic, shield and probe each need a pass on the current head, marked `Final: yes`, from a seat other than the builder.
 - A risky PR into main needs two passes per role, from two different seats. A seat that passes twice counts once. At least one passing reviewer must be from a different company than the builder, or a human.
-- A PR into a section branch needs no role results. The gate reads its checks instead: every check on the head must be finished and passing, with the soft checks among them. A fail result on the head still blocks.
+- A PR into a section branch needs no role results. The gate reads its checks instead: every check on the head must be finished and passing, and `soft-checks` or `full-checks` must be one of them. A fail result on the head still blocks.
 - A compliance fail blocks. A missing compliance result does not.
 - On a PR into main, the gate check does not read CI. Also check that every required CI check is green on the head.
 

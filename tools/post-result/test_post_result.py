@@ -1221,6 +1221,13 @@ class Tests(unittest.TestCase):
         for role in ("critic", "shield", "probe", "compliance"):
             fail = result_comment(1, role, HEAD, "grok", "grok", "fail", final=False)
             self.assertEqual(gate([fail], green)[0], 1, "a %s fail still blocks" % role)
+        soft = {"name": "soft-checks", "status": "completed", "conclusion": "success"}
+        code, out = gate(checks=[soft])
+        self.assertEqual(code, 0, out)
+        self.assertIn("compliance: no result, and none is needed", out)
+        self.assertEqual(gate(checks=[soft, dict(soft, name="changes", status="in_progress", conclusion=None)])[0], 1)
+        fake = FakeGitHub(body=BODY, base="other-branch", checks=green)
+        self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1, "only main and section/** are gated")
         red = {"name": "soft-checks", "status": "completed", "conclusion": "failure"}
         running = {"name": "soft-checks", "status": "in_progress", "conclusion": None}
         other = {"name": "changes", "status": "completed", "conclusion": "success"}
