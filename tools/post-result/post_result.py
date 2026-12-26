@@ -830,12 +830,13 @@ def do_gate(a, token):
             res = [r for r in res if not (r["verdict"] == "pass" and r["model"] in bmodels)] or \
                   [dict(r, verdict="same-model") for r in res]
         passes = [r for r in res if r["verdict"] == "pass"]
+        passing_seats = {r["seat"] for r in passes if r["seat"]}  # one seat counts once, however often it posts
         fails = [r for r in res if r["verdict"] == "fail"]
         state = "ok"
         if fails:
             state = "fail by " + ", ".join(str(r["seat"]) for r in fails)
-        elif len(passes) < need:
-            state = "needs %d pass, has %d" % (need, len(passes))
+        elif len(passing_seats) < need:
+            state = "needs %d pass, has %d" % (need, len(passing_seats))
             if any(r["verdict"] == "same-model" for r in res):
                 state += " (a pass used the builder's model, which does not count on a normal PR)"
         elif into_main and role in FINAL_ROLES and not any(r["final"] for r in passes):
