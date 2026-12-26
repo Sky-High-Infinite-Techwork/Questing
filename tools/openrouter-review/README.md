@@ -13,7 +13,9 @@ Options: `--roles critic,shield,probe`, `--model`, `--max-price` (dollars, defau
 
 Sign-in, payments, the ID check and safety features. GPT, Grok or Claude checks those, whichever is from another company than the builder, or a human. The script stops before it asks OpenRouter anything, even for the price, and before it takes a lease. It looks at every changed file, the branches, the title, the linked jobs and their sections. Then it looks at the changed lines, for a rule kept in an ordinary file. The lists are in `limits.py`.
 
-If it can't tell, it refuses. The database schema, the service slots, packages and any folder that is not on the list count as "can't tell". When a new section has nothing to do with those four areas, add its folder to `ORDINARY` in `limits.py`, in a PR that another seat checks. There is no option to skip the refusal.
+If it can't tell, it refuses. A pull request with no job, the database schema, the service slots, packages and any folder that is not on the list count as "can't tell". When a new section has nothing to do with those four areas, add its folder to `ORDINARY` in `limits.py`, in a PR that another seat checks. There is no option to skip the refusal.
+
+The rule is about what gets checked, not what gets read. While it checks an ordinary change, the model may open other files in this public repo for context.
 
 ## How it works
 

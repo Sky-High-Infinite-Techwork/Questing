@@ -427,6 +427,9 @@ def review(a):
     if pull.get("state") != "open" or ((pull["head"].get("repo") or {}).get("full_name") or "").lower() != REPO.lower():
         raise Stopped("PR #%d is closed, or comes from a fork" % a.pr)
     issues, jobs = linked_jobs(pull, a.pr, token)
+    if not jobs:
+        raise Stopped("can't tell which job this pull request belongs to, so it can't be cleared for an outside model. "
+                      "%s. %s" % (limits.RULE, limits.WHO))
     names = [pull["title"], pull["head"]["ref"], pull["base"]["ref"]] + jobs
     paths = board.list_files(REPO, a.pr, token)
     if len(paths) != pull.get("changed_files"):  # GitHub lists at most 3,000 files

@@ -394,6 +394,10 @@ class WholeRunTests(unittest.TestCase):
                                            body="Fixes #12\nPart of #13"),
             "the job's section": dict(issues={12: {"title": "Part 1", "parent_issue_url": "x/issues/14", "labels": []},
                                               14: {"title": "payments-services part A", "labels": []}}),
+            "no job at all": dict(links=[], body="A change with no job."),
+            "only a job that is another's": dict(
+                links=[], body="See #13", issues={13: {"title": "Look", "labels": []}},
+                issue_comments={13: [{"id": 2, "body": "Branch or PR: PR #99", "author_association": "OWNER"}]}),
             "a file nobody listed": dict(files=["server/src/new-thing/a.ts"]),
             "files GitHub left out": dict(unlisted=1),
             "no files": dict(files=[]),
@@ -509,13 +513,13 @@ class LimitTests(unittest.TestCase):
         self.assertIsNone(limits.code_refusal({"server/src/posting/post.ts": ordinary + "\n isIdVerified is not a changed line"}))
 
     def test_changed_lines_name_their_area(self):
-        for area, lines in {"the ID check": ['"id_not_verified",', "await isIdVerified(person)", "services.identity.openPage()"],
+        for area, lines in {"the ID check": ['"id_not_verified",', "await isIdVerified(person)", "services.identity.openPage()", "needsBackgroundCheck(kind)"],
                             "payments": ["services.payments.hold(cents)", "import Stripe from 'stripe'", "refundPoster()"],
                             "safety features": ["openDispute(quest)", 'return refuse("blocked");', "emergencyContact", "const safetyCheck = 1;",
                                                 # posting's own block rules, as they are written in checks.ts and visibility.ts
                                                 "blocking: { none: { blockedId: posterId } },", "blockedBy: { none: { blockerId: posterId } },",
                                                 "const isBlocked = await", 'OR (b."blockerId" = ${me})', 'b."blockedId" = q."posterId"'],
-                            "sign-in": ["findPerson(sessionToken)", "password: words(80)", 'who: "anyone",']}.items():
+                            "sign-in": ["findPerson(sessionToken)", "password: words(80)", 'who: "anyone",', "who: 'anyone',"]}.items():
             for line in lines:
                 for sign in "+-":
                     with self.subTest(sign + line):

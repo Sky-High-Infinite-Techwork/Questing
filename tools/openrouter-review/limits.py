@@ -3,6 +3,9 @@
 The team rule is in START-HERE.md, under "Teams working in parallel". A change goes to an outside model only when every
 file in it is on the ORDINARY list, and neither its names nor its changed lines point at one of those areas. Everything else is refused, so a new
 folder stays refused until someone adds it here. There is no option to skip this.
+
+The rule is about what gets checked, not what gets read. While it checks an ordinary change, the model may open any other
+file for context. That is a decision, not a gap: the repo is public, and the tool refuses to run if it stops being public.
 """
 
 import re
@@ -26,11 +29,11 @@ AREAS = (
 # Words in a changed line that mean the same, for a rule kept in an ordinary file. Shorter than AREAS, because plain words
 # like pay and "signed in" are all over ordinary work. A job's "dispute" status and a poster's idVerifiedOnly choice are not rules.
 CODE = (
-    ("the ID check", r"id[-_ ](not[-_ ])?verif(?!ied-only)|id[-_ ]check|identity"),
+    ("the ID check", r"id[-_ ](not[-_ ])?verif(?!ied-only)|id[-_ ]check|identity|background[-_ ]?check"),
     ("payments", r"stripe|payout|refund|payments?[-_ .]?(service|provider|intent)|services\.payments|card[-_ ]hold"),
     ("safety features", r"safety|(?<![a-z])sos(?![a-z])|panic|emergency|dispute(?!\")|\"blocked\"|"
                         r"block(ed|er)[-_]?id|is[-_]blocked|blocked[-_]by|(?<![a-z])blocking:|blocked[-_ ](people|person|users?)"),
-    ("sign-in", r"session[-_ ]token|password|sign[-_ ](in|out)[-_ ](code|token)|log[-_ ]?in[-_ ]code|who: ?\"anyone\""),
+    ("sign-in", r"session[-_ ]token|password|sign[-_ ](in|out)[-_ ](code|token)|log[-_ ]?in[-_ ]code|who: ?[\"']anyone"),
 )
 
 # The files of sections that have nothing to do with the four areas. See PARTS.md for who owns what.
