@@ -1,0 +1,40 @@
+# openrouter-review
+
+Runs a real review of a Questing PR with an outside model on OpenRouter. It is the backup for checks the working providers can't do themselves, so Questing can keep going on just Claude or just GPT. When to use it is in the [skill](../../.agents/skills/openrouter-review/SKILL.md).
+
+```
+python3 tools/openrouter-review/openrouter_review.py --pr 113 --final          # review and print, post nothing
+python3 tools/openrouter-review/openrouter_review.py --pr 113 --final --post   # take the leases and post
+```
+
+Options: `--roles critic,shield,probe`, `--model`, `--max-price` (dollars, default 2.00).
+
+## How it works
+
+1. It picks the best outside model that is up, stores nothing, and has not checked this version yet. Each maker is one seat, like `openrouter-moonshotai`. Claude, GPT, Grok and Google models are never used.
+2. It makes a throwaway copy of the exact version, and installs the locked packages without running their scripts.
+3. The model reads the change and runs tests and its own experiments in a locked box: no network, no keys, no login, no other files, not root.
+4. The script posts each result through `tools/post-result`, with its leases, exact-head check and builder check.
+
+## What never becomes a pass
+
+- A changed file the model did not open, or a review where no command worked.
+- An answer from another model, a refused call, the money or time limit, or a review that stops early.
+- A head that moved during the review, a fork, or a reviewer that differs from the one on `main`.
+
+These end with exit code 1 and no result. If some roles finish and others don't, none are posted.
+
+## Needs
+
+- Linux as root, with `unshare` and `setpriv`. Claude's cloud has these. If the box can't be locked, it refuses to run.
+- `OPENROUTER_API_KEY`, and `openrouter.ai` and `binaries.prisma.sh` allowed on the network. `binaries.prisma.sh` is for the database tool the app's checks use.
+- Credit on the OpenRouter account. A small PR costs about $0.15.
+- A GitHub login for the script. The model never sees it.
+
+Only this public repo is sent. Never paste anything from Questing-Ops into a PR to give the reviewer more to go on.
+
+## Tests
+
+```
+python3 -m unittest discover -s tools/openrouter-review -p 'test_*.py'
+```

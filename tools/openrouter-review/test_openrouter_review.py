@@ -1,0 +1,274 @@
+"""Offline tests for openrouter_review.py. No network and no cost.
+Run: python3 -m unittest discover -s tools/openrouter-review -p 'test_*.py'"""
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "post-result")]
+
+import openrouter_review as tool  # noqa: E402
+import sandbox  # noqa: E402
+import test_post_result as github  # noqa: E402
+
+KIMI, MINIMAX = tool.MODELS[0][0], tool.MODELS[1][0]
+HEAD = github.HEAD
+ROLES = ("critic", "shield", "probe")
+
+
+def endpoint(model, price=0.5, **changes):
+    return dict({"model_id": model, "supported_parameters": ["tools"],
+                 "pricing": {"prompt": str(price / 1e6), "completion": str(price / 1e6)}}, **changes)
+
+
+class FakeBox:
+    def __init__(self, *_):
+        self.repo = tempfile.mkdtemp()
+        with open(os.path.join(self.repo, "app.py"), "w", encoding="utf-8") as fh:
+            fh.write("one\ntwo\n")
+        self.diffs = {"app.py": "+two\n", "package-lock.json": "+lock\n"}
+        self.stat, self.closed, self.exit = "app.py | 1 +\n", False, 0
+
+    def install(self):
+        return "ready"
+
+    def run(self, command):
+        return self.exit, "ran " + command
+
+    def close(self):
+        self.closed = True
+
+
+def call(name, **fields):
+    return {"id": name, "function": {"name": name, "arguments": json.dumps(fields)}}
+
+
+def verdict(role, result="pass", problems=()):
+    return call("submit", role=role, verdict=result, summary="Checked it.", not_checked="nothing", problems=list(problems))
+
+
+PROBLEM = {"file": "app.py", "line": 2, "problem": "Wrong.", "to_pass": "Fix it."}
+PROOF = [call("read_diff", path="app.py", page=1), call("run", command="python3 -m unittest")]
+
+
+class Model:
+    """Stands in for OpenRouter: gives each scripted turn once, then keeps talking without a result."""
+
+    def __init__(self, *turns, served=KIMI, cost=0.01):
+        self.turns, self.served, self.cost, self.sent = list(turns), served, cost, []
+
+    def __call__(self, url, body=None, auth=False, timeout=0):
+        self.sent.append(json.loads(json.dumps(body)))
+        turn = self.turns.pop(0) if self.turns else []
+        if isinstance(turn, Exception):
+            raise turn
+        return {"model": self.served, "usage": {"cost": self.cost},
+                "choices": [{"message": {"role": "assistant", "content": "", "tool_calls": turn}}]}
+
+
+def talk(model, roles=("critic",), budget=1.0, box=None, clock=lambda: 0):
+    work = tool.Review(box or FakeBox(), KIMI, 2.0, 10.0, list(roles), budget, call=model, clock=clock)
+    with mock.patch.object(tool.time, "sleep"):
+        work.talk("Review this.")
+    return work
+
+
+class ResultTests(unittest.TestCase):
+    def test_pass_with_proof_is_taken(self):
+        work = talk(Model(PROOF, [verdict("critic")]))
+        self.assertEqual(work.results["critic"]["verdict"], "pass")
+        self.assertIn("`python3 -m unittest` (exit 0)", work.results["critic"]["notes"])
+
+    def test_pass_without_proof_is_never_taken(self):
+        failing = FakeBox()
+        failing.exit = 1
+        cases = {"nothing read": ([PROOF[1], verdict("critic")], None), "nothing run": ([PROOF[0], verdict("critic")], None),
+                 "only failed commands": (PROOF + [verdict("critic")], failing),
+                 "open problems": (PROOF + [verdict("critic", problems=[PROBLEM])], None),
+                 "unknown verdict": (PROOF + [verdict("critic", "approved")], None),
+                 "another role": (PROOF + [verdict("shield")], None)}
+        for name, (turn, box) in cases.items():
+            with self.subTest(name), self.assertRaises(tool.Stopped):
+                talk(Model(turn), box=box)
+
+    def test_every_page_of_a_long_change_must_be_read(self):
+        box = FakeBox()
+        box.diffs["big.py"] = "x" * (tool.PAGE + 1)
+        with self.assertRaises(tool.Stopped):
+            talk(Model(PROOF + [call("read_diff", path="big.py", page=1), verdict("critic")]), box=box)
+        pages = [call("read_diff", path="big.py", page=n) for n in (1, 2)]
+        self.assertTrue(talk(Model(PROOF + pages + [verdict("critic")]), box=box).results)
+
+    def test_fail_needs_a_problem_and_keeps_its_place(self):
+        with self.assertRaises(tool.Stopped):
+            talk(Model([verdict("critic", "fail")]))
+        work = talk(Model([verdict("critic", "fail", [PROBLEM])]))
+        self.assertIn("app.py line 2: Wrong. To pass: Fix it.", work.results["critic"]["notes"])
+
+    def test_wrong_model_refusal_budget_and_time_end_without_a_result(self):
+        good = PROOF + [verdict("critic")]
+        refused = tool.openrouter.Refused("OpenRouter HTTP 429: busy")
+        for name, model, more in (
+                ("another model answers", Model(good, served=MINIMAX), {}),
+                ("no model named", Model(good, served=None), {}),
+                ("refused every time", Model(refused, refused, refused), {}),
+                ("no budget left", Model(good), {"budget": 0.01}),
+                ("budget used up on the way", Model(PROOF, [verdict("critic")], cost=0.95), {}),
+                ("out of time", Model(good), {"clock": iter(range(0, 10 ** 6, tool.MAX_SECONDS + 1)).__next__})):
+            with self.subTest(name), self.assertRaises(tool.Stopped):
+                talk(model, **more)
+
+    def test_a_short_outage_is_retried(self):
+        self.assertTrue(talk(Model(tool.openrouter.Refused("HTTP 503"), PROOF, [verdict("critic")])).results)
+
+    def test_a_broken_call_gets_an_answer_and_the_review_goes_on(self):
+        broken = [{"id": "x", "function": {"name": "run", "arguments": "{oops"}}, call("merge"), call("run", wrong=1)]
+        self.assertTrue(talk(Model(broken, PROOF, [verdict("critic")])).results)
+
+    def test_reads_stay_inside_the_checkout(self):
+        box = FakeBox()
+        os.symlink("/etc/passwd", os.path.join(box.repo, "link"))
+        work = tool.Review(box, KIMI, 1, 1, ["critic"], 1)
+        self.assertEqual(work.read_file("app.py", 2, 9), "2  two")
+        for path in ("../../etc/passwd", "/etc/passwd", "link"):
+            self.assertEqual(work.read_file(path, 1, 5), "No such file.")
+
+    def test_keys_never_reach_the_model_or_the_pull_request(self):
+        key = "ghp_" + "a1B2" * 9
+        with mock.patch.dict(os.environ, {"SOME_API_KEY": "plain-value-123"}):
+            model = Model(PROOF + [call("run", command="echo plain-value-123 " + key)], [verdict("critic")])
+            work = talk(model)
+        for text in (json.dumps(model.sent[1]["messages"][3:]), work.results["critic"]["notes"]):
+            answers = text.split('"role": "tool"', 1)[-1]
+            self.assertNotIn(key, answers)
+            self.assertNotIn("plain-value-123", answers)
+
+
+class ModelChoiceTests(unittest.TestCase):
+    def test_best_model_first_then_another_maker(self):
+        zdr = [endpoint(MINIMAX), endpoint(KIMI)]
+        self.assertEqual(tool.pick_model(zdr, set())[0], KIMI)
+        self.assertEqual(tool.pick_model(zdr, {tool.seat_for(KIMI)})[0], MINIMAX)
+
+    def test_no_model_without_private_affordable_tool_use(self):
+        for zdr in ([], [endpoint(KIMI, price=50)], [endpoint(KIMI, supported_parameters=[])],
+                    [endpoint("openai/gpt-6"), endpoint("anthropic/claude-opus-5.6")]):
+            with self.assertRaises(tool.Stopped):
+                tool.pick_model(zdr, set())
+
+    def test_listed_models_are_all_from_outside_companies(self):
+        for model, _, _ in tool.MODELS:
+            self.assertTrue(tool.board.outside_model(tool.seat_for(model), model))
+            self.assertFalse(tool.openrouter.is_excluded(model))
+
+
+class PullRequest(github.FakeGitHub):
+    """A risky section PR into main, built by one company, already passed by a second seat of that company."""
+
+    def __init__(self, provider, native_pass=True):
+        body = "Fixes #12\nBuilder seat: builder-1\nBuilder provider: %s\nBuilder model: big\nRisky: yes" % provider
+        passes = [github.result_comment(i, role, HEAD, "checker-2", provider, "pass") for i, role in enumerate(ROLES)]
+        super().__init__(body=body, comments=passes if native_pass else [], issues={12: {"title": "Job", "labels": []}},
+                         issue_comments={12: [{"id": 1, "body": body, "author_association": "OWNER"}]})
+        self.source = tool.board.DEFAULT_REPO
+
+    def __call__(self, method, path, token, body=None):
+        answer = super().__call__(method, path, token, body)
+        if method == "GET" and "/pulls/" in path and "/files" not in path:
+            answer["title"] = "Change"
+            answer["head"]["repo"] = {"full_name": self.source}
+        return answer
+
+
+class WholeRunTests(unittest.TestCase):
+    """The real lease, result and gate code, with GitHub, the box and the model faked."""
+
+    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None):
+        self.box = FakeBox()
+        out = io.StringIO()
+        with mock.patch.object(tool.board, "api", fake), mock.patch.object(tool.board, "get_token", lambda: "t"), \
+                mock.patch.object(tool.openrouter, "zdr_list", lambda: [endpoint(KIMI)]), \
+                mock.patch.object(tool.openrouter, "http_json", model), mock.patch.object(tool, "Sandbox", lambda *_: self.box), \
+                mock.patch.object(tool, "money_left", lambda: credit), mock.patch.object(tool, "check_own_copy", own_copy), \
+                mock.patch.object(tool.time, "sleep"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = tool.main(["--pr", "24", "--final", "--post"])
+            gate = tool.board.main(["gate", "--pr", "24"])
+        return code, gate, out.getvalue()
+
+    def test_one_company_plus_openrouter_opens_the_gate(self):
+        for only in ("claude", "gpt"):
+            with self.subTest(only + " only"):
+                fake = PullRequest(only)
+                code, gate, out = self.run_tool(fake, Model(PROOF + [verdict(r) for r in ROLES]))
+                self.assertEqual((code, gate), (0, 0), out)
+                self.assertTrue(self.box.closed)
+
+    def test_openrouter_alone_is_not_two_checkers(self):
+        code, gate, _ = self.run_tool(PullRequest("claude", native_pass=False), Model(PROOF + [verdict(r) for r in ROLES]))
+        self.assertEqual((code, gate), (0, 1))
+
+    def test_a_failed_role_is_posted_and_closes_the_gate(self):
+        turns = PROOF + [verdict("critic", "fail", [PROBLEM]), verdict("shield"), verdict("probe")]
+        self.assertEqual(self.run_tool(PullRequest("gpt"), Model(turns))[:2], (2, 1))
+
+    def test_an_unfinished_review_posts_no_result(self):
+        fake = PullRequest("claude")
+        code, gate, _ = self.run_tool(fake, Model(PROOF + [verdict("critic")]))
+        self.assertEqual((code, gate), (1, 1))
+        self.assertFalse([c for c in fake.posted if "questing-result" in c["body"]])
+        self.assertTrue(self.box.closed)
+
+    def test_a_new_version_during_the_review_posts_no_result(self):
+        fake = PullRequest("claude")
+        model = Model(PROOF + [verdict(r) for r in ROLES])
+
+        def move_then_answer(*args, **kwargs):
+            fake.head = "c" * 40
+            return model(*args, **kwargs)
+        code, gate, _ = self.run_tool(fake, move_then_answer)
+        self.assertEqual((code, gate), (1, 1))
+        self.assertFalse([c for c in fake.posted if "questing-result" in c["body"]])
+
+    def test_forks_and_closed_pull_requests_are_never_run(self):
+        fork, closed = PullRequest("claude"), PullRequest("claude")
+        fork.source, closed.state = "someone/Questing", "closed"
+        for fake in (fork, closed):
+            model = Model()
+            self.assertEqual(self.run_tool(fake, model)[0], 1)
+            self.assertEqual((model.sent, fake.posted), ([], []))
+
+
+    def test_no_credit_or_a_changed_reviewer_stops_before_any_lease(self):
+        def changed():
+            raise tool.Stopped("not the one on main")
+        for case in ({"credit": 0.1}, {"own_copy": changed}):
+            fake, model = PullRequest("claude"), Model()
+            code, _, out = self.run_tool(fake, model, **case)
+            self.assertEqual((code, model.sent, fake.posted), (1, [], []))
+            self.assertIn("No result: ", out)
+
+
+class BoxTests(unittest.TestCase):
+    def test_no_box_means_no_review(self):
+        with mock.patch.object(sandbox.os, "geteuid", lambda: 1000), self.assertRaises(sandbox.SandboxError):
+            sandbox.Sandbox("url", "head", "base")
+        with mock.patch.object(sandbox.shutil, "which", lambda _: None), self.assertRaises(sandbox.SandboxError):
+            sandbox.Sandbox("url", "head", "base")
+
+    def test_commands_get_no_keys(self):
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k", "GH_TOKEN": "t"}):
+            self.assertFalse({"OPENROUTER_API_KEY", "GH_TOKEN"} & set(sandbox.clean_env("/home")))
+
+    def test_diff_is_split_by_file(self):
+        text = "diff --git a/x.py b/x.py\n+1\ndiff --git a/new dir/y b/new dir/y\n+2\n"
+        self.assertEqual(list(sandbox.split_diff(text)), ["x.py", "new dir/y"])
+
+
+if __name__ == "__main__":
+    unittest.main()

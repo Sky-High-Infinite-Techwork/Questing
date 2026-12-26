@@ -34,6 +34,14 @@ For a check role (critic, shield, probe, compliance), and for the gate, the scri
 
 On a PR into main, the script also looks at the changed files. If they touch workflows, login, payments or the database, the PR is treated as risky even if the body says `Risky: no`. If the file list cannot be read, the PR is treated as risky.
 
+## OpenRouter results
+
+`--provider openrouter` is for results from `tools/openrouter-review`. The company is the maker of the model, not OpenRouter. The seat must be `openrouter-<maker>` and the model `<maker>/<name>`. A pass that does not match, or whose maker is Anthropic, OpenAI, xAI or Google, does not count.
+
+## Without GraphQL
+
+Claude's cloud sessions block GitHub's GraphQL. The script then finds job issues through the PR timeline and the `Fixes #N` line. If an issue is linked only in the sidebar, it refuses, because it cannot see which one.
+
 ## Commands
 
 Take a lease:

@@ -1126,7 +1126,7 @@ class Tests(unittest.TestCase):
         cs = [result_comment(1, "critic", HEAD, "claude-3", "claude", "pass"),
               result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),
               result_comment(3, "probe", HEAD, "claude-3", "claude", "pass")]
-        for fpath in ("shared/actions.ts", "tools/post-result/post_result.py"):
+        for fpath in ("shared/actions.ts", "tools/post-result/post_result.py", "tools/openrouter-review/sandbox.py"):
             code, out, _ = run(FakeGitHubMain(comments=cs, body=BODY, files=[fpath]), "gate", "--pr", "24")
             self.assertEqual(code, 1, fpath)
             self.assertIn("needs 2 pass", out)
@@ -1154,6 +1154,62 @@ class Tests(unittest.TestCase):
                 {"id": 2, "body": proof, "created_at": now_iso(), "author_association": "OWNER"}]
 
     OK_CHECKS = [{"name": "full-checks", "status": "completed", "conclusion": "success"}]
+
+    def outside_gate(self, provider, seat, model):
+        """The gate on a risky PR built by claude-2, with one Claude checker and one other."""
+        cs = []
+        for i, role in enumerate(("critic", "shield", "probe")):
+            cs += [result_comment(10 + i, role, HEAD, "claude-3", "claude", "pass"),
+                   result_comment(20 + i, role, HEAD, seat, provider, "pass", model=model)]
+        return run(FakeGitHubMain(body=BODY.replace("Risky: no", "Risky: yes"), comments=cs), "gate", "--pr", "24")
+
+    def test_openrouter_pass_counts_by_the_maker_of_its_model(self):
+        code, out, _ = self.outside_gate("openrouter", "openrouter-moonshotai", "moonshotai/kimi-k3.1-pro")
+        self.assertEqual(code, 0, out)
+        for seat, model in (("openrouter-anthropic", "anthropic/claude-opus-5.6"),  # the builder's own company
+                            ("openrouter-openai", "openai/gpt-6"), ("openrouter-x-ai", "x-ai/grok-4.7"),
+                            ("openrouter-minimax", "moonshotai/kimi-k3.1-pro"),  # one model posing as two seats
+                            ("openrouter-moonshotai", "kimi"), ("grok", "moonshotai/kimi-k3.1-pro")):
+            code, out, _ = self.outside_gate("openrouter", seat, model)
+            self.assertEqual(code, 1, (seat, model))
+
+    def test_openrouter_result_from_a_builders_company_is_refused(self):
+        fake = with_lease(FakeGitHub(), "critic", "openrouter-anthropic", "openrouter")
+        code, _, err = run(fake, *R("critic", "openrouter-anthropic", "openrouter", "pass", model="anthropic/claude-x"))
+        self.assertEqual(code, 1)
+        self.assertIn("outside company", err)
+        self.assertEqual(fake.posted, [])
+
+    def rest_only(self, timeline, body=BODY + "\nFixes #12"):
+        """A session whose network refuses GraphQL."""
+        fake = FakeGitHub(body=body, issues={12: {"labels": []}, 13: {"labels": []}}, issue_comments={
+            12: [{"id": 1, "body": "Builder seat: claude-2", "author_association": "OWNER"}],
+            13: [{"id": 2, "body": "Builder seat: dot", "author_association": "OWNER"}]})
+        fake.links = pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
+
+        def api(method, path, token, body=None):
+            if "/timeline" in path:
+                return timeline
+            return fake(method, path, token, body)
+        return fake, api
+
+    def test_without_graphql_the_builders_are_still_excluded(self):
+        mention = {"event": "cross-referenced",
+                   "source": {"issue": {"number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}
+        for seat in ("claude-2", "dot"):  # the claim on the Fixes line, and the claim on an issue that mentions the PR
+            fake, api = self.rest_only([{"event": "labeled"}, mention])
+            code, _, err = run(api, *L("critic", seat, "gpt"))
+            self.assertEqual(code, 1)
+            self.assertIn("never reviews", err)
+        fake, api = self.rest_only([mention])
+        self.assertEqual(run(api, *L("critic", "grok", "grok"))[0], 0)
+
+    def test_without_graphql_an_unclear_link_is_refused(self):
+        for timeline, body in (([{"event": "connected"}], BODY + "\nFixes #12"), ([{"event": "cross-referenced"}], BODY),
+                               (None, BODY), ([], BODY)):
+            fake, api = self.rest_only(timeline, body)
+            self.assertEqual(run(api, *L("critic", "grok", "grok"))[0], 1)
+            self.assertEqual(fake.posted, [])
 
     def test_speed_fix_needs_benchmark_proof(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
