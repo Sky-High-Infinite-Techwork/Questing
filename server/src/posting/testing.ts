@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 
-import type { ActionInput } from "@questing/shared/action";
-import type { postQuest } from "@questing/shared/actions/posting";
+import type { ActionInput, ActionResult } from "@questing/shared/action";
+import type * as contracts from "@questing/shared/actions/posting";
 import { jobTypes } from "@questing/shared/job-types";
 
 import { withTestDatabase } from "../../../tests/database.ts";
@@ -15,7 +15,7 @@ import { createPostingActions } from "./actions.ts";
 export const minute = 60_000;
 export const hour = 60 * minute;
 
-export type SentQuest = ActionInput<typeof postQuest>["quest"];
+export type SentQuest = ActionInput<typeof contracts.postQuest>["quest"];
 
 const common = {
   title: "Rake the front yard",
@@ -127,4 +127,40 @@ export function postingTest(name: string, run: (world: World) => Promise<void>) 
 /** For two things at the same moment. */
 export function raceTest(name: string, run: (world: World) => Promise<void>) {
   return test(name, () => withRaceDatabase(async (fixture) => run(await makeWorld(fixture))));
+}
+
+export type Data<Name extends "listMyPosts" | "loadMyPost" | "loadQuest"> = Extract<
+  ActionResult<(typeof contracts)[Name]>,
+  { ok: true }
+>["data"];
+
+export async function load<Name extends "listMyPosts" | "loadMyPost" | "loadQuest">(
+  world: World,
+  name: Name,
+  input: object,
+  as = world.pat,
+): Promise<Data<Name>> {
+  const { ok, data, code } = await world.send(name, input, as);
+  assert.ok(ok, code);
+  return data as Data<Name>;
+}
+
+export const favoritesFirst = (workerId: string | null): SentQuest => ({
+  ...paidJob,
+  audience: { kind: "favorites_first", headStartHours: 3, workerId },
+});
+export const regularsOf = (...workerIds: string[]): SentQuest => ({
+  ...paidJob,
+  repeats: "every_two_weeks",
+  audience: { kind: "regulars", workerIds, responseHours: 24 },
+});
+
+export const offer = ({ db, sam }: World, questId: string, amountCents: number | null = null) =>
+  db.offer.create({ data: { questId, workerId: sam, amountCents } });
+
+export async function hire(world: World, questId: string, status: "booked" | "done" | "canceled") {
+  await world.db.quest.update({
+    where: { id: questId },
+    data: { status, hiredWorkerId: world.sam },
+  });
 }

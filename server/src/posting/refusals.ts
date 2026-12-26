@@ -21,4 +21,6 @@ export const refusals = {
     "extra_work_not_open",
     "That extra work can’t be posted as its own quest anymore.",
   ),
+  questGone: refusal("not_found", "This quest is no longer up."),
+  oldPage: refusal("bad_input", "This list has changed. Pull down to load it again."),
 } as const;
