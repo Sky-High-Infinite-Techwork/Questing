@@ -13,11 +13,11 @@ One QA result for the exact head SHA, from a seat other than the builder, posted
 
 1. Check the PR body for the builder seat. If it is your seat, pick another PR.
 2. Take the lease for role probe.
-3. If this is the section-to-main PR, use your seat's top model. On a PR into a section branch, do a quick review on a cheaper model.
+3. On a PR into main, use your seat's top model. PRs into a section branch get no review, so pick a PR into main.
 4. Check out the exact head SHA in a clean worktree. Confirm it matches the PR head.
-5. Run the tests for this PR. Full checks for a PR into main, soft checks for a part PR.
+5. Run the full checks for this PR.
 6. Start the app, or open the PR preview if there is one.
-7. Click through the user path the PR changes, as a real user would. For the big final pass, cover the whole section, including the unhappy paths: empty input, errors, and going back.
+7. Click through the user path the PR changes, as a real user would. For the big final pass, cover the whole section, start to finish, including the unhappy paths: empty input, errors, going back, and no signal. This is step 3 of "Section into main" in START-HERE.md. Run the automatic run-through tests too. If the section's main paths have none, that is a fail.
 8. Check that earlier review findings on this PR are really fixed.
 9. Decide pass or fail. A fail gives the steps to reproduce.
 10. Post the result with role probe. Add `--final` if this is the big final pass on the section-to-main PR. Say what ran, and any platform you could not test.
@@ -65,7 +65,7 @@ The checker must be a different seat from the builder.
 - Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
-PRs into a section branch get only the smaller, faster checks: soft-checks plus a quick review by a different seat, on a cheaper model. Earlier checks and fix rounds may use cheaper models. A person checks by hand.
+PRs into a section branch need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026). Earlier checks and fix rounds may use cheaper models. A person checks by hand.
 
 ## Name the builder on every PR
 

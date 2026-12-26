@@ -828,21 +828,21 @@ def base_commits(repo, pull, token):
     return found
 
 
-def ci_problems(repo, sha, token, base=""):
+def ci_problems(repo, sha, token, base="", label="speed-fix"):
     """Every check run on the head must be finished and pass. No checks means not proven."""
     runs, page = [], 1
     while True:
         try:
             data = api("GET", "/repos/%s/commits/%s/check-runs?per_page=100&page=%d" % (repo, sha, page), token) or {}
         except Refused:
-            return ["speed-fix: could not read CI checks on this head"]
+            return [label + ": could not read CI checks on this head"]
         batch = data.get("check_runs") or []
         runs.extend(batch)
         if len(batch) < 100:
             break
         page += 1
     if not runs:
-        return ["speed-fix: no CI checks found on this head, so tests are not proven to pass"]
+        return [label + ": no CI checks found on this head, so tests are not proven to pass"]
     bad = []
     for r in runs:
         if r.get("status") != "completed":
@@ -850,12 +850,12 @@ def ci_problems(repo, sha, token, base=""):
         elif (r.get("conclusion") or "") not in OK_CHECK_CONCLUSIONS:
             bad.append("%s (%s)" % (r.get("name"), r.get("conclusion")))
     if bad:
-        return ["speed-fix: CI checks not all passing: " + ", ".join(bad)]
+        return [label + ": CI checks not all passing: " + ", ".join(bad)]
     # PRs into main (and the merge queue) need the full checks. Part PRs into a section branch need the soft checks.
     wanted = ("full-checks",) if base == "main" else ("soft-checks", "full-checks")
     tests = [r for r in runs if (r.get("name") or "") in wanted]
     if not any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in tests):
-        return ["speed-fix: the %s test job did not run and pass on this head" % " or ".join(wanted)]
+        return [label + ": the %s test job did not run and pass on this head" % " or ".join(wanted)]
     return []
 
 
@@ -890,7 +890,7 @@ def do_gate(a, token):
         problems.append("pause-all kill switch active on %s: no merges until Skyy removes it" % ", ".join("#%s" % n for n in paused))
     risky_final = bool(risky) and into_main
     need = 2 if risky_final else 1
-    required_roles = GATE_ROLES if into_main else ("critic",)
+    required_roles = GATE_ROLES if into_main else ()  # a part PR needs only its checks, no review
     role_passes = {}
     for role in required_roles + ("compliance",):
         res = [r for r in results_for(comments, role, sha)
@@ -928,6 +928,9 @@ def do_gate(a, token):
                 msg = "%s: fail by %s" % (role, ", ".join(str(r["seat"]) for r in fails))
                 problems.append(msg)
                 print(msg)
+        checks = ci_problems(a.repo, sha, token, base, label="checks")
+        print("; ".join(checks) or "checks: ok")
+        problems.extend(checks)
     if risky_final:
         if not provs:
             problems.append("builder provider unknown: add 'Builder provider:' to the PR body")
@@ -946,7 +949,10 @@ def do_gate(a, token):
         for p in problems:
             print("- " + p)
         return 1
-    print("Gate: role results are ready on this head. Also check that every required CI check is green on it.")
+    if into_main:
+        print("Gate: role results are ready on this head. Also check that every required CI check is green on it.")
+    else:
+        print("Gate: ready. The checks are green on this head, and a PR into a section branch needs no review.")
     return 0
 
 
