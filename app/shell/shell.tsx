@@ -1,0 +1,77 @@
+// The app's frame: the four tabs, and the screens that open over them.
+// A section adds its screens here and in routes.ts, in a small PR of its own.
+import { type BottomTabBarProps, createBottomTabNavigator } from "@react-navigation/bottom-tabs";
+import { DefaultTheme, NavigationContainer, useRoute } from "@react-navigation/native";
+import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import { StatusBar } from "expo-status-bar";
+import { ScrollView } from "react-native";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { Text } from "../theme/text";
+import { useTheme } from "../theme/theme";
+import { Dock, useDockSpace } from "./dock";
+import type { Routes, TabName } from "./routes";
+
+const Stack = createNativeStackNavigator<Routes>();
+const Tab = createBottomTabNavigator<Record<TabName, undefined>>();
+
+export function Shell() {
+  const { colorMode, colors } = useTheme();
+  return (
+    <SafeAreaProvider>
+      <StatusBar style={colorMode === "dark" ? "light" : "dark"} />
+      <NavigationContainer
+        theme={{
+          ...DefaultTheme,
+          dark: colorMode === "dark",
+          colors: {
+            primary: colors.accent,
+            background: colors.background,
+            card: colors.surface,
+            text: colors.ink,
+            border: colors.line,
+            notification: colors.gold,
+          },
+        }}
+      >
+        <Stack.Navigator screenOptions={{ headerShown: false }}>
+          <Stack.Screen name="Tabs" component={Tabs} />
+        </Stack.Navigator>
+      </NavigationContainer>
+    </SafeAreaProvider>
+  );
+}
+
+const renderDock = (props: BottomTabBarProps) => <Dock {...props} />;
+
+function Tabs() {
+  return (
+    <Tab.Navigator tabBar={renderDock} screenOptions={{ headerShown: false }}>
+      <Tab.Screen name="Home" component={ComingSoon} />
+      <Tab.Screen name="Map" component={ComingSoon} />
+      <Tab.Screen name="Quests" component={ComingSoon} />
+      <Tab.Screen name="Profile" component={ComingSoon} />
+    </Tab.Navigator>
+  );
+}
+
+/** Holds a tab's place until its section builds the real screen. */
+function ComingSoon() {
+  const { top } = useSafeAreaInsets();
+  const dockSpace = useDockSpace();
+  return (
+    <ScrollView
+      contentContainerStyle={{
+        paddingTop: top + 16,
+        paddingBottom: dockSpace,
+        paddingHorizontal: 18,
+        gap: 4,
+      }}
+    >
+      <Text kind="screenTitle" accessibilityRole="header">
+        {useRoute().name}
+      </Text>
+      <Text color="muted">Coming soon.</Text>
+    </ScrollView>
+  );
+}
