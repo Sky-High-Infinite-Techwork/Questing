@@ -17,6 +17,8 @@ interface Session {
 
 interface Props {
   actions: AccountActions;
+  /** True when this person was signed in and the server ended it. */
+  hasEnded?: boolean;
   /** Keeps the session and moves on. It must not reject. A new person still has steps to do. */
   onSignedIn: (session: Session, isNew: boolean) => Promise<void>;
 }
@@ -32,7 +34,7 @@ function missingFrom({ firstName, lastName, phone }: Details, isNew: boolean): s
   return null;
 }
 
-export function SignUp({ actions, onSignedIn }: Props) {
+export function SignUp({ actions, hasEnded = false, onSignedIn }: Props) {
   const [step, setStep] = useState<"welcome" | "details" | "code">("welcome");
   const [isNew, setIsNew] = useState(true);
   const [details, setDetails] = useState<Details>({ firstName: "", lastName: "", phone: "" });
@@ -99,6 +101,7 @@ export function SignUp({ actions, onSignedIn }: Props) {
   if (step === "welcome") {
     return (
       <Welcome
+        hasEnded={hasEnded}
         onStart={() => {
           start(true);
         }}

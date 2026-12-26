@@ -32,7 +32,14 @@ const promises = [
 const HEADLINE = 50;
 const SHEET_CORNER = 32;
 
-export function Welcome({ onStart, onLogIn }: { onStart: () => void; onLogIn: () => void }) {
+interface Props {
+  /** True when this person was signed in and the server ended it. */
+  hasEnded: boolean;
+  onStart: () => void;
+  onLogIn: () => void;
+}
+
+export function Welcome({ hasEnded, onStart, onLogIn }: Props) {
   const { colors, textScale } = useTheme();
   const { top, bottom } = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -80,6 +87,15 @@ export function Welcome({ onStart, onLogIn }: { onStart: () => void; onLogIn: ()
             </View>
           ))}
         </View>
+        {hasEnded && (
+          <View
+            accessible
+            accessibilityRole="alert"
+            style={[styles.ended, { backgroundColor: colors.accentSoft }]}
+          >
+            <Text weight="semibold">Your sign-in ended. Log in again to keep going.</Text>
+          </View>
+        )}
         <MainButton label="Get started" onPress={onStart} />
         <Pressable accessibilityRole="button" onPress={onLogIn} style={styles.logIn}>
           <Text kind="label">I already have an account</Text>
@@ -122,6 +138,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   promiseWords: { flexShrink: 1 },
+  ended: { borderRadius: 16, paddingVertical: 12, paddingHorizontal: 14 },
   logIn: { minHeight: 48, alignItems: "center", justifyContent: "center" },
   terms: { textAlign: "center" },
 });
