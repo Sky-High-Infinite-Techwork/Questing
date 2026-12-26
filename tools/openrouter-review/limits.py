@@ -8,8 +8,8 @@ folder stays refused until someone adds it here. There is no option to skip this
 import re
 
 RULE = "Checks on sign-in, payments, the ID check and safety features never go to OpenRouter"
-WHO = ("GPT, Grok or Claude can check it, whichever is from another company than the builder, or a human. "
-       "Nothing was sent")
+# The rule also allows a human. The message leaves that out, so nobody asks Skyy, who does not review code.
+WHO = "GPT, Grok or Claude can check it, whichever is from another company than the builder. Nothing was sent"
 
 # Words in a file path, branch, title or job that put a change in one of the four areas. Too many matches only cost a
 # wait for another checker. A missed one breaks the rule. Hiring is here for its card hold, settings for signing out.

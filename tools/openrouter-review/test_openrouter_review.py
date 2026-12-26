@@ -399,6 +399,7 @@ class WholeRunTests(unittest.TestCase):
                 self.assertEqual((code, model.sent, fake.posted), (1, [], []), out)
                 self.assertIn("never go to OpenRouter. GPT, Grok or Claude can check it", out)
                 self.assertIn("Nothing was sent", out)
+                self.assertNotRegex(out, "Skyy|human")  # it must not send anyone to a person who doesn't review code
 
     def test_a_sensitive_file_seen_only_in_the_exact_version_is_refused(self):
         fake, model = PullRequest("claude"), Model(*full_review())  # GitHub names only the new place of a moved file
