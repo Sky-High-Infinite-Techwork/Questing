@@ -6,7 +6,6 @@ import type { ActionInput } from "../action.ts";
 import { searchQuests } from "./search.ts";
 
 const afton = { latitude: 42.7, longitude: -110.9 };
-const thayne = { latitude: 42.9, longitude: -111 };
 const everything = { jobTypes: null, withinMiles: null, hiringMode: null };
 const map: ActionInput<typeof searchQuests> = {
   mode: "map",
@@ -49,6 +48,9 @@ test("the map and the list keep their own filters", () => {
   assert.equal(accepts({ ...list, sort: "best_fit" }), false);
 });
 
-test("the map on screen must have its top above its bottom", () => {
-  assert.equal(accepts({ ...map, southWest: thayne, northEast: afton }), false);
+test("the map on screen must have its corners the right way round", () => {
+  const upsideDown = { southWest: { ...afton, latitude: 43 }, northEast: map.northEast };
+  const backwards = { southWest: { ...afton, longitude: -110.7 }, northEast: map.northEast };
+  assert.equal(accepts({ ...map, ...upsideDown }), false);
+  assert.equal(accepts({ ...map, ...backwards }), false);
 });

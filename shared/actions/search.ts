@@ -74,10 +74,11 @@ export const searchQuests = defineAction({
         southWest: position,
         northEast: position,
       })
-      .refine((search) => search.southWest.latitude < search.northEast.latitude, {
-        path: ["northEast"],
-        error: "The top of the map must be above the bottom.",
-      }),
+      .refine(
+        ({ southWest, northEast }) =>
+          southWest.latitude < northEast.latitude && southWest.longitude < northEast.longitude,
+        { path: ["northEast"], error: "This corner must be north and east of the other." },
+      ),
     z.object({
       mode: z.literal("list"),
       query,
