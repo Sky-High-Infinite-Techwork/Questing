@@ -10,10 +10,10 @@ import {
 } from "expo-secure-store";
 
 /** What the phone needs to act for one person. */
-type Session = Extract<ActionResult<typeof logIn>, { ok: true }>["data"];
-type Account = Extract<ActionResult<typeof loadMyAccount>, { ok: true }>["data"];
+export type Session = Extract<ActionResult<typeof logIn>, { ok: true }>["data"];
+export type Account = Extract<ActionResult<typeof loadMyAccount>, { ok: true }>["data"];
 
-interface Saved {
+export interface Saved {
   readonly session: Session;
   /** The last account the server sent, for opening with no signal. Null before the first one. */
   readonly account: Account | null;

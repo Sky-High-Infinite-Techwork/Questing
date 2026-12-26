@@ -1,0 +1,230 @@
+// The whole way in, from the first open to Home, against a small stand-in for the server.
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { AccessibilityInfo } from "react-native";
+
+import App from "../App";
+
+jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
+jest.mock(
+  "react-native-safe-area-context",
+  () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
+);
+jest.mock("../permissions/ask-phone", () => ({
+  askForLocation: () => Promise.resolve(true),
+  askForNotifications: () => Promise.resolve(false),
+}));
+
+const mockStore = { text: null as string | null, isShut: false };
+jest.mock("expo-secure-store", () => ({
+  getItemAsync: () =>
+    mockStore.isShut ? Promise.reject(new Error("Locked")) : Promise.resolve(mockStore.text),
+  setItemAsync: (_key: string, text: string) => {
+    mockStore.text = text;
+    return Promise.resolve();
+  },
+  deleteItemAsync: () => {
+    mockStore.text = null;
+    return Promise.resolve();
+  },
+}));
+
+const accountId = "5f0c2f3e-7f0b-4a55-9d55-0f6b0c1d2e3f";
+const token = "rowan-token";
+const failure = (code: string) => ({ ok: false, code, message: `The server says ${code}.` });
+const server = {
+  /** What the next load answers instead of the account. */
+  trouble: null as "no signal" | "server_error" | "not_signed_in" | null,
+  town: null as string | null,
+  /** Every action it got, with the token it came with. */
+  got: [] as { name: string; token: string | null }[],
+};
+
+function answer(name: string, input: Record<string, unknown>): unknown {
+  switch (name) {
+    case "requestSignUpCode":
+    case "requestLogInCode":
+      return { ok: true, data: { expiresAt: "2027-01-14T19:00:00Z" } };
+    case "signUp":
+    case "logIn":
+      return { ok: true, data: { accountId, sessionToken: token } };
+    case "finishOnboarding":
+      server.town = input.town as string;
+      return { ok: true, data: { accountId } };
+    default:
+      if (server.trouble !== null) return failure(server.trouble);
+      return {
+        ok: true,
+        data: {
+          accountId,
+          firstName: "Rowan",
+          town: server.town,
+          findsWork: false,
+          postsQuests: true,
+          isIdVerified: false,
+        },
+      };
+  }
+}
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: new Date(2027, 0, 14, 9, 30) });
+  jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockResolvedValue(true);
+  Object.assign(mockStore, { text: null, isShut: false });
+  Object.assign(server, { trouble: null, town: null, got: [] });
+  jest.spyOn(globalThis, "fetch").mockImplementation((url, sent) => {
+    const name = (url as string).split("/actions/")[1] ?? "";
+    const bearer = (sent?.headers as Record<string, string>).Authorization;
+    server.got.push({ name, token: bearer?.replace("Bearer ", "") ?? null });
+    if (server.trouble === "no signal") return Promise.reject(new TypeError("No signal"));
+    const reply = answer(name, JSON.parse(sent?.body as string) as Record<string, unknown>);
+    return Promise.resolve({ text: () => Promise.resolve(JSON.stringify(reply)) } as Response);
+  });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  jest.useRealTimers();
+});
+
+const settle = () => act(() => jest.advanceTimersByTimeAsync(1000));
+const tap = async (name: string) => {
+  await fireEvent.press(screen.getByRole("button", { name }));
+  await settle();
+};
+const type = async (label: string, words: string) => {
+  await fireEvent.changeText(screen.getByLabelText(label), words);
+  await settle();
+};
+const title = (name: string) => screen.getByRole("header", { name });
+
+async function openApp() {
+  const app = await render(<App />);
+  await settle();
+  return app;
+}
+
+async function signUp() {
+  await tap("Get started");
+  await type("First name", "Rowan");
+  await type("Last name", "Ellis");
+  await type("Mobile number", "3075550148");
+  await tap("Continue");
+  await type("6-digit code", "482913");
+}
+
+async function logIn() {
+  await tap("I already have an account");
+  await type("Mobile number", "3075550148");
+  await tap("Continue");
+  await type("6-digit code", "482913");
+}
+
+async function answerOnboarding() {
+  await fireEvent.press(screen.getByRole("radio", { name: "Afton" }));
+  await tap("Continue");
+  await fireEvent.press(screen.getByRole("checkbox", { name: /Post quests/ }));
+  await tap("Continue");
+  await tap("Verify later");
+  await tap("Skip for now");
+  for (const promise of screen.getAllByRole("checkbox")) await fireEvent.press(promise);
+  await tap("Continue");
+  await fireEvent.press(screen.getByRole("radio", { name: "Allow, Location" }));
+  await settle();
+  await fireEvent.press(screen.getByRole("radio", { name: "Not now, Notifications" }));
+  await settle();
+  await tap("Continue");
+}
+
+test("a new person signs up, answers onboarding, and lands on Home", async () => {
+  await openApp();
+  await signUp();
+  expect(title("Where do you live?")).toBeVisible();
+  await answerOnboarding();
+  expect(title("You’re all set")).toBeVisible();
+  await tap("Start exploring");
+  expect(title("Good morning, Rowan")).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Home" })).toBeSelected();
+  const sent = new Map(server.got.map((action) => [action.name, action.token]));
+  expect(sent.get("signUp")).toBeNull();
+  expect(sent.get("finishOnboarding")).toBe(token);
+});
+
+test("next time the app opens on Home, even with no signal", async () => {
+  server.town = "Afton";
+  const first = await openApp();
+  await logIn();
+  expect(title("Good morning, Rowan")).toBeVisible();
+  await first.unmount();
+  server.trouble = "no signal";
+  await openApp();
+  expect(title("Good morning, Rowan")).toBeVisible();
+  expect(screen.getByText(/Saved on this phone/)).toBeVisible();
+});
+
+test("closing the app on All set still opens Home next time", async () => {
+  const first = await openApp();
+  await signUp();
+  await answerOnboarding();
+  await first.unmount();
+  server.trouble = "no signal";
+  await openApp();
+  expect(title("Good morning, Rowan")).toBeVisible();
+});
+
+test("closing the app halfway through onboarding opens it again where they live", async () => {
+  const first = await openApp();
+  await signUp();
+  await first.unmount();
+  await openApp();
+  expect(title("Where do you live?")).toBeVisible();
+});
+
+test.each([
+  ["no signal", "No signal"],
+  ["server_error", "We couldn’t load your account"],
+] as const)("%s with nothing saved never opens onboarding", async (trouble, words) => {
+  server.town = "Afton";
+  server.trouble = trouble;
+  mockStore.text = JSON.stringify({ session: { accountId, sessionToken: token }, account: null });
+  await openApp();
+  expect(screen.getByText(words)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Log in again" })).toBeNull();
+  server.trouble = null;
+  await tap("Try again");
+  expect(title("Good morning, Rowan")).toBeVisible();
+});
+
+test("a sign-in the server ended opens the welcome, says so, and is forgotten", async () => {
+  server.town = "Afton";
+  const first = await openApp();
+  await logIn();
+  await first.unmount();
+  server.trouble = "not_signed_in";
+  await openApp();
+  expect(screen.getByRole("alert")).toHaveTextContent(/Your sign-in ended/);
+  expect(mockStore.text).toBeNull();
+  server.trouble = null;
+  await logIn();
+  expect(title("Good morning, Rowan")).toBeVisible();
+});
+
+test("a phone that can't open its store says so, and never looks signed out", async () => {
+  server.town = "Afton";
+  const first = await openApp();
+  await logIn();
+  await first.unmount();
+  mockStore.isShut = true;
+  await openApp();
+  expect(screen.getByText("We couldn’t open your sign-in")).toBeVisible();
+  mockStore.isShut = false;
+  await tap("Try again");
+  expect(title("Good morning, Rowan")).toBeVisible();
+});
+
+test("a phone whose store stays shut can still log in again", async () => {
+  mockStore.isShut = true;
+  await openApp();
+  await tap("Log in again");
+  expect(screen.getByRole("button", { name: "Get started" })).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
