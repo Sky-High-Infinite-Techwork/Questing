@@ -1,0 +1,61 @@
+// The folder boundaries from QUALITY.md. A broken boundary fails the lint.
+/** @type {import("dependency-cruiser").IConfiguration} */
+module.exports = {
+  forbidden: [
+    {
+      name: "no-circular",
+      comment: "Files must not import each other in a loop.",
+      severity: "error",
+      from: {},
+      to: { circular: true },
+    },
+    {
+      name: "app-not-server",
+      comment: "The phone app never imports server code. Share types through shared/.",
+      severity: "error",
+      from: { path: "^app/" },
+      to: { path: "^server/" },
+    },
+    {
+      name: "server-not-app",
+      comment: "The server never imports phone app code. Share types through shared/.",
+      severity: "error",
+      from: { path: "^server/" },
+      to: { path: "^app/" },
+    },
+    {
+      name: "shared-stands-alone",
+      comment: "shared/ is used by both sides, so it imports from neither.",
+      severity: "error",
+      from: { path: "^shared/" },
+      to: { path: "^(app|server)/" },
+    },
+    {
+      name: "screens-stay-apart",
+      comment: "A section's screens do not import another section's screens.",
+      severity: "error",
+      from: { path: "^app/screens/([^/]+)/" },
+      to: { path: "^app/screens/", pathNot: "^app/screens/$1/" },
+    },
+    {
+      name: "server-sections-stay-apart",
+      comment:
+        "A server section does not import another section. Outside services are the exception.",
+      severity: "error",
+      from: { path: "^server/src/([^/]+)/" },
+      to: { path: "^server/src/[^/]+/", pathNot: "^server/src/($1|services)/" },
+    },
+    {
+      name: "no-unresolved",
+      comment: "Every import must point at a real file or an installed package.",
+      severity: "error",
+      from: {},
+      to: { couldNotResolve: true },
+    },
+  ],
+  options: {
+    doNotFollow: { path: "node_modules" },
+    exclude: { path: "(^|/)(\\.next|\\.expo|dist|prisma/generated)/" },
+    tsPreCompilationDeps: true,
+  },
+};

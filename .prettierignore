@@ -1,0 +1,10 @@
+# The team docs and tools were written before Prettier. Only app code is formatted.
+*.md
+.agents/
+.claude/
+.github/
+.mcp.json
+metrics/
+tools/
+package-lock.json
+server/prisma/generated/
