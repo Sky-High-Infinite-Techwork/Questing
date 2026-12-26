@@ -28,9 +28,29 @@ export const position = z.object({
   longitude: z.number().min(-180).max(180),
 });
 
+/** A part of the map, by two of its corners. Check it with isUpright once it has all its fields. */
+export const mapBox = z.object({ southWest: position, northEast: position });
+
+export const isUpright = {
+  check: ({ southWest, northEast }: z.output<typeof mapBox>) =>
+    southWest.latitude < northEast.latitude && southWest.longitude < northEast.longitude,
+  problem: { path: ["northEast"], error: "This corner must be north and east of the other." },
+};
+
+export const stateCode = z.string().regex(/^[A-Z]{2}$/);
+
 /** Where a job is. */
 export const jobPlace = position.extend({
   address: words(200),
   town: words(80),
-  state: z.string().regex(/^[A-Z]{2}$/),
+  state: stateCode,
+});
+
+/** How far a worker will go, in miles. */
+export const travelRadius = z.int().min(1).max(500);
+
+export const emergencyContact = z.object({
+  name: words(100),
+  phone: usPhone,
+  relationship: words(40),
 });

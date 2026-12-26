@@ -2,7 +2,7 @@
 import { z } from "zod";
 
 import { defineAction } from "../action.ts";
-import { id, moment, usPhone, words } from "../fields.ts";
+import { emergencyContact, id, moment, travelRadius, usPhone, words } from "../fields.ts";
 
 const newPerson = z.object({ firstName: words(50), lastName: words(50), phone: usPhone });
 const code = z.string().regex(/^\d{6}$/);
@@ -47,13 +47,11 @@ export const finishOnboarding = defineAction({
   input: z
     .object({
       town: words(80),
-      travelRadiusMiles: z.int().min(1).max(500),
+      travelRadiusMiles: travelRadius,
       findsWork: z.boolean(),
       postsQuests: z.boolean(),
       jobTypes: z.array(words(60)).max(50),
-      emergencyContact: z
-        .object({ name: words(100), phone: usPhone, relationship: words(40) })
-        .nullable(),
+      emergencyContact: emergencyContact.nullable(),
       promiseAccepted: z.literal(true),
     })
     .refine((answers) => answers.findsWork || answers.postsQuests, {

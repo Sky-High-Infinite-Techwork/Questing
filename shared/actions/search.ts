@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { defineAction } from "../action.ts";
 import { hiringMode, payUnit, questKind, questStatus } from "../choices.ts";
-import { cents, id, moment, position, words } from "../fields.ts";
+import { cents, id, isUpright, mapBox, moment, position, words } from "../fields.ts";
 
 const miles = z.number().positive().max(500);
 const hours = z.number().min(0);
@@ -65,20 +65,9 @@ export type QuestCard = z.output<typeof questCard>;
 
 export const searchQuests = defineAction({
   input: z.discriminatedUnion("mode", [
-    z
-      .object({
-        mode: z.literal("map"),
-        query,
-        filters: mapFilters,
-        /** The edges of the map on screen. */
-        southWest: position,
-        northEast: position,
-      })
-      .refine(
-        ({ southWest, northEast }) =>
-          southWest.latitude < northEast.latitude && southWest.longitude < northEast.longitude,
-        { path: ["northEast"], error: "This corner must be north and east of the other." },
-      ),
+    mapBox
+      .extend({ mode: z.literal("map"), query, filters: mapFilters })
+      .refine(isUpright.check, isUpright.problem),
     z.object({
       mode: z.literal("list"),
       query,
