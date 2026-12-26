@@ -33,7 +33,7 @@ CLAIM_RE = re.compile(r"\bClaim\s+\d{4}-\d{2}-\d{2}|Claimed by me", re.I)
 STAGE_HINTS = {
     "claim_wait_min": "Check orchestrator wakeups, ready-label hygiene, and blocked-by unblocking speed.",
     "build_min": "Check PR size (keep <=400 lines), handoff-note clarity, and worktree setup time.",
-    "review_wait_min": "Check seat availability, lease settlement, and part-PR critic routing (cheaper model).",
+    "review_wait_min": "Check seat availability, and lease settlement on PRs into main.",
     "review_rounds": "Check pre-flight self-review discipline, lint/typecheck parity, and LESSONS.md guards.",
     "ci_min": "Check CI caching, test parallelism, flaky tests, and soft-checks vs full-checks split.",
     "queue_wait_min": "Check merge queue wait-minutes, batch size, and flaky test ejections.",

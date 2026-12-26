@@ -13,7 +13,7 @@ One code review result for the exact head SHA of the PR, from a seat other than 
 
 1. Check the PR body for the builder seat. If it is your seat, pick another PR.
 2. Take the lease for role critic.
-3. If this is the section-to-main PR, use your seat's top model. On a PR into a section branch, do a quick review on a cheaper model.
+3. On a PR into main, use your seat's top model. PRs into a section branch get no review, so pick a PR into main.
 4. Read the issue, the plan, the handoff note and the diff from the base to the head. Use [QUALITY.md](../../../QUALITY.md) and [COMPANY-GOAL.md](../../../COMPANY-GOAL.md) as the bar.
 5. Check:
    - The change does what the plan and the PR say.
@@ -71,7 +71,7 @@ The checker must be a different seat from the builder.
 - Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
-PRs into a section branch get only the smaller, faster checks: soft-checks plus a quick review by a different seat, on a cheaper model. Earlier checks and fix rounds may use cheaper models. A person checks by hand.
+PRs into a section branch need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026). Earlier checks and fix rounds may use cheaper models. A person checks by hand.
 
 ## Name the builder on every PR
 

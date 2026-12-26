@@ -19,15 +19,15 @@ The model is "fail and fix fast". Skyy, Dec 19, 2026, 6:12 PM MT.
 All work happens in separate trees. You build in a tree, merge into the section branch with softer checks, make sure it all works, then push whole sections at a time to main with the better tests. Fail and fix fast beats testing for hours, like SpaceX building and crashing many more rockets than NASA. So section-branch checks stay quick: minutes, not hours. A red check on a section branch is normal. It just gets fixed in the next PR. Do not pile slow gates onto section branches.
 
 1. Each worker builds in its own git worktree (a separate tree), never in a shared checkout. For example: git worktree add ../questing-posting-duet -b posting-duet section/posting
-2. Part PRs merge into the section branch. A section has as many part PRs as it needs. Each PR stays small: about 400 changed lines or fewer. They run soft checks only: a fast lint or typecheck and quick tests, a few minutes at most, plus a quick review by a different seat on a cheaper model. An orchestrator may merge a part PR into the section branch after that.
-3. When the whole section works, one PR goes from section/<short-name> into main. It runs the medium tests, the better tests, in 15 minutes or less. It needs green medium tests and the big final pass from seats other than the builder, run once on the exact tip. It lands through the merge queue. See "Teams working in parallel" and "Merge queue on main" below.
+2. Part PRs merge into the section branch. A section has as many part PRs as it needs. Each PR stays small: about 400 changed lines or fewer. They run soft checks only: a fast lint or typecheck and quick tests, a few minutes at most. The seat that built a part PR may merge it into the section branch once the soft checks are green on its exact head. No other AI reviews it, and nobody asks Skyy (Skyy, Dec 26, 2026).
+3. When the whole section works, one PR goes from section/<short-name> into main. The four steps in "Section into main" below say what happens before and after that PR opens. It runs the medium tests, the better tests, in 15 minutes or less. It needs green medium tests and the big final pass from seats other than the builder, run once on the exact tip. It lands through the merge queue. See "Teams working in parallel" and "Merge queue on main" below.
 4. A section branch that runs past 2 days is not abandoned. See "Section stuck past 2 days" below.
 5. main into release stays Skyy only.
 
 Rules:
 - main and release only take changes through pull requests. Force pushes and deleting either branch are blocked.
 - section/** branches have light protection: no force push and no deletion. A finished or test section branch therefore stays on GitHub. Only a repo admin can remove that rule.
-- The soft checks are the "soft-checks" job. The medium tests on the way into main are the "full-checks" job. Both workflows exist now, and "full-checks" also runs on the merge_group event (updated Dec 25, 2026, PR #15). The ruleset on main requires "full-checks". "soft-checks" is not required on section/** yet, so the orchestrator checks it before merging a part PR.
+- The soft checks are the "soft-checks" job. The medium tests on the way into main are the "full-checks" job. Both workflows exist now, and "full-checks" also runs on the merge_group event (updated Dec 25, 2026, PR #15). The ruleset on main requires "full-checks". "soft-checks" is not required on section/** yet, so whoever merges a part PR checks it first.
 - The "full-checks" workflow must also run on the merge_group event, because the merge queue tests PRs in a merge group. Without it, the required check never reports and the queue cannot merge.
 - A PR into release must come from main, and from no other branch. GitHub rulesets cannot check which branch a PR comes from, so this is a team rule. Anyone merging into release checks that the PR's head is main first.
 - Syncing main into release is a release. Only Skyy does it.
@@ -47,6 +47,24 @@ Skyy, Dec 22, 2026, 6:17 and 6:20 AM MT.
 - A blocked part waits for its real blockers. It does not build early on guesses. Rare exception: a part that only touches the locked contract may start early. It still does not merge into main before its blockers.
 - The orchestrator keeps PARTS.md and the blocked-by links correct. Ranger (Grok) is the favorite orchestrator. Dot (GPT) and Duet (Claude) can do the same job from the repo alone. See the orchestrator skill in .agents/skills/orchestrator/.
 - No build issues are opened until Skyy says GO.
+
+## Planning
+
+Skyy, Dec 26, 2026. Plans come before building, in three layers: the whole app, then each section, then a few lines for each small PR. The whole app plan is checked by another company's AI. A section plan is checked by a new session, which can be the same AI. A section is not built until its plan has passed. Accounts had already started, so it keeps going.
+The plans are private, so they live in Questing-Ops. How they are written and checked is in its START-HERE.md, under "Planning".
+
+## Section into main
+
+Skyy, Dec 26, 2026. Every section does these four steps, in this order, before it merges into main. Steps 1 and 2 come before the PR into main opens. Steps 3 and 4 happen on that PR.
+
+1. Finished plan. The section plan passed its check, and it matches what was built.
+2. Up to date. Bring the latest main into the section branch, fix what breaks, and get the soft checks green. Do it before the full test, and whenever a shared piece the section uses lands on main. Never force push.
+3. Full test. A seat that did not build the section runs the whole section in the app, start to finish, as part of the big final pass. That includes errors, going back, and no signal. The main paths are also automatic run-through tests that stay in this repo, so later sections run them too.
+4. Real phone. Someone installs the app on a real phone and uses the section, once with a signal and once in airplane mode. A browser or a web page does not count. Ask Skyy for this once, last, when everything else is green.
+
+The section issue records the proof: a link to the passed plan check, and the phone test's date, phone, head SHA and result. Whoever merges the section PR checks that both are there.
+If a step cannot be done yet, the section waits on its branch. Do not skip the step. Say what is missing on the section issue.
+A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks.
 
 ## Merge queue on main
 
@@ -151,7 +169,7 @@ Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 - No self-checks. A seat never reviews, QAs, security-checks or compliance-checks a PR it built. The checker is a different seat.
 - Normal PRs. Any different seat that uses a different model is enough.
 - Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human.
-- PRs into a section branch. These get only the smaller, faster checks: soft-checks plus a quick review by a different seat, on a cheaper model.
+- PRs into a section branch. These need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026).
 - Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.
 - Leases. Before a check, the seat takes a lease on the PR, role and head SHA with the post-result script. If another seat holds it, skip. A risky final pass has two lease slots per role. A lease dies when the head changes or after 30 minutes with no update.
 - Results. Results are PR comments posted by `tools/post-result/post_result.py`. The script refuses a SHA that is not the PR head, and refuses a check from the builder seat. `python3 tools/post-result/post_result.py gate --pr <pr>` says if the role results on the current head are ready.
@@ -367,10 +385,10 @@ If you notice you are low, or you are about to stop:
 ## Reviews and merges
 
 - main and release only take changes through pull requests. Force pushes and deleting either branch are blocked. See "Branches" above.
-- A PR that is ready gets the review label on its job issue.
+- A PR into main that is ready gets the review label on its job issue.
 - A seat other than the builder reviews it. See "Teams working in parallel".
-- Any orchestrator may merge a part PR into its section branch after green soft checks and a quick review by a different seat.
-- A section PR into main needs green medium tests (full-checks) and the big final pass on its exact head, from seats other than the builder. See "Teams working in parallel".
+- The seat that built a part PR may merge it into its section branch after green soft checks. It needs no review and no okay from Skyy. Any seat may create a section branch from main.
+- A section PR into main needs all four steps in "Section into main" done, green medium tests (full-checks) and the big final pass on its exact head, from seats other than the builder. See "Teams working in parallel".
 - Any seat may add a PR to the merge queue on main once every required check and role result is green on the exact head, after the double-check below. Until the queue is on, any seat may merge it into main the same way. Merging to main only updates the test site.
 - main into release is Skyy only. That merge is what puts the site live.
 - The double-check before any merge: the tip is the one reviewed, the checks pass, the files changed are the ones expected, and the diff does what the PR says.
