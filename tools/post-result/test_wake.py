@@ -176,7 +176,7 @@ class SendTests(unittest.TestCase):
             self.refused(Board(), "--" + field, **{field: None} if field != "from" else {"sender": None})
 
     def test_bad_fields(self):
-        self.refused(Board(), "round must be", round="4")
+        self.refused(Board(), "round must be", round="7")
         self.refused(Board(), "round must be", round="0")
         self.refused(Board(), "roles must be", roles="critic,planner")
         self.refused(Board(), "roles must be", roles="critic,critic")
@@ -192,6 +192,16 @@ class SendTests(unittest.TestCase):
         self.refused(Board(checks=failed), "failure")
         self.refused(Board(checks=[]), "no CI checks")
         self.refused(Board(checks=GREEN[:1]), "full-checks")
+        self.refused(Board(checks=GREEN[1:]), "soft-checks")
+
+    def test_a_push_during_the_checks_stops_the_ask(self):
+        class Moves(Board):
+            def __call__(self, method, path, token, body=None):
+                answer = super().__call__(method, path, token, body)
+                if "/check-runs" in path:
+                    self.pull["head"] = {"sha": "b" * 40}
+                return answer
+        self.refused(Moves(), "not the head")
 
     def test_a_pr_that_can_not_be_reviewed(self):
         self.refused(Board(draft=True), "draft")
@@ -212,6 +222,21 @@ class SendTests(unittest.TestCase):
         self.refused(Board(two, risky=True), "every critic place on this head is taken (duet-5, grok)")
         self.assertEqual(send(Board(two, risky=True), roles="shield,probe")[0], 0)
         self.refused(Board(one), "every critic place on this head is taken (duet-5)")
+        shield = [dict(c, body=c["body"].replace("role=critic", "role=shield")) for c in two]
+        self.refused(Board(shield, risky=True), "every shield place on this head is taken")
+
+    def test_a_result_fills_the_only_place_after_its_lease_ran_out(self):
+        self.refused(Board([result("duet-5")]), "already has 1 critic result")
+        self.assertEqual(send(Board([result("duet-5")], risky=True))[0], 0)
+
+    def test_an_empty_answer_is_a_named_step(self):
+        class Empty(Board):
+            def __call__(self, method, path, token, body=None):
+                answer = super().__call__(method, path, token, body)
+                return None if method == "POST" else answer
+        code, out = send(Empty(), to="grok")
+        self.assertEqual(code, 1)
+        self.assertIn("Posting the ask may not have gone through", out)
 
     def test_a_failed_head_is_not_reviewed_again(self):
         failed = result("duet-5")

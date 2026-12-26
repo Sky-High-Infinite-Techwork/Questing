@@ -24,7 +24,7 @@ SEATS = {
     "duet": {"provider": "claude", "label": "wake:duet"},
     "grok": {"provider": "grok", "label": None},
 }
-MAX_ROUND = 3
+MAX_ROUND = 6
 START_MINUTES = 5  # a woken seat usually takes its lease within 2 to 3 minutes
 
 
@@ -88,11 +88,17 @@ def minutes_since(comment):
     return (datetime.now(timezone.utc) - at).total_seconds() / 60 if at else 0
 
 
+def soft_checks_passed(a, token):
+    path = "/repos/%s/commits/%s/check-runs?check_name=soft-checks&per_page=100" % (a.repo, a.sha)
+    runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
+    return any(r.get("name") == "soft-checks" and r.get("conclusion") == "success" for r in runs)
+
+
 def change(what, call, *args):
     """Make one change on GitHub. If it fails, say which one and never claim that nothing happened."""
     try:
         call(*args)
-    except (pr.Refused, OSError) as err:
+    except (pr.Refused, OSError, TypeError, KeyError) as err:  # the last two: an answer without the new comment in it
         status = getattr(err, "status", None)
         sure = status is not None and status < 500  # GitHub said no. Anything else may still have gone through.
         reason = "GitHub answered %d" % status if status else "no clear answer from GitHub"
@@ -116,6 +122,8 @@ def do_send(a, token):
     if any(is_seat(b, a.to) for b in builders[0]):
         raise pr.Refused("seat %s built this PR, so it can't review it." % a.to)
     problems = pr.ci_problems(a.repo, a.sha, token, base="main", label="checks")
+    if not problems and not soft_checks_passed(a, token):  # ci_problems needs only full-checks, and the ask names both
+        problems = ["checks: the soft-checks test job did not run and pass on this head"]
     if problems:
         raise pr.Refused("%s. Send the ask once the checks are green." % "; ".join(problems))
     comments = pr.list_comments(a.repo, a.pr, token)
@@ -130,7 +138,9 @@ def do_send(a, token):
         raise pr.Refused("seat %s already has a complete ask for this head. Leave it for the heartbeat." % a.to)
     for seat.role in a.roles:
         # A risky PR has two places for each role, so one other checker's claim leaves room for this seat.
-        held, places = pr.review_slots(seat, comments, builders, bool(builders[3]))
+        # On any other PR one result fills the only place, even after its lease has run out.
+        risky = bool(builders[3])
+        held, places = pr.review_slots(seat, comments, builders, risky, posting=not risky)
         if len(held) >= places:
             raise pr.Refused("every %s place on this head is taken (%s)." % (seat.role, ", ".join(
                 str(l["seat"]) for l in held)))
@@ -140,6 +150,7 @@ def do_send(a, token):
         print("Dry run. Would add the label %s and %s" % (
             label or "(none)", "post nothing, because the ask is already there." if asked else "post:\n\n" + body))
         return 0
+    pr.check_head(a.repo, a.pr, a.sha, token)  # again, because a push during the checks above makes the ask stale
     labels = "/repos/%s/issues/%d/labels" % (a.repo, a.pr)
     add_label = ("Adding the label %s" % label, pr.api, "POST", labels, token, {"labels": [label]})
     post_ask = ("Posting the ask", pr.post_comment, a.repo, a.pr, token, body)
@@ -190,7 +201,7 @@ def main(argv=None):
     send.add_argument("--sha", required=True, help="full 40-character head SHA")
     send.add_argument("--to", choices=sorted(SEATS), required=True, help="the seat to wake")
     send.add_argument("--from", dest="sender", required=True, help="your seat name")
-    send.add_argument("--round", type=round_number, required=True, help="1 for the first ask on this PR, then 2 and 3")
+    send.add_argument("--round", type=round_number, required=True, help="1 for the first ask on this PR, then 2, up to %d" % MAX_ROUND)
     send.add_argument("--roles", type=roles_list, default=["critic", "shield", "probe"])
     send.add_argument("--details", help="what changed since the last round, or what to look at")
     send.add_argument("--dry-run", action="store_true", help="run every check and print the ask, post nothing")
