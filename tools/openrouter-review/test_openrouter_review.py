@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "post-result")]
 
+import limits  # noqa: E402
 import openrouter_review as tool  # noqa: E402
 import sandbox  # noqa: E402
 import test_post_result as github  # noqa: E402
@@ -286,13 +288,15 @@ class PullRequest(github.FakeGitHub):
         super().__init__(body=body, comments=passes if native_pass else [], issues={12: {"title": "Job", "labels": []}},
                          issue_comments={12: [{"id": 1, "body": body, "author_association": "OWNER"}]})
         self.source, self.private = tool.board.DEFAULT_REPO, False
+        self.title, self.branch, self.files, self.unlisted = "Change", "section/posting", ["server/src/posting/post.ts"], 0
 
     def __call__(self, method, path, token, body=None):
         if path == "/repos/" + tool.board.DEFAULT_REPO:
             return {"private": self.private}
         answer = super().__call__(method, path, token, body)
         if method == "GET" and "/pulls/" in path and "/files" not in path:
-            answer["title"] = "Change"
+            answer["title"], answer["changed_files"] = self.title, len(self.files) + self.unlisted
+            answer["head"]["ref"] = self.branch
             answer["head"]["repo"] = {"full_name": self.source}
         return answer
 
@@ -300,12 +304,15 @@ class PullRequest(github.FakeGitHub):
 class WholeRunTests(unittest.TestCase):
     """The real lease, result and gate code, with GitHub, the box and the model faked."""
 
-    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None):
+    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None, moved=()):
         self.box = FakeBox()
+        self.box.diffs.update({path: "+moved\n" for path in moved})
         out = io.StringIO()
+        ordinary = re.compile(limits.ORDINARY.pattern + r"|app\.py")  # the stand-in box's one ordinary file
         with mock.patch.object(tool.board, "api", fake), mock.patch.object(tool.board, "get_token", lambda: "t"), \
                 mock.patch.object(tool.openrouter, "zdr_list", lambda: [endpoint(KIMI)]), \
                 mock.patch.object(tool.openrouter, "http_json", model), \
+                mock.patch.object(limits, "ORDINARY", ordinary), \
                 mock.patch.object(tool, "Sandbox", lambda *_: self.box), \
                 mock.patch.object(tool, "money_left", lambda: credit), mock.patch.object(tool, "check_own_copy", own_copy), \
                 mock.patch.object(tool.time, "sleep"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -373,6 +380,33 @@ class WholeRunTests(unittest.TestCase):
             self.assertEqual(self.run_tool(fake, model)[0], 1)
             self.assertEqual((model.sent, fake.posted), ([], []))
 
+    def test_sensitive_changes_are_refused_before_anything_is_sent(self):
+        cases = {
+            "a file": dict(files=["server/src/posting/post.ts", "server/src/accounts/codes.ts"]),
+            "the section": dict(branch="section/payments-a"),
+            "the title": dict(title="Contract change: the ID check opens a page"),
+            "the job": dict(issues={12: {"title": "safety-sos Y1: alerts", "labels": []}}),
+            "a file nobody listed": dict(files=["server/src/new-thing/a.ts"]),
+            "files GitHub left out": dict(unlisted=1),
+            "no files": dict(files=[]),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                fake, model = PullRequest("claude"), Model(*full_review())
+                vars(fake).update(change)
+                with mock.patch.object(tool, "pick_model", side_effect=AssertionError("went on")):
+                    code, _, out = self.run_tool(fake, model, credit=0)  # refused before the key is even looked at
+                self.assertEqual((code, model.sent, fake.posted), (1, [], []), out)
+                self.assertIn("never go to OpenRouter. GPT, Grok or Claude can check it", out)
+                self.assertIn("Nothing was sent", out)
+
+    def test_a_sensitive_file_seen_only_in_the_exact_version_is_refused(self):
+        fake, model = PullRequest("claude"), Model(*full_review())  # GitHub names only the new place of a moved file
+        code, _, out = self.run_tool(fake, model, moved=["app/session/sign-in.ts"])
+        self.assertEqual((code, model.sent, fake.posted), (1, [], []))
+        self.assertIn("touches sign-in (app/session/sign-in.ts)", out)
+        self.assertTrue(self.box.closed)
+
     def test_a_second_outside_check_never_starts(self):
         busy = github.lease_comment(50, "critic", HEAD, "openrouter-minimax", "openrouter")
         done = github.result_comment(51, "probe", HEAD, "openrouter-minimax", "openrouter", "pass", model=MINIMAX)
@@ -395,6 +429,49 @@ class WholeRunTests(unittest.TestCase):
             code, _, out = self.run_tool(fake, model, **case)
             self.assertEqual((code, model.sent, fake.posted), (1, [], []))
             self.assertIn("No result: ", out)
+
+
+class LimitTests(unittest.TestCase):
+    def test_each_area_is_named(self):
+        for area, names in {
+                "sign-in": ["server/src/accounts/codes.ts", "app/session/phone-store.ts", "app/screens/posting/signIn.tsx",
+                            "server/src/services/sms/texts.ts", "section/accounts", "Fix log-out", "server/src/posting/auth.ts",
+                            "shared/actions/settings.ts", "Keep people logged in", "tests/journeys/posting/authorize.ts"],
+                "payments": ["server/src/services/payments/hold.ts", "app/screens/pay/tip.tsx", "shared/actions/pay.ts",
+                             "section/hiring", "Release the card hold", "server/src/posting/stripe.ts", "PayButton.tsx"],
+                "the ID check": ["app/screens/accounts/id/start.tsx", "server/src/services/identity.ts", "section/id-check",
+                                 "Contract change: the ID check opens a page and gives a reason", "app/ui/idCheck.tsx"],
+                "safety features": ["shared/actions/safety.ts", "app/screens/safety/sos.tsx", "section/safety-sos",
+                                    "Silent panic button", "app/screens/chat/report-sheet.tsx", "section/disputes-and-admin"],
+        }.items():
+            for name in names:
+                with self.subTest(name):
+                    self.assertEqual(limits.area_of(name), area)
+                    for refused in (limits.refusal(["app/look/sun.ts"], [name]), limits.refusal(["app/look/sun.ts", name], [])):
+                        self.assertIn("touches %s (%s)" % (area, name), refused)
+
+    def test_the_pull_request_that_got_through_is_refused(self):  # PR 156, Dec 26, 2026
+        files = ["server/src/services/slots.ts", "shared/actions/accounts.ts", "tests/services.test.ts", "tests/services.ts"]
+        self.assertIn("the ID check", limits.refusal(files, ["Contract change: the ID check opens a page and gives a reason"]))
+        for path in files:  # any one of its files is enough
+            self.assertIn("never go to OpenRouter", limits.refusal([path], ["Change", "claude/x", "main"]))
+
+    def test_places_that_mix_areas_are_refused_as_unclear(self):
+        for path in ("server/prisma/schema.prisma", "server/prisma/migrations/1_x/migration.sql", "package-lock.json",
+                     "server/app/actions/[name]/route.ts", "server/src/actions/handlers.ts", "app/App.tsx",
+                     "app/shell/front-door.tsx", "app/store/open.ts", "server/src/live/cancel/cancel.ts", "shared/fields.ts",
+                     ".github/workflows/full-checks.yml", "tools/openrouter-review/limits.py",
+                     "tools/post-result/post_result.py", "x/app/look/sun.ts", "app/look", ""):
+            with self.subTest(path):
+                self.assertIn("can't tell", limits.refusal(["app/look/sun.ts", path], ["Change"]))
+        self.assertIn("no changed files", limits.refusal([], ["Change"]))
+
+    def test_ordinary_work_still_gets_its_backup_check(self):
+        files = ["server/src/posting/%s.ts" % n for n in ("actions", "checks", "extra-work", "visibility.test", "repeats")]
+        files += ["tests/database.ts", "tests/race-database.test.ts", "tests/journeys/posting/post.phone.ts", "LESSONS.md",
+                  "app/look/sun.ts", "app/screens/map/list/list.tsx", "server/src/search/query.ts", "shared/actions/posting.test.ts"]
+        names = ["Section posting: the posting server", "section/posting", "main", "posting P1: Server: post, edit and add extra work"]
+        self.assertIsNone(limits.refusal(files, names))
 
 
 class MoneyTests(unittest.TestCase):
