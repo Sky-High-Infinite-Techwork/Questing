@@ -7,7 +7,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "build": "next build",
     "start": "next start",
-    "test": "node --test prisma/*.test.ts",
+    "test": "node --test \"**/*.test.ts\"",
     "postinstall": "prisma generate"
   },
   "dependencies": {

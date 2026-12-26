@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { AccessibilityInfo, Animated, useAnimatedValue } from "react-native";
 
-function useReduceMotion(): boolean {
+export function useReduceMotion(): boolean {
   // The phone answers a moment later. Until then nothing moves, in case it is on.
   const [reduceMotion, setReduceMotion] = useState(true);
   useEffect(() => {
