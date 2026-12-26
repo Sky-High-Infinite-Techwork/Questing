@@ -1,0 +1,9 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
+  "workspaces": {
+    // Every section will import the shared contracts, but none exists yet.
+    // Take each line out when that side's first import lands. Knip prints a hint when it is time.
+    "app": { "ignoreDependencies": ["@questing/shared"] },
+    "server": { "ignoreDependencies": ["@questing/shared"] },
+  },
+}
