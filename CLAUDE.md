@@ -10,7 +10,7 @@ Skyy, Dec 26, 2026. This is for every AI. The steps are in START-HERE.md, under 
 
 1. "Planning": a section is built only after its plan has passed its check.
 2. "Branches": small PRs into a section branch need only green soft checks. No review by another AI, and no asking Skyy.
-3. "Section into main", in this order: finished plan and update from main, open the PR into main, review and full test by an AI that did not build it, a test on a real phone, then the merge queue.
+3. "Section into main", in this order: finished plan and update from main, open the PR into main, review and full test by an AI that did not build it, a run-through on a simulated iPhone and a simulated Android, then the merge queue. Skyy's test on a real phone comes once per batch of sections and before each release. It does not hold up a section.
 
 ## Cheap helper
 

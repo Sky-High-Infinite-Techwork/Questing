@@ -52,7 +52,7 @@ Before you build, read [PRE-BUILD.md](../../../PRE-BUILD.md). It covers:
 4. Work in your own git worktree on the section branch, section/<short-name>.
 5. Build in small steps. Test as you go. Never loosen or skip a test. Keep each part PR to about 400 changed lines or fewer.
 6. Open part PRs into the section branch. Link the issue and the handoff note. When the gate says ready on the exact head (`python3 tools/post-result/post_result.py gate --pr <pr>`), merge the part PR yourself, pinned to that full head SHA. No other AI reviews it, and you do not ask Skyy.
-7. When the section works, do steps 1 and 2 of "Section into main" in START-HERE.md: the finished plan, and the update from main. Then open the section PR into main. Another seat does the full test on that PR, and the phone test comes last. In its description, give the proof: the real user-path command or clicks, and what happened, on the full head SHA.
+7. When the section works, do steps 1 and 2 of "Section into main" in START-HERE.md: the finished plan, and the update from main. Then open the section PR into main. Another seat does the full test on that PR, and the app runs on a simulated iPhone and a simulated Android. In its description, give the proof: the real user-path command or clicks, and what happened, on the full head SHA.
 8. Put the builder lines in the PR body: Builder seat, Builder provider, Builder model, and Risky: yes or no.
 9. Stop after that. Other seats check the section PR into main. Fix rounds come back through the fix-round skill. Never check your own PR.
 
