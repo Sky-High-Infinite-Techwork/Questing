@@ -62,9 +62,13 @@ def build_ask(a):
 
 
 def asks_for(comments, seat, number, sha):
-    """Complete asks to this seat for this head. An ask with a field missing never started anyone, so it is skipped."""
-    shape = re.compile(r"\[wake %s\].*\bPR #%d\b.*\bHead %s\b.*\bRound \d" % (re.escape(seat), number, sha), re.I)
-    return [c for c in comments if shape.match((c.get("body") or "").lstrip().split("\n", 1)[0])]
+    """Complete asks to this seat for this head, from this tool or written by hand. The fields may be on any line,
+    because the listeners read the whole comment. An ask with a field missing started nobody, so it is skipped."""
+    needed = (r"#%d\b" % number, sha, r"\b(%s)\b" % "|".join(pr.CHECK_ROLES), r"\bround\W{0,5}\d")
+    start = "[wake %s]" % seat
+    bodies = [(c, (c.get("body") or "").lstrip()) for c in comments]
+    return [c for c, body in bodies
+            if body.lower().startswith(start) and all(re.search(n, body, re.I) for n in needed)]
 
 
 def taken_by(comments, seat, sha):

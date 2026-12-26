@@ -142,6 +142,16 @@ class SendTests(unittest.TestCase):
         for old in (comment(no_round), comment(ASK.replace(HEAD, "b" * 40)), comment(ASK, who="NONE"), lease("grok")):
             self.assertEqual(send(Board([old]))[0], 0)
 
+    def test_a_hand_written_ask_counts_wherever_its_fields_are(self):
+        """The shape dot's listener accepted on PR 142."""
+        by_hand = ("[wake dot] Please code review this pull request as seat dot, provider gpt. Round 1.\n\n"
+                   "- PR: #28, into main.\n- Commit: %s\n- Roles: critic, shield, probe.\n- **Round:** 1" % HEAD)
+        self.refused(Board([comment(by_hand)]), "already has a complete ask")
+        for missing in ("#28", HEAD, "critic, shield, probe"):
+            self.assertEqual(send(Board([comment(by_hand.replace(missing, "?"))]))[0], 0, missing)
+        self.assertEqual(send(Board([comment(by_hand.replace("Round 1", "").replace("**Round:** 1", ""))]))[0], 0)
+        self.assertEqual(send(Board([comment(by_hand.replace("#28", "#281"))]))[0], 0)
+
     def test_dry_run_posts_nothing(self):
         board = Board()
         code, out = run(board, "send", "--pr", "28", "--sha", HEAD, "--to", "dot", "--from", "duet", "--round", "2",
