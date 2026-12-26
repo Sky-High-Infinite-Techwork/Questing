@@ -293,7 +293,10 @@ class PullRequest(github.FakeGitHub):
     def __call__(self, method, path, token, body=None):
         if path == "/repos/" + tool.board.DEFAULT_REPO:
             return {"private": self.private}
-        answer = super().__call__(method, path, token, body)
+        try:
+            answer = super().__call__(method, path, token, body)
+        except github.pr.Refused as err:  # that file loads its own copy of post_result
+            raise tool.board.Refused(str(err), status=404 if str(err) == "404" else None)
         if method == "GET" and "/pulls/" in path and "/files" not in path:
             answer["title"], answer["changed_files"] = self.title, len(self.files) + self.unlisted
             answer["head"]["ref"] = self.branch
@@ -305,16 +308,16 @@ class WholeRunTests(unittest.TestCase):
     """The real lease, result and gate code, with GitHub, the box and the model faked."""
 
     def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None, moved=(), line="+moved"):
-        self.box = FakeBox()
+        self.box, self.asked = FakeBox(), []  # what was asked of OpenRouter before the review itself
         self.box.diffs.update({path: line + "\n" for path in moved})
         out = io.StringIO()
         ordinary = re.compile(limits.ORDINARY.pattern + r"|app\.py")  # the stand-in box's one ordinary file
         with mock.patch.object(tool.board, "api", fake), mock.patch.object(tool.board, "get_token", lambda: "t"), \
-                mock.patch.object(tool.openrouter, "zdr_list", lambda: [endpoint(KIMI)]), \
+                mock.patch.object(tool.openrouter, "zdr_list", lambda: self.asked.append("models") or [endpoint(KIMI)]), \
                 mock.patch.object(tool.openrouter, "http_json", model), \
                 mock.patch.object(limits, "ORDINARY", ordinary), \
                 mock.patch.object(tool, "Sandbox", lambda *_: self.box), \
-                mock.patch.object(tool, "money_left", lambda: credit), mock.patch.object(tool, "check_own_copy", own_copy), \
+                mock.patch.object(tool, "money_left", lambda: self.asked.append("credit") or credit), mock.patch.object(tool, "check_own_copy", own_copy), \
                 mock.patch.object(tool.time, "sleep"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = tool.main(["--pr", "24", "--final", "--post"])
             gate = tool.board.main(["gate", "--pr", "24"])
@@ -386,6 +389,11 @@ class WholeRunTests(unittest.TestCase):
             "the section": dict(branch="section/payments-a"),
             "the title": dict(title="Contract change: the ID check opens a page"),
             "the job": dict(issues={12: {"title": "safety-sos Y1: alerts", "labels": []}}),
+            "a job only GitHub links": dict(links=[13], issues={12: {"title": "Job", "labels": []}, 13: {"title": "accounts A3", "labels": []}}),
+            "a job that mentions it": dict(issues={12: {"title": "Job", "labels": []}, 13: {"title": "Card hold", "labels": []}},
+                                           body="Fixes #12\nPart of #13"),
+            "the job's section": dict(issues={12: {"title": "Part 1", "parent_issue_url": "x/issues/14", "labels": []},
+                                              14: {"title": "payments-services part A", "labels": []}}),
             "a file nobody listed": dict(files=["server/src/new-thing/a.ts"]),
             "files GitHub left out": dict(unlisted=1),
             "no files": dict(files=[]),
@@ -394,9 +402,8 @@ class WholeRunTests(unittest.TestCase):
             with self.subTest(name):
                 fake, model = PullRequest("claude"), Model(*full_review())
                 vars(fake).update(change)
-                with mock.patch.object(tool, "pick_model", side_effect=AssertionError("went on")):
-                    code, _, out = self.run_tool(fake, model, credit=0)  # refused before the key is even looked at
-                self.assertEqual((code, model.sent, fake.posted), (1, [], []), out)
+                code, _, out = self.run_tool(fake, model)
+                self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
                 self.assertIn("never go to OpenRouter. GPT, Grok or Claude can check it", out)
                 self.assertIn("Nothing was sent", out)
                 self.assertNotRegex(out.split("Nothing was sent")[0], "Skyy|human")  # it must not send anyone to a person who doesn't review code
@@ -404,16 +411,31 @@ class WholeRunTests(unittest.TestCase):
     def test_a_sensitive_file_seen_only_in_the_exact_version_is_refused(self):
         fake, model = PullRequest("claude"), Model(*full_review())  # GitHub names only the new place of a moved file
         code, _, out = self.run_tool(fake, model, moved=["app/session/sign-in.ts"])
-        self.assertEqual((code, model.sent, fake.posted), (1, [], []))
+        self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []))
         self.assertIn("touches sign-in (app/session/sign-in.ts)", out)
         self.assertTrue(self.box.closed)
 
     def test_a_sensitive_rule_inside_an_ordinary_file_is_refused(self):
         fake, model = PullRequest("claude"), Model(*full_review())
         code, _, out = self.run_tool(fake, model, moved=["server/src/posting/post.ts"], line='-  if (!isIdVerified) return refuse("x");')
-        self.assertEqual((code, model.sent, fake.posted), (1, [], []))
+        self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []))
         self.assertIn("touches the ID check (a changed line in server/src/posting/post.ts)", out)
         self.assertTrue(self.box.closed)
+
+    def test_a_job_of_another_pull_request_does_not_block_this_one(self):
+        fake = PullRequest("claude")
+        fake.issues[13] = {"title": "payments P1", "labels": []}
+        fake.issue_comments[13] = [{"id": 2, "body": "Handoff note\nBranch or PR: PR #99", "author_association": "OWNER"}]
+        fake.body += "\nSee #13 and #404"
+        code, _, out = self.run_tool(fake, Model(*full_review()))
+        self.assertEqual((code, self.asked), (0, ["credit", "models"]), out)
+
+    def test_jobs_that_cannot_be_read_end_the_review(self):
+        for links in (tool.board.Refused("HTTP 500"), "malformed"):
+            fake, model = PullRequest("claude"), Model(*full_review())
+            fake.links = links
+            code, _, out = self.run_tool(fake, model)
+            self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
 
     def test_a_second_outside_check_never_starts(self):
         busy = github.lease_comment(50, "critic", HEAD, "openrouter-minimax", "openrouter")
@@ -483,14 +505,17 @@ class LimitTests(unittest.TestCase):
                   "app/look/sun.ts", "app/screens/map/list/list.tsx", "server/src/search/query.ts", "shared/actions/search.test.ts"]
         names = ["Section posting: the posting server", "section/posting", "main", "posting P1: Server: post, edit and add extra work"]
         self.assertIsNone(limits.refusal(files, names))
-        ordinary = '+  who: "signed_in", pay: pay.nullable(), // a double tap is safe\n+ idVerifiedOnly: false, status: "dispute"'
+        ordinary = '+  who: "signed_in", pay: pay.nullable(), // a double tap is safe\n+ idVerifiedOnly: false, status: "dispute"\n+Blocked by: Foundation.'
         self.assertIsNone(limits.code_refusal({"server/src/posting/post.ts": ordinary + "\n isIdVerified is not a changed line"}))
 
     def test_changed_lines_name_their_area(self):
         for area, lines in {"the ID check": ['"id_not_verified",', "await isIdVerified(person)", "services.identity.openPage()"],
                             "payments": ["services.payments.hold(cents)", "import Stripe from 'stripe'", "refundPoster()"],
-                            "safety features": ["openDispute(quest)", 'return refuse("blocked");', "emergencyContact"],
-                            "sign-in": ["findPerson(sessionToken)", "password: words(80)"]}.items():
+                            "safety features": ["openDispute(quest)", 'return refuse("blocked");', "emergencyContact", "const safetyCheck = 1;",
+                                                # posting's own block rules, as they are written in checks.ts and visibility.ts
+                                                "blocking: { none: { blockedId: posterId } },", "blockedBy: { none: { blockerId: posterId } },",
+                                                "const isBlocked = await", 'OR (b."blockerId" = ${me})', 'b."blockedId" = q."posterId"'],
+                            "sign-in": ["findPerson(sessionToken)", "password: words(80)", 'who: "anyone",']}.items():
             for line in lines:
                 for sign in "+-":
                     with self.subTest(sign + line):

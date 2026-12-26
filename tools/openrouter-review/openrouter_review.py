@@ -386,6 +386,35 @@ def check_allowed(paths, names, diffs=None):
         raise Stopped(why)
 
 
+def linked_jobs(pull, pr, token):
+    """(the jobs this pull request says it finishes, the titles of every job and section it may belong to).
+
+    Jobs come from the text and from GitHub's own links. A job that only mentions this pull request is left out when its
+    handoff note names another one. A list that can't be read ends the review, because the work can't be placed.
+    """
+    strict, loose = board.linked_job_issues(REPO, pr, token)
+    named = board.strict_body_refs(REPO, pull.get("body"))
+    sure = set(named) | set(strict or [])
+    issues, titles = [], []
+    for number in sorted(sure | set(loose) | set(board.body_issue_refs(pull.get("body")))):
+        try:
+            issue = board.api("GET", "/repos/%s/issues/%d" % (REPO, number), token)
+        except board.Refused as err:
+            if number not in sure and (err.status == 404 or str(err) == "404"):
+                continue  # a number in the text that is no job
+            raise
+        if "pull_request" in issue or (
+                number not in sure and board.builds_other_pr(board.claim_history(REPO, number, token), pull, pr)):
+            continue
+        if number in named:
+            issues.append(issue)
+        titles.append(issue["title"])
+        section = re.search(r"/issues/(\d+)$", issue.get("parent_issue_url") or "")
+        if section:
+            titles.append(board.api("GET", "/repos/%s/issues/%s" % (REPO, section.group(1)), token)["title"])
+    return issues, titles
+
+
 def review(a):
     if a.post:
         check_own_copy()
@@ -397,26 +426,26 @@ def review(a):
     sha = pull["head"]["sha"].lower()
     if pull.get("state") != "open" or ((pull["head"].get("repo") or {}).get("full_name") or "").lower() != REPO.lower():
         raise Stopped("PR #%d is closed, or comes from a fork" % a.pr)
-    issues = [board.api("GET", "/repos/%s/issues/%d" % (REPO, n), token)
-              for n in board.strict_body_refs(REPO, pull.get("body"))]
-    names = [pull["title"], pull["head"]["ref"], pull["base"]["ref"]] + [i["title"] for i in issues]
+    issues, jobs = linked_jobs(pull, a.pr, token)
+    names = [pull["title"], pull["head"]["ref"], pull["base"]["ref"]] + jobs
     paths = board.list_files(REPO, a.pr, token)
     if len(paths) != pull.get("changed_files"):  # GitHub lists at most 3,000 files
         raise Stopped("GitHub did not list every changed file, so this can't be cleared for an outside model. "
                       "%s. %s" % (limits.RULE, limits.WHO))
     check_allowed(paths, names)
-    left = money_left()
-    if left < MIN_CREDIT:
-        raise Stopped("the OpenRouter key can spend $%.2f more and a review needs $%.2f. Skyy can add credit at "
-                      "https://openrouter.ai/settings/credits or raise the key's limit" % (left, MIN_CREDIT))
     if a.post and outside_check_exists(board.list_comments(REPO, a.pr, token), sha, a.roles):
         raise Stopped("an outside model already has this version, so another is not needed")
-    model, cap_in, cap_out = pick_model(openrouter.zdr_list(), a.model)
-    seat = seat_for(model)
-    print("PR #%d at %s, checked by %s as seat %s" % (a.pr, sha, model, seat), flush=True)
     box = Sandbox("https://github.com/" + REPO, sha, pull["base"]["sha"])
     try:
         check_allowed(box.diffs, names, box.diffs)  # the exact version, with both names of a moved file
+        # Nothing above this line asks OpenRouter anything, not even for the price or the credit.
+        left = money_left()
+        if left < MIN_CREDIT:
+            raise Stopped("the OpenRouter key can spend $%.2f more and a review needs $%.2f. Skyy can add credit at "
+                          "https://openrouter.ai/settings/credits or raise the key's limit" % (left, MIN_CREDIT))
+        model, cap_in, cap_out = pick_model(openrouter.zdr_list(), a.model)
+        seat = seat_for(model)
+        print("PR #%d at %s, checked by %s as seat %s" % (a.pr, sha, model, seat), flush=True)
         setup = box.install()
         post = argparse.Namespace(repo=REPO, pr=a.pr, sha=sha, seat=seat, provider="openrouter", model=model,
                                   final=a.final, file=None, dry_run=False, no_settle=False)

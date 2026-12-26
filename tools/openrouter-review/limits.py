@@ -28,8 +28,9 @@ AREAS = (
 CODE = (
     ("the ID check", r"id[-_ ](not[-_ ])?verif(?!ied-only)|id[-_ ]check|identity"),
     ("payments", r"stripe|payout|refund|payments?[-_ .]?(service|provider|intent)|services\.payments|card[-_ ]hold"),
-    ("safety features", r"safety|(?<![a-z])sos(?![a-z])|panic|emergency|dispute(?!\")|\"blocked\"|blocked[-_ ](people|person|users?)"),
-    ("sign-in", r"session[-_ ]token|password|sign[-_ ](in|out)[-_ ](code|token)|log[-_ ]?in[-_ ]code"),
+    ("safety features", r"safety|(?<![a-z])sos(?![a-z])|panic|emergency|dispute(?!\")|\"blocked\"|"
+                        r"block(ed|er)[-_]?id|is[-_]blocked|blocked[-_]by|(?<![a-z])blocking:|blocked[-_ ](people|person|users?)"),
+    ("sign-in", r"session[-_ ]token|password|sign[-_ ](in|out)[-_ ](code|token)|log[-_ ]?in[-_ ]code|who: ?\"anyone\""),
 )
 
 # The files of sections that have nothing to do with the four areas. See PARTS.md for who owns what.
