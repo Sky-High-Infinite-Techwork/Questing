@@ -190,7 +190,7 @@ class SendTests(unittest.TestCase):
 
     def test_an_ask_marker_in_the_details_does_not_count(self):
         board = Live()
-        send(board, to="grok", details=wake.ask_marker("b" * 40))
+        send(board, to="grok", details=wake.ask_marker("grok", "b" * 40))
         self.assertIsNone(wake.asked_at(board.comments, "grok", "b" * 40, board.pull))
         self.assertIsNotNone(wake.asked_at(board.comments, "grok", HEAD, board.pull))
 
@@ -268,6 +268,15 @@ class SendTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Posting the ask may not have gone through", out)
 
+    def test_an_empty_answer_for_the_pr_posts_nothing(self):
+        class Empty(Board):
+            def __call__(self, method, path, token, body=None):
+                return None if path.endswith("/pulls/28") else super().__call__(method, path, token, body)
+        self.refused(Empty(), "empty answer")
+        code, out = run(Empty(), "status", "--pr", "28", "--to", "dot")
+        self.assertEqual(code, 1)
+        self.assertIn("empty answer", out)
+
     def test_a_failed_head_is_not_reviewed_again(self):
         failed = result("duet-5")
         failed["body"] = failed["body"].replace("Verdict: pass", "Verdict: fail")
@@ -280,7 +289,8 @@ class SendTests(unittest.TestCase):
 
     def test_only_a_waiting_ask_from_this_tool_blocks(self):
         quoted = comment("This did not work:\n" + ask()["body"])
-        for old in (comment(BY_HAND), quoted, ask(sha="b" * 40), ask(to="grok"), ask(who="NONE")):
+        misplaced = comment(BY_HAND + " " + wake.ask_marker("dot", HEAD))
+        for old in (comment(BY_HAND), quoted, misplaced, ask(sha="b" * 40), ask(to="grok"), ask(who="NONE")):
             for labels in ([], ["wake:dot"]):
                 with self.subTest(old["body"], labels=labels):
                     self.assertEqual(send(Board([old], labels=labels))[0], 0)
@@ -305,6 +315,13 @@ class SendTests(unittest.TestCase):
         self.assertEqual(send(off, to="duet", sender="dot")[0], 0)
         code, out = run(off, "status", "--pr", "28", "--to", "duet")
         self.assertEqual((code, out[:8]), (0, "Starting"))
+
+    def test_a_hand_written_ask_to_duet_costs_at_most_one_extra_wake(self):
+        by_hand = comment(BY_HAND.replace("dot", "duet").replace("gpt", "claude"), 3)
+        board = Live([by_hand], labels=["wake:duet"], **DOT_BUILT)
+        self.assertEqual(send(board, to="duet", sender="dot")[0], 0)
+        self.assertEqual([c[0] for c in board.changes], ["DELETE", "POST", "POST"])
+        self.refused_again(board, to="duet", sender="dot")
 
     def test_an_ask_to_dot_waits_even_when_its_label_is_off(self):
         self.refused(Board([ask(9)]), "was already asked")

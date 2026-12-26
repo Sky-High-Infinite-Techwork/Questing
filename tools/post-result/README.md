@@ -86,7 +86,7 @@ python3 tools/post-result/wake.py send --pr 28 --sha <40-char head> --to dot --f
 - It refuses when a field is missing, the head moved, the checks are not all green, the PR is a draft or does not go into main, pause-all is on, or that seat could not take the lease: it built the PR, nothing proves who did, or every place is taken. A risky PR has two places for each role, so one other checker leaves room.
 - It refuses while the seat is still working on this head, and while an ask it wrote is waiting. It does not count asks written by hand, because a comment does not show whether it started anyone. So a seat asked by hand may get one extra ask, and the leases stop double work.
 - If the seat stopped after some of the roles, ask for the rest with `--roles`, 5 minutes after its last result.
-- If GitHub fails partway, it names the step. Run the same command again to finish it.
+- If GitHub fails partway, it names the step. Run the same command again to finish it. For duet that may post the ask a second time, but only the label starts it.
 - `--dry-run` runs every check and prints the ask.
 
 See if the seat really started:
@@ -95,7 +95,7 @@ See if the seat really started:
 python3 tools/post-result/wake.py status --pr 28 --to dot
 ```
 
-Exit 0 means it has every role you asked for, is still working, or this tool asked it under 5 minutes ago. Exit 1 means do not wait for it. Nothing starts by itself then: another seat that may do the check has to take it. Add `--roles` if you asked for fewer than three.
+Exit 0 means it has every role you asked for, is still working, or this tool asked it under 5 minutes ago. An ask written by hand shows only once the seat has a lease. Exit 1 means do not wait for it. Nothing starts by itself then: another seat that may do the check has to take it. Add `--roles` if you asked for fewer than three.
 
 ## Tests
 

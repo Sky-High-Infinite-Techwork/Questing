@@ -5,8 +5,8 @@
   python3 tools/post-result/wake.py status --pr 28 --to dot
 
 `send` refuses when the ask would not start a review: a missing field, an old head, checks that are not green, a
-draft, or an ask from this tool that is still waiting. `status` says whether the seat really took the job. Needs only Python 3 and
-a GitHub login, like post_result.py.
+draft, or an ask from this tool that is still waiting. `status` says whether the seat really took the job. Needs only
+Python 3 and a GitHub login, like post_result.py.
 """
 import argparse
 import http.client
@@ -49,9 +49,9 @@ def round_number(text):
     return int(text)
 
 
-def ask_marker(sha):
-    """Hidden in every ask this tool writes. Only asks that carry it are counted. The first line names the seat."""
-    return "<!-- questing-wake sha=%s -->" % sha
+def ask_marker(seat, sha):
+    """The hidden last line of every ask this tool writes. Only asks that have it are counted."""
+    return "<!-- questing-wake seat=%s sha=%s -->" % (seat, sha)
 
 
 def build_ask(a):
@@ -66,7 +66,7 @@ def build_ask(a):
     if a.details:
         # A result, lease or ask marker in here would count as a real one, so it is escaped like post_result.py's notes.
         lines += ["", a.details.replace("<!--", "&lt;!--")]
-    lines += ["", ask_marker(a.sha)]
+    lines += ["", ask_marker(a.to, a.sha)]
     return "\n".join(lines)
 
 
@@ -78,8 +78,9 @@ def asked_at(comments, seat, sha, pull, answered_at=None):
     ask from before it was already answered."""
     if seat == "duet" and not label_is_on(pull, seat):
         return None  # the label going on is what starts duet, so an ask without it has started nobody
+    # A quote of an ask starts with something else, so it does not count.
     times = [pr.parse_time(c.get("created_at")) for c in comments
-             if (c.get("body") or "").startswith("[wake %s]" % seat) and ask_marker(sha) in c["body"]]
+             if (c.get("body") or "").startswith("[wake %s]" % seat) and ask_marker(seat, sha) in c["body"].splitlines()]
     newest = max((t for t in times if t), default=None)
     return newest if newest and not (answered_at and newest <= answered_at) else None
 
@@ -118,6 +119,13 @@ def passed(a, name, token):
     return any(r.get("name") == name and r.get("conclusion") == "success" for r in runs)
 
 
+def read_pull(a, token):
+    pull = pr.get_pull(a.repo, a.pr, token)
+    if not pull:
+        raise pr.Refused("GitHub sent an empty answer for PR #%d. Nothing was posted." % a.pr)
+    return pull
+
+
 def label_is_on(pull, seat):
     """Grok needs no label, so for Grok this is always true."""
     label = SEATS[seat]["label"]
@@ -137,7 +145,7 @@ def change(what, call, *args):
 
 
 def do_send(a, token):
-    pull = pr.get_pull(a.repo, a.pr, token)
+    pull = read_pull(a, token)
     pr.check_head(a.repo, a.pr, a.sha, token)
     if pull.get("draft"):
         raise pr.Refused("PR #%d is a draft. Mark it ready first." % a.pr)
@@ -203,7 +211,7 @@ def do_send(a, token):
 
 def do_status(a, token):
     """Exit 0 when the seat took the job or may still be starting. Exit 1 when nobody should wait for it."""
-    pull = pr.get_pull(a.repo, a.pr, token)
+    pull = read_pull(a, token)
     sha = pull["head"]["sha"].lower()
     comments = pr.list_comments(a.repo, a.pr, token)
     work = Work(comments, a.to, sha)
