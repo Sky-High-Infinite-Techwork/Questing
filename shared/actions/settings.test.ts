@@ -14,6 +14,13 @@ test("a name cannot be emptied, but a bio can", () => {
   assert.equal(updateProfile.input.safeParse({ bio: null }).success, true);
 });
 
+test("a person can pick light, dark, or auto to follow the phone", () => {
+  for (const colorMode of ["light", "dark", "auto"]) {
+    assert.equal(updateProfile.input.safeParse({ colorMode }).success, true);
+  }
+  assert.equal(updateProfile.input.safeParse({ colorMode: "dim" }).success, false);
+});
+
 test("an emergency contact needs a real phone number", () => {
   const accepts = (phone: string) =>
     updateProfile.input.safeParse({

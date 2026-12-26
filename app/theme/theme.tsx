@@ -15,20 +15,19 @@ import {
   type ViewStyle,
 } from "react-native";
 
-import { type Colors, themeColors } from "./colors";
+import { type Colors, type ShownMode, themeColors } from "./colors";
 
 /** What a person picks in Appearance. */
 export interface Appearance {
   palette: Palette;
-  /** Null follows the phone. */
-  colorMode: ColorMode | null;
+  colorMode: ColorMode;
   largerText: boolean;
 }
 
 interface Theme {
   appearance: Appearance;
   changeAppearance: (change: Partial<Appearance>) => void;
-  colorMode: ColorMode;
+  colorMode: ShownMode;
   colors: Colors;
   /** The style of every card: its color, shadow and corners. */
   card: ViewStyle;
@@ -38,7 +37,7 @@ interface Theme {
   textScale: number;
 }
 
-const firstAppearance: Appearance = { palette: "harbor", colorMode: null, largerText: false };
+const firstAppearance: Appearance = { palette: "harbor", colorMode: "auto", largerText: false };
 
 /** How big "Larger" text is. A phone already set to bigger text than this keeps its own size. */
 const LARGER_TEXT = 1.24;
@@ -47,6 +46,7 @@ const ThemeContext = createContext<Theme | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [appearance, setAppearance] = useState(firstAppearance);
+  const picked = appearance.colorMode;
   const phoneMode = useColorScheme() === "dark" ? "dark" : "light";
   const { fontScale } = useWindowDimensions();
   const [fontsLoaded, fontError] = useFonts({
@@ -59,11 +59,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   // Keyboards, alerts and date pickers belong to the phone. This makes them match the choice.
   useEffect(() => {
-    PhoneAppearance.setColorScheme(appearance.colorMode ?? "unspecified");
-  }, [appearance.colorMode]);
+    PhoneAppearance.setColorScheme(picked === "auto" ? "unspecified" : picked);
+  }, [picked]);
 
   const theme = useMemo<Theme>(() => {
-    const colorMode = appearance.colorMode ?? phoneMode;
+    const colorMode = picked === "auto" ? phoneMode : picked;
     const colors = themeColors[appearance.palette][colorMode];
     return {
       appearance,
@@ -81,7 +81,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       hasTypeface: fontsLoaded,
       textScale: appearance.largerText ? Math.max(1, LARGER_TEXT / fontScale) : 1,
     };
-  }, [appearance, fontScale, fontsLoaded, phoneMode]);
+  }, [appearance, fontScale, fontsLoaded, phoneMode, picked]);
 
   // The typeface ships inside the app, so this lasts a moment. It keeps text from changing shape.
   if (!fontsLoaded && !fontError) {
