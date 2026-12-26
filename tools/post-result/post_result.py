@@ -510,7 +510,7 @@ def do_result(a, token):
         done = [r for r in done if not (r["verdict"] == "pass" and r["seat"] in excluded)]
         if where == "human claim":
             done = [r for r in done if not (r["verdict"] == "pass" and (r["provider"] or "").lower() == "human")]
-    if len(done) >= limit and a.role in CHECK_ROLES:
+    if len({r["seat"] for r in done}) >= limit and a.role in CHECK_ROLES:  # a repeat must not take the second seat's place
         raise Refused("This tip already has %d %s result(s) on %s. Nothing was posted." % (limit, a.role, a.sha[:8]))
     notes = ""
     if a.file:

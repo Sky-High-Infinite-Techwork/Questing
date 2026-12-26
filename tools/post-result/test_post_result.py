@@ -340,6 +340,30 @@ class Tests(unittest.TestCase):
         code, out, _ = self.gate(repeats + second, body)
         self.assertEqual(code, 0, out)
 
+    def test_repeated_pass_leaves_room_for_second_seat(self):
+        body = "Builder seat: claude-2\nBuilder provider: claude\nRisky: yes"
+        roles = ("critic", "shield", "probe")
+        fake = FakeGitHubMain(body=body)
+        for role in roles:
+            for _ in range(2):
+                fake.comments.append(result_comment(100 + len(fake.comments), role, HEAD, "grok", "grok", "pass"))
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+
+        for role in roles:
+            code, _, err = run(fake, *L(role, "dot", "gpt"))
+            self.assertEqual(code, 0, err)
+            code, _, err = run(fake, *(R(role, "dot", "gpt", "pass") + ["--final"]))
+            self.assertEqual(code, 0, err)
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+
+        code, _, err = run(fake, *L("critic", "brother", "human"))
+        self.assertEqual(code, 0, err)
+        code, _, err = run(fake, *R("critic", "brother", "human", "pass"))
+        self.assertEqual(code, 1)
+        self.assertIn("already has 2 critic result(s)", err)
+
     def test_gate_risky_with_human_ready(self):
         body = "Builder seat: claude-2\nBuilder provider: claude\nRisky: yes"
         cs = []
