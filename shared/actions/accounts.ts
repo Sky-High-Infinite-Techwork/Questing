@@ -62,6 +62,23 @@ export const finishOnboarding = defineAction({
   failures: ["outside_area"],
 });
 
+/**
+ * Who is signed in, for opening the app and for Home. The town is null until onboarding is finished.
+ * Only that answer opens onboarding. A failed load never does, because it says nothing about the town.
+ */
+export const loadMyAccount = defineAction({
+  input: z.object({}),
+  output: z.object({
+    accountId: id,
+    firstName: words(50),
+    town: words(80).nullable(),
+    findsWork: z.boolean(),
+    postsQuests: z.boolean(),
+    isIdVerified: z.boolean(),
+  }),
+  failures: [],
+});
+
 /** Opens the ID provider's own page. The photos go to the provider, never to us. */
 export const startIdCheck = defineAction({
   input: z.object({}),
