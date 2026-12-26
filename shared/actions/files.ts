@@ -31,8 +31,13 @@ export const startUpload = defineAction({
   }),
   output: z.object({
     fileId: id,
-    /** Private. It works once, for this file type and size only, until it expires. */
+    /**
+     * Private. Send the file itself here as the body of a PUT, not as a form. If the signal drops,
+     * send it again until it expires. Once a whole file has arrived, another is refused.
+     */
     uploadUrl: z.url({ protocol: /^https$/ }),
+    /** Send exactly these headers with the file. They hold it to its type and stop a second file. */
+    uploadHeaders: z.record(z.string(), z.string()),
     expiresAt: moment,
   }),
   failures: ["provider_unavailable"],
