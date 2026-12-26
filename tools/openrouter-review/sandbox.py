@@ -27,6 +27,8 @@ DISK_LIMIT = 10 << 30  # all a review may write. Installing and building the who
 NO_ATTRIBUTES = "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's empty tree
 GIT = ["git", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null"]
 NPM = "https://registry.npmjs.org/"
+# How a PNG, JPEG or TrueType file starts. No JavaScript can start like this, so these are safe to name and not show.
+PICTURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"\0\1\0\0")
 PRISMA = "https://binaries.prisma.sh/all_commits/%s/debian-openssl-3.0.x/schema-engine.gz"
 # The only parts of this machine the box can see, all read-only. Everything else is not there at all.
 SYSTEM = ("/usr", "/etc/alternatives", "/etc/group", "/etc/hosts", "/etc/ld.so.cache", "/etc/localtime",
@@ -128,6 +130,11 @@ def prisma_engine(repo, folder):
     return path
 
 
+def quoted(value):
+    """One value on one line, so nothing inside a lock file can look like a line of the list."""
+    return json.dumps(value)
+
+
 def lock_changes(old, new):
     """What a new package-lock.json changes, one line per package, or None when it can't be told.
 
@@ -138,17 +145,24 @@ def lock_changes(old, new):
         was, now = old.pop("packages", {}), new.pop("packages", {})
         lines = ["Written by this script: every package this change adds (+), removes (-) or alters (~)."]
         if old != new:
-            lines.append("Outside the package list, these also changed: " + ", ".join(
-                sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))))
+            lines += ["Outside the package list: %s was %s, now %s" % (quoted(k), quoted(old.get(k)), quoted(new.get(k)))
+                      for k in sorted(old.keys() | new.keys()) if old.get(k) != new.get(k)]
         for path in sorted(was.keys() | now.keys()):
             a, b = was.get(path), now.get(path)
             if a != b:
-                line = "%s %s %s" % ("+" if a is None else "-" if b is None else "~", path or "(this repo)",
-                                     " -> ".join(str(p.get("version")) for p in (a, b) if p is not None))
-                if a is not None and b is not None:
-                    line += ", changed: " + ", ".join(sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k)))
+                line = "%s %s" % ("+" if a is None else "-" if b is None else "~", quoted(path or "(this repo)"))
+                if a is None or b is None:
+                    line += " " + quoted((a or b).get("version"))
+                else:
+                    line += "".join(", %s was %s, now %s" % (quoted(k), quoted(a.get(k)), quoted(b.get(k)))
+                                    for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k))
+                if a is None:
+                    name = b.get("name") or path.split("node_modules/")[-1]
+                    source = str(b.get("resolved") or "")
+                    if source and not source.startswith("%s%s/-/" % (NPM, name)):
+                        line += ", from %s" % quoted(source)
                 lines.append(line + (", runs an install script" if (b or {}).get("hasInstallScript") else ""))
-    except (ValueError, TypeError, AttributeError):
+    except (ValueError, TypeError, AttributeError, RecursionError):
         return None
     return "\n".join(lines) + "\n" if len(lines) > 1 else None
 
@@ -162,10 +176,16 @@ def check_packages(repo):
     for name in (".npmrc", "npm-shrinkwrap.json"):
         if os.path.lexists(os.path.join(repo, name)):
             raise SandboxError("%s can change where packages come from, so nothing was downloaded" % name)
-    with open(os.path.join(repo, "package-lock.json"), encoding="utf-8") as fh:
-        packages = json.load(fh).get("packages")
-    if not packages:
-        raise SandboxError("the package lock file has no package list, so nothing was downloaded")
+    lock = os.path.join(repo, "package-lock.json")
+    try:
+        if os.path.islink(lock):
+            raise ValueError("a link")
+        with open(lock, encoding="utf-8") as fh:
+            packages = json.load(fh)["packages"]
+        if not packages or not all(isinstance(package, dict) for package in packages.values()):
+            raise ValueError("no package list")
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise SandboxError("the package lock file could not be read, so nothing was downloaded")
     for path, package in packages.items():
         source = str(package.get("resolved") or "")
         if package.get("link") or not source:  # a folder of this repo, or part of another package
@@ -239,13 +259,19 @@ class Sandbox:
     def changes(self, base, head):
         """({path: its diff} for every changed file, a summary). Git gives the names, so an odd one can't hide a file."""
         diff = [NO_ATTRIBUTES, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--submodule=short"]
+        # --text, because one odd byte would make git show a whole code file as "Binary files differ".
         paths = self._git(*diff, "--name-only", "-z", base, head).split("\0")[:-1]
-        diffs = {path: self._git(*diff, base, head, "--", path) for path in paths}
+        diffs = {path: self._git(*diff, "--text", base, head, "--", path) for path in paths}
         if not all(diffs.values()):
             raise SandboxError("a changed file has no diff, so the change can't be read in full")
         for path in paths:
             if os.path.basename(path) == "package-lock.json":
                 diffs[path] = lock_changes(*(self._file(version, path) for version in (base, head))) or diffs[path]
+                continue
+            shown = (self._file(head, path) or self._file(base, path)).encode("utf-8", "surrogateescape")
+            if shown.startswith(PICTURES):
+                diffs[path] = "A picture or font of %d bytes, added, changed or removed. You can't see it, so name it in " \
+                              "not_checked.\n" % len(shown)
         return diffs, self._git(*diff, "--stat=200", base, head)
 
     def _give_away(self):

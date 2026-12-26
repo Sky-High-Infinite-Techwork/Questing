@@ -661,7 +661,7 @@ LINKED_ISSUES_QUERY = """query($owner: String!, $name: String!, $pr: Int!, $clos
 }"""
 NO_LINK_MESSAGE = ("PR #%d has no linked job issue with a claim. Link the job issue: 'Fixes #N' in the PR body, "
                    "or the Development sidebar. Nothing was posted.")
-BODY_CANDIDATE_RE = re.compile(r"#(\d+)|/issues/(\d+)", re.I)
+BODY_CANDIDATE_RE = re.compile(r"(?:#|/issues/|\bGH-)(\d+)", re.I)
 
 
 def linked_job_issues(repo, pr, token):
@@ -794,7 +794,7 @@ def body_issue_refs(body):
     """Candidate issue numbers named in the PR body. Over-matching is safe: extra candidates only exclude more seats."""
     nums = set()
     for m in BODY_CANDIDATE_RE.finditer(body or ""):
-        nums.add(int(m.group(1) or m.group(2)))
+        nums.add(int(m.group(1)))
     return sorted(nums)
 
 

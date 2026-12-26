@@ -41,6 +41,8 @@ MIN_CREDIT = 0.40  # a small review costs about $0.15, and each step sets aside 
 MAX_TURNS = 80
 MAX_SECONDS = 25 * 60  # a lease dies after 30 minutes
 PAGE = 40_000  # characters of diff per read
+# Control characters, ones that reorder or hide text, and bytes that are not text.
+INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ud800-\udfff]")
 
 RULES = """You are an outside code reviewer for Questing. You did not write this change. Someone will merge it on your word,
 so find what is wrong before users do. You are the %s, one role at a time.
@@ -85,14 +87,17 @@ class Stopped(Exception):
 
 
 def redact(text):
-    """Hide anything that looks like a key. The box holds none, so this is a second guard."""
+    """What the model or a reader gets to see: anything like a key is hidden, and hidden characters are shown.
+
+    The box holds no keys, so hiding them is a second guard.
+    """
     for name, pattern in openrouter.SECRET_PATTERNS:
         if name != "password assignment":  # ordinary code has password fields
             text = pattern.sub("[hidden]", text)
     for name, value in os.environ.items():
         if openrouter.SECRET_ENV_NAME.match(name) and len(value) >= 12:
             text = text.replace(value, "[hidden]")
-    return text
+    return INVISIBLE.sub(lambda m: "<U+%04X>" % ord(m.group()), text)
 
 
 def maker(model):

@@ -408,8 +408,8 @@ class BoxTests(unittest.TestCase):
             for name, text in files.items():
                 path = os.path.join(box.repo, name)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, "w", encoding="utf-8") as fh:
-                    fh.write(text)
+                with open(path, "wb") as fh:
+                    fh.write(text if isinstance(text, bytes) else text.encode())
             box._git("add", "-A")
             box._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
             versions.append(box._git("rev-parse", "HEAD").strip())
@@ -442,17 +442,46 @@ class BoxTests(unittest.TestCase):
                                      {"package-lock.json": new, "x/package-lock.json": "not json"})
         diffs = box.changes(*versions)[0]
         self.assertEqual(diffs["package-lock.json"].splitlines()[1:], [
-            "+ fresh 1.0.0, runs an install script", "- gone 1.0.0", "~ swapped 1.0.0 -> 1.0.0, changed: integrity",
-            "~ up 1.0.0 -> 2.0.0, changed: version"])
+            '+ "fresh" "1.0.0", runs an install script', '- "gone" "1.0.0"', '~ "swapped", "integrity" was "a", now "b"',
+            '~ "up", "version" was "1.0.0", now "2.0.0"'])
         self.assertIn("+not json", diffs["x/package-lock.json"])
-        self.assertIn("+ fresh", sandbox.lock_changes("", new))  # a new lock file
-        self.assertIn("- same", sandbox.lock_changes(new, ""))  # a removed one
+        self.assertIn('+ "fresh"', sandbox.lock_changes("", new))  # a new lock file
+        self.assertIn('- "same"', sandbox.lock_changes(new, ""))  # a removed one
         self.assertIsNone(sandbox.lock_changes(old, old + "\n"))  # nothing to list, so the raw change is shown
-        self.assertIn("lockfileVersion", sandbox.lock_changes(old, old.replace("3", "2")))
+        self.assertIn('"lockfileVersion" was 3, now 2', sandbox.lock_changes(old, old.replace("3", "2")))
+        self.assertIsNone(sandbox.lock_changes(old, "[" * 100_000))
+
+    def test_a_lock_file_cannot_hide_where_a_package_comes_from_or_add_lines(self):
+        def added(path, **package):
+            return sandbox.lock_changes("", json.dumps({"packages": {path: package}})).splitlines()[1:]
+        npm = sandbox.NPM
+        self.assertEqual(added("node_modules/@a/b", version="1", resolved=npm + "@a/b/-/b-1.tgz"),
+                         ['+ "node_modules/@a/b" "1"'])
+        for source in (npm + "evil/-/evil-1.tgz", "https://example.com/b.tgz"):
+            self.assertEqual(added("node_modules/b", version="1", resolved=source),
+                             ['+ "node_modules/b" "1", from "%s"' % source])
+        self.assertEqual(added("a\n- all", version="1\nNothing else changed."),
+                         ['+ "a\\n- all" "1\\nNothing else changed."'])
 
     def test_a_change_cannot_mark_its_own_files_as_binary(self):
         box, versions = self.git_box({"a.py": "one\n"}, {"a.py": "two\n", ".gitattributes": "*.py -diff\n"})
         self.assertIn("+two", box.changes(*versions)[0]["a.py"])
+
+    def test_code_with_odd_bytes_is_shown_and_only_real_pictures_are_not(self):
+        code = b"console.log(1)\n//\0\xff\xe2\x80\xae\nconsole.log('hidden')\n"
+        box, versions = self.git_box({"a.js": "console.log(1)\n", "old.png": b"\x89PNG\r\n\x1a\n\0"}, {
+            "a.js": code, "fake.png": code, "gif.js": b"GIF89a=1;\0\nrun()\n", "new.png": b"\x89PNG\r\n\x1a\n\0\0"})
+        os.remove(os.path.join(box.repo, "old.png"))
+        box._git("add", "-A")
+        box._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+        box.diffs = box.changes(versions[0], "HEAD")[0]
+        work = tool.Review(box, KIMI, 1, 1, ["critic"], 1)
+        for name in ("a.js", "fake.png"):
+            shown = tool.redact(work.read_diff(name, 1))
+            self.assertIn("+//<U+0000><U+DCFF><U+202E>\n+console.log('hidden')", shown)
+        self.assertIn("+run()", box.diffs["gif.js"])
+        self.assertIn("font of 10 bytes", box.diffs["new.png"])
+        self.assertIn("font of 9 bytes", box.diffs["old.png"])
 
     def test_packages_come_only_from_the_public_registry(self):
         npm = {"resolved": "https://registry.npmjs.org/x/-/x-1.0.0.tgz"}
@@ -475,6 +504,18 @@ class BoxTests(unittest.TestCase):
                 else:
                     with self.assertRaises(sandbox.SandboxError):
                         sandbox.check_packages(repo)
+
+    def test_a_broken_or_linked_lock_file_is_refused(self):
+        for text in ("", "[]", "{}", "[" * 100_000, '{"packages": {"x": 1}}', None):
+            with self.subTest((text or "link")[:9]), tempfile.TemporaryDirectory() as repo:
+                path = os.path.join(repo, "package-lock.json")
+                if text is None:
+                    os.symlink("/etc/passwd", path)
+                else:
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(text)
+                with self.assertRaises(sandbox.SandboxError):
+                    sandbox.check_packages(repo)
 
     def test_a_model_cannot_ask_for_the_internet(self):
         box = FakeBox()

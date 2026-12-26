@@ -1319,8 +1319,8 @@ class Tests(unittest.TestCase):
         """Job #13 is a part of #12, which the PR closes in a list line. Its note names another PR."""
         mention = {"event": "cross-referenced",
                    "source": {"issue": {"number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}
-        for parent, refused in ((12, 1), (99, 0)):
-            fake, api = self.rest_only([mention], BODY + "\n- Fixes #12\n\nFixes #20")
+        for parent, ref, refused in ((12, "#12", 1), (12, "GH-12", 1), (99, "#12", 0)):
+            fake, api = self.rest_only([mention], BODY + "\n- Fixes %s\n\nFixes #20" % ref)
             fake.issues[20] = {"labels": []}
             fake.issue_comments[20] = [{"id": 3, "body": "Builder seat: claude-2", "author_association": "OWNER"}]
             fake.issue_comments[13].append({"id": 4, "body": "Branch or PR: PR #25.", "author_association": "OWNER"})
