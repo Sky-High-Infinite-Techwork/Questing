@@ -102,6 +102,8 @@ export function appConfig(env: Env): ExpoConfig {
           },
         },
       ],
+      // Everything the app saves is encrypted. Without this the app refuses to save at all.
+      ["expo-sqlite", { useSQLCipher: true }],
     ],
     extra: { site, commit: readCommit(env.QUESTING_COMMIT), serverUrl },
   };

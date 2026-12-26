@@ -88,3 +88,7 @@ test("only a build that talks to its own machine opens Android to plain http", (
   expect(talkingTo("https://localhost:4310")).not.toHaveProperty(manifestChange);
   expect(talkingTo("https://test.example.com")).not.toHaveProperty(manifestChange);
 });
+
+test("the phone's database is built with encryption", () => {
+  expect(appConfig({}).plugins).toContainEqual(["expo-sqlite", { useSQLCipher: true }]);
+});
