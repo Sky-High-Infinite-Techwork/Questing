@@ -1,6 +1,7 @@
 // Provider boundaries for server code. Callers receive only the slots they use.
 export interface Services {
   payments: {
+    // A key names one hold for good. Retrying it is safe until that hold is released. Then use a new key.
     hold(key: string, cents: number): Promise<string>;
     capture(id: string): Promise<void>;
     release(id: string): Promise<void>;

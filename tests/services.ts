@@ -38,6 +38,7 @@ export function fakeServices() {
           const id = "hold:" + key;
           const previous = holds.get(id);
           if (!previous) holds.set(id, { cents, state: "held" });
+          else if (previous.state === "released") throw new Error("hold released");
           else if (previous.cents !== cents) throw new Error("hold amount changed");
           return id;
         }),

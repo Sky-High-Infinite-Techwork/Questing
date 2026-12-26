@@ -51,6 +51,23 @@ await test("only captured funds pay out and a release is final", async () => {
   assert.deepEqual(payouts, []);
 });
 
+await test("a hold retried after release rejects, and a new key starts a new hold", async () => {
+  const {
+    services: { payments },
+    payouts,
+  } = fakeServices();
+  const first = await payments.hold("job", 1200);
+  await payments.release(first);
+  await assert.rejects(payments.hold("job", 1200), /released/);
+  await assert.rejects(payments.capture(first), /released/);
+
+  const second = await payments.hold("job again", 1200);
+  assert.notEqual(second, first);
+  await payments.capture(second);
+  await payments.payout(second, "worker");
+  assert.deepEqual(payouts, [{ id: second, worker: "worker", cents: 1200 }]);
+});
+
 await test("separate fixtures never share messages, identity results or holds", async () => {
   const a = fakeServices();
   const b = fakeServices();
