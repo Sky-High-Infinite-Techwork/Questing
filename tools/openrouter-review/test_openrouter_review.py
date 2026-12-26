@@ -57,6 +57,11 @@ PROBLEM = {"file": "app.py", "line": 2, "problem": "Wrong.", "to_pass": "Fix it.
 PROOF = [call("read_diff", path="app.py", page=1), call("run", command="python3 -m unittest")]
 
 
+def full_review():
+    """The turns of an honest review: the proof, then one verdict at a time."""
+    return [PROOF] + [[verdict(role)] for role in ROLES]
+
+
 class Model:
     """Stands in for OpenRouter: gives each scripted turn once, then keeps talking without a result."""
 
@@ -88,22 +93,34 @@ class ResultTests(unittest.TestCase):
     def test_pass_without_proof_is_never_taken(self):
         failing = FakeBox()
         failing.exit = 1
-        cases = {"nothing read": ([PROOF[1], verdict("critic")], None), "nothing run": ([PROOF[0], verdict("critic")], None),
-                 "only failed commands": (PROOF + [verdict("critic")], failing),
-                 "open problems": (PROOF + [verdict("critic", problems=[PROBLEM])], None),
-                 "unknown verdict": (PROOF + [verdict("critic", "approved")], None),
-                 "another role": (PROOF + [verdict("shield")], None)}
-        for name, (turn, box) in cases.items():
+        cases = {"nothing read": ([PROOF[1]], verdict("critic"), None), "nothing run": ([PROOF[0]], verdict("critic"), None),
+                 "only failed commands": (PROOF, verdict("critic"), failing),
+                 "open problems": (PROOF, verdict("critic", problems=[PROBLEM]), None),
+                 "unknown verdict": (PROOF, verdict("critic", "approved"), None),
+                 "another role": (PROOF, verdict("shield"), None)}
+        for name, (proof, answer, box) in cases.items():
             with self.subTest(name), self.assertRaises(tool.Stopped):
-                talk(Model(turn), box=box)
+                talk(Model(proof, [answer]), box=box)
+
+    def test_a_verdict_sent_before_reading_the_answers_is_never_taken(self):
+        for turn in (PROOF + [verdict("critic")], [verdict("critic")] + PROOF):  # with its own proof
+            with self.assertRaises(tool.Stopped):
+                talk(Model(turn))
+        rushed = Model(PROOF, [verdict(role) for role in ROLES])  # before the later checklists were shown
+        with self.assertRaises(tool.Stopped):
+            talk(rushed, roles=ROLES)
+        model = Model(*full_review())
+        self.assertEqual(set(talk(model, roles=ROLES).results), set(ROLES))
+        self.assertIn("ran python3 -m unittest", json.dumps(model.sent[1]))  # the answer arrived before the verdict
+        self.assertIn("Now do the shield role", json.dumps(model.sent[2]))
 
     def test_every_page_of_a_long_change_must_be_read(self):
         box = FakeBox()
         box.diffs["big.py"] = "x" * (tool.PAGE + 1)
         with self.assertRaises(tool.Stopped):
-            talk(Model(PROOF + [call("read_diff", path="big.py", page=1), verdict("critic")]), box=box)
+            talk(Model(PROOF + [call("read_diff", path="big.py", page=1)], [verdict("critic")]), box=box)
         pages = [call("read_diff", path="big.py", page=n) for n in (1, 2)]
-        self.assertTrue(talk(Model(PROOF + pages + [verdict("critic")]), box=box).results)
+        self.assertTrue(talk(Model(PROOF + pages, [verdict("critic")]), box=box).results)
 
     def test_fail_needs_a_problem_and_keeps_its_place(self):
         with self.assertRaises(tool.Stopped):
@@ -112,15 +129,17 @@ class ResultTests(unittest.TestCase):
         self.assertIn("app.py line 2: Wrong. To pass: Fix it.", work.results["critic"]["notes"])
 
     def test_wrong_model_refusal_budget_and_time_end_without_a_result(self):
-        good = PROOF + [verdict("critic")]
+        good = [PROOF, [verdict("critic")]]
         refused = tool.openrouter.Refused("OpenRouter HTTP 429: busy")
         for name, model, more in (
-                ("another model answers", Model(good, served=MINIMAX), {}),
-                ("no model named", Model(good, served=None), {}),
+                ("another model answers", Model(*good, served=MINIMAX), {}),
+                ("no model named", Model(*good, served=None), {}),
                 ("refused every time", Model(refused, refused, refused), {}),
-                ("no budget left", Model(good), {"budget": 0.01}),
+                ("no budget left", Model(*good), {"budget": 0.01}),
                 ("budget used up on the way", Model(PROOF, [verdict("critic")], cost=0.95), {}),
-                ("out of time", Model(good), {"clock": iter(range(0, 10 ** 6, tool.MAX_SECONDS + 1)).__next__})):
+                ("last answer goes over the budget", Model(PROOF, [verdict("critic")], cost=0.6), {}),
+                ("last answer comes too late", Model(*good), {"clock": iter([0, 0, 0, 0, tool.MAX_SECONDS + 1]).__next__}),
+                ("out of time", Model(*good), {"clock": iter(range(0, 10 ** 6, tool.MAX_SECONDS + 1)).__next__})):
             with self.subTest(name), self.assertRaises(tool.Stopped):
                 talk(model, **more)
 
@@ -175,9 +194,11 @@ class PullRequest(github.FakeGitHub):
         passes = [github.result_comment(i, role, HEAD, "checker-2", provider, "pass") for i, role in enumerate(ROLES)]
         super().__init__(body=body, comments=passes if native_pass else [], issues={12: {"title": "Job", "labels": []}},
                          issue_comments={12: [{"id": 1, "body": body, "author_association": "OWNER"}]})
-        self.source = tool.board.DEFAULT_REPO
+        self.source, self.private = tool.board.DEFAULT_REPO, False
 
     def __call__(self, method, path, token, body=None):
+        if path == "/repos/" + tool.board.DEFAULT_REPO:
+            return {"private": self.private}
         answer = super().__call__(method, path, token, body)
         if method == "GET" and "/pulls/" in path and "/files" not in path:
             answer["title"] = "Change"
@@ -193,7 +214,8 @@ class WholeRunTests(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(tool.board, "api", fake), mock.patch.object(tool.board, "get_token", lambda: "t"), \
                 mock.patch.object(tool.openrouter, "zdr_list", lambda: [endpoint(KIMI)]), \
-                mock.patch.object(tool.openrouter, "http_json", model), mock.patch.object(tool, "Sandbox", lambda *_: self.box), \
+                mock.patch.object(tool.openrouter, "http_json", model), \
+                mock.patch.object(tool, "Sandbox", lambda *_: self.box), \
                 mock.patch.object(tool, "money_left", lambda: credit), mock.patch.object(tool, "check_own_copy", own_copy), \
                 mock.patch.object(tool.time, "sleep"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = tool.main(["--pr", "24", "--final", "--post"])
@@ -204,28 +226,28 @@ class WholeRunTests(unittest.TestCase):
         for only in ("claude", "gpt"):
             with self.subTest(only + " only"):
                 fake = PullRequest(only)
-                code, gate, out = self.run_tool(fake, Model(PROOF + [verdict(r) for r in ROLES]))
+                code, gate, out = self.run_tool(fake, Model(*full_review()))
                 self.assertEqual((code, gate), (0, 0), out)
                 self.assertTrue(self.box.closed)
 
     def test_openrouter_alone_is_not_two_checkers(self):
-        code, gate, _ = self.run_tool(PullRequest("claude", native_pass=False), Model(PROOF + [verdict(r) for r in ROLES]))
+        code, gate, _ = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
         self.assertEqual((code, gate), (0, 1))
 
     def test_a_failed_role_is_posted_and_closes_the_gate(self):
-        turns = PROOF + [verdict("critic", "fail", [PROBLEM]), verdict("shield"), verdict("probe")]
-        self.assertEqual(self.run_tool(PullRequest("gpt"), Model(turns))[:2], (2, 1))
+        turns = [PROOF, [verdict("critic", "fail", [PROBLEM])], [verdict("shield")], [verdict("probe")]]
+        self.assertEqual(self.run_tool(PullRequest("gpt"), Model(*turns))[:2], (2, 1))
 
     def test_an_unfinished_review_posts_no_result(self):
         fake = PullRequest("claude")
-        code, gate, _ = self.run_tool(fake, Model(PROOF + [verdict("critic")]))
+        code, gate, _ = self.run_tool(fake, Model(PROOF, [verdict("critic")]))
         self.assertEqual((code, gate), (1, 1))
         self.assertFalse([c for c in fake.posted if "questing-result" in c["body"]])
         self.assertTrue(self.box.closed)
 
     def test_a_new_version_during_the_review_posts_no_result(self):
         fake = PullRequest("claude")
-        model = Model(PROOF + [verdict(r) for r in ROLES])
+        model = Model(*full_review())
 
         def move_then_answer(*args, **kwargs):
             fake.head = "c" * 40
@@ -234,10 +256,10 @@ class WholeRunTests(unittest.TestCase):
         self.assertEqual((code, gate), (1, 1))
         self.assertFalse([c for c in fake.posted if "questing-result" in c["body"]])
 
-    def test_forks_and_closed_pull_requests_are_never_run(self):
-        fork, closed = PullRequest("claude"), PullRequest("claude")
-        fork.source, closed.state = "someone/Questing", "closed"
-        for fake in (fork, closed):
+    def test_forks_closed_pull_requests_and_private_code_are_never_sent(self):
+        fork, closed, private = PullRequest("claude"), PullRequest("claude"), PullRequest("claude")
+        fork.source, closed.state, private.private = "someone/Questing", "closed", True
+        for fake in (fork, closed, private):
             model = Model()
             self.assertEqual(self.run_tool(fake, model)[0], 1)
             self.assertEqual((model.sent, fake.posted), ([], []))
@@ -252,6 +274,10 @@ class WholeRunTests(unittest.TestCase):
             code, _, out = self.run_tool(fake, model)
             self.assertEqual((code, model.sent, fake.posted), (1, [], []))
             self.assertIn("already has this version", out)
+
+    def test_another_repo_cannot_be_named(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            tool.main(["--pr", "24", "--repo", "someone/private"])
 
     def test_no_credit_or_a_changed_reviewer_stops_before_any_lease(self):
         def changed():
@@ -269,6 +295,28 @@ class BoxTests(unittest.TestCase):
             sandbox.Sandbox("url", "head", "base")
         with mock.patch.object(sandbox.shutil, "which", lambda _: None), self.assertRaises(sandbox.SandboxError):
             sandbox.Sandbox("url", "head", "base")
+
+    def open_box(self, seen):
+        """Start a box whose first command reports this user and these top folders."""
+        with mock.patch.object(sandbox.os, "geteuid", lambda: 0), \
+                mock.patch.object(sandbox.shutil, "which", lambda n: "/usr/bin/" + n), \
+                mock.patch.multiple(sandbox.Sandbox, _checkout=lambda *_: None, _give_away=lambda *_: None,
+                                    run=lambda *_: (0, seen)):
+            sandbox.Sandbox("url", "head", "base").close()
+
+    def test_a_box_that_shows_more_than_it_should_is_refused(self):
+        folders = "bin dev etc lib lib64 proc sbin tmp usr var"
+        self.open_box("65534\n" + folders)
+        for seen in ("0\n" + folders, "65534\n%s home" % folders, "65534\n%s mnt" % folders,
+                     "65534\n%s\nonline" % folders, ""):
+            with self.subTest(seen), self.assertRaises(sandbox.SandboxError):
+                self.open_box(seen)
+
+    def test_a_model_cannot_ask_for_the_internet(self):
+        box = FakeBox()
+        work = tool.Review(box, KIMI, 1, 1, ["critic"], 1)
+        self.assertIn("could not be read", work.handle(call("run", command="curl x", online=True)))
+        self.assertEqual(work.commands, [])
 
     def test_commands_get_no_keys(self):
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k", "GH_TOKEN": "t"}):

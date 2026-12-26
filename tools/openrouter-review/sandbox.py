@@ -1,7 +1,9 @@
 """Owns the locked box a review runs in: a throwaway checkout, and commands with no network, keys or login.
 
 Commands run as the "nobody" user, in their own network and process space, with a clean environment.
-So code under review, or a model that was tricked by it, cannot reach the internet, a GitHub login or this repo.
+They see the system tools, the checkout and nothing else of this machine. So code under review, or a model that was
+tricked by it, cannot reach the internet, a login, or other work. Only the package download is online, and it runs
+no code from the packages.
 Needs Linux, root, unshare and setpriv. Without them it refuses, because a review with no box is not safe.
 """
 
@@ -20,19 +22,58 @@ import urllib.request
 NOBODY = 65534
 OUTPUT_LIMIT = 12_000
 GIT = ["git", "-c", "core.hooksPath=/dev/null"]
-# Runs as root inside the new spaces. It covers folders that hold other work with empty ones, turns on a private
-# localhost so tests can use local ports, then drops root before the command starts.
+PRISMA = "https://binaries.prisma.sh/all_commits/%s/debian-openssl-3.0.x/schema-engine.gz"
+# The only parts of this machine the box can see, all read-only. Everything else is not there at all.
+SYSTEM = ("/usr", "/etc/alternatives", "/etc/group", "/etc/hosts", "/etc/ld.so.cache", "/etc/localtime",
+          "/etc/nsswitch.conf", "/etc/passwd", "/etc/ssl")
+DEVICES = ("/dev/full", "/dev/null", "/dev/random", "/dev/urandom", "/dev/zero")
+# Runs as root inside the new spaces. It builds an empty root, adds the parts above and the checkout, moves in,
+# turns on a private localhost so tests can use local ports, then drops root before the command starts.
 ENTER = """
-import fcntl, os, socket, struct, subprocess, sys
-for private in ("/home", "/mnt", "/run", "/tmp"):
-    if os.path.isdir(private):
-        subprocess.run(["mount", "-t", "tmpfs", "-o", "mode=1777", "tmpfs", private], check=True)
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-flags = struct.unpack("16sh", fcntl.ioctl(s, 0x8913, struct.pack("16sh", b"lo", 0)))[1]
-fcntl.ioctl(s, 0x8914, struct.pack("16sh", b"lo", flags | 1))
-s.close()
+import fcntl, json, os, socket, struct, subprocess, sys
+box = json.loads(sys.argv[1])
+root = box["root"]
+
+def mount(*args):
+    subprocess.run(["mount"] + list(args), check=True)
+
+def add(path, writable=False):
+    target = root + path
+    if os.path.isdir(path):
+        os.makedirs(target, exist_ok=True)
+    else:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        open(target, "w").close()
+    mount("--bind", path, target)
+    if not writable:
+        mount("-o", "remount,bind,ro", target)
+
+mount("-t", "tmpfs", "-o", "mode=755", "tmpfs", root)
+for path in box["system"]:
+    if os.path.exists(path):
+        add(path)
+for path in ("/bin", "/lib", "/lib64", "/sbin"):
+    if os.path.islink(path):
+        os.symlink(os.readlink(path), root + path)
+    elif os.path.isdir(path):
+        add(path)
+for path in box["devices"] + box["work"]:
+    add(path, writable=True)
+os.symlink("/proc/self/fd", root + "/dev/fd")
+for path in ("/tmp", "/dev/shm"):
+    os.mkdir(root + path)
+    mount("-t", "tmpfs", "-o", "mode=1777", "tmpfs", root + path)
+os.mkdir(root + "/proc")
+mount("-t", "proc", "proc", root + "/proc")
+if not box["online"]:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    flags = struct.unpack("16sh", fcntl.ioctl(s, 0x8913, struct.pack("16sh", b"lo", 0)))[1]
+    fcntl.ioctl(s, 0x8914, struct.pack("16sh", b"lo", flags | 1))
+    s.close()
+os.chroot(root)
+os.chdir(box["work"][0])
 os.execvp("setpriv", ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "--no-new-privs",
-                      "--inh-caps=-all", "--bounding-set=-all", "bash", "-c", sys.argv[1]])
+                      "--inh-caps=-all", "--bounding-set=-all", "bash", "-c", box["command"]])
 """
 
 
@@ -65,7 +106,7 @@ def prisma_engine(repo, folder):
         commit = json.load(fh)["prisma"]["enginesVersion"]
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise SandboxError("the Prisma engine version could not be read")
-    url = "https://binaries.prisma.sh/all_commits/%s/debian-openssl-3.0.x/schema-engine.gz" % commit
+    url = PRISMA % commit
     packed = download(url)
     wanted = download(url + ".sha256").decode().split()[0]
     if hashlib.sha256(packed).hexdigest() != wanted:
@@ -99,17 +140,29 @@ class Sandbox:
         self.repo = os.path.join(self.dir, "repo")
         self.home = os.path.join(self.dir, "home")
         self.env = clean_env(self.home)
+        self.root = os.path.join(self.dir, "root")
         os.mkdir(self.home)
+        os.mkdir(self.root)
         try:
             self._checkout(url, head, base)
             self._give_away()
-            code, out = self.run("id -u; find /root /home /mnt -mindepth 1 2>/dev/null; "
+            code, out = self.run("id -u; ls -A / | tr '\\n' ' '; "
                                  "timeout 3 bash -c 'echo > /dev/tcp/1.1.1.1/443' 2>/dev/null && echo online; true", 20)
-            if code != 0 or out.strip() != str(NOBODY):
+            seen = out.split()
+            if code != 0 or seen[:1] != [str(NOBODY)] or not set(seen[1:]) <= self.expected():
                 raise SandboxError("the locked box did not hold, so nothing was run")
         except BaseException:
             self.close()
             raise
+
+    def expected(self):
+        """The top folders a locked box may show."""
+        return {"bin", "lib", "lib64", "sbin", "tmp", "proc", "dev"} | {
+            path.split("/")[1] for path in self.system() + [self.dir]}
+
+    def system(self):
+        node = shutil.which("node")
+        return list(SYSTEM) + ([os.path.dirname(os.path.dirname(os.path.realpath(node)))] if node else [])
 
     def _git(self, *args):
         done = subprocess.run(GIT + ["-C", self.repo] + list(args), capture_output=True, text=True, errors="replace")
@@ -135,16 +188,11 @@ class Sandbox:
         """Install locked packages. Downloads run no package code; package scripts then run inside the box."""
         if not os.path.exists(os.path.join(self.repo, "package-lock.json")):
             return "No packages to install."
-        env = {k: v for k, v in os.environ.items()
-               if k.lower() in ("https_proxy", "http_proxy", "no_proxy", "node_extra_ca_certs", "ssl_cert_file")}
-        env.update(self.env)
-        done = subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=self.repo, env=env,
-                              capture_output=True, text=True, errors="replace", timeout=600)
-        self._give_away()
-        if done.returncode:
-            return "npm ci failed:\n" + done.stderr[-2000:]
+        code, out = self.run("npm ci --ignore-scripts --no-audit --no-fund", 600, online=True)
+        if code:
+            return "npm ci failed:\n" + out[-2000:]
         try:
-            engine = prisma_engine(self.repo, self.dir)
+            engine = prisma_engine(self.repo, self.home)
         except (OSError, ValueError, KeyError) as err:
             return "npm ci passed, but the Prisma engine could not be downloaded (%s)." % type(err).__name__
         if engine:
@@ -152,12 +200,24 @@ class Sandbox:
         code, out = self.run("npm rebuild", 300)
         return "npm ci passed. npm rebuild, with no network, ended with exit code %d.\n%s" % (code, out[-1000:])
 
-    def run(self, command, timeout=300):
-        """(exit code, output) of one command in the box. Everything it started is gone when this returns."""
-        args = ["unshare", "--net", "--ipc", "--pid", "--fork", "--kill-child", "--mount-proc",
-                sys.executable, "-I", "-c", ENTER, command]
+    def run(self, command, timeout=300, online=False):
+        """(exit code, output) of one command in the box. Everything it started is gone when this returns.
+
+        online is only for the package download. A model can never set it.
+        """
+        env, system = dict(self.env), self.system()
+        if online:
+            system.append("/etc/resolv.conf")
+            env.update({k: v for k, v in os.environ.items() if k.lower() in ("https_proxy", "http_proxy", "no_proxy")})
+            if os.environ.get("NODE_EXTRA_CA_CERTS"):
+                env["NODE_EXTRA_CA_CERTS"] = shutil.copy(os.environ["NODE_EXTRA_CA_CERTS"], self.home)
+                os.chmod(env["NODE_EXTRA_CA_CERTS"], 0o644)
+        box = {"root": self.root, "system": system, "devices": list(DEVICES), "work": [self.repo, self.home],
+               "online": online, "command": command}
+        args = ["unshare", "--mount", "--ipc", "--uts", "--pid", "--fork", "--kill-child"] + (
+            [] if online else ["--net"]) + [sys.executable, "-I", "-c", ENTER, json.dumps(box)]
         log = tempfile.TemporaryFile()
-        proc = subprocess.Popen(args, cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(args, cwd=self.repo, env=env, stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             code = proc.wait(timeout=timeout)
