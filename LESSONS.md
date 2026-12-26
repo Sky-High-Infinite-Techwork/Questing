@@ -42,4 +42,4 @@ Line format:
 
 ## Lessons list
 
-No lessons yet. The first one is added when a check or review finds something.
+- 2026-12-26 | what: a mistyped color passed the contrast test | why: its ratio was NaN, and NaN is never below the limit | root cause: the test helper did not check its input | role: builder | repeats: 1
