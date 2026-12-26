@@ -11,7 +11,15 @@ const worktree = basename(dirname(import.meta.dirname))
   .replace(/[^a-zA-Z0-9_]/g, "_")
   .slice(0, 40);
 
-async function seed(db: ReturnType<typeof connectDatabase>) {
+/** Every migration's SQL file, in the order they run. */
+export function migrationFiles(): URL[] {
+  return readdirSync(migrations, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(({ name }) => new URL(`${name}/migration.sql`, migrations));
+}
+
+export async function seed(db: ReturnType<typeof connectDatabase>) {
   function person(firstName: string, phone: string) {
     return db.account.create({
       data: { profile: { create: { firstName, lastName: "Test", phone } } },
@@ -54,12 +62,7 @@ export async function withTestDatabase(run: (fixture: Fixture) => Promise<void>)
   const database = "test_" + worktree;
   const postgres = await PGlite.create(`memory://${database}`);
   try {
-    const folders = readdirSync(migrations, { withFileTypes: true }).filter((entry) =>
-      entry.isDirectory(),
-    );
-    for (const { name } of folders.sort((a, b) => a.name.localeCompare(b.name))) {
-      await postgres.exec(readFileSync(new URL(`${name}/migration.sql`, migrations), "utf8"));
-    }
+    for (const file of migrationFiles()) await postgres.exec(readFileSync(file, "utf8"));
     const server = new PGLiteSocketServer({
       db: postgres,
       host: "127.0.0.1",
