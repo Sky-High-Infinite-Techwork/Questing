@@ -1,9 +1,15 @@
 // The one address the app sends actions to: POST /actions/<name>.
+import { connectDatabase } from "../../../prisma/client.ts";
 import { answerAction, type ActionSetup } from "../../../src/actions/answer.ts";
+import { createPostingActions } from "../../../src/posting/actions.ts";
+
+const clock = () => new Date();
+// Connects on the first question it is asked, so the build and the tests need no database.
+const db = connectDatabase(process.env.DATABASE_URL ?? "");
 
 const setup: ActionSetup = {
-  // Each section adds its registered actions here, like `...accountActions`.
-  actions: {},
+  // Each section adds its registered actions here.
+  actions: { ...createPostingActions({ db, clock }) },
   // Accounts replaces this with the real session lookup. Until then no one is signed in.
   findPerson: () => Promise.resolve(null),
 };
