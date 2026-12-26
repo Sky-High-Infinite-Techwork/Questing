@@ -1,5 +1,5 @@
 // One isolated provider set per test. Only the test gets the controls and receipts.
-import type { IdCheck, IdCheckResult, Services } from "../server/src/services/slots.ts";
+import type { IdCheckResult, Services } from "../server/src/services/slots.ts";
 
 type Hold = {
   cents: number;
@@ -39,10 +39,10 @@ export function fakeServices() {
     return hold;
   }
 
-  function lookupIdCheck({ provider, id }: IdCheck) {
-    const found = idChecks.get(id);
-    if (provider !== "fake" || !found) throw new Error("unknown ID check");
-    return found;
+  function newestIdCheck(person: string) {
+    if (!person.trim()) throw new Error("missing person");
+    const newest = [...idChecks].reverse().find(([, check]) => check.person === person);
+    return newest && { id: newest[0], ...newest[1] };
   }
 
   const services: Services = {
@@ -96,15 +96,13 @@ export function fakeServices() {
     identity: {
       openPage: (person) =>
         call("identity", () => {
-          if (!person.trim()) throw new Error("missing person");
-          const theirs = [...idChecks].filter(([, check]) => check.person === person);
-          const [newestId, newest] = theirs.at(-1) ?? [];
+          const newest = newestIdCheck(person);
           // Only a check that waits for photos, or failed, can be tried again.
           if (newest && newest.result !== "photos_missing" && newest.result !== "check_failed") {
             throw new Error("ID check can't be reopened");
           }
           pagesOpened += 1;
-          let id = newestId;
+          let id = newest?.id;
           if (id === undefined || newest?.isEnded) {
             id = `${person}:${String(pagesOpened)}`;
             idChecks.set(id, { person, result: "photos_missing", isEnded: false });
@@ -112,7 +110,13 @@ export function fakeServices() {
           const pageUrl = `https://id.example/${encodeURIComponent(id)}/${String(pagesOpened)}`;
           return { check: { provider: "fake", id }, pageUrl };
         }),
-      result: (check) => call("identity", () => lookupIdCheck(check).result),
+      newestCheck: (person) =>
+        call("identity", () => {
+          const newest = newestIdCheck(person);
+          return newest
+            ? { check: { provider: "fake", id: newest.id }, result: newest.result }
+            : null;
+        }),
       forget: (person) =>
         call("identity", () => {
           if (!person.trim()) throw new Error("missing person");

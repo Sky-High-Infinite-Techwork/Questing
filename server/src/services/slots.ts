@@ -17,7 +17,11 @@ export interface Services {
      * passed or found someone under 18. The page address is private, works once, and is never stored.
      */
     openPage(person: string): Promise<{ check: IdCheck; pageUrl: string }>;
-    result(check: IdCheck): Promise<IdCheckResult>;
+    /**
+     * The person's newest check and how it stands, or null when they have none. It goes by the
+     * person, so it is right even when a reference we stored is old or missing.
+     */
+    newestCheck(person: string): Promise<{ check: IdCheck; result: IdCheckResult } | null>;
     /**
      * Deletes everything the providers hold on a person, earlier checks included. Only for an account
      * that is closed, because it also clears their failed tries. It resolves when nothing is held,
@@ -28,7 +32,7 @@ export interface Services {
 }
 
 /** Points at one check. The photos and what they show stay with the provider that ran it. */
-export interface IdCheck {
+interface IdCheck {
   readonly provider: string;
   readonly id: string;
 }
