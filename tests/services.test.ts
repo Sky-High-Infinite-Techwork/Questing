@@ -136,8 +136,10 @@ await test("forgetting a person deletes all their ID checks and nobody else's", 
   assert.equal(idChecks.size, 3);
   offline.clear();
   await identity.forget("person");
+  assert.deepEqual([...idChecks.keys()], [other.id]);
   await identity.forget("person");
   assert.deepEqual([...idChecks.keys()], [other.id]);
+  await assert.rejects(identity.forget(""), /missing person/);
   await assert.rejects(identity.result(first), /unknown/);
   await assert.rejects(identity.result(second), /unknown/);
 });

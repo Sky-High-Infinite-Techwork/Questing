@@ -120,6 +120,7 @@ export function fakeServices() {
       result: (check) => call("identity", () => lookupIdCheck(check).result),
       forget: (person) =>
         call("identity", () => {
+          if (!person.trim()) throw new Error("missing person");
           for (const [id, check] of idChecks) if (check.person === person) idChecks.delete(id);
         }),
     },
