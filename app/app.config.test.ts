@@ -5,7 +5,12 @@ const commit = "0123456789abcdef0123456789abcdef01234567";
 test("a local run is the test app, with no commit and no server", () => {
   const config = appConfig({});
   expect(config.name).toBe("Questing Test");
-  expect(config.extra).toEqual({ site: "test", commit: "local", serverUrl: undefined });
+  expect(config.extra).toEqual({
+    site: "test",
+    commit: "local",
+    serverUrl: undefined,
+    updateUrl: undefined,
+  });
   expect(config.ios?.buildNumber).toBe("1");
   expect(config.android?.versionCode).toBe(1);
 });
@@ -91,6 +96,14 @@ test("only a build that talks to its own machine opens Android to plain http", (
 
 test("the phone's database is built with encryption", () => {
   expect(appConfig({}).plugins).toContainEqual(["expo-sqlite", { useSQLCipher: true }]);
+});
+
+test("the Update button's address must be https", () => {
+  const address = "https://example.com/app";
+  expect(appConfig({ QUESTING_UPDATE_URL: address }).extra?.updateUrl).toBe(address);
+  for (const wrong of ["http://example.com", "example.com", "javascript:alert(1)"]) {
+    expect(() => appConfig({ QUESTING_UPDATE_URL: wrong })).toThrow("QUESTING_UPDATE_URL");
+  }
 });
 
 test("the phone's keys are left out of Android's backups, and so is everything saved in files", () => {
