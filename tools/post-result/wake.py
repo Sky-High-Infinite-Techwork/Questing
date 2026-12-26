@@ -5,7 +5,7 @@
   python3 tools/post-result/wake.py status --pr 28 --to dot
 
 `send` refuses when the ask would not start a review: a missing field, an old head, checks that are not green, a
-draft, or an ask that is still waiting. `status` says whether the seat really took the job. Needs only Python 3 and
+draft, or an ask from this tool that is still waiting. `status` says whether the seat really took the job. Needs only Python 3 and
 a GitHub login, like post_result.py.
 """
 import argparse
@@ -49,6 +49,11 @@ def round_number(text):
     return int(text)
 
 
+def ask_marker(sha):
+    """Hidden in every ask this tool writes. Only asks that carry it are counted. The first line names the seat."""
+    return "<!-- questing-wake sha=%s -->" % sha
+
+
 def build_ask(a):
     roles = a.roles[0] if len(a.roles) == 1 else ", ".join(a.roles[:-1]) + " and " + a.roles[-1]
     lines = [
@@ -59,28 +64,24 @@ def build_ask(a):
     lines += ["", "Take the leases, review this head, post each result with `tools/post-result/post_result.py`, "
               "and stop. Do not merge. Asked by seat %s." % a.sender]
     if a.details:
-        # A result or lease marker in here would count as a real one, so it is escaped like post_result.py's notes.
+        # A result, lease or ask marker in here would count as a real one, so it is escaped like post_result.py's notes.
         lines += ["", a.details.replace("<!--", "&lt;!--")]
+    lines += ["", ask_marker(a.sha)]
     return "\n".join(lines)
 
 
-def asks_for(comments, seat, number, sha, label_on, green_at, answered_at=None):
-    """Asks to this seat for this head that could start it, from this tool or written by hand. The fields may be on
-    any line, because the listeners read the whole comment. Anything else started nobody, so it is skipped: a field
-    missing or wrong, sent before the checks were green, or no label on the PR. An ask from before answered_at, the
-    seat's last lease or result on this head, was already answered, so it is skipped too."""
-    if not green_at or not label_on:
-        return []
-    needed = (r"#%d\b" % number, r"\b%s\b" % sha, r"\bseat\W{1,5}%s\b" % seat,
-              r"\bprovider\W{1,5}%s\b" % SEATS[seat]["provider"], r"\b(%s)\b" % "|".join(pr.CHECK_ROLES),
-              r"\bround\W{1,5}[1-%d]\b" % MAX_ROUND)
-    found = []
-    for c in comments:
-        body, at = (c.get("body") or "").lstrip(), pr.parse_time(c.get("created_at"))
-        if body.lower().startswith("[wake %s]" % seat) and all(re.search(n, body, re.I) for n in needed):
-            if at and at >= green_at and not (answered_at and at <= answered_at):
-                found.append(c)
-    return found
+def asked_at(comments, seat, sha, pull, answered_at=None):
+    """When this tool last asked the seat to review this head, if that ask is still waiting. None if none is.
+
+    Hand-written asks are not counted, because a comment does not show whether it started anyone. The worst case is
+    one extra ask, and the leases stop double work. answered_at is the seat's last lease or result on this head: an
+    ask from before it was already answered."""
+    if seat == "duet" and not label_is_on(pull, seat):
+        return None  # the label going on is what starts duet, so an ask without it has started nobody
+    times = [pr.parse_time(c.get("created_at")) for c in comments
+             if (c.get("body") or "").startswith("[wake %s]" % seat) and ask_marker(sha) in c["body"]]
+    newest = max((t for t in times if t), default=None)
+    return newest if newest and not (answered_at and newest <= answered_at) else None
 
 
 class Work:
@@ -110,19 +111,11 @@ def minutes_since(at):
     return (datetime.now(timezone.utc) - at).total_seconds() / 60
 
 
-def green_since(a, sha, token):
-    """When soft-checks and full-checks had both first passed on this head. None if one of them has not. The first pass
-    counts, so running a check again does not turn an ask that is already out into an early one."""
-    times = []
-    for name in ("soft-checks", "full-checks"):
-        path = "/repos/%s/commits/%s/check-runs?check_name=%s&filter=all&per_page=100" % (a.repo, sha, name)
-        runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
-        done = [pr.parse_time(r.get("completed_at")) for r in runs
-                if r.get("name") == name and r.get("conclusion") == "success"]
-        if not done or None in done:
-            return None
-        times.append(min(done))
-    return max(times)
+def passed(a, name, token):
+    """Whether this check ran and passed on this head."""
+    path = "/repos/%s/commits/%s/check-runs?check_name=%s&per_page=100" % (a.repo, a.sha, name)
+    runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
+    return any(r.get("name") == name and r.get("conclusion") == "success" for r in runs)
 
 
 def label_is_on(pull, seat):
@@ -139,8 +132,8 @@ def change(what, call, *args):
         status = getattr(err, "status", None)
         sure = status is not None and status < 500  # GitHub said no. Anything else may still have gone through.
         reason = "GitHub answered %d" % status if status else "no clear answer from GitHub"
-        raise pr.Refused("%s %s (%s). Steps before it are done. Run the same command again: it does only what is "
-                         "still missing." % (what, "failed" if sure else "may not have gone through", reason))
+        raise pr.Refused("%s %s (%s). Steps before it are done. Run the same command "
+                         "again to finish it." % (what, "failed" if sure else "may not have gone through", reason))
 
 
 def do_send(a, token):
@@ -159,9 +152,8 @@ def do_send(a, token):
     if any(is_seat(b, a.to) for b in builders[0]):
         raise pr.Refused("seat %s built this PR, so it can't review it." % a.to)
     problems = pr.ci_problems(a.repo, a.sha, token, base="main", label="checks")
-    green_at = None if problems else green_since(a, a.sha, token)
-    if not problems and not green_at:  # ci_problems needs only full-checks, and the ask names both
-        problems = ["checks: soft-checks and full-checks have not both passed on this head"]
+    if not problems and not passed(a, "soft-checks", token):  # ci_problems needs only full-checks, the ask names both
+        problems = ["checks: soft-checks did not run and pass on this head"]
     if problems:
         raise pr.Refused("%s. Send the ask once the checks are green." % "; ".join(problems))
     comments = pr.list_comments(a.repo, a.pr, token)
@@ -173,14 +165,9 @@ def do_send(a, token):
     if work.going:
         raise pr.Refused("seat %s is still working on this head. Wait until its leases end, and at least %d minutes "
                          "after its last lease or result." % (a.to, START_MINUTES))
-    label, on = SEATS[a.to]["label"], label_is_on(pull, a.to)
-    asks = asks_for(comments, a.to, a.pr, a.sha, True, green_at, work.last)
-    if asks and on:
-        raise pr.Refused("seat %s already has a complete ask for this head. Do not ask again. If it has not started "
-                         "after %d minutes, another seat takes the check." % (a.to, START_MINUTES))
-    # The label going on starts duet, so with the ask there only the label is missing. For dot the comment has to come
-    # after the label, so an ask without it needs a new one.
-    asked = bool(asks) and a.to == "duet"
+    if asked_at(comments, a.to, a.sha, pull, work.last):
+        raise pr.Refused("seat %s was already asked to review this head. Do not ask again. If it has not started after "
+                         "%d minutes, another seat takes the check." % (a.to, START_MINUTES))
     for seat.role in a.roles:
         # A risky PR has two places for each role, so one other checker's claim leaves room for this seat.
         # On any other PR one result fills the only place, even after its lease has run out.
@@ -190,26 +177,23 @@ def do_send(a, token):
             raise pr.Refused("every %s place on this head is taken (%s)." % (seat.role, ", ".join(
                 str(l["seat"]) for l in held)))
 
-    body = build_ask(a)
+    label, on, body = SEATS[a.to]["label"], label_is_on(pull, a.to), build_ask(a)
     if a.dry_run:
-        print("Dry run. Would add the label %s and %s" % (
-            label or "(none)", "post nothing, because the ask is already there." if asked else "post:\n\n" + body))
+        print("Dry run. Would add the label %s and post:\n\n%s" % (label or "(none)", body))
         return 0
     pr.check_head(a.repo, a.pr, a.sha, token)  # again, because a push during the checks above makes the ask stale
     labels = "/repos/%s/issues/%d/labels" % (a.repo, a.pr)
     add_label = ("Adding the label %s" % label, pr.api, "POST", labels, token, {"labels": [label]})
     post_ask = ("Posting the ask", pr.post_comment, a.repo, a.pr, token, body)
     if a.to == "duet":
-        # The label going on starts this seat, so the ask must already be there. An old label comes off before the
-        # ask is posted. Then "ask there, label off" always means the last step is missing, and a retry can finish it.
+        # The label going on starts this seat, so the ask must already be there and an old label must come off first.
         if on:
             change("Taking the old label %s off" % label, pr.api, "DELETE", labels + "/" + quote(label, safe=""), token)
-        if not asked:
-            change(*post_ask)
+        change(*post_ask)
         change(*add_label)
     else:
         # The comment starts this seat, and only counts when the label is already on.
-        if label and not on:
+        if not on:
             change(*add_label)
         change(*post_ask)
     print("Asked %s to review PR #%d at %s. Check with: wake.py status --pr %d --to %s --roles %s"
@@ -230,11 +214,11 @@ def do_status(a, token):
         return 0
     if work.taken:
         print("Partly done: %s Not taken: %s." % (has, ", ".join(left)))
-    asks = asks_for(comments, a.to, a.pr, sha, label_is_on(pull, a.to), green_since(a, sha, token), work.last)
-    if not asks:
-        print("Not asked: no open ask that could start %s on %s. Do not wait for it." % (a.to, sha[:8]))
+    asked = asked_at(comments, a.to, sha, pull, work.last)
+    if not asked:
+        print("Not asked: no ask from this tool is waiting for %s on %s. Do not wait for it." % (a.to, sha[:8]))
         return 1
-    waited = min(minutes_since(pr.parse_time(c["created_at"])) for c in asks)
+    waited = minutes_since(asked)
     if waited < START_MINUTES:
         print("Starting: asked %d minutes ago. Give it %d." % (waited, START_MINUTES))
         return 0
