@@ -1,0 +1,130 @@
+// What the posting tests share: people on a real database, sending actions through the one entry point.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+
+import type { ActionInput } from "@questing/shared/action";
+import type { postQuest } from "@questing/shared/actions/posting";
+import { jobTypes } from "@questing/shared/job-types";
+
+import { withTestDatabase } from "../../../tests/database.ts";
+import { withRaceDatabase } from "../../../tests/race-database.ts";
+import { answerAction } from "../actions/answer.ts";
+import { createPostingActions } from "./actions.ts";
+
+export const minute = 60_000;
+export const hour = 60 * minute;
+
+export type SentQuest = ActionInput<typeof postQuest>["quest"];
+
+const common = {
+  title: "Rake the front yard",
+  description: "Bag the leaves too.",
+  // Any kind on the list, so changing the list breaks no test.
+  jobType: jobTypes[0],
+  startsAt: "2027-01-05T16:00:00.000Z",
+  endsAt: "2027-01-05T19:00:00.000Z",
+  place: {
+    address: "1 Test Street",
+    town: "Afton",
+    state: "WY",
+    latitude: 42.7251,
+    longitude: -110.9327,
+  },
+  hiring: { mode: "apply", counterOffersAllowed: false },
+  audience: { kind: "everyone" },
+  repeats: null,
+  proof: { photos: true, video: false, note: true },
+  idVerifiedOnly: true,
+  needsCheck: false,
+  materials: "none",
+  workerMaterialsAllowed: false,
+  tools: [
+    { name: "Leaf bags", source: "poster_has" },
+    { name: "Rake", source: "worker_brings" },
+  ],
+  dontShowcase: false,
+} satisfies Omit<SentQuest, "kind" | "payCents" | "payUnit">;
+
+export const paidJob = {
+  ...common,
+  kind: "paid",
+  payCents: 6000,
+  payUnit: "job",
+} satisfies SentQuest;
+export const helpRequest = { ...common, kind: "help" } satisfies SentQuest;
+
+interface Answer {
+  readonly ok: boolean;
+  readonly code?: string;
+  readonly message?: string;
+  readonly data?: unknown;
+}
+
+type Fixture = Pick<
+  Parameters<Parameters<typeof withTestDatabase>[0]>[0],
+  "db" | "poster" | "worker"
+>;
+export type World = Awaited<ReturnType<typeof makeWorld>>;
+
+/** Pat posts and has a checked ID. Sam works. Neither knows the other yet. */
+async function makeWorld({ db, poster, worker }: Fixture) {
+  let now = new Date("2027-01-04T19:00:00.000Z").getTime();
+  const pat = poster.id;
+  const sam = worker.id;
+  const verify = (accountId: string) =>
+    db.profile.update({ where: { accountId }, data: { idVerifiedAt: new Date(now) } });
+  await verify(pat);
+  const actions = createPostingActions({ db, clock: () => new Date(now) });
+
+  async function send(name: string, input: object, as = pat): Promise<Answer> {
+    const request = new Request(`https://questing.test/actions/${name}`, {
+      method: "POST",
+      body: JSON.stringify(input),
+      headers: { "content-type": "application/json", authorization: `Bearer ${as}` },
+    });
+    const findPerson = (accountId: string) => Promise.resolve({ accountId, sessionId: "unused" });
+    return (await (await answerAction(request, name, { actions, findPerson })).json()) as Answer;
+  }
+
+  return {
+    db,
+    pat,
+    sam,
+    send,
+    verify,
+    pass: (time: number) => {
+      now += time;
+    },
+    /** The code it was refused with, or "ok". */
+    outcome: async (name: string, input: object, as = pat) => {
+      const { ok, code } = await send(name, input, as);
+      return ok ? "ok" : code;
+    },
+    post: async (quest: SentQuest, as = pat): Promise<string> => {
+      const { data } = await send("postQuest", { postKey: randomUUID(), quest }, as);
+      return (data as { questId?: string } | undefined)?.questId ?? assert.fail("Not posted");
+    },
+    addPerson: async (firstName: string): Promise<string> => {
+      const profile = { firstName, lastName: "Test", phone: randomUUID() };
+      return (await db.account.create({ data: { profile: { create: profile } } })).id;
+    },
+    favor: (accountId: string, personId: string) =>
+      db.favorite.create({ data: { accountId, personId } }),
+    block: (blockerId: string, blockedId: string) =>
+      db.blockedPerson.create({ data: { blockerId, blockedId } }),
+    deleteAccount: async (id: string) => {
+      await db.profile.delete({ where: { accountId: id } });
+      await db.account.update({ where: { id }, data: { deletedAt: new Date(now) } });
+    },
+  };
+}
+
+export function postingTest(name: string, run: (world: World) => Promise<void>) {
+  return test(name, () => withTestDatabase(async (fixture) => run(await makeWorld(fixture))));
+}
+
+/** For two things at the same moment. */
+export function raceTest(name: string, run: (world: World) => Promise<void>) {
+  return test(name, () => withRaceDatabase(async (fixture) => run(await makeWorld(fixture))));
+}
