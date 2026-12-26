@@ -379,9 +379,9 @@ def outside_check_exists(comments, sha, roles):
                for r in board.results_for(comments, role, sha) + board.live_leases(comments, role, sha))
 
 
-def check_allowed(paths, names):
+def check_allowed(paths, names, diffs=None):
     """Sign-in, payments, the ID check and safety features never go to an outside model."""
-    why = limits.refusal(paths, names)
+    why = limits.refusal(paths, names) or limits.code_refusal(diffs or {})
     if why:
         raise Stopped(why)
 
@@ -416,7 +416,7 @@ def review(a):
     print("PR #%d at %s, checked by %s as seat %s" % (a.pr, sha, model, seat), flush=True)
     box = Sandbox("https://github.com/" + REPO, sha, pull["base"]["sha"])
     try:
-        check_allowed(box.diffs, names)  # the exact version, with both names of a moved file
+        check_allowed(box.diffs, names, box.diffs)  # the exact version, with both names of a moved file
         setup = box.install()
         post = argparse.Namespace(repo=REPO, pr=a.pr, sha=sha, seat=seat, provider="openrouter", model=model,
                                   final=a.final, file=None, dry_run=False, no_settle=False)

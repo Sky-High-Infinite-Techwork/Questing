@@ -304,9 +304,9 @@ class PullRequest(github.FakeGitHub):
 class WholeRunTests(unittest.TestCase):
     """The real lease, result and gate code, with GitHub, the box and the model faked."""
 
-    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None, moved=()):
+    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None, moved=(), line="+moved"):
         self.box = FakeBox()
-        self.box.diffs.update({path: "+moved\n" for path in moved})
+        self.box.diffs.update({path: line + "\n" for path in moved})
         out = io.StringIO()
         ordinary = re.compile(limits.ORDINARY.pattern + r"|app\.py")  # the stand-in box's one ordinary file
         with mock.patch.object(tool.board, "api", fake), mock.patch.object(tool.board, "get_token", lambda: "t"), \
@@ -408,6 +408,13 @@ class WholeRunTests(unittest.TestCase):
         self.assertIn("touches sign-in (app/session/sign-in.ts)", out)
         self.assertTrue(self.box.closed)
 
+    def test_a_sensitive_rule_inside_an_ordinary_file_is_refused(self):
+        fake, model = PullRequest("claude"), Model(*full_review())
+        code, _, out = self.run_tool(fake, model, moved=["server/src/posting/post.ts"], line='-  if (!isIdVerified) return refuse("x");')
+        self.assertEqual((code, model.sent, fake.posted), (1, [], []))
+        self.assertIn("touches the ID check (a changed line in server/src/posting/post.ts)", out)
+        self.assertTrue(self.box.closed)
+
     def test_a_second_outside_check_never_starts(self):
         busy = github.lease_comment(50, "critic", HEAD, "openrouter-minimax", "openrouter")
         done = github.result_comment(51, "probe", HEAD, "openrouter-minimax", "openrouter", "pass", model=MINIMAX)
@@ -437,13 +444,15 @@ class LimitTests(unittest.TestCase):
         for area, names in {
                 "sign-in": ["server/src/accounts/codes.ts", "app/session/phone-store.ts", "app/screens/posting/signIn.tsx",
                             "server/src/services/sms/texts.ts", "section/accounts", "Fix log-out", "server/src/posting/auth.ts",
-                            "shared/actions/settings.ts", "Keep people logged in", "tests/journeys/posting/authorize.ts"],
+                            "shared/actions/settings.ts", "Keep people logged in", "Signed-in people", "tests/journeys/posting/authorize.ts"],
                 "payments": ["server/src/services/payments/hold.ts", "app/screens/pay/tip.tsx", "shared/actions/pay.ts",
-                             "section/hiring", "Release the card hold", "server/src/posting/stripe.ts", "PayButton.tsx"],
+                             "section/hiring", "Release the card hold", "server/src/posting/stripe.ts", "PayButton.tsx",
+                             "Tipping", "app/screens/posting/hired.tsx"],
                 "the ID check": ["app/screens/accounts/id/start.tsx", "server/src/services/identity.ts", "section/id-check",
                                  "Contract change: the ID check opens a page and gives a reason", "app/ui/idCheck.tsx"],
                 "safety features": ["shared/actions/safety.ts", "app/screens/safety/sos.tsx", "section/safety-sos",
-                                    "Silent panic button", "app/screens/chat/report-sheet.tsx", "section/disputes-and-admin"],
+                                    "Silent panic button", "app/screens/chat/report-sheet.tsx", "app/ui/SOSButton.tsx",
+                                    "app/screens/chat/blocklist.ts", "Unsafe job", "section/disputes-and-admin"],
         }.items():
             for name in names:
                 with self.subTest(name):
@@ -460,7 +469,8 @@ class LimitTests(unittest.TestCase):
     def test_places_that_mix_areas_are_refused_as_unclear(self):
         for path in ("server/prisma/schema.prisma", "server/prisma/migrations/1_x/migration.sql", "package-lock.json",
                      "server/app/actions/[name]/route.ts", "server/src/actions/handlers.ts", "app/App.tsx",
-                     "app/shell/front-door.tsx", "app/store/open.ts", "server/src/live/cancel/cancel.ts", "shared/fields.ts",
+                     "app/shell/front-door.tsx", "app/store/open.ts", "server/src/live/cancel/cancel.ts",
+                     "shared/actions/live.ts", "server/src/live/done/refuse.ts", "shared/actions/posting.ts", "tools/cheap-ask/x.py", "shared/fields.ts",
                      ".github/workflows/full-checks.yml", "tools/openrouter-review/limits.py",
                      "tools/post-result/post_result.py", "x/app/look/sun.ts", "app/look", ""):
             with self.subTest(path):
@@ -470,9 +480,21 @@ class LimitTests(unittest.TestCase):
     def test_ordinary_work_still_gets_its_backup_check(self):
         files = ["server/src/posting/%s.ts" % n for n in ("actions", "checks", "extra-work", "visibility.test", "repeats")]
         files += ["tests/database.ts", "tests/race-database.test.ts", "tests/journeys/posting/post.phone.ts", "LESSONS.md",
-                  "app/look/sun.ts", "app/screens/map/list/list.tsx", "server/src/search/query.ts", "shared/actions/posting.test.ts"]
+                  "app/look/sun.ts", "app/screens/map/list/list.tsx", "server/src/search/query.ts", "shared/actions/search.test.ts"]
         names = ["Section posting: the posting server", "section/posting", "main", "posting P1: Server: post, edit and add extra work"]
         self.assertIsNone(limits.refusal(files, names))
+        ordinary = '+  who: "signed_in", pay: pay.nullable(), // a double tap is safe\n+ idVerifiedOnly: false, status: "dispute"'
+        self.assertIsNone(limits.code_refusal({"server/src/posting/post.ts": ordinary + "\n isIdVerified is not a changed line"}))
+
+    def test_changed_lines_name_their_area(self):
+        for area, lines in {"the ID check": ['"id_not_verified",', "await isIdVerified(person)", "services.identity.openPage()"],
+                            "payments": ["services.payments.hold(cents)", "import Stripe from 'stripe'", "refundPoster()"],
+                            "safety features": ["openDispute(quest)", 'return refuse("blocked");', "emergencyContact"],
+                            "sign-in": ["findPerson(sessionToken)", "password: words(80)"]}.items():
+            for line in lines:
+                for sign in "+-":
+                    with self.subTest(sign + line):
+                        self.assertIn("touches %s (a changed line in a.ts)" % area, limits.code_refusal({"a.ts": sign + line}))
 
 
 class MoneyTests(unittest.TestCase):

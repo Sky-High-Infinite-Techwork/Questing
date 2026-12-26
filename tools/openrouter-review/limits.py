@@ -1,7 +1,7 @@
 """What an outside model may never check: sign-in, payments, the ID check and safety features.
 
 The team rule is in START-HERE.md, under "Teams working in parallel". A change goes to an outside model only when every
-file in it is on the ORDINARY list and no name on it hints at one of those areas. Everything else is refused, so a new
+file in it is on the ORDINARY list, and neither its names nor its changed lines point at one of those areas. Everything else is refused, so a new
 folder stays refused until someone adds it here. There is no option to skip this.
 """
 
@@ -16,30 +16,50 @@ WHO = "GPT, Grok or Claude can check it, whichever is from another company than 
 AREAS = (
     ("the ID check", r"(?<![a-z])id[-_ ]?(check|verif|photo|scan)|(^|/)id/|identity|verif|background[-_ ]?check|kyc"),
     ("payments", r"(?<![a-z])pay|payment|payout|stripe|checkout|billing|wallet|refund|receipt|card[-_ ]hold|hiring|"
-                 r"(?<![a-z])(hire|tips?)(?![a-z])"),
-    ("safety features", r"safety|(?<![a-z])sos(?![a-z])|panic|emergency|trip[-_ ]?shar|dispute|(?<![a-z])report|"
-                        r"block(ed|ing)?[-_ ](people|person|users?|list)"),
-    ("sign-in", r"(?<![a-z])(sign|log)[-_ ]?(ged[-_ ]?)?(in|up|out|ins|ups|outs)(?![a-z])|auth(?!ors?(?![a-z]))|account|"
+                 r"(?<![a-z])(hired?|tips?|tipping|tipped)(?![a-z])"),
+    ("safety features", r"safe(?!ly)|(?<![a-z])sos(?![a-z])|panic|emergency|trip[-_ ]?shar|dispute|(?<![a-z])report|"
+                        r"block(ed|ing)?[-_ ]?(people|person|users?|list)"),
+    ("sign-in", r"(?<![a-z])(sign|log)(ed|ged|ing|ging)?[-_ ]?(in|up|out|ins|ups|outs)(?![a-z])|auth(?!ors?(?![a-z]))|account|"
                 r"session|password|token|onboarding|settings|(?<![a-z])(otp|sms)(?![a-z])|login|phone[-_ ]code"),
 )
 
+# Words in a changed line that mean the same, for a rule kept in an ordinary file. Shorter than AREAS, because plain words
+# like pay and "signed in" are all over ordinary work. A job's "dispute" status and a poster's idVerifiedOnly choice are not rules.
+CODE = (
+    ("the ID check", r"id[-_ ](not[-_ ])?verif(?!ied-only)|id[-_ ]check|identity"),
+    ("payments", r"stripe|payout|refund|payments?[-_ .]?(service|provider|intent)|services\.payments|card[-_ ]hold"),
+    ("safety features", r"safety|(?<![a-z])sos(?![a-z])|panic|emergency|dispute(?!\")|\"blocked\"|blocked[-_ ](people|person|users?)"),
+    ("sign-in", r"session[-_ ]token|password|sign[-_ ](in|out)[-_ ](code|token)|log[-_ ]?in[-_ ]code"),
+)
+
 # The files of sections that have nothing to do with the four areas. See PARTS.md for who owns what.
-# Shared places that mix areas are left out on purpose: the database schema, the service slots, app/shell, packages.
-SECTIONS = r"(posting|map-and-search|chat-and-notifications|live-work|profile-and-portfolio|offline-maps|regulars-and-favorites)"
+# Places that mix areas are left out on purpose: the database schema, the service slots, app/shell, packages, live work
+# past its shifts and proof (refusing a fix opens a dispute and pauses pay), and the contracts that hold ID or block rules.
+SECTIONS = r"(posting|map-and-search|chat-and-notifications|profile-and-portfolio|offline-maps|regulars-and-favorites)"
 ORDINARY = re.compile(
     r"app/(look|theme|ui|assets|offline)/.+|"
-    r"app/screens/(posting|quests|quest|map|offline|chat|notifications|live|profile|regulars)/.+|"
-    r"server/src/(posting|search|chat|notifications|profile|regulars|live/(shifts|proof|done))/.+|server/maps/.+|"
-    r"shared/actions/(posting|search|maps|chat|live|regulars)(\.test)?\.ts|"
+    r"app/screens/(posting|quests|quest|map|offline|chat|notifications|profile|regulars)/.+|"
+    r"server/src/(posting|search|chat|notifications|profile|regulars|live/(shifts|proof))/.+|server/maps/.+|"
+    r"shared/actions/(search|maps)(\.test)?\.ts|"
     r"shared/(job-types|job-suggestions|service-area)(\.test)?\.ts|"
     r"tests/(race-)?database(\.test)?\.ts|(tests/journeys|\.maestro)/" + SECTIONS + r"/.+|"
-    r"tools/(cheap-ask|stage-metrics)/.+|LESSONS\.md|PARTS\.md")
+    r"tools/stage-metrics/.+|LESSONS\.md|PARTS\.md")
 
 
-def area_of(name):
-    """Which of the four areas a name hints at, or None."""
-    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", name).lower()  # signIn reads like sign-in
-    return next((area for area, words in AREAS if re.search(words, spaced)), None)
+def area_of(text, areas=AREAS):
+    """Which of the four areas a name or a line of code hints at, or None."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "-", text).lower()  # signIn reads like sign-in
+    return next((area for area, words in areas if re.search(words, spaced)), None)
+
+
+def code_refusal(diffs):
+    """Why the changed lines may not go to an outside model, or None. diffs is {path: its diff}."""
+    for path, diff in sorted(diffs.items()):
+        for line in diff.splitlines():
+            area = area_of(line, CODE) if line[:1] in ("+", "-") else None
+            if area:
+                return "this pull request touches %s (a changed line in %s). %s. %s" % (area, path, RULE, WHO)
+    return None
 
 
 def refusal(paths, names):
