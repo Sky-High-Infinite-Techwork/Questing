@@ -1,4 +1,5 @@
 // One isolated provider set per test. Only the test gets the controls and receipts.
+import { createTestTexts, type Text } from "../server/src/services/sms/texts.ts";
 import type { Services } from "../server/src/services/slots.ts";
 
 type Hold = {
@@ -10,13 +11,14 @@ type Hold = {
 export function fakeServices() {
   const offline = new Set<keyof Services>();
   const verified = new Set<string>();
-  const texts: { phone: string; code: string }[] = [];
+  const texts: Text[] = [];
+  const sms = createTestTexts((text) => void texts.push(text));
   const notifications: { person: string; message: string }[] = [];
   const payouts: { id: string; worker: string; cents: number }[] = [];
   const holds = new Map<string, Hold>();
 
   // Reject like a network call, but apply each operation atomically in memory.
-  function call<T>(slot: keyof Services, run: () => T): Promise<T> {
+  function call<T>(slot: keyof Services, run: () => T | Promise<T>): Promise<T> {
     return Promise.resolve().then(() => {
       if (offline.has(slot)) throw new Error("service offline");
       return run();
@@ -66,10 +68,7 @@ export function fakeServices() {
         }),
     },
     sms: {
-      sendCode: (phone, code) =>
-        call("sms", () => {
-          texts.push({ phone, code });
-        }),
+      sendCode: (phone, code) => call("sms", () => sms.sendCode(phone, code)),
     },
     push: {
       send: (person, message) =>
