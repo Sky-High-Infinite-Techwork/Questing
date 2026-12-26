@@ -22,6 +22,7 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    - No debug leftovers, dead code or copied code that should be shared.
    - The next change is not made harder.
    - Anything people will see that the design doesn't show has a design note in Questing-Ops. See "Changes the design doesn't show" in START-HERE.md. A missing note is a finding, and so is `Design note: pending` on a PR into main.
+   - Words people agree to, and the major details of whole new pages or steps, are signed off by Skyy or show the "Waiting for sign-off" placeholder. See "Skyy signs off on major things first" in START-HERE.md. Final-looking words with no sign-off are a finding, unless the list says they were built before the rule.
    - The first gap a user would hit.
    - The code meets the definition of done in QUALITY.md: simple design, clear names, strict types, handled errors, edge cases tested, server-side input and permission checks.
    - None of the common AI mistakes listed in QUALITY.md are left in.
