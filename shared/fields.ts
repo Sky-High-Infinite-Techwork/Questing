@@ -22,11 +22,15 @@ export const usPhone = z
   .pipe(z.string().regex(/^[2-9]\d{2}[2-9]\d{6}$/))
   .transform((digits) => `+1${digits}`);
 
+/** A point on the map. */
+export const position = z.object({
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+});
+
 /** Where a job is. */
-export const jobPlace = z.object({
+export const jobPlace = position.extend({
   address: words(200),
   town: words(80),
   state: z.string().regex(/^[A-Z]{2}$/),
-  latitude: z.number().min(-90).max(90),
-  longitude: z.number().min(-180).max(180),
 });
