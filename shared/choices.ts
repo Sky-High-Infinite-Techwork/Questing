@@ -4,7 +4,8 @@ import { z } from "zod";
 export const palette = z.enum(["harbor", "sage"]);
 export type Palette = z.infer<typeof palette>;
 
-export const colorMode = z.enum(["light", "dark"]);
+/** Auto follows the phone. */
+export const colorMode = z.enum(["light", "dark", "auto"]);
 export type ColorMode = z.infer<typeof colorMode>;
 
 export const checkStatus = z.enum(["running", "passed", "adverse_action"]);
