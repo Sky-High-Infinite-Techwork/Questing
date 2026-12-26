@@ -3,7 +3,8 @@
 import { useEffect } from "react";
 import { AccessibilityInfo, Platform, Pressable, StyleSheet, View } from "react-native";
 
-import { SkyScreen, skyWords } from "../../look/sky-screen";
+import { SkyScreen } from "../../look/sky-screen";
+import { SkyText } from "../../look/sky-text";
 import { useNow } from "../../look/use-view";
 import { Logo } from "../../theme/logo";
 import { Text } from "../../theme/text";
@@ -40,9 +41,7 @@ export function Home({ account, load, onLoaded, onFindWork, onPostQuest, ...prop
           <View style={[styles.logo, { backgroundColor: colors.accent }]}>
             <Logo size={32} />
           </View>
-          <Text kind="heading" style={skyWords}>
-            Questing
-          </Text>
+          <SkyText kind="heading">Questing</SkyText>
         </View>
       }
       heading={
@@ -88,16 +87,16 @@ function Greeting({ account, isPaused }: { account: Account | null; isPaused: bo
   const size = (words === "Good afternoon" ? 30.5 : 33) * textScale;
   return (
     <>
-      <Text
+      <SkyText
         kind="screenTitle"
         accessibilityRole="header"
-        style={[skyWords, { fontSize: size, lineHeight: size * 1.1, letterSpacing: size * -0.025 }]}
+        style={{ fontSize: size, lineHeight: size * 1.1, letterSpacing: size * -0.025 }}
       >
         {account ? `${words}, ${account.firstName}` : words}
-      </Text>
-      <Text kind="label" weight="medium" style={skyWords}>
+      </SkyText>
+      <SkyText kind="label" weight="medium">
         {account?.town ? `${day} in ${account.town}` : day}
-      </Text>
+      </SkyText>
     </>
   );
 }
@@ -110,26 +109,24 @@ interface BadgesProps {
 function Badges({ isIdVerified, onVerifyId }: BadgesProps) {
   return (
     <View style={styles.badges}>
-      <Text weight="semibold" style={skyWords}>
-        New on Questing
-      </Text>
+      <SkyText weight="semibold">New on Questing</SkyText>
       {isIdVerified ? (
         <View style={styles.badge}>
           <Icon name="shieldCheck" color="#FFFFFF" size={16} />
-          <Text weight="semibold" style={skyWords}>
-            ID verified
-          </Text>
+          <SkyText weight="semibold">ID verified</SkyText>
         </View>
       ) : (
         <Pressable
           accessibilityRole="button"
+          // Without a name, a phone may read the words once for each layer of their shadow.
+          accessibilityLabel="Verify your ID"
           onPress={onVerifyId}
           style={[styles.badge, styles.badgeButton]}
         >
           <Icon name="shield" color="#FFFFFF" size={16} />
-          <Text weight="semibold" style={[skyWords, styles.underline]}>
+          <SkyText weight="semibold" style={styles.underline}>
             Verify your ID
-          </Text>
+          </SkyText>
         </Pressable>
       )}
     </View>

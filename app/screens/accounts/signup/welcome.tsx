@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "re
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Scenery } from "../../../look/scenery";
-import { skyWords } from "../../../look/sky-screen";
+import { SkyText } from "../../../look/sky-text";
 import { useView } from "../../../look/use-view";
 import type { Colors } from "../../../theme/colors";
 import { Logo } from "../../../theme/logo";
@@ -57,20 +57,19 @@ export function Welcome({ hasEnded, onStart, onLogIn }: Props) {
         <View style={[styles.logo, { backgroundColor: colors.accent }]}>
           <Logo size={64} />
         </View>
-        <Text
+        <SkyText
           kind="screenTitle"
           accessibilityRole="header"
           style={[
-            skyWords,
             styles.headline,
             { fontSize: HEADLINE * textScale, lineHeight: HEADLINE * textScale },
           ]}
         >
           {"Local work,\ndone right."}
-        </Text>
-        <Text kind="button" weight="medium" style={[skyWords, styles.about]}>
+        </SkyText>
+        <SkyText kind="button" weight="medium" style={styles.about}>
           Find paid jobs and help requests near you in Lincoln County, or post your own.
-        </Text>
+        </SkyText>
       </View>
       <View
         style={[styles.sheet, { backgroundColor: colors.background, paddingBottom: bottom + 16 }]}
