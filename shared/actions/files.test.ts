@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 
-import { startUpload } from "./files.ts";
+import { afterSending, startUpload } from "./files.ts";
 
 const megabyte = 1024 * 1024;
 
@@ -51,4 +51,20 @@ test("the app is always told which headers to send", () => {
     expiresAt: "2027-01-04T19:00:00Z",
   };
   assert.equal(startUpload.output.safeParse(upload).success, false);
+});
+
+test("a file whose answer got lost still counts once it has arrived", () => {
+  // The file lands, but the phone never hears back. Sending it again is refused.
+  assert.equal(afterSending(null), "send_again");
+  assert.equal(afterSending(412), "arrived");
+  assert.equal(afterSending(200), "arrived");
+});
+
+test("the app sends again when the store is busy, and starts over when the link is dead", () => {
+  for (const status of [408, 409, 429, 500, 503]) {
+    assert.equal(afterSending(status), "send_again", String(status));
+  }
+  for (const status of [301, 400, 403, 404]) {
+    assert.equal(afterSending(status), "start_over", String(status));
+  }
 });
