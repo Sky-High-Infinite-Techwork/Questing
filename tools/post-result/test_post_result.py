@@ -471,7 +471,7 @@ class Tests(unittest.TestCase):
         code, out, _ = run(FakeGitHubMain(comments=cs, body=BODY), "gate", "--pr", "24")
         self.assertEqual(code, 1)
         self.assertIn("needs a final big pass", out)
-        code, out, _ = run(FakeGitHub(comments=cs, body=BODY, base="section/posting"), "gate", "--pr", "24")
+        code, out, _ = run(FakeGitHub(comments=cs, body=BODY, base="section/posting", checks=self.OK_CHECKS), "gate", "--pr", "24")
         self.assertEqual(code, 0, out)
 
     def test_gate_risky_different_company_ready(self):
@@ -1209,11 +1209,37 @@ class Tests(unittest.TestCase):
 
 
 
-    def test_gate_part_pr_needs_critic_only(self):
-        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
-        code, out, _ = run(FakeGitHub(comments=cs, body=BODY, base="section/posting"), "gate", "--pr", "24")
+    def test_gate_part_pr_needs_checks_and_no_review(self):
+        def gate(comments=(), checks=None):
+            fake = FakeGitHub(comments=list(comments), body=BODY, base="section/posting", checks=checks)
+            code, out, _ = run(fake, "gate", "--pr", "24")
+            return code, out
+        green = self.OK_CHECKS
+        code, out = gate(checks=green)
         self.assertEqual(code, 0, out)
-        self.assertIn("Gate: role results are ready", out)
+        self.assertIn("needs no review", out)
+        for role in ("critic", "shield", "probe", "compliance"):
+            fail = result_comment(1, role, HEAD, "grok", "grok", "fail", final=False)
+            self.assertEqual(gate([fail], green)[0], 1, "a %s fail still blocks" % role)
+        soft = {"name": "soft-checks", "status": "completed", "conclusion": "success"}
+        code, out = gate(checks=[soft])
+        self.assertEqual(code, 0, out)
+        self.assertIn("compliance: no result, and none is needed", out)
+        self.assertEqual(gate(checks=[soft, dict(soft, name="changes", status="in_progress", conclusion=None)])[0], 1)
+        fake = FakeGitHub(body=BODY, base="other-branch", checks=green)
+        self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1, "only main and section/** are gated")
+        red = {"name": "soft-checks", "status": "completed", "conclusion": "failure"}
+        running = {"name": "soft-checks", "status": "in_progress", "conclusion": None}
+        other = {"name": "changes", "status": "completed", "conclusion": "success"}
+        for checks in (None, [red], [running], [other]):
+            code, out = gate(checks=checks)
+            self.assertEqual(code, 1, checks)
+            self.assertIn("checks: ", out)
+
+    def test_gate_main_still_needs_the_review_when_checks_are_green(self):
+        code, out, _ = run(FakeGitHub(body=BODY, base="main", checks=self.OK_CHECKS), "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("critic: needs", out)
 
     def test_builder_from_dot_label(self):
         fake = FakeGitHub(body="Fixes #12", issues={12: {"labels": [{"name": "orch:dot"}]}})
@@ -1454,7 +1480,7 @@ class Tests(unittest.TestCase):
 
     def test_normal_pr_does_not_need_speed_proof(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
-        code, out, _ = run(FakeGitHub(comments=cs, base="section/posting"), "gate", "--pr", "24")
+        code, out, _ = run(FakeGitHub(comments=cs, base="section/posting", checks=self.OK_CHECKS), "gate", "--pr", "24")
         self.assertEqual(code, 0, out)
         self.assertNotIn("speed-fix", out)
 

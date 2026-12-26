@@ -28,6 +28,27 @@ export const position = z.object({
   longitude: z.number().min(-180).max(180),
 });
 
+/** The grid that hides a job's exact spot. One step is up to about 0.7 miles. */
+const stepsPerDegree = 100;
+
+function toGrid(degrees: number): number {
+  return Math.round(degrees * stepsPerDegree) / stepsPerDegree;
+}
+
+/** Moves a point to the grid. The same point always lands on the same spot. */
+export function roughly({ latitude, longitude }: z.output<typeof position>) {
+  return { latitude: toGrid(latitude), longitude: toGrid(longitude) };
+}
+
+/** A point that is already on the grid. An exact point is refused, so it can't slip out. */
+export const roughPosition = position.refine(
+  (point) => {
+    const rough = roughly(point);
+    return point.latitude === rough.latitude && point.longitude === rough.longitude;
+  },
+  { error: "This point is too exact to share." },
+);
+
 /** A part of the map, by two of its corners. Check it with isUpright once it has all its fields. */
 export const mapBox = z.object({ southWest: position, northEast: position });
 

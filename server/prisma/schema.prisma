@@ -24,9 +24,11 @@ enum Palette {
   sage
 }
 
+/// Auto follows the phone.
 enum ColorMode {
   light
   dark
+  auto
 }
 
 enum CheckStatus {
@@ -107,7 +109,7 @@ model Profile {
   emergencyPhone           String?
   emergencyRelationship    String?
   palette                  Palette   @default(harbor)
-  colorMode                ColorMode @default(light)
+  colorMode                ColorMode @default(auto)
   largerText               Boolean   @default(false)
   notifyNearby             Boolean   @default(true)
   notifyMessages           Boolean   @default(true)

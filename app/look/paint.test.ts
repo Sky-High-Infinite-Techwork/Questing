@@ -1,10 +1,11 @@
-import type { ColorMode, Palette } from "@questing/shared/choices";
+import type { Palette } from "@questing/shared/choices";
 
+import type { ShownMode } from "../theme/colors";
 import { rgb } from "./color";
 import { paint, type Weather } from "./paint";
 import { LOOKS_IN_A_YEAR, seasonOf } from "./seasons";
 
-const themes: [Palette, ColorMode][] = [
+const themes: [Palette, ShownMode][] = [
   ["harbor", "light"],
   ["harbor", "dark"],
   ["sage", "light"],
@@ -23,7 +24,7 @@ function scene({
   sunHeight?: number;
   weather?: Weather;
   palette?: Palette;
-  colorMode?: ColorMode;
+  colorMode?: ShownMode;
 } = {}) {
   const sky = { sunHeight, isAfternoon: false };
   return paint({ season: seasonOf(look), sky, weather, palette, colorMode });
