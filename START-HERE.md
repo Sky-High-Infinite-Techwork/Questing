@@ -77,6 +77,19 @@ If you can't open a PR in Questing-Ops:
 
 The design is private, so write the details in Questing-Ops, not here. The full rule is in its START-HERE.md, under the same name. Do not wait for the design to be updated. Keep building.
 
+## Skyy signs off on major things first
+
+Skyy, Dec 26, 2026. This is for every AI, for plans and for builds. Words people agree to, promise or accept (agreements, promises, terms, consents, rules people must follow), and the major details of whole new pages or steps, need Skyy's sign-off in the design before the exact version is built. Button labels, short help text, and error, empty, loading and no-signal states do not. If you can't tell, treat it as major.
+
+1. The list of what is signed is `03-frontend/SIGN-OFFS.md` in Questing-Ops. Only "Signed off" there counts. Being in the design, in a plan or already in the app does not.
+2. Signed off: build exactly what was signed.
+3. Not signed off: write the design note with its questions for Skyy, and add a "Waiting" row to the list. The full steps are in the START-HERE.md there, under the same name. The design project asks Skyy, draws the answers, and gets the sign-off on what it drew. An answer alone is not a sign-off. Do not ask in a build chat, and do not build a suggested answer as final.
+4. Keep building the groundwork meanwhile: the page, the layout, the buttons and the server side. Where the exact words or details go, show "Waiting for sign-off", with a code comment that has its number from the list, like `SIGN-OFF S1`. Groundwork can merge into the section branch and into main.
+5. Open a job here to put in the signed-off version, with its number in the title, and label it blocked. This repo is public, so give the number and the file names, not the words. A heartbeat marks it ready after the sign-off.
+6. No release while anything in it waits. Before a release, `git grep "SIGN-OFF " -- app server shared` finds nothing, and the list has no "Waiting" row for something in the release.
+
+If you can't open Questing-Ops, treat it as not signed off, build the groundwork with `SIGN-OFF pending` as the comment, and ask for help on the part issue as in "Changes the design doesn't show". The helper gives you the number. Swap it in before the part is marked done.
+
 ## Section into main
 
 Skyy, Dec 26, 2026 (step 4 changed later that day). Every section does these four steps, in this order, before it merges into main. Steps 1 and 2 come before the PR into main opens. Steps 3 and 4 happen on that PR.
@@ -93,7 +106,7 @@ A small PR that goes straight to main, like a contract change or a tool fix, doe
 ## Real phone test
 
 Skyy uses the app on a real phone once per batch of sections, and before each release (Skyy, Dec 26, 2026). It never holds up a section on its way to main. A batch is one wave in PARTS.md.
-Ask once, when the whole batch is on main, with one install link and a short list of what to tap and what should happen. Each problem Skyy finds becomes a fix job. No release goes out until this test has passed on what is being released.
+Ask once, when the whole batch is on main, with one install link and a short list of what to tap and what should happen. Each problem Skyy finds becomes a fix job. No release goes out until this test has passed on what is being released, and nothing in it is waiting for Skyy's sign-off. See "Skyy signs off on major things first".
 
 ## Merge queue on main
 
