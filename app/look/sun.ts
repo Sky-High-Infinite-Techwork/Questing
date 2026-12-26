@@ -9,7 +9,7 @@ const DAY = 24 * HOUR;
 const RISE_HEIGHT = -0.83;
 
 /** A place on the arc across the sky, looking south. */
-interface ArcPoint {
+export interface ArcPoint {
   /** Degrees left (east, below zero) or right (west) of the middle. */
   side: number;
   /** 0 at the horizon, 1 at the top of the arc. Below zero once it has set. */

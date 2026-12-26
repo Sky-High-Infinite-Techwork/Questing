@@ -1,12 +1,18 @@
 // The app's frame: the four tabs, and the screens that open over them.
 // A section adds its screens here and in routes.ts, in a small PR of its own.
 import { type BottomTabBarProps, createBottomTabNavigator } from "@react-navigation/bottom-tabs";
-import { DefaultTheme, NavigationContainer, useRoute } from "@react-navigation/native";
+import {
+  DefaultTheme,
+  NavigationContainer,
+  useIsFocused,
+  useRoute,
+} from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { StatusBar } from "expo-status-bar";
 import { ScrollView } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { SkyScreen, skyWords } from "../look/sky-screen";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
 import { Dock, useDockSpace } from "./dock";
@@ -47,11 +53,31 @@ const renderDock = (props: BottomTabBarProps) => <Dock {...props} />;
 function Tabs() {
   return (
     <Tab.Navigator tabBar={renderDock} screenOptions={{ headerShown: false }}>
-      <Tab.Screen name="Home" component={ComingSoon} />
+      <Tab.Screen name="Home" component={HomeComingSoon} />
       <Tab.Screen name="Map" component={ComingSoon} />
       <Tab.Screen name="Quests" component={ComingSoon} />
       <Tab.Screen name="Profile" component={ComingSoon} />
     </Tab.Navigator>
+  );
+}
+
+/** Holds Home's place, already under the valley sky, until its section builds the real screen. */
+function HomeComingSoon() {
+  return (
+    <SkyScreen
+      // The live weather feed is not built yet, so the sky follows the season and the hour.
+      weather="clear"
+      heading={
+        <>
+          <Text kind="screenTitle" accessibilityRole="header" style={skyWords}>
+            Home
+          </Text>
+          <Text style={skyWords}>Coming soon.</Text>
+        </>
+      }
+      endSpace={useDockSpace()}
+      isPaused={!useIsFocused()}
+    />
   );
 }
 
