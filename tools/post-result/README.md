@@ -74,8 +74,29 @@ Add `--dry-run` to check and print without posting.
 - A compliance fail blocks. A missing compliance result does not.
 - On a PR into main, the gate check does not read CI. Also check that every required CI check is green on the head.
 
+## Wake another seat
+
+`wake.py` asks another seat to review a PR into main. It writes the ask in the exact shape that seat's listener starts on, and adds the label in the right order. Use it instead of writing the comment by hand.
+
+```
+python3 tools/post-result/wake.py send --pr 28 --sha <40-char head> --to dot --from duet --round 1
+```
+
+- `--to` is dot, duet or grok. `--roles` is critic, shield and probe unless you say otherwise. `--details` adds what changed since the last round.
+- It refuses when a field is missing, the head moved, the checks are not all green, the PR is a draft or does not go into main, pause-all is on, that seat built the PR, or that seat already has the head or a complete ask for it.
+- `--dry-run` runs every check and prints the ask.
+
+See if the seat really started:
+
+```
+python3 tools/post-result/wake.py status --pr 28 --to dot
+```
+
+Exit 0 means it took a lease, posted a result, or was asked under 5 minutes ago. Exit 1 means do not wait for it.
+
 ## Tests
 
 ```
 python3 tools/post-result/test_post_result.py
+python3 tools/post-result/test_wake.py
 ```

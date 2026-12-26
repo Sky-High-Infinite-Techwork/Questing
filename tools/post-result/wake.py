@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Ask another seat to review a pull request into main, in the shape that seat's listener starts on.
+
+  python3 tools/post-result/wake.py send --pr 28 --sha <40-char head> --to dot --from duet --round 1
+  python3 tools/post-result/wake.py status --pr 28 --to dot
+
+`send` refuses when the ask would not start a review: a missing field, an old head, checks that are not green, a
+draft, or an ask that is still waiting. `status` says whether the seat really took the job. Needs only Python 3 and
+a GitHub login, like post_result.py.
+"""
+import argparse
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from urllib.parse import quote
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import post_result as pr  # noqa: E402
+
+# How each seat starts. dot: a new comment on a PR that has the label. duet: the label going on. grok: the comment.
+SEATS = {
+    "dot": {"provider": "gpt", "label": "wake:dot"},
+    "duet": {"provider": "claude", "label": "wake:duet"},
+    "grok": {"provider": "grok", "label": None},
+}
+MAX_ROUND = 3
+START_MINUTES = 5  # a woken seat usually takes its lease within 2 to 3 minutes
+
+
+def is_seat(name, seat):
+    """dot-2 is a second session of seat dot."""
+    return bool(re.match(re.escape(seat) + r"(-\d+)?$", (name or "").lower()))
+
+
+def roles_list(text):
+    roles = [r.strip().lower() for r in text.split(",") if r.strip()]
+    unknown = [r for r in roles if r not in pr.CHECK_ROLES]
+    if unknown or not roles or len(set(roles)) != len(roles):
+        raise argparse.ArgumentTypeError("roles must be from %s, each once" % ", ".join(pr.CHECK_ROLES))
+    return roles
+
+
+def round_number(text):
+    if not text.isdigit() or not 1 <= int(text) <= MAX_ROUND:
+        raise argparse.ArgumentTypeError("round must be 1 to %d. After that, leave the PR for the heartbeat" % MAX_ROUND)
+    return int(text)
+
+
+def build_ask(a):
+    roles = a.roles[0] if len(a.roles) == 1 else ", ".join(a.roles[:-1]) + " and " + a.roles[-1]
+    lines = [
+        "[wake %s] Please review PR #%d as seat %s, provider %s, for the %s role%s, marked final. "
+        "Head %s. Round %d. Soft and full checks are green on this head."
+        % (a.to, a.pr, a.to, SEATS[a.to]["provider"], roles, "" if len(a.roles) == 1 else "s", a.sha, a.round),
+    ]
+    lines += ["", "Take the leases, review this head, post each result with `tools/post-result/post_result.py`, "
+              "and stop. Do not merge. Asked by seat %s." % a.sender]
+    if a.details:
+        lines += ["", a.details]
+    return "\n".join(lines)
+
+
+def asks_for(comments, seat, number, sha):
+    """Complete asks to this seat for this head. An ask with a field missing never started anyone, so it is skipped."""
+    shape = re.compile(r"\[wake %s\].*\bPR #%d\b.*\bHead %s\b.*\bRound \d" % (re.escape(seat), number, sha), re.I)
+    return [c for c in comments if shape.match((c.get("body") or "").lstrip().split("\n", 1)[0])]
+
+
+def taken_by(comments, seat, sha):
+    """What shows the seat really took this head: a result, or a live lease."""
+    for role in pr.CHECK_ROLES:
+        for kind, found in (("result", pr.results_for(comments, role, sha)),
+                            ("lease", pr.live_leases(comments, role, sha))):
+            for item in found:
+                if is_seat(item["seat"], seat):
+                    return "%s %s by %s" % (role, kind, item["seat"])
+    return None
+
+
+def minutes_since(comment):
+    at = pr.parse_time(comment.get("created_at"))
+    return (datetime.now(timezone.utc) - at).total_seconds() / 60 if at else 0
+
+
+def do_send(a, token):
+    pull = pr.get_pull(a.repo, a.pr, token)
+    pr.check_head(a.repo, a.pr, a.sha, token)
+    if pull.get("draft"):
+        raise pr.Refused("PR #%d is a draft. Mark it ready first." % a.pr)
+    if ((pull.get("base") or {}).get("ref") or "") != "main":
+        raise pr.Refused("PR #%d does not go into main. A part PR needs no review, so it wakes nobody." % a.pr)
+    pr.check_pause_all(a.repo, token)
+    builders = [m.group(1) for m in pr.SEAT_LINE.finditer(pull.get("body") or "")]
+    if not builders:
+        raise pr.Refused("the PR body has no 'Builder seat:' line, so the reviewer can't take a lease.")
+    if any(is_seat(b, a.to) for b in builders):
+        raise pr.Refused("seat %s built this PR, so it can't review it." % a.to)
+    problems = pr.ci_problems(a.repo, a.sha, token, base="main", label="checks")
+    if problems:
+        raise pr.Refused("%s. Send the ask once the checks are green." % "; ".join(problems))
+    comments = pr.list_comments(a.repo, a.pr, token)
+    taken = taken_by(comments, a.to, a.sha)
+    if taken:
+        raise pr.Refused("seat %s already has this head (%s)." % (a.to, taken))
+    if asks_for(comments, a.to, a.pr, a.sha):
+        raise pr.Refused("seat %s already has a complete ask for this head. Leave it for the heartbeat." % a.to)
+
+    body, label = build_ask(a), SEATS[a.to]["label"]
+    if a.dry_run:
+        print("Dry run. Would add the label %s and post:\n\n%s" % (label or "(none)", body))
+        return 0
+    labels = "/repos/%s/issues/%d/labels" % (a.repo, a.pr)
+    on = label in [l.get("name") for l in pull.get("labels") or []]
+    if a.to == "duet":
+        # The label starts this seat, so the ask must already be there. A label that is already on starts nobody.
+        pr.post_comment(a.repo, a.pr, token, body)
+        if on:
+            pr.api("DELETE", labels + "/" + quote(label, safe=""), token)
+        pr.api("POST", labels, token, {"labels": [label]})
+    else:
+        # The comment starts this seat, and only counts when the label is already on.
+        if label and not on:
+            pr.api("POST", labels, token, {"labels": [label]})
+        pr.post_comment(a.repo, a.pr, token, body)
+    print("Asked %s to review PR #%d at %s. Check with: wake.py status --pr %d --to %s"
+          % (a.to, a.pr, a.sha[:8], a.pr, a.to))
+    return 0
+
+
+def do_status(a, token):
+    """Exit 0 when the seat took the job or may still be starting. Exit 1 when nobody should wait for it."""
+    sha = pr.head_sha(a.repo, a.pr, token)[0]
+    comments = pr.list_comments(a.repo, a.pr, token)
+    taken = taken_by(comments, a.to, sha)
+    if taken:
+        print("Accepted: %s on %s." % (taken, sha[:8]))
+        return 0
+    asks = asks_for(comments, a.to, a.pr, sha)
+    if not asks:
+        print("Not asked: no complete ask to %s for %s. Do not wait for it." % (a.to, sha[:8]))
+        return 1
+    waited = min(minutes_since(c) for c in asks)
+    if waited < START_MINUTES:
+        print("Starting: asked %d minutes ago. Give it %d." % (waited, START_MINUTES))
+        return 0
+    print("Not accepted: asked %d minutes ago and %s has no lease on %s. Do not wait for it." % (waited, a.to, sha[:8]))
+    return 1
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Ask another seat to review a Questing PR into main, or see if it started.")
+    p.add_argument("--repo", default=pr.DEFAULT_REPO)
+    sub = p.add_subparsers(dest="action", required=True)
+    send = sub.add_parser("send", help="post the ask, or refuse and say what is missing")
+    send.add_argument("--pr", type=int, required=True)
+    send.add_argument("--sha", required=True, help="full 40-character head SHA")
+    send.add_argument("--to", choices=sorted(SEATS), required=True, help="the seat to wake")
+    send.add_argument("--from", dest="sender", required=True, help="your seat name")
+    send.add_argument("--round", type=round_number, required=True, help="1 for the first ask on this PR, then 2 and 3")
+    send.add_argument("--roles", type=roles_list, default=["critic", "shield", "probe"])
+    send.add_argument("--details", help="what changed since the last round, or what to look at")
+    send.add_argument("--dry-run", action="store_true", help="run every check and print the ask, post nothing")
+    status = sub.add_parser("status", help="did the seat really take the job?")
+    status.add_argument("--pr", type=int, required=True)
+    status.add_argument("--to", choices=sorted(SEATS), required=True)
+    a = p.parse_args(argv)
+    try:
+        token = pr.get_token()
+        if not token:
+            raise pr.Refused("No GitHub token found (GH_TOKEN or gh login).")
+        if a.action == "status":
+            return do_status(a, token)
+        a.sha, a.sender = a.sha.lower(), a.sender.lower()
+        if not pr.SHA_RE.match(a.sha):
+            raise pr.Refused("--sha must be the full 40-character commit SHA.")
+        if not pr.SEAT_RE.match(a.sender):
+            raise pr.Refused("--from must be a seat name, like duet or dot-2.")
+        if is_seat(a.sender, a.to):
+            raise pr.Refused("a seat never wakes itself.")
+        return do_send(a, token)
+    except pr.Refused as err:
+        print("Refused: %s" % err, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
