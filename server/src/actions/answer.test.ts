@@ -142,6 +142,31 @@ await test("a section's own failure and its words come back as they are", async 
   assert.deepEqual(answer, refused);
 });
 
+await test("a failure sends only its code and words, and one outside the contract is an error", async (t) => {
+  silenceLog(t);
+  const answerWith = async (failure: object) => {
+    const result = { ok: false, code: "chat_closed", message: "This chat has ended." } as const;
+    const actions = registerActions(chat, {
+      sendMessage: { who: "signed_in", run: () => Promise.resolve({ ...result, ...failure }) },
+    });
+    return send(actions, "sendMessage", { input: message });
+  };
+  const { status, answer } = await answerWith({ internalNote: "Reported by +13075550100" });
+  assert.equal(status, 422);
+  assert.deepEqual(answer, { ok: false, code: "chat_closed", message: "This chat has ended." });
+  assert.equal((await answerWith({ code: "not_allowed" })).status, 403);
+  for (const broken of [
+    { code: "wrong_code" },
+    { code: "toString" },
+    { message: 7 },
+    { message: " " },
+  ]) {
+    const refused = await answerWith(broken);
+    assert.equal(refused.status, 500, JSON.stringify(broken));
+    assert.equal(code(refused.answer), "server_error", JSON.stringify(broken));
+  }
+});
+
 function silenceLog(t: TestContext) {
   const log = t.mock.method(console, "error", () => undefined);
   return () => log.mock.calls.flatMap((call) => call.arguments).join("\n");
@@ -162,6 +187,18 @@ await test("a crash tells the app nothing and keeps typed words out of the log",
   });
   assert.match(logged(), /^Action sendMessage failed: Error P2002\n\s+at /);
   assert.doesNotMatch(logged(), /3075550100|Afton/);
+});
+
+await test("an error's name and code are logged only when they look like labels", async (t) => {
+  const logged = silenceLog(t);
+  const labels = { name: "Rowan Hale", code: "+13075550100" };
+  const crash = Object.assign(new Error("bad value"), labels);
+  const actions = registerActions(chat, {
+    sendMessage: { who: "signed_in", run: () => Promise.reject(crash) },
+  });
+  await send(actions, "sendMessage", { input: message });
+  assert.match(logged(), /^Action sendMessage failed: Error\n\s+at /);
+  assert.doesNotMatch(logged(), /Rowan|3075550100/);
 });
 
 await test("a failed sign-in lookup is a server error, never a way in", async (t) => {

@@ -54,8 +54,18 @@ async function runAction(
     if (!input.success) return refuse("bad_input");
     result = await handler.run(input.data, person);
   }
-  // Parsing drops every field the contract does not list, so a private one cannot slip out.
-  return result.ok ? { ok: true, data: contract.output.parse(result.data) } : result;
+  return checkResult(contract, result);
+}
+
+/** Keeps only what the contract lists, so a private field cannot slip out. */
+function checkResult(contract: Action, result: ActionResult<Action>): ActionResult<Action> {
+  if (result.ok) return { ok: true, data: contract.output.parse(result.data) };
+  const { code, message } = result;
+  const isListed = contract.failures.includes(code) || Object.hasOwn(refusals, code);
+  if (!isListed || typeof message !== "string" || message.trim() === "") {
+    throw new TypeError("A handler gave a failure that is not in its contract");
+  }
+  return { ok: false, code, message };
 }
 
 function readSessionToken(request: Request): string | undefined {
@@ -95,11 +105,13 @@ function statusOf(code: string): number {
   return Object.hasOwn(refusals, code) ? refusals[code as CommonFailure].status : 422;
 }
 
-/** Leaves out the error's message, because it can hold what a person typed. */
+/** Logs only what looks like a built-in label and the places in our code. The rest can hold what a person typed. */
 function describeSafely(error: unknown): string {
   if (!(error instanceof Error)) return "something other than an error was thrown";
-  const code = "code" in error && typeof error.code === "string" ? ` ${error.code}` : "";
+  const name = /^[A-Za-z]{0,60}Error$/.test(error.name) ? error.name : "Error";
+  const hasCode =
+    "code" in error && typeof error.code === "string" && /^[A-Z][A-Z0-9_]{1,40}$/.test(error.code);
   const stack = error.stack?.replace(error.message, () => "") ?? "";
   const places = stack.split("\n").filter((line) => /^\s+at /.test(line));
-  return [error.name + code, ...places].join("\n");
+  return [hasCode ? `${name} ${String(error.code)}` : name, ...places].join("\n");
 }
