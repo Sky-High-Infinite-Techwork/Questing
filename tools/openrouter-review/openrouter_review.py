@@ -165,8 +165,8 @@ class Review:
 
     def submit(self, role, verdict, summary, not_checked, problems):
         """Take a result only when the proof behind it is there."""
-        if role not in self.roles or role in self.results:
-            return "That role is not open. Still open: " + ", ".join(self.open_roles())
+        if role != self.open_roles()[0]:  # only the role whose checklist was shown can be decided
+            return "Not taken: you are doing the %s role now. The others come after it." % self.open_roles()[0]
         if verdict not in ("pass", "fail"):
             return "Not taken: the verdict is pass or fail."
         if verdict == "fail" and not problems:
@@ -367,8 +367,8 @@ def main(argv=None):
     p.add_argument("--post", action="store_true", help="take leases and post results on the PR")
     a = p.parse_args(argv)
     a.roles = a.roles.split(",")
-    if not set(a.roles) <= set(ROLE_SKILLS):
-        p.error("roles are critic, shield and probe")
+    if not set(a.roles) <= set(ROLE_SKILLS) or len(set(a.roles)) != len(a.roles):
+        p.error("roles are critic, shield and probe, each at most once")
     try:
         return review(a)
     except (Stopped, SandboxError, board.Refused, openrouter.Refused, OSError) as err:

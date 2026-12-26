@@ -114,6 +114,19 @@ class ResultTests(unittest.TestCase):
         self.assertIn("ran python3 -m unittest", json.dumps(model.sent[1]))  # the answer arrived before the verdict
         self.assertIn("Now do the shield role", json.dumps(model.sent[2]))
 
+    def test_a_role_is_only_decided_after_its_own_checklist(self):
+        model = Model(PROOF, *[[verdict(role)] for role in ("shield", "probe", "critic", "probe", "shield", "probe")])
+        work = talk(model, roles=ROLES)
+        self.assertEqual(list(work.results), list(ROLES))
+        self.assertEqual(model.turns, [])  # both early shield and probe verdicts, and the second probe, were refused
+        with self.assertRaises(tool.Stopped):
+            talk(Model(PROOF, [verdict("shield")], [verdict("probe")]), roles=ROLES)
+
+    def test_roles_are_named_once(self):
+        for roles in ("critic,critic", "critic,merge", ""):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                tool.main(["--pr", "24", "--roles", roles])
+
     def test_every_page_of_a_long_change_must_be_read(self):
         box = FakeBox()
         box.diffs["big.py"] = "x" * (tool.PAGE + 1)
