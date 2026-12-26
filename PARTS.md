@@ -88,12 +88,14 @@ Branch: section/accounts. Risky: yes (login, database). Blocked by: Foundation.
 
 Finished result: a new adult can sign up, log in, verify ID, and land on Home.
 
-- A1. Server: sign up and log in with a phone code, and sign out by an end key that can only end its own session, as a contract change. Owns: server/src/accounts/.
+- A1. Server: sign up and log in with a phone code. Owns: server/src/accounts/.
 - A2. Screens: welcome, name and number, code, where you live, not there yet. Owns: app/screens/accounts/signup/.
 - A3. ID check through the provider. Owns: app/screens/accounts/id/, server/src/accounts/id/.
 - A4. Onboarding: what brings you here, emergency contact, promise, permissions. Owns: app/screens/accounts/onboarding/.
 - A5. Home screen: greeting, next step, current job, regular card, Find work, Post a quest. Built with empty places that posting, map-and-search, live-work and regulars fill. Owns: app/screens/home/.
 - A6. Background check: disclosure, consent, paying the provider cost, status and badge. Hidden behind a flag. Blocked by: payments-services part A. Owns: app/screens/accounts/background/, server/src/accounts/background/.
+- A7. Sign out by an end key that can only end its own session. A contract change. Owns: server/src/accounts/end-key/.
+- A8. Move the built sign-up, onboarding and Home screens onto the shared screen parts, saved answers and offline states. Blocked by: shared-base. Owns: the screen files of A2, A4 and A5.
 
 ### posting
 
@@ -199,7 +201,7 @@ Branch: section/offline-maps. Risky: no. Blocked by: map-and-search.
 
 Finished result: a downloaded area still shows roads and saved jobs with no signal.
 
-- O1. Download this area and the offline maps list. Owns: app/screens/offline/.
+- O1. Download this area and the offline maps list. Starts with a trial on both simulated phones: download, cut the network, pan and zoom, and interrupt a replacement download. It does not wait for phone-build. Owns: app/screens/offline/.
 - O2. Offline job refresh, with the age number on stale jobs. Owns: app/offline/.
 
 ## Wave 4
