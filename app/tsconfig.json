@@ -1,3 +1,8 @@
 {
-  "extends": ["expo/tsconfig.base", "../tsconfig.base.json"]
+  "extends": ["expo/tsconfig.base", "../tsconfig.base.json"],
+  "compilerOptions": {
+    // The shared contracts import each other with their .ts endings, so Node can run them as they are.
+    "allowImportingTsExtensions": true,
+    "types": ["jest"]
+  }
 }
