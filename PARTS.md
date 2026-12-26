@@ -15,6 +15,7 @@ Plans and decisions live in the private repo SkyyPlayz/Questing-Ops: 06-plans/bu
 - "Blocked by" lists what must be merged into main before the part is ready.
 - A part is ready as soon as every blocker is merged into main. There is no limit on how many parts are ready.
 - Each part owns its own files, so parallel sessions do not edit the same files.
+- When one part owns a folder and another part owns a folder inside it, the part with the most exact path owns it, and the outer part leaves it alone. For example, A1 owns server/src/accounts/ but not server/src/accounts/id/ (A3), background/ (A6) or end-key/ (A7), and S5 owns server/deploy/ but not server/deploy/test/ (E12).
 - Section 0, Foundation, merges first and alone. Nothing else starts before it is on main.
 - Risky: yes means the part touches login, payments, the database or workflows.
 - The parts inside each section are a draft. The builder may change them when writing the detailed plan, as long as the files each part owns stay separate.
@@ -79,7 +80,7 @@ Branch: section/phone-build. Risky: yes (workflows, native). Blocked by: Foundat
 
 Finished result: the app installs on a real iPhone and a real Android phone, and talks to a test site that uses the fake services.
 
-- E1. Phone build for real phones: app ids and config, a signed build for Android and for iPhone, the commit id inside every build, the install link and TestFlight, and the update channel. Owns: app config, .github/workflows/phone-build.yml.
+- E1. Phone build for real phones: app ids and config, a signed build for Android and for iPhone, the commit id inside every build, the install link and TestFlight, and the update channel. The Android build needs nothing from Skyy. Only the signed iPhone build and TestFlight wait for Skyy's Apple developer account; the rest of E1 does not wait for it. Owns: app config, .github/workflows/phone-build.yml.
 - E12. Test site: main deploys the server with the fake services, and shows its commit id. Waits for Skyy's hosting accounts. Owns: server/deploy/test/.
 
 ### accounts
@@ -95,7 +96,7 @@ Finished result: a new adult can sign up, log in, verify ID, and land on Home.
 - A5. Home screen: greeting, next step, current job, regular card, Find work, Post a quest. Built with empty places that posting, map-and-search, live-work and regulars fill. Owns: app/screens/home/.
 - A6. Background check: disclosure, consent, paying the provider cost, status and badge. Hidden behind a flag. Blocked by: payments-services part A. Owns: app/screens/accounts/background/, server/src/accounts/background/.
 - A7. Sign out by an end key that can only end its own session. A contract change. Owns: server/src/accounts/end-key/.
-- A8. Move the built sign-up, onboarding and Home screens onto the shared screen parts, saved answers and offline states. Blocked by: shared-base. Owns: the screen files of A2, A4 and A5.
+- A8. Move the built sign-up, onboarding and Home screens onto the shared screen parts, saved answers and offline states. Blocked by: shared-base, and A2, A4 and A5 merged into the section branch. From then on A8 alone owns those files, and A2, A4 and A5 no longer change them. Owns: the screen files of A2, A4 and A5.
 
 ### posting
 
@@ -175,7 +176,7 @@ Finished result: a person can open Safety, use the silent panic button, the work
 
 ### live-work
 
-Branch: section/live-work. Risky: yes (database). Blocked by: hiring.
+Branch: section/live-work. Risky: yes (database). Blocked by: hiring, shared-base. L2 and L3 need the file store from E6, so no part here is ready on hiring alone.
 
 Finished result: a hired worker can send an ETA, clock in, add proof, and mark done.
 
