@@ -3,6 +3,7 @@ import * as accounts from "@questing/shared/actions/accounts";
 import * as admin from "@questing/shared/actions/admin";
 import * as chat from "@questing/shared/actions/chat";
 import * as disputes from "@questing/shared/actions/disputes";
+import * as files from "@questing/shared/actions/files";
 import * as hiring from "@questing/shared/actions/hiring";
 import * as live from "@questing/shared/actions/live";
 import * as maps from "@questing/shared/actions/maps";
@@ -19,6 +20,7 @@ export const contracts = {
   ...admin,
   ...chat,
   ...disputes,
+  ...files,
   ...hiring,
   ...live,
   ...maps,
