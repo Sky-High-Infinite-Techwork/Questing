@@ -24,10 +24,10 @@ enum Palette {
   sage
 }
 
+/// Auto follows the phone.
 enum ColorMode {
   light
   dark
-  /// Follows the phone.
   auto
 }
 

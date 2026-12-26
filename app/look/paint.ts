@@ -1,6 +1,7 @@
 // Works out every color in the scenery for one moment: the season, the hour, the weather and the theme.
-import type { ColorMode, Palette } from "@questing/shared/choices";
+import type { Palette } from "@questing/shared/choices";
 
+import type { ShownMode } from "../theme/colors";
 import { clamp, ease, hex, mix, rgb, type Rgb } from "./color";
 import type { Season } from "./seasons";
 import type { Sky } from "./sun";
@@ -65,7 +66,7 @@ interface Cast {
 }
 
 // prettier-ignore
-const CAST: Record<Palette, Record<ColorMode, Cast>> = {
+const CAST: Record<Palette, Record<ShownMode, Cast>> = {
   harbor: {
     light: {
       haze: "#A9C4EE", tint: "#5B86CC", snow: "#FFFFFF", snowShade: "#DCE8FA",
@@ -203,7 +204,7 @@ interface Moment {
   sky: Pick<Sky, "sunHeight" | "isAfternoon">;
   weather: Weather;
   palette: Palette;
-  colorMode: ColorMode;
+  colorMode: ShownMode;
 }
 
 export function paint({ season, sky, weather, palette, colorMode }: Moment): Scene {
