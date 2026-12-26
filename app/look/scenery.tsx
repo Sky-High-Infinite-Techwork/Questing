@@ -1,9 +1,11 @@
 // The mountain valley behind a screen's heading. It follows the season, the hour and the weather.
 import { memo } from "react";
-import { StyleSheet, View } from "react-native";
+import { Animated, StyleSheet, View } from "react-native";
 import Svg, { Circle, Defs, G, LinearGradient, Path, Stop } from "react-native-svg";
 
+import { useReduceMotion } from "../theme/motion";
 import { useTheme } from "../theme/theme";
+import { Clouds, FallingAir, useClock } from "./air";
 import { MOUNTAINS } from "./mountains";
 import type { Scene } from "./paint";
 import { Aspen, at, FAR_MEADOW, NEAR_MEADOW, Pine, Plants } from "./plants";
@@ -29,11 +31,14 @@ const SIDES = ["middle", "shade", "sunny"] as const;
 interface Props {
   view: ValleyView;
   width: number;
+  /** Set while the screen is out of sight, so nothing moves for nobody. */
+  isPaused: boolean;
 }
 
 /** Fills the box it is put in, with the valley at the bottom. It is only a picture, so screen readers skip it. */
-export function Scenery({ view, width }: Props) {
+export function Scenery({ view, width, isPaused }: Props) {
   const { colors } = useTheme();
+  const isMoving = !useReduceMotion() && !isPaused;
   const { season, sky, scene } = view;
   const [top, middle, horizon] = scene.sky;
   const scale = width / WIDTH;
@@ -67,8 +72,10 @@ export function Scenery({ view, width }: Props) {
           ]}
         />
         <View style={[styles.moon, place(sky.moon), { opacity: scene.moonStrength }]} />
+        <Clouds scene={scene} isMoving={isMoving} />
         <Land scene={scene} season={season} />
-        <Flowers scene={scene} season={season} />
+        <Flowers scene={scene} season={season} isMoving={isMoving} />
+        {isMoving && <FallingAir scene={scene} height={HEIGHT} />}
       </View>
       <View
         style={[
@@ -197,15 +204,19 @@ const SNOW_PATCHES = [
   [376, 74, 22],
 ] as const;
 
-/** Grass and flowers, on a layer of their own over the ground. */
-const Flowers = memo(function Flowers({ scene, season }: { scene: Scene; season: Season }) {
+/** Grass and flowers, swaying together from their roots. */
+function Flowers({ scene, season, isMoving }: { scene: Scene; season: Season; isMoving: boolean }) {
+  const clock = useClock(5.5, isMoving, true);
+  const skewX = clock.interpolate({ inputRange: [0, 1], outputRange: ["-1.6deg", "1.8deg"] });
   return (
-    <Svg width={WIDTH} height={90} style={styles.flowers}>
-      <Plants meadow={FAR_MEADOW} season={season} land={scene.land} />
-      <Plants meadow={NEAR_MEADOW} season={season} land={scene.land} />
-    </Svg>
+    <Animated.View style={[styles.flowers, { transform: [{ skewX }] }]}>
+      <Svg width={WIDTH} height={90}>
+        <Plants meadow={FAR_MEADOW} season={season} land={scene.land} />
+        <Plants meadow={NEAR_MEADOW} season={season} land={scene.land} />
+      </Svg>
+    </Animated.View>
   );
-});
+}
 
 const styles = StyleSheet.create({
   box: { overflow: "hidden" },
@@ -221,6 +232,12 @@ const styles = StyleSheet.create({
     backgroundImage:
       "radial-gradient(circle at 50% 50%, #F1F4FF 0%, #F1F4FF 9.6%, rgba(206, 220, 255, 0.34) 10.6%, rgba(170, 195, 255, 0.12) 28%, rgba(170, 195, 255, 0) 66%)",
   },
-  flowers: { position: "absolute", top: MEADOW_TOP },
+  flowers: {
+    position: "absolute",
+    top: MEADOW_TOP,
+    width: WIDTH,
+    height: 90,
+    transformOrigin: "50% 100%",
+  },
   foot: { position: "absolute", left: 0, right: 0, bottom: 0, height: 110 },
 });

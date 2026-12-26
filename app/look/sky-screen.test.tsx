@@ -1,5 +1,5 @@
 import { act, render, screen } from "@testing-library/react-native";
-import { AppState, Text } from "react-native";
+import { AccessibilityInfo, Animated, AppState, Text } from "react-native";
 
 import { ThemeProvider } from "../theme/theme";
 import * as painter from "./paint";
@@ -25,6 +25,7 @@ function Valley({ weather = "clear", isPaused = false }: Partial<Parameters<type
     <ThemeProvider>
       <SkyScreen
         weather={weather}
+        title={<Text>Questing</Text>}
         heading={<Text>Good morning</Text>}
         endSpace={100}
         isPaused={isPaused}
@@ -35,17 +36,33 @@ function Valley({ weather = "clear", isPaused = false }: Partial<Parameters<type
   );
 }
 
-async function open() {
-  const { rerender } = await render(<Valley />);
-  return { rerender };
+async function open({
+  reduceMotion = false,
+  ...props
+}: { reduceMotion?: boolean } & Partial<Parameters<typeof SkyScreen>[0]> = {}) {
+  jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockResolvedValue(reduceMotion);
+  const loop = jest.spyOn(Animated, "loop");
+  const { rerender } = await render(<Valley {...props} />);
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(10);
+  });
+  return { loop, rerender };
 }
 
-test("shows the words and what follows, and hides the picture from screen readers", async () => {
+test("shows the bar, the words and what follows, and hides the picture from screen readers", async () => {
   await open();
-  for (const words of ["Good morning", "Next step"]) {
+  for (const words of ["Questing", "Good morning", "Next step"]) {
     expect(screen.getByText(words)).toBeVisible();
   }
   expect(screen.queryAllByRole("image")).toEqual([]);
+});
+
+test("the valley moves, unless Reduce Motion is on or the screen is out of sight", async () => {
+  expect((await open()).loop).toHaveBeenCalled();
+  jest.restoreAllMocks();
+  expect((await open({ reduceMotion: true, weather: "rain" })).loop).not.toHaveBeenCalled();
+  jest.restoreAllMocks();
+  expect((await open({ isPaused: true })).loop).not.toHaveBeenCalled();
 });
 
 test("the light follows the clock each minute, and stops while out of sight", async () => {
@@ -78,4 +95,24 @@ test("coming back to the app shows the right hour at once", async () => {
     });
   });
   expect(paint.mock.lastCall?.[0].sky.sunHeight).toBeLessThan(-20);
+});
+
+test("the top bar folds as the screen scrolls, and opens again at the top", async () => {
+  // The phone moves the scroll value itself, which a test cannot do, so this sets it by hand.
+  const listen = jest.spyOn(Animated, "event");
+  const { rerender } = await open();
+  const scroll = listen.mock.lastCall?.[0][0] as {
+    nativeEvent: { contentOffset: { y: Animated.Value } };
+  };
+  const scrollTo = async (y: number) => {
+    scroll.nativeEvent.contentOffset.y.setValue(y);
+    await rerender(<Valley />);
+  };
+  const title = () => screen.getByTestId("bar title");
+
+  expect(title()).toHaveStyle({ transform: [{ translateY: 0 }, { scale: 1 }] });
+  await scrollTo(300);
+  expect(title()).toHaveStyle({ transform: [{ translateY: -5 }, { scale: 0.773 }] });
+  await scrollTo(0);
+  expect(title()).toHaveStyle({ transform: [{ translateY: 0 }, { scale: 1 }] });
 });
