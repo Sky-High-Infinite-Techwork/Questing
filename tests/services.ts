@@ -1,5 +1,5 @@
 // One isolated provider set per test. Only the test gets the controls and receipts.
-import type { Services } from "../server/src/services/slots.ts";
+import type { IdCheck, IdCheckResult, Services } from "../server/src/services/slots.ts";
 
 type Hold = {
   cents: number;
@@ -7,9 +7,18 @@ type Hold = {
   paidTo?: string;
 };
 
+type FakeIdCheck = {
+  person: string;
+  result: IdCheckResult;
+  /** Set this to stand for a check the provider has ended, so its page can't open again. */
+  isEnded: boolean;
+};
+
 export function fakeServices() {
   const offline = new Set<keyof Services>();
-  const verified = new Set<string>();
+  // By check id, oldest first. A test sets a result to stand for the person using the page.
+  const idChecks = new Map<string, FakeIdCheck>();
+  let pagesOpened = 0;
   const texts: { phone: string; code: string }[] = [];
   const notifications: { person: string; message: string }[] = [];
   const payouts: { id: string; worker: string; cents: number }[] = [];
@@ -27,6 +36,12 @@ export function fakeServices() {
     const hold = holds.get(id);
     if (!hold) throw new Error("unknown hold");
     return hold;
+  }
+
+  function lookupIdCheck({ provider, id }: IdCheck) {
+    const found = idChecks.get(id);
+    if (provider !== "fake" || !found) throw new Error("unknown ID check");
+    return found;
   }
 
   const services: Services = {
@@ -78,8 +93,22 @@ export function fakeServices() {
         }),
     },
     identity: {
-      check: (person) => call("identity", () => verified.has(person)),
+      openPage: (person, last) =>
+        call("identity", () => {
+          if (!person.trim()) throw new Error("missing person");
+          const previous = last && lookupIdCheck(last);
+          if (previous && previous.person !== person) throw new Error("someone else's ID check");
+          // Named after what was asked, so asking twice finds the same check.
+          const id = last && !previous?.isEnded ? last.id : `${last?.id ?? person}:next`;
+          const check = idChecks.get(id) ?? { person, result: "photos_missing", isEnded: false };
+          if (check.result === "passed") throw new Error("ID check already passed");
+          idChecks.set(id, check);
+          pagesOpened += 1;
+          const pageUrl = `https://id.example/${encodeURIComponent(id)}/${String(pagesOpened)}`;
+          return { check: { provider: "fake", id }, pageUrl };
+        }),
+      result: (check) => call("identity", () => lookupIdCheck(check).result),
     },
   };
-  return { services, offline, verified, texts, notifications, payouts };
+  return { services, offline, idChecks, texts, notifications, payouts };
 }

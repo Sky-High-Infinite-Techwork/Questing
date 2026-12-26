@@ -9,5 +9,26 @@ export interface Services {
   };
   sms: { sendCode(phone: string, code: string): Promise<void> };
   push: { send(person: string, message: string): Promise<void> };
-  identity: { check(person: string): Promise<boolean> };
+  identity: {
+    /**
+     * Gives a page where the person can send their photos. Their last check is opened again while it
+     * can still be used. If it can't, or there is none, a new one starts. Asking twice with the same
+     * values gives the same check. The page address is private, works once, and is never stored.
+     */
+    openPage(person: string, last: IdCheck | null): Promise<{ check: IdCheck; pageUrl: string }>;
+    result(check: IdCheck): Promise<IdCheckResult>;
+  };
 }
+
+/** Points at one check. The photos and what they show stay with the provider that ran it. */
+export interface IdCheck {
+  readonly provider: string;
+  readonly id: string;
+}
+
+/**
+ * How a check stands. "photos_missing" means nothing has been sent yet. The provider's birth date
+ * decides "under_18" behind this slot, even when the ID itself is good, and is never passed on.
+ */
+export type IdCheckResult =
+  "passed" | "still_checking" | "photos_missing" | "under_18" | "check_failed";

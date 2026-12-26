@@ -68,17 +68,61 @@ await test("a hold retried after release rejects, and a new key starts a new hol
   assert.deepEqual(payouts, [{ id: second, worker: "worker", cents: 1200 }]);
 });
 
-await test("separate fixtures never share messages, identity results or holds", async () => {
+await test("an ID check is opened again until it ends, always on a fresh page", async () => {
+  const {
+    services: { identity },
+    idChecks,
+  } = fakeServices();
+  const [first, twice] = await Promise.all([
+    identity.openPage("person", null),
+    identity.openPage("person", null),
+  ]);
+  assert.deepEqual(twice.check, first.check);
+  assert.notEqual(twice.pageUrl, first.pageUrl);
+  assert.equal(await identity.result(first.check), "photos_missing");
+
+  const held = idChecks.get(first.check.id);
+  assert.ok(held);
+  held.result = "check_failed";
+  assert.equal(await identity.result(first.check), "check_failed");
+  assert.deepEqual((await identity.openPage("person", first.check)).check, first.check);
+
+  held.isEnded = true;
+  const [next, nextTwice] = await Promise.all([
+    identity.openPage("person", first.check),
+    identity.openPage("person", first.check),
+  ]);
+  assert.notDeepEqual(next.check, first.check);
+  assert.deepEqual(nextTwice.check, next.check);
+  assert.equal(await identity.result(next.check), "photos_missing");
+});
+
+await test("an ID check belongs to one person, and a passed one has no page", async () => {
+  const {
+    services: { identity },
+    idChecks,
+  } = fakeServices();
+  const { check } = await identity.openPage("person", null);
+  assert.notDeepEqual((await identity.openPage("other", null)).check, check);
+  await assert.rejects(identity.openPage("other", check), /someone else/);
+  await assert.rejects(identity.openPage("", null), /missing person/);
+  await assert.rejects(identity.result({ ...check, provider: "another" }), /unknown/);
+  const held = idChecks.get(check.id);
+  assert.ok(held);
+  held.result = "passed";
+  await assert.rejects(identity.openPage("person", check), /already passed/);
+});
+
+await test("separate fixtures never share messages, ID checks or holds", async () => {
   const a = fakeServices();
   const b = fakeServices();
   await a.services.sms.sendCode("phone", "sample");
   await a.services.push.send("person", "New offer");
   assert.deepEqual(a.texts, [{ phone: "phone", code: "sample" }]);
   assert.deepEqual(a.notifications, [{ person: "person", message: "New offer" }]);
-  a.verified.add("person");
-  assert.equal(await a.services.identity.check("person"), true);
-  assert.equal(await a.services.identity.check("other"), false);
-  assert.equal(await b.services.identity.check("person"), false);
+  const { check } = await a.services.identity.openPage("person", null);
+  assert.equal(await a.services.identity.result(check), "photos_missing");
+  await assert.rejects(b.services.identity.result(check), /unknown/);
   assert.deepEqual(b.texts, []);
   assert.deepEqual(b.notifications, []);
   const id = await a.services.payments.hold("job", 100);
@@ -86,14 +130,15 @@ await test("separate fixtures never share messages, identity results or holds", 
 });
 
 await test("outages reject without effects and recovery allows a retry", async () => {
-  const { services, offline, texts, notifications, payouts } = fakeServices();
+  const { services, offline, idChecks, texts, notifications, payouts } = fakeServices();
   const id = await services.payments.hold("job", 100);
   await services.payments.capture(id);
   offline.add("payments").add("sms").add("push").add("identity");
   await assert.rejects(services.payments.payout(id, "worker"), /offline/);
   await assert.rejects(services.sms.sendCode("phone", "sample"), /offline/);
   await assert.rejects(services.push.send("person", "Hello"), /offline/);
-  await assert.rejects(services.identity.check("person"), /offline/);
+  await assert.rejects(services.identity.openPage("person", null), /offline/);
+  assert.equal(idChecks.size, 0);
   assert.deepEqual([texts, notifications, payouts], [[], [], []]);
   offline.clear();
   await services.payments.payout(id, "worker");
