@@ -93,7 +93,9 @@ See if the seat really started:
 python3 tools/post-result/wake.py status --pr 28 --to dot
 ```
 
-Exit 0 means it took a lease, posted a result, or was asked under 5 minutes ago. Exit 1 means do not wait for it.
+Exit 0 means it took a lease, posted a result, or was asked under 5 minutes ago. It names the roles the seat took and the ones it did not. Exit 1 means do not wait for it. Nothing starts by itself then: another seat that may do the check has to take it.
+
+An old ask only counts if it could have started the seat: every field right, sent after the checks were green, and the label on. If not, `send` posts a new one. If the seat took only some roles, ask for the rest with `--roles`.
 
 ## Tests
 

@@ -62,25 +62,34 @@ def build_ask(a):
     return "\n".join(lines)
 
 
-def asks_for(comments, seat, number, sha):
-    """Complete asks to this seat for this head, from this tool or written by hand. The fields may be on any line,
-    because the listeners read the whole comment. An ask with a field missing started nobody, so it is skipped."""
-    needed = (r"#%d\b" % number, sha, r"\b(%s)\b" % "|".join(pr.CHECK_ROLES), r"\bround\W{0,5}\d")
-    start = "[wake %s]" % seat
-    bodies = [(c, (c.get("body") or "").lstrip()) for c in comments]
-    return [c for c, body in bodies
-            if body.lower().startswith(start) and all(re.search(n, body, re.I) for n in needed)]
+def asks_for(comments, seat, number, sha, label_on, green_at):
+    """Asks to this seat for this head that could start it, from this tool or written by hand. The fields may be on
+    any line, because the listeners read the whole comment. Anything else started nobody, so it is skipped: a field
+    missing or wrong, sent before the checks were green, or no label on the PR."""
+    if not green_at or not label_on:
+        return []
+    needed = (r"#%d\b" % number, r"\b%s\b" % sha, r"\bseat\W{1,5}%s\b" % seat,
+              r"\bprovider\W{1,5}%s\b" % SEATS[seat]["provider"], r"\b(%s)\b" % "|".join(pr.CHECK_ROLES),
+              r"\bround\W{1,5}[1-%d]\b" % MAX_ROUND)
+    found = []
+    for c in comments:
+        body, at = (c.get("body") or "").lstrip(), pr.parse_time(c.get("created_at"))
+        if body.lower().startswith("[wake %s]" % seat) and all(re.search(n, body, re.I) for n in needed):
+            if at and at >= green_at:
+                found.append(c)
+    return found
 
 
 def taken_by(comments, seat, sha):
-    """What shows the seat really took this head: a result, or a live lease."""
+    """The roles the seat really took on this head, each with what shows it: a result, or a live lease."""
+    taken = {}
     for role in pr.CHECK_ROLES:
-        for kind, found in (("result", pr.results_for(comments, role, sha)),
-                            ("lease", pr.live_leases(comments, role, sha))):
+        for kind, found in (("lease", pr.live_leases(comments, role, sha)),
+                            ("result", pr.results_for(comments, role, sha))):
             for item in found:
                 if is_seat(item["seat"], seat):
-                    return "%s %s by %s" % (role, kind, item["seat"])
-    return None
+                    taken[role] = "%s %s by %s" % (role, kind, item["seat"])
+    return taken
 
 
 def minutes_since(comment):
@@ -88,10 +97,24 @@ def minutes_since(comment):
     return (datetime.now(timezone.utc) - at).total_seconds() / 60 if at else 0
 
 
-def soft_checks_passed(a, token):
-    path = "/repos/%s/commits/%s/check-runs?check_name=soft-checks&per_page=100" % (a.repo, a.sha)
-    runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
-    return any(r.get("name") == "soft-checks" and r.get("conclusion") == "success" for r in runs)
+def green_since(a, sha, token):
+    """When soft-checks and full-checks had both passed on this head. None if one of them has not."""
+    times = []
+    for name in ("soft-checks", "full-checks"):
+        path = "/repos/%s/commits/%s/check-runs?check_name=%s&per_page=100" % (a.repo, sha, name)
+        runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
+        done = [pr.parse_time(r.get("completed_at")) for r in runs
+                if r.get("name") == name and r.get("conclusion") == "success"]
+        if not done or None in done:
+            return None
+        times.append(max(done))
+    return max(times)
+
+
+def label_is_on(pull, seat):
+    """Grok needs no label, so for Grok this is always true."""
+    label = SEATS[seat]["label"]
+    return not label or label in [l.get("name") for l in pull.get("labels") or []]
 
 
 def change(what, call, *args):
@@ -122,20 +145,25 @@ def do_send(a, token):
     if any(is_seat(b, a.to) for b in builders[0]):
         raise pr.Refused("seat %s built this PR, so it can't review it." % a.to)
     problems = pr.ci_problems(a.repo, a.sha, token, base="main", label="checks")
-    if not problems and not soft_checks_passed(a, token):  # ci_problems needs only full-checks, and the ask names both
-        problems = ["checks: the soft-checks test job did not run and pass on this head"]
+    green_at = None if problems else green_since(a, a.sha, token)
+    if not problems and not green_at:  # ci_problems needs only full-checks, and the ask names both
+        problems = ["checks: soft-checks and full-checks have not both passed on this head"]
     if problems:
         raise pr.Refused("%s. Send the ask once the checks are green." % "; ".join(problems))
     comments = pr.list_comments(a.repo, a.pr, token)
     taken = taken_by(comments, a.to, a.sha)
-    if taken:
-        raise pr.Refused("seat %s already has this head (%s)." % (a.to, taken))
-    label = SEATS[a.to]["label"]
-    on = label in [l.get("name") for l in pull.get("labels") or []]
-    asked = bool(asks_for(comments, a.to, a.pr, a.sha))
-    # The label starts duet. An ask without it started nobody, so only the label is still missing.
-    if asked and (a.to != "duet" or on):
+    again = [taken[role] for role in a.roles if role in taken]
+    if again:
+        raise pr.Refused("seat %s already has this head (%s). Ask only for the roles it has not taken." % (
+            a.to, ", ".join(again)))
+    label, on = SEATS[a.to]["label"], label_is_on(pull, a.to)
+    # A seat that took some roles has answered its ask, so the others need a new one.
+    asks = [] if taken else asks_for(comments, a.to, a.pr, a.sha, True, green_at)
+    if asks and on:
         raise pr.Refused("seat %s already has a complete ask for this head. Leave it for the heartbeat." % a.to)
+    # The label going on starts duet, so with the ask there only the label is missing. For dot the comment has to come
+    # after the label, so an ask without it needs a new one.
+    asked = bool(asks) and a.to == "duet"
     for seat.role in a.roles:
         # A risky PR has two places for each role, so one other checker's claim leaves room for this seat.
         # On any other PR one result fills the only place, even after its lease has run out.
@@ -174,15 +202,18 @@ def do_send(a, token):
 
 def do_status(a, token):
     """Exit 0 when the seat took the job or may still be starting. Exit 1 when nobody should wait for it."""
-    sha = pr.head_sha(a.repo, a.pr, token)[0]
+    pull = pr.get_pull(a.repo, a.pr, token)
+    sha = pull["head"]["sha"].lower()
     comments = pr.list_comments(a.repo, a.pr, token)
     taken = taken_by(comments, a.to, sha)
     if taken:
-        print("Accepted: %s on %s." % (taken, sha[:8]))
+        left = [role for role in pr.GATE_ROLES if role not in taken]
+        print("Accepted: %s on %s.%s" % (", ".join(taken.values()), sha[:8],
+                                         " Not taken: %s." % ", ".join(left) if left else ""))
         return 0
-    asks = asks_for(comments, a.to, a.pr, sha)
+    asks = asks_for(comments, a.to, a.pr, sha, label_is_on(pull, a.to), green_since(a, sha, token))
     if not asks:
-        print("Not asked: no complete ask to %s for %s. Do not wait for it." % (a.to, sha[:8]))
+        print("Not asked: no ask that could start %s on %s. Do not wait for it." % (a.to, sha[:8]))
         return 1
     waited = min(minutes_since(c) for c in asks)
     if waited < START_MINUTES:
@@ -201,7 +232,8 @@ def main(argv=None):
     send.add_argument("--sha", required=True, help="full 40-character head SHA")
     send.add_argument("--to", choices=sorted(SEATS), required=True, help="the seat to wake")
     send.add_argument("--from", dest="sender", required=True, help="your seat name")
-    send.add_argument("--round", type=round_number, required=True, help="1 for the first ask on this PR, then 2, up to %d" % MAX_ROUND)
+    send.add_argument("--round", type=round_number, required=True,
+                      help="1 for the first ask on this PR, then 2, up to %d" % MAX_ROUND)
     send.add_argument("--roles", type=roles_list, default=["critic", "shield", "probe"])
     send.add_argument("--details", help="what changed since the last round, or what to look at")
     send.add_argument("--dry-run", action="store_true", help="run every check and print the ask, post nothing")
