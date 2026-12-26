@@ -489,13 +489,13 @@ def do_lease(a, token):
 
 
 def do_result(a, token):
+    if a.provider == "openrouter" and not outside_model(a.seat, a.model):
+        raise Refused("An OpenRouter result needs a model from an outside company, like moonshotai/kimi, and the seat "
+                      "named after it, like openrouter-moonshotai. Nothing was posted.")
     check_head(a.repo, a.pr, a.sha, token)
     check_not_builder(a, token)
     if not a.model:
         raise Refused("--model is required for a result, so the model used can be checked. Nothing was posted.")
-    if a.provider == "openrouter" and not outside_model(a.seat, a.model):
-        raise Refused("An OpenRouter result needs a model from an outside company, like moonshotai/kimi, and the seat "
-                      "named after it, like openrouter-moonshotai. Nothing was posted.")
     _, _, _, risky, bmodels = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
     risky = bool(risky) and base_ref(a.repo, a.pr, token) == "main"
     human_built = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)[2] == "human claim"
