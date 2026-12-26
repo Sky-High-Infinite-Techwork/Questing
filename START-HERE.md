@@ -53,18 +53,60 @@ Skyy, Dec 22, 2026, 6:17 and 6:20 AM MT.
 Skyy, Dec 26, 2026. Plans come before building, in three layers: the whole app, then each section, then a few lines for each small PR. The whole app plan is checked by another company's AI. A section plan is checked by a new session, which can be the same AI. A section is not built until its plan has passed. Accounts had already started, so it keeps going.
 The plans are private, so they live in Questing-Ops. How they are written and checked is in its START-HERE.md, under "Planning".
 
+## Changes the design doesn't show
+
+Skyy, Dec 26, 2026. This is for every AI, and it is part of finishing the job. Read this whole section before you file a note. When a plan or a build adds or changes something people will see, and the design doesn't show it, write a note so the design gets updated. That covers a new screen, sheet, button or switch, changed words, and any error, offline or empty state.
+
+1. Look in the design first, `03-frontend/phase-1-design/artifact/App.dc.html` in Questing-Ops. Only real differences need a note.
+2. Check whether a note there already covers it, such as one from the section plan. If so, link that one.
+3. If not, add a new file in `03-frontend/phase-1-design/` in Questing-Ops, named like `2026-12-26-short-name.md`. One per change or closely related batch. A plan adds it in the plan PR. A build opens its own PR here first, with the line in step 6 set to `pending`, then adds the note in a small PR there.
+4. Start it with "For the scheduled Claude Phase 1 design sync." Then say why, which screen, what to add, the exact words, when it shows, and its first, error and no-signal states. Say what Skyy decided, what was picked, and what is still open.
+5. Never edit a note that is listed in `artifact/SYNC.json`, and never edit an `artifact/` folder. Add a new note. Do not end a title with "(sync)".
+6. Put one line in your PR body here. It is always one of these, and it must be true:
+   - `Design note: <link>` once the note has a link. A link to its open PR in Questing-Ops counts.
+   - `Design note: pending` when a note is needed and has no link yet. Swap it for the link as soon as you have it.
+   - `Design note: none needed` only when the design already shows everything people will see.
+7. A part PR may merge into its section branch while the line says `pending`, so building never waits. The part's job issue is not marked done, and no PR merges into main, until the link is there.
+
+If you can't open a PR in Questing-Ops:
+
+1. Set the line to `Design note: pending`.
+2. On the part issue, ask for a seat with Questing-Ops access to write the note. Give only this PR's number and the names of the screens or files here that changed. Never put the note's text or anything from the design on the issue.
+3. The helper reads this PR and the design, writes the note in Questing-Ops, and replies on the issue with only its link.
+4. The builder puts that link in the PR body, then marks the part done. If the builder has stopped, the helper does both.
+
+The design is private, so write the details in Questing-Ops, not here. The full rule is in its START-HERE.md, under the same name. Do not wait for the design to be updated. Keep building.
+
+## Skyy signs off on major things first
+
+Skyy, Dec 26, 2026. This is for every AI, for plans and for builds. Words people agree to, promise or accept (agreements, promises, terms, consents, rules people must follow), and the major details of whole new pages or steps, need Skyy's sign-off in the design before the exact version is built. Button labels, short help text, and error, empty, loading and no-signal states do not. If you can't tell, treat it as major.
+
+1. The list of what is signed is `03-frontend/SIGN-OFFS.md` in Questing-Ops. Only "Signed off" there counts. Being in the design, in a plan or already in the app does not.
+2. Signed off: build exactly what was signed.
+3. Not signed off: write the design note with its questions for Skyy, and add a "Waiting" row to the list. The full steps are in the START-HERE.md there, under the same name. The design project asks Skyy, draws the answers, and gets the sign-off on what it drew. An answer alone is not a sign-off. Do not ask in a build chat, and do not build a suggested answer as final.
+4. Keep building the groundwork meanwhile: the page, the layout, the buttons and the server side. Where the exact words or details go, show "Waiting for sign-off", with a code comment that has its number from the list, like `SIGN-OFF S1`. Groundwork can merge into the section branch and into main.
+5. Open a job here to put in the signed-off version, with its number in the title, and label it blocked. This repo is public, so give the number and the file names, not the words. A heartbeat marks it ready after the sign-off.
+6. No release while anything in it waits. Before a release, `git grep "SIGN-OFF " -- app server shared` finds nothing, and the list has no "Waiting" row for something in the release.
+
+If you can't open Questing-Ops, treat it as not signed off, build the groundwork with `SIGN-OFF pending` as the comment, and ask for help on the part issue as in "Changes the design doesn't show". The helper gives you the number. Swap it in before the part is marked done.
+
 ## Section into main
 
-Skyy, Dec 26, 2026. Every section does these four steps, in this order, before it merges into main. Steps 1 and 2 come before the PR into main opens. Steps 3 and 4 happen on that PR.
+Skyy, Dec 26, 2026 (step 4 changed later that day). Every section does these four steps, in this order, before it merges into main. Steps 1 and 2 come before the PR into main opens. Steps 3 and 4 happen on that PR.
 
 1. Finished plan. The section plan passed its check, and it matches what was built.
-2. Up to date. Bring the latest main into the section branch, fix what breaks, and get the soft checks green. Do it before the full test, and whenever a shared piece the section uses lands on main. Never force push.
+2. Up to date. Bring the latest main into the section branch through a pull request: make a branch from the section branch, merge main into it, fix what breaks, and open a PR into the section branch. When the soft checks are green, merge it with a merge commit, not a squash, so later updates do not bring back old conflicts. GitHub refuses a direct push to a section branch unless soft-checks already passed on that commit. Creating a new section branch still works by push. The size limit for part PRs does not apply here. Do it before the full test, and whenever a shared piece the section uses lands on main. Never force push.
 3. Full test. A seat that did not build the section runs the whole section in the app, start to finish, as part of the big final pass. That includes errors, going back, and no signal. The main paths are also automatic run-through tests that stay in this repo, so later sections run them too.
-4. Real phone. Someone installs the app on a real phone and uses the section, once with a signal and once in airplane mode. A browser or a web page does not count. Ask Skyy for this once, last, when everything else is green.
+4. Simulated phones. GitHub Actions builds the app and runs the section's main paths on a simulated iPhone and a simulated Android, once with a signal and once with none. Both must be green on the exact head that merges. A browser or a web page does not count. It can run at the same time as step 3, and it needs nothing from Skyy. The iPhone simulator has no airplane mode, so cut the app off from the server another way, and say how in the run.
 
-The section issue records the proof: a link to the passed plan check, and the phone test's date, phone, head SHA and result. Whoever merges the section PR checks that both are there.
-If a step cannot be done yet, the section waits on its branch. Do not skip the step. Say what is missing on the section issue.
+The section issue records the proof: a link to the passed plan check, and a link to the simulated phone run with its head SHA. Whoever merges the section PR checks that both are there.
+If a step cannot be done yet, for example because the simulated phone run is not built, the section waits on its branch. Do not skip the step. Say what is missing on the section issue.
 A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks.
+
+## Real phone test
+
+Skyy uses the app on a real phone once per batch of sections, and before each release (Skyy, Dec 26, 2026). It never holds up a section on its way to main. A batch is one wave in PARTS.md.
+Ask once, when the whole batch is on main, with one install link and a short list of what to tap and what should happen. Each problem Skyy finds becomes a fix job. No release goes out until this test has passed on what is being released, and nothing in it is waiting for Skyy's sign-off. See "Skyy signs off on major things first".
 
 ## Merge queue on main
 
@@ -163,11 +205,12 @@ Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 
 - Parallel claims. Whoever is free claims any ready part. A part is one piece of a section, listed in PARTS.md. Each seat builds its part in its own worktree on the section branch (section/<name>). A section has as many parts and PRs as it needs. Seats work on different parts at the same time. Any seat can take over any part, because the workflow, skills and structure live in this repo.
 - No fixed owners. There are no fixed default owners and no fixed backup order. A favorite seat for a job is only a soft preference, never a requirement.
-- Seat and provider. Every claim, lease and result names the seat and the provider (claude, gpt, grok or human). Results also name the model used.
+- Seat and provider. Every claim, lease and result names the seat and the provider (claude, gpt, grok, human, or openrouter for an outside model). Results also name the model used.
 - Takeover. Another seat may take over a part after 30 minutes with no update from the owner. See "Taking over a stale job".
 - Builder lines. Every PR body names the builder, each on its own line: `Builder seat:`, `Builder provider:`, `Builder model:`, and `Risky: yes` or `Risky: no`.
 - No self-checks. A seat never reviews, QAs, security-checks or compliance-checks a PR it built. The checker is a different seat.
 - Normal PRs. Any different seat that uses a different model is enough.
+- One provider is enough. If only Claude or only GPT is working, it builds and does the checks it may do. An outside model on OpenRouter does the check that needs another company. Grok goes first when it is available. See `.agents/skills/openrouter-review/` (Skyy, Dec 26, 2026).
 - Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human.
 - PRs into a section branch. These need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026).
 - Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.

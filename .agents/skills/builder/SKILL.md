@@ -47,13 +47,14 @@ Before you build, read [PRE-BUILD.md](../../../PRE-BUILD.md). It covers:
 ## Steps
 
 1. Read the part issue, its section issue, its handoff note, the plan and the design it points to. Read the part's row in PARTS.md: its blocked-by list and the files it owns.
+   If the part has words people agree to, or a whole new page or step, check whether Skyy signed off on those words or details before you build the exact version. If not, build the groundwork with a placeholder. See "Skyy signs off on major things first" in START-HERE.md.
 2. Stay inside the files your part owns. If you must change a file another part owns, or the shared contract in shared/ or server/prisma/, stop and ask the orchestrator to order the parts or open a separate small PR for that change first.
 3. For the builder, the lease is the claim on the job issue. Follow "Claiming a job" in START-HERE.md. Post a check-in at least every 30 minutes, or another seat may take over.
 4. Work in your own git worktree on the section branch, section/<short-name>.
 5. Build in small steps. Test as you go. Never loosen or skip a test. Keep each part PR to about 400 changed lines or fewer.
 6. Open part PRs into the section branch. Link the issue and the handoff note. When the gate says ready on the exact head (`python3 tools/post-result/post_result.py gate --pr <pr>`), merge the part PR yourself, pinned to that full head SHA. No other AI reviews it, and you do not ask Skyy.
-7. When the section works, do steps 1 and 2 of "Section into main" in START-HERE.md: the finished plan, and the update from main. Then open the section PR into main. Another seat does the full test on that PR, and the phone test comes last. In its description, give the proof: the real user-path command or clicks, and what happened, on the full head SHA.
-8. Put the builder lines in the PR body: Builder seat, Builder provider, Builder model, and Risky: yes or no.
+7. When the section works, do steps 1 and 2 of "Section into main" in START-HERE.md: the finished plan, and the update from main. Then open the section PR into main. Another seat does the full test on that PR, and the app runs on a simulated iPhone and a simulated Android. In its description, give the proof: the real user-path command or clicks, and what happened, on the full head SHA.
+8. Put the builder lines in the PR body: Builder seat, Builder provider, Builder model, and Risky: yes or no. Add the line `Design note: <link>`, `Design note: pending` or `Design note: none needed`. A part is not finished until every added screen, button, word or state that the design doesn't show has its note in Questing-Ops and the link has replaced `pending`. The folder, file name, format, and what to do without access to Questing-Ops are in START-HERE.md, under "Changes the design doesn't show".
 9. Stop after that. Other seats check the section PR into main. Fix rounds come back through the fix-round skill. Never check your own PR.
 
 ## Example of good work
@@ -64,6 +65,7 @@ Builder seat: duet
 Builder provider: claude
 Builder model: sonnet
 Risky: no
+Design note: none needed
 Section: posting. Branch: posting-part-2 into section/posting.
 Proof @ 9f8e7d6c0b1a2d3e4f5061728394a5b6c7d8e9f0
 Opened the Post a job screen, filled title, pay and town, tapped Post. The job showed in Nearby jobs.
@@ -75,6 +77,7 @@ Soft checks: green on this head.
 - Soft checks are green on each part PR. Full checks are green on the section PR.
 - The proof names the full head SHA.
 - The PR body names the builder seat, provider and model, and whether it is risky.
+- The PR body has the `Design note:` line, and it is true. When the part is done, it is a link or `none needed`, never `pending`.
 - Only files the plan allows were changed.
 
 ## Separate trees, fail and fix fast

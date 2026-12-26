@@ -1,4 +1,5 @@
 // The root of the phone app.
+import Constants from "expo-constants";
 import { useState } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
@@ -7,8 +8,8 @@ import { SignInContext } from "./session/use-sign-in";
 import { FrontDoor } from "./shell/front-door";
 import { ThemeProvider } from "./theme/theme";
 
-/** Expo puts the address in when it bundles the app. Without one, it is the server on this computer. */
-const address: unknown = process.env.EXPO_PUBLIC_QUESTING_SERVER_URL;
+/** From QUESTING_SERVER_URL, through app.config.ts. Without one, it is the server on this computer. */
+const address: unknown = Constants.expoConfig?.extra?.serverUrl;
 const serverUrl = typeof address === "string" ? address : "http://localhost:3000";
 
 export default function App() {
