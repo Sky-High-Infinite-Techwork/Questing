@@ -1,6 +1,8 @@
 """Offline tests for wake.py. Run: python3 tools/post-result/test_wake.py"""
 import contextlib
+import http.client
 import io
+import itertools
 import os
 import sys
 import unittest
@@ -21,17 +23,20 @@ GREEN = [{"name": n, "status": "completed", "conclusion": "success", "completed_
          for n, m in (("soft-checks", 130), ("full-checks", 120))]
 
 
+IDS = itertools.count(1)
+
+
 def comment(body, minutes_ago=0, who="MEMBER"):
-    return {"id": 1, "body": body, "author_association": who, "created_at": ago(minutes_ago)}
+    return {"id": next(IDS), "body": body, "author_association": who, "created_at": ago(minutes_ago)}
 
 
 def lease(seat, minutes_ago=0):
     return comment("%s\nSeat: %s\nProvider: gpt" % (wake.pr.lease_marker("critic", HEAD), seat), minutes_ago)
 
 
-def result(seat):
+def result(seat, minutes_ago=60, role="critic"):
     return comment("%s\nSeat: %s\nProvider: gpt\nModel: gpt-6\nVerdict: pass" %
-                   (wake.pr.result_marker("critic", HEAD, seat), seat), 200)
+                   (wake.pr.result_marker(role, HEAD, seat), seat), minutes_ago)
 
 
 DOT_BUILT = {"body": "Builder seat: dot", "claim": "Builder seat: dot"}
@@ -87,9 +92,9 @@ class Live(Board):
             if path.endswith("/comments"):
                 self.comments.append(comment(body["body"]))
             elif method == "DELETE":
-                self.pull["labels"] = []
+                self.pull["labels"] = [n for n in self.pull["labels"] if n["name"] != "wake:duet"]
             else:
-                self.pull["labels"] = [{"name": n} for n in body["labels"]]
+                self.pull["labels"] = self.pull["labels"] + [{"name": n} for n in body["labels"]]
         if broken:
             raise broken[1]
         return answer
@@ -170,7 +175,7 @@ class SendTests(unittest.TestCase):
         self.assertEqual(send(board, details=fake)[0], 0)
         posted = [comment(board.changes[1][2]["body"])]
         self.assertNotIn("<!--", posted[0]["body"])
-        self.assertEqual(wake.taken_by(posted, "dot", HEAD), {})
+        self.assertEqual(wake.Work(posted, "dot", HEAD).taken, {})
 
     def test_grok_needs_only_the_comment(self):
         board = Board()
@@ -274,13 +279,47 @@ class SendTests(unittest.TestCase):
         self.assertEqual(send(board)[0], 0)
         self.assertEqual([c[1] for c in board.changes], ["labels", "comments"])
 
-    def test_a_role_the_seat_left_can_be_asked_for_again(self):
+    def test_a_role_the_seat_left_can_be_asked_for_again_but_only_once(self):
         """Dot posted one of three results on PR 157, and its other leases ran out."""
-        board = [comment(ASK, 50), result("dot")]
-        self.refused(Board(board, labels=["wake:dot"], risky=True), "critic result by dot")
-        again = Board(board, labels=["wake:dot"], risky=True)
-        self.assertEqual(send(again, roles="shield,probe")[0], 0)
-        self.assertEqual([c[1] for c in again.changes], ["comments"])
+        board = Live([comment(ASK, 70), lease("dot", 65), result("dot")], labels=["wake:dot"], risky=True)
+        self.refused(board, "critic result by dot")
+        self.assertEqual(send(board, roles="shield,probe")[0], 0)
+        self.assertEqual([c[1] for c in board.changes], ["comments"])
+        board.changes = []
+        self.refused(board, "already has a complete ask", roles="shield,probe")
+        self.refused(board, "already has a complete ask", roles="probe")
+
+    def test_a_seat_that_is_still_working_is_left_alone(self):
+        for busy in ([lease("dot", 20)], [lease("dot", 40), result("dot", 3)]):
+            self.refused(Board([comment(ASK, 50)] + busy, risky=True), "still working", roles="shield,probe")
+
+    def test_sending_twice_never_wakes_twice(self):
+        old = [[], [comment(ASK, 125)], [comment(ASK, 50), lease("dot", 45)], [comment(ASK, 50), result("dot", 40)]]
+        for comments, labels, to in itertools.product(old, ([], ["wake:dot", "wake:duet"]), sorted(wake.SEATS)):
+            with self.subTest(to=to, labels=labels, comments=len(comments)):
+                built = DOT_BUILT if to == "duet" else {}
+                board = Live(comments, labels=labels, risky=True, **built)
+                sender = "dot" if to == "duet" else "duet"
+                self.assertEqual(send(board, to=to, sender=sender, roles="shield,probe")[0], 0)
+                board.changes = []
+                self.refused(board, "already has a complete ask", to=to, sender=sender, roles="shield,probe")
+
+    def test_an_ask_from_the_second_the_checks_went_green_counts(self):
+        ask = dict(comment(ASK), created_at=GREEN[1]["completed_at"])
+        self.refused(Board([ask], labels=["wake:dot"]), "already has a complete ask")
+
+    def test_running_a_check_again_does_not_make_the_ask_early(self):
+        again = GREEN + [dict(GREEN[1], completed_at=ago(5))]
+        self.refused(Board([comment(ASK, 30)], labels=["wake:dot"], checks=again), "already has a complete ask")
+
+    def test_a_lost_connection_while_reading_posts_nothing(self):
+        for error in (TimeoutError("slow"), http.client.IncompleteRead(b"")):
+            class Lost(Board):
+                def __call__(self, method, path, token, body=None):
+                    if "/issues/28/comments" in path:
+                        raise error
+                    return super().__call__(method, path, token, body)
+            self.refused(Lost(), "lost the connection")
 
     def test_a_hand_written_ask_counts_wherever_its_fields_are(self):
         """The shape dot's listener accepted on PR 142."""
@@ -306,15 +345,29 @@ class SendTests(unittest.TestCase):
 
 
 class StatusTests(unittest.TestCase):
-    def status(self, *comments):
-        return run(Board(comments, labels=["wake:dot"]), "status", "--pr", "28", "--to", "dot")
+    def status(self, *comments, **more):
+        roles = ("--roles", more["roles"]) if more else ()
+        return run(Board(comments, labels=["wake:dot"], risky=True), "status", "--pr", "28", "--to", "dot", *roles)
 
     def test_accepted(self):
-        for taken in (lease("dot"), lease("dot-2"), result("dot")):
+        for taken in (lease("dot"), lease("dot-2"), result("dot", 2)):
             code, out = self.status(comment(ASK, 40), taken)
             self.assertEqual(code, 0)
             self.assertIn("Accepted: critic", out)
-            self.assertIn("Not taken: shield, probe.", out)
+            self.assertIn("Not taken yet: shield, probe.", out)
+        done = [result("dot", 30, role) for role in ("critic", "shield", "probe")]
+        self.assertEqual(self.status(comment(ASK, 40), *done), (0, "Accepted: critic result by dot, shield result by "
+                                                                "dot, probe result by dot on aaaaaaaa.\n"))
+        self.assertEqual(self.status(comment(ASK, 40), done[0], roles="critic")[0], 0)
+
+    def test_a_seat_that_left_some_roles_is_not_waited_for(self):
+        part = [comment(ASK, 60), result("dot", 40)]
+        code, out = self.status(*part)
+        self.assertEqual(code, 1)
+        self.assertIn("Partly done: critic result by dot on aaaaaaaa. Not taken: shield, probe.", out)
+        self.assertIn("Not asked", out)
+        self.assertEqual(self.status(*part, comment(ASK, 2))[0], 0)
+        self.assertEqual(self.status(*part, comment(ASK, 6))[0], 1)
 
     def test_grok_needs_no_label(self):
         ask = ASK.replace("dot", "grok").replace("gpt", "grok")
@@ -327,7 +380,7 @@ class StatusTests(unittest.TestCase):
 
     def test_do_not_wait(self):
         for comments, says in (([], "Not asked"), ([comment(ASK, 6)], "Not accepted"),
-                               ([comment(ASK, 60), lease("dot", 45)], "Not accepted"),
+                               ([comment(ASK, 60), lease("dot", 45)], "Not asked"),
                                ([comment(ASK, 6), lease("grok")], "Not accepted"),
                                ([comment(ASK, 1, who="NONE")], "Not asked"),
                                ([comment(ASK, 6), dict(lease("dot"), author_association="NONE")], "Not accepted"),

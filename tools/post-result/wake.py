@@ -9,6 +9,7 @@ draft, or an ask that is still waiting. `status` says whether the seat really to
 a GitHub login, like post_result.py.
 """
 import argparse
+import http.client
 import os
 import re
 import sys
@@ -26,6 +27,7 @@ SEATS = {
 }
 MAX_ROUND = 6
 START_MINUTES = 5  # a woken seat usually takes its lease within 2 to 3 minutes
+LOST = (OSError, http.client.HTTPException)  # the connection broke, so there is no answer
 
 
 def is_seat(name, seat):
@@ -62,10 +64,11 @@ def build_ask(a):
     return "\n".join(lines)
 
 
-def asks_for(comments, seat, number, sha, label_on, green_at):
+def asks_for(comments, seat, number, sha, label_on, green_at, answered_at=None):
     """Asks to this seat for this head that could start it, from this tool or written by hand. The fields may be on
     any line, because the listeners read the whole comment. Anything else started nobody, so it is skipped: a field
-    missing or wrong, sent before the checks were green, or no label on the PR."""
+    missing or wrong, sent before the checks were green, or no label on the PR. An ask from before answered_at, the
+    seat's last lease or result on this head, was already answered, so it is skipped too."""
     if not green_at or not label_on:
         return []
     needed = (r"#%d\b" % number, r"\b%s\b" % sha, r"\bseat\W{1,5}%s\b" % seat,
@@ -75,39 +78,50 @@ def asks_for(comments, seat, number, sha, label_on, green_at):
     for c in comments:
         body, at = (c.get("body") or "").lstrip(), pr.parse_time(c.get("created_at"))
         if body.lower().startswith("[wake %s]" % seat) and all(re.search(n, body, re.I) for n in needed):
-            if at and at >= green_at:
+            if at and at >= green_at and not (answered_at and at <= answered_at):
                 found.append(c)
     return found
 
 
-def taken_by(comments, seat, sha):
-    """The roles the seat really took on this head, each with what shows it: a result, or a live lease."""
-    taken = {}
-    for role in pr.CHECK_ROLES:
-        for kind, found in (("lease", pr.live_leases(comments, role, sha)),
-                            ("result", pr.results_for(comments, role, sha))):
-            for item in found:
-                if is_seat(item["seat"], seat):
-                    taken[role] = "%s %s by %s" % (role, kind, item["seat"])
-    return taken
+class Work:
+    """What a seat did on this head. taken: each role it has, with what shows it, a live lease or a result.
+    last: its newest lease or result, dead or not. going: it is still working, so nobody should wake it again."""
+
+    def __init__(self, comments, seat, sha):
+        posted = {c["id"]: pr.parse_time(c.get("created_at")) for c in comments}
+        self.taken, self.going, times = {}, False, []
+
+        def mine(items):
+            return [i for i in items if is_seat(i["seat"], seat)]
+
+        for role in pr.CHECK_ROLES:
+            live, done = mine(pr.live_leases(comments, role, sha)), mine(pr.results_for(comments, role, sha))
+            for kind, items in (("lease", live), ("result", done)):
+                for item in items:
+                    self.taken[role] = "%s %s by %s" % (role, kind, item["seat"])
+            self.going = self.going or bool(live and not done)
+            times += [posted[i["id"]] for i in mine(pr.leases_for(comments, role, sha)) + done if posted[i["id"]]]
+        self.last = max(times) if times else None
+        # Just after a lease or a result it may be about to take its next role.
+        self.going = self.going or bool(self.last and minutes_since(self.last) < START_MINUTES)
 
 
-def minutes_since(comment):
-    at = pr.parse_time(comment.get("created_at"))
-    return (datetime.now(timezone.utc) - at).total_seconds() / 60 if at else 0
+def minutes_since(at):
+    return (datetime.now(timezone.utc) - at).total_seconds() / 60
 
 
 def green_since(a, sha, token):
-    """When soft-checks and full-checks had both passed on this head. None if one of them has not."""
+    """When soft-checks and full-checks had both first passed on this head. None if one of them has not. The first pass
+    counts, so running a check again does not turn an ask that is already out into an early one."""
     times = []
     for name in ("soft-checks", "full-checks"):
-        path = "/repos/%s/commits/%s/check-runs?check_name=%s&per_page=100" % (a.repo, sha, name)
+        path = "/repos/%s/commits/%s/check-runs?check_name=%s&filter=all&per_page=100" % (a.repo, sha, name)
         runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
         done = [pr.parse_time(r.get("completed_at")) for r in runs
                 if r.get("name") == name and r.get("conclusion") == "success"]
         if not done or None in done:
             return None
-        times.append(max(done))
+        times.append(min(done))
     return max(times)
 
 
@@ -121,7 +135,7 @@ def change(what, call, *args):
     """Make one change on GitHub. If it fails, say which one and never claim that nothing happened."""
     try:
         call(*args)
-    except (pr.Refused, OSError, TypeError, KeyError) as err:  # the last two: an answer without the new comment in it
+    except (pr.Refused, TypeError, KeyError) + LOST as err:  # TypeError, KeyError: no new comment in the answer
         status = getattr(err, "status", None)
         sure = status is not None and status < 500  # GitHub said no. Anything else may still have gone through.
         reason = "GitHub answered %d" % status if status else "no clear answer from GitHub"
@@ -151,16 +165,19 @@ def do_send(a, token):
     if problems:
         raise pr.Refused("%s. Send the ask once the checks are green." % "; ".join(problems))
     comments = pr.list_comments(a.repo, a.pr, token)
-    taken = taken_by(comments, a.to, a.sha)
-    again = [taken[role] for role in a.roles if role in taken]
+    work = Work(comments, a.to, a.sha)
+    again = [work.taken[role] for role in a.roles if role in work.taken]
     if again:
         raise pr.Refused("seat %s already has this head (%s). Ask only for the roles it has not taken." % (
             a.to, ", ".join(again)))
+    if work.going:
+        raise pr.Refused("seat %s is still working on this head. Wait until its leases end, and at least %d minutes "
+                         "after its last lease or result." % (a.to, START_MINUTES))
     label, on = SEATS[a.to]["label"], label_is_on(pull, a.to)
-    # A seat that took some roles has answered its ask, so the others need a new one.
-    asks = [] if taken else asks_for(comments, a.to, a.pr, a.sha, True, green_at)
+    asks = asks_for(comments, a.to, a.pr, a.sha, True, green_at, work.last)
     if asks and on:
-        raise pr.Refused("seat %s already has a complete ask for this head. Leave it for the heartbeat." % a.to)
+        raise pr.Refused("seat %s already has a complete ask for this head. Do not ask again. If it has not started "
+                         "after %d minutes, another seat takes the check." % (a.to, START_MINUTES))
     # The label going on starts duet, so with the ask there only the label is missing. For dot the comment has to come
     # after the label, so an ask without it needs a new one.
     asked = bool(asks) and a.to == "duet"
@@ -195,8 +212,8 @@ def do_send(a, token):
         if label and not on:
             change(*add_label)
         change(*post_ask)
-    print("Asked %s to review PR #%d at %s. Check with: wake.py status --pr %d --to %s"
-          % (a.to, a.pr, a.sha[:8], a.pr, a.to))
+    print("Asked %s to review PR #%d at %s. Check with: wake.py status --pr %d --to %s --roles %s"
+          % (a.to, a.pr, a.sha[:8], a.pr, a.to, ",".join(a.roles)))
     return 0
 
 
@@ -205,21 +222,24 @@ def do_status(a, token):
     pull = pr.get_pull(a.repo, a.pr, token)
     sha = pull["head"]["sha"].lower()
     comments = pr.list_comments(a.repo, a.pr, token)
-    taken = taken_by(comments, a.to, sha)
-    if taken:
-        left = [role for role in pr.GATE_ROLES if role not in taken]
-        print("Accepted: %s on %s.%s" % (", ".join(taken.values()), sha[:8],
-                                         " Not taken: %s." % ", ".join(left) if left else ""))
+    work = Work(comments, a.to, sha)
+    left = [role for role in a.roles if role not in work.taken]
+    has = "%s on %s." % (", ".join(work.taken.values()) or "nothing", sha[:8])
+    if not left or work.going:
+        print("Accepted: %s%s" % (has, " Not taken yet: %s." % ", ".join(left) if left else ""))
         return 0
-    asks = asks_for(comments, a.to, a.pr, sha, label_is_on(pull, a.to), green_since(a, sha, token))
+    if work.taken:
+        print("Partly done: %s Not taken: %s." % (has, ", ".join(left)))
+    asks = asks_for(comments, a.to, a.pr, sha, label_is_on(pull, a.to), green_since(a, sha, token), work.last)
     if not asks:
-        print("Not asked: no ask that could start %s on %s. Do not wait for it." % (a.to, sha[:8]))
+        print("Not asked: no open ask that could start %s on %s. Do not wait for it." % (a.to, sha[:8]))
         return 1
-    waited = min(minutes_since(c) for c in asks)
+    waited = min(minutes_since(pr.parse_time(c["created_at"])) for c in asks)
     if waited < START_MINUTES:
         print("Starting: asked %d minutes ago. Give it %d." % (waited, START_MINUTES))
         return 0
-    print("Not accepted: asked %d minutes ago and %s has no lease on %s. Do not wait for it." % (waited, a.to, sha[:8]))
+    print("Not accepted: asked %d minutes ago and %s has not started on %s. Do not wait for it."
+          % (waited, a.to, sha[:8]))
     return 1
 
 
@@ -240,6 +260,8 @@ def main(argv=None):
     status = sub.add_parser("status", help="did the seat really take the job?")
     status.add_argument("--pr", type=int, required=True)
     status.add_argument("--to", choices=sorted(SEATS), required=True)
+    status.add_argument("--roles", type=roles_list, default=["critic", "shield", "probe"],
+                        help="the roles you asked for")
     a = p.parse_args(argv)
     try:
         token = pr.get_token()
@@ -257,6 +279,9 @@ def main(argv=None):
         return do_send(a, token)
     except pr.Refused as err:
         print("Refused: %s" % err, file=sys.stderr)
+        return 1
+    except LOST as err:  # change() reports a lost answer to a write, so this one was only a read
+        print("Refused: lost the connection to GitHub (%s). Nothing was posted." % err, file=sys.stderr)
         return 1
 
 
