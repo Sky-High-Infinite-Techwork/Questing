@@ -1,14 +1,13 @@
 // Signing up and logging in with a phone code, from the welcome to a session.
 import { usPhone } from "@questing/shared/fields";
-import { useEffect, useRef, useState } from "react";
-import { BackHandler } from "react-native";
+import { useRef, useState } from "react";
 
 import { Text } from "../../../theme/text";
 import type { AccountActions } from "./account-actions";
 import { CODE_LENGTH, CodeStep } from "./code-step";
 import { type Details, DetailsStep } from "./details-step";
 import { showPhone } from "./phone";
-import { type Notice, StepFrame } from "./step-frame";
+import { NEW_STEPS, type Notice, problem, StepFrame } from "./step-frame";
 import { Welcome } from "./welcome";
 
 interface Session {
@@ -22,8 +21,7 @@ interface Props {
   onSignedIn: (session: Session, isNew: boolean) => Promise<void>;
 }
 
-/** Everything a new person does, up to the two permissions. Logging in is only the first two. */
-const NEW_STEPS = 8;
+/** Logging in is only the number and the code. */
 const LOG_IN_STEPS = 2;
 
 function missingFrom({ firstName, lastName, phone }: Details, isNew: boolean): string | null {
@@ -57,17 +55,6 @@ export function SignUp({ actions, onSignedIn }: Props) {
   function goBack() {
     if (!isWaiting.current) goTo(step === "code" ? "details" : "welcome");
   }
-
-  useEffect(() => {
-    if (step === "welcome") return;
-    const press = BackHandler.addEventListener("hardwareBackPress", () => {
-      goBack();
-      return true;
-    });
-    return () => {
-      press.remove();
-    };
-  });
 
   async function waitFor(what: "text" | "check", work: () => Promise<Notice | null>) {
     if (isWaiting.current) return;
@@ -131,12 +118,15 @@ export function SignUp({ actions, onSignedIn }: Props) {
   const frame = {
     of: isNew ? NEW_STEPS : LOG_IN_STEPS,
     notice,
-    isReady: missing === null,
-    isBusy: waitingFor !== null,
     onBack: goBack,
-    onContinue: () => {
-      if (missing !== null) setNotice({ words: missing, isProblem: true });
-      else void (step === "details" ? textCode() : checkCode(code));
+    button: {
+      label: step === "details" && waitingFor ? "Sending…" : "Continue",
+      isReady: missing === null,
+      isBusy: waitingFor !== null,
+      onPress: () => {
+        if (missing !== null) setNotice({ words: missing, isProblem: true });
+        else void (step === "details" ? textCode() : checkCode(code));
+      },
     },
   };
 
@@ -151,7 +141,6 @@ export function SignUp({ actions, onSignedIn }: Props) {
             ? "Use your real name. It shows on your profile with your ID verified badge."
             : "Enter the phone number on your account. We’ll text you a code."
         }
-        buttonLabel={waitingFor ? "Sending…" : "Continue"}
       >
         <DetailsStep
           isNew={isNew}
@@ -184,7 +173,6 @@ export function SignUp({ actions, onSignedIn }: Props) {
           </Text>
         </>
       }
-      buttonLabel="Continue"
     >
       <CodeStep
         code={code}
@@ -199,12 +187,4 @@ export function SignUp({ actions, onSignedIn }: Props) {
       />
     </StepFrame>
   );
-}
-
-function problem(failure: { code: string; message: string }): Notice {
-  const words =
-    failure.code === "no_signal"
-      ? "That didn’t send. Nothing was lost. Try again."
-      : failure.message;
-  return { words, isProblem: true };
 }
