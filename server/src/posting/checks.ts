@@ -59,6 +59,11 @@ export function pickedIds(audience: QuestDetails["audience"]): string[] {
   return [];
 }
 
+/** The regulars a quest names, the primary first. */
+export function regularIds({ audience }: QuestDetails): string[] {
+  return audience.kind === "regulars" ? pickedIds(audience) : [];
+}
+
 function isOpenAt(place: QuestDetails["place"]): boolean {
   return isServiceTown(place.town) && place.state === "WY" && isInServiceArea(place);
 }

@@ -21,6 +21,16 @@ export const refusals = {
     "extra_work_not_open",
     "That extra work can’t be posted as its own quest anymore.",
   ),
+  alreadyHired: refusal("already_hired", "Someone is already hired, so the terms are locked."),
+  questClosed: refusal("quest_closed", "This quest is over, so it can’t be changed."),
+  kindCannotChange: refusal(
+    "kind_cannot_change",
+    "A paid job and a help request can’t trade places. Post a new quest instead.",
+  ),
+  offersWaiting: refusal(
+    "offers_waiting",
+    "People have already offered on this. Post a new quest to change that.",
+  ),
   questGone: refusal("not_found", "This quest is no longer up."),
   oldPage: refusal("bad_input", "This list has changed. Pull down to load it again."),
 } as const;
