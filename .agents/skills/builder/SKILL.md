@@ -47,6 +47,7 @@ Before you build, read [PRE-BUILD.md](../../../PRE-BUILD.md). It covers:
 ## Steps
 
 1. Read the part issue, its section issue, its handoff note, the plan and the design it points to. Read the part's row in PARTS.md: its blocked-by list and the files it owns.
+   If the part has words people agree to, or a whole new page or step, check whether Skyy signed off on those words or details before you build the exact version. If not, build the groundwork with a placeholder. See "Skyy signs off on major things first" in START-HERE.md.
 2. Stay inside the files your part owns. If you must change a file another part owns, or the shared contract in shared/ or server/prisma/, stop and ask the orchestrator to order the parts or open a separate small PR for that change first.
 3. For the builder, the lease is the claim on the job issue. Follow "Claiming a job" in START-HERE.md. Post a check-in at least every 30 minutes, or another seat may take over.
 4. Work in your own git worktree on the section branch, section/<short-name>.
