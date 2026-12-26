@@ -10,13 +10,15 @@ import { Icon } from "./icons";
 import { MainButton, SecondButton } from "./main-button";
 import { NEW_STEPS, type Notice, problem, StepFrame } from "./step-frame";
 
-interface HomeArea {
+export interface HomeArea {
   town: string;
   travelRadiusMiles: number;
 }
 
 interface Props {
   joinWaitlist: JoinWaitlist;
+  /** What was picked before, for someone who came back to change it. */
+  picked: HomeArea | null;
   onPicked: (area: HomeArea) => void;
 }
 
@@ -52,10 +54,10 @@ const MILES_APART = 5;
 const step = { at: 3, of: NEW_STEPS };
 
 /** There is no way back from here: the code is used, and the person is signed in. */
-export function HomeAreaStep({ joinWaitlist, onPicked }: Props) {
+export function HomeAreaStep({ joinWaitlist, picked, onPicked }: Props) {
   const { colors } = useTheme();
-  const [town, setTown] = useState<string | null>(null);
-  const [miles, setMiles] = useState(25);
+  const [town, setTown] = useState(picked?.town ?? null);
+  const [miles, setMiles] = useState(picked?.travelRadiusMiles ?? 25);
   const [isElsewhere, setIsElsewhere] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
 
