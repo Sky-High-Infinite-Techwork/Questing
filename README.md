@@ -8,7 +8,7 @@ To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Run the code
 
-You need Node 22.13 or newer.
+You need Node 22.18 or newer. The tests run TypeScript directly, which older versions refuse.
 
 1. `npm ci` installs everything for the app and the server.
 2. `npm run app` starts the phone app (Expo).
