@@ -137,6 +137,22 @@ class ResultTests(unittest.TestCase):
         pages = [call("read_diff", path="big.py", page=n) for n in (1, 2)]
         self.assertTrue(talk(Model(PROOF + pages, [verdict("critic")]), box=box).results)
 
+    def test_a_page_that_was_not_shown_is_not_read(self):
+        for page in (1.0, True, "1", None, 0, 2, -1):
+            work = tool.Review(FakeBox(), KIMI, 1, 1, ["critic"], 1)
+            answer = work.handle(call("read_diff", path="app.py", page=page))
+            self.assertNotIn("+two", answer)
+            self.assertEqual(work.unread, {("app.py", 1)}, page)
+
+    def test_every_field_must_have_its_own_type(self):
+        fine = dict(role="critic", verdict="fail", summary="s", not_checked="n", problems=[PROBLEM])
+        for change in ({"problems": "x"}, {"problems": ["x"]}, {"problems": [dict(PROBLEM, line=2.0)]}, {"summary": None},
+                       {"problems": [{"file": "app.py"}]}, {"extra": 1}):
+            work = tool.Review(FakeBox(), KIMI, 1, 1, ["critic"], 1)
+            self.assertIn("could not be read", work.handle(call("submit", **dict(fine, **change))))
+            self.assertEqual(work.results, {})
+        self.assertIn("Taken", work.handle(call("submit", **fine)))
+
     def test_a_change_to_only_the_lock_file_must_be_read(self):
         box = FakeBox()
         box.diffs = {"package-lock.json": "+lock\n"}
@@ -277,6 +293,13 @@ class WholeRunTests(unittest.TestCase):
         self.assertEqual((code, gate), (1, 1))
         self.assertFalse([c for c in fake.posted if "questing-result" in c["body"]])
         self.assertTrue(self.box.closed)
+
+    def test_a_page_asked_for_in_a_broken_way_posts_no_result(self):
+        fake = PullRequest("claude")
+        broken = [call("read_diff", path="app.py", page=1.0), PROOF[1]]
+        code, gate, _ = self.run_tool(fake, Model(broken, *full_review()[1:]))
+        self.assertEqual((code, gate), (1, 1))
+        self.assertFalse([c for c in fake.posted if "questing-result" in c["body"]])
 
     def test_a_new_version_during_the_review_posts_no_result(self):
         fake = PullRequest("claude")
@@ -432,7 +455,7 @@ class BoxTests(unittest.TestCase):
         self.assertIn("Taken", work.submit("critic", "pass", "ok", "", []))
 
     def test_characters_a_reader_would_not_see_are_shown(self):
-        for code in (0, 0x1b, 0x7f, 0xad, 0x61c, 0x180e, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x3164, 0xfe0f, 0xfeff,
+        for code in (0, 0x0d, 0x1b, 0x7f, 0xa0, 0xad, 0x34f, 0x2800, 0x3000, 0x61c, 0x180e, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x3164, 0xfe0f, 0xfeff,
                      0xdcff, 0xe000, 0xe0041, 0xe0101):
             self.assertEqual(tool.redact("a%sb" % chr(code)), "a<U+%04X>b" % code)
         plain = "tab\t, line\r\n, caf\u00e9, \u65e5\u672c, \U0001f600"

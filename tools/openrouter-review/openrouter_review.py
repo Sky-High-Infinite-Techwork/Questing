@@ -81,6 +81,19 @@ TOOLS = [
 ]
 
 
+FIELDS = {t["function"]["name"]: t["function"]["parameters"] for t in TOOLS}
+
+
+def fits(value, schema):
+    """True when a model's value has exactly the shape the tool asks for. JSON's 1.0 and true are not the number 1."""
+    if schema["type"] == "object":
+        return (type(value) is dict and value.keys() == schema["properties"].keys()
+                and all(fits(value[k], part) for k, part in schema["properties"].items()))
+    if schema["type"] == "array":
+        return type(value) is list and all(fits(v, schema["items"]) for v in value)
+    return type(value) is {"string": str, "integer": int}[schema["type"]]
+
+
 class Stopped(Exception):
     """The review did not finish, so there is no result."""
 
@@ -88,7 +101,8 @@ class Stopped(Exception):
 def visible(match):
     """A character as it is, or its number when a reader would not see it: control, reordering and blank ones."""
     c = match.group()
-    unseen = (unicodedata.category(c) in ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp") or c in "\u115f\u1160\u3164\uffa0"
+    unseen = (unicodedata.category(c) in ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp", "Zs")
+              or c in "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0"
               or "\ufe00" <= c <= "\ufe0f" or "\U000e0100" <= c <= "\U000e01ef")
     return "<U+%04X>" % ord(c) if unseen else c
 
@@ -104,7 +118,7 @@ def redact(text):
     for name, value in os.environ.items():
         if openrouter.SECRET_ENV_NAME.match(name) and len(value) >= 12:
             text = text.replace(value, "[hidden]")
-    return re.sub(r"[^\t\n\r -~]", visible, text)
+    return re.sub(r"\r(?!\n)|[^\t\n\r -~]", visible, text)
 
 
 def maker(model):
@@ -157,8 +171,9 @@ class Review:
         total = self.pages(diff)
         if not 1 <= page <= total:
             return "That file has %d page(s)." % total
-        self.unread.discard((path, page))
-        return "%s, page %d of %d\n%s" % (path, page, total, diff[(page - 1) * PAGE:page * PAGE])
+        shown = "%s, page %d of %d\n%s" % (path, page, total, diff[(page - 1) * PAGE:page * PAGE])
+        self.unread.discard((path, page))  # last, so a page counts only once its text is ready to send
+        return shown
 
     def read_file(self, path, first, last):
         full = os.path.realpath(os.path.join(self.box.repo, path))
@@ -247,8 +262,10 @@ class Review:
         try:
             name = call["function"]["name"]
             args = json.loads(call["function"]["arguments"] or "{}")
-            if name not in ("read_diff", "read_file", "run", "submit"):
+            if name not in FIELDS:
                 return "There is no tool called %s." % name
+            if not fits(args, FIELDS[name]):
+                raise ValueError("wrong fields")
             return getattr(self, name)(**args)
         except (KeyError, TypeError, ValueError, AttributeError) as err:
             return "That call could not be read (%s). Check the fields and try again." % type(err).__name__
