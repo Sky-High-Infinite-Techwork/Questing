@@ -185,25 +185,89 @@ test("only a split decision has a split amount", async () => {
   await assert.rejects(extraAmount, /Dispute_split_has_amount/);
 });
 
-test("a decision is saved whole, and a different admin handles the appeal", async () => {
+async function decidedDispute() {
   const { id: questId } = await addQuest();
-  const adminId = await addPerson();
-  const half = db.dispute.create({ data: { questId, status: "decided", outcome: "pay_worker" } });
+  return {
+    questId,
+    status: "decided",
+    outcome: "pay_worker",
+    strike: "poster",
+    strikeReason: "Did not answer",
+    decisionReason: "The work is done",
+    decidedAt: two,
+    decidingAdminId: await addPerson(),
+  } satisfies Prisma.DisputeUncheckedCreateInput;
+}
+
+test("a decision is saved whole, and a different admin handles the appeal", async () => {
+  const decided = await decidedDispute();
+  const appeal = { appealedAt: two, appealedById: await addPerson(), appealReason: "Not true" };
+  const half = db.dispute.create({
+    data: { ...decided, strikeReason: null },
+  });
   await assert.rejects(half, /Dispute_decision_is_whole/);
   const sameAdmin = db.dispute.create({
     data: {
-      questId,
+      ...decided,
+      ...appeal,
       status: "appealed",
-      outcome: "pay_worker",
-      strike: "poster",
-      strikeReason: "Did not answer",
-      decisionReason: "The work is done",
-      decidedAt: two,
-      decidingAdminId: adminId,
-      appealAdminId: adminId,
+      appealAdminId: decided.decidingAdminId,
     },
   });
   await assert.rejects(sameAdmin, /Dispute_appeal_has_new_admin/);
+});
+
+test("a dispute has a decision exactly when its status says so", async () => {
+  const decided = await decidedDispute();
+  const { questId } = decided;
+  await db.dispute.create({ data: decided });
+  const empty = db.dispute.create({ data: { questId, status: "decided" } });
+  await assert.rejects(empty, /Dispute_decision_fits_status/);
+  for (const status of ["reported", "fix_requested", "fix_refused", "open"] as const) {
+    await db.dispute.create({ data: { questId, status } });
+    const tooEarly = db.dispute.create({ data: { ...decided, status } });
+    await assert.rejects(tooEarly, /Dispute_decision_fits_status/);
+  }
+  await db.dispute.create({ data: { ...decided, status: "finished" } });
+  await db.dispute.create({ data: { questId, status: "finished" } });
+});
+
+test("a dispute has a whole appeal exactly when its status says so", async () => {
+  const decided = await decidedDispute();
+  const { questId } = decided;
+  const adminId = await addPerson();
+  const appeal = { appealedAt: two, appealedById: await addPerson(), appealReason: "Not true" };
+  await db.dispute.create({ data: { ...decided, ...appeal, status: "appealed" } });
+  await db.dispute.create({
+    data: { ...decided, ...appeal, status: "finished", appealAdminId: adminId },
+  });
+
+  const noDecision = db.dispute.create({ data: { questId, ...appeal, status: "appealed" } });
+  await assert.rejects(noDecision, /Dispute_decision_fits_status/);
+  const noAppeal = db.dispute.create({ data: { ...decided, status: "appealed" } });
+  await assert.rejects(noAppeal, /Dispute_appeal_fits_status/);
+  const notYet = db.dispute.create({ data: { ...decided, ...appeal } });
+  await assert.rejects(notYet, /Dispute_appeal_fits_status/);
+  const neverDecided = db.dispute.create({ data: { questId, ...appeal, status: "finished" } });
+  await assert.rejects(neverDecided, /Dispute_appeal_fits_status/);
+
+  const appealed = { ...decided, ...appeal, status: "appealed" } as const;
+  for (const data of [
+    { ...appealed, appealedById: null },
+    { ...appealed, appealReason: null },
+    { ...decided, appealReason: "Not true" },
+    { ...decided, appealAdminId: adminId },
+    { ...decided, appealFileId: randomUUID() },
+  ]) {
+    await assert.rejects(db.dispute.create({ data }), /Dispute_appeal_is_whole/);
+  }
+});
+
+test("light or dark follows the phone until the person picks one", async () => {
+  const accountId = await addPerson();
+  const { colorMode } = await db.profile.findUniqueOrThrow({ where: { accountId } });
+  assert.equal(colorMode, "auto");
+  await db.profile.update({ where: { accountId }, data: { colorMode: "dark" } });
 });
 
 test("a silent panic never records telling the other person", async () => {

@@ -2,6 +2,9 @@
 // The values come from the Phase 1 design. The names say what each color is for.
 import type { ColorMode, Palette } from "@questing/shared/choices";
 
+/** What is on screen now. Auto is worked out before anything is drawn. */
+export type ShownMode = Exclude<ColorMode, "auto">;
+
 export interface Colors {
   background: string;
   surface: string;
@@ -40,7 +43,7 @@ export interface Colors {
   cardGradient?: string;
 }
 
-export const themeColors: Record<Palette, Record<ColorMode, Colors>> = {
+export const themeColors: Record<Palette, Record<ShownMode, Colors>> = {
   harbor: {
     light: {
       background: "#F4F6FA",
