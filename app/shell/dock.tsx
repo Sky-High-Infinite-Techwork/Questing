@@ -57,30 +57,34 @@ export function Dock({ state, descriptors, navigation }: BottomTabBarProps) {
               <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.dockGlass }]} />
             </BlurView>
           )}
-          <Animated.View
-            style={[styles.sun, { width: tabWidth, transform: [{ translateX: sunX }] }]}
-            pointerEvents="none"
-          >
-            <View
-              style={[
-                styles.sunGlow,
-                {
-                  backgroundImage: `radial-gradient(ellipse at 50% 0%, ${colors.gold}42, ${colors.gold}00 70%)`,
-                },
-              ]}
-            />
-            <View
-              style={[
-                styles.sunLine,
-                { backgroundColor: colors.gold, boxShadow: `0 0 14px 2px ${colors.gold}B3` },
-              ]}
-            />
-          </Animated.View>
         </View>
         <View
-          style={[styles.tabs, { boxShadow: `inset 0 0 0 1px ${colors.dockLine}` }]}
-          accessibilityRole="tablist"
+          style={[
+            StyleSheet.absoluteFill,
+            styles.glass,
+            { boxShadow: `inset 0 0 0 1px ${colors.dockLine}` },
+          ]}
+        />
+        <Animated.View
+          style={[styles.sun, { width: tabWidth, transform: [{ translateX: sunX }] }]}
+          pointerEvents="none"
         >
+          <View
+            style={[
+              styles.sunGlow,
+              {
+                backgroundImage: `radial-gradient(ellipse at 50% 0%, ${colors.gold}42, ${colors.gold}00 70%)`,
+              },
+            ]}
+          />
+          <View
+            style={[
+              styles.sunLine,
+              { backgroundColor: colors.gold, boxShadow: `0 0 14px 2px ${colors.gold}B3` },
+            ]}
+          />
+        </Animated.View>
+        <View style={styles.tabs} accessibilityRole="tablist">
           {state.routes.map((route, index) => {
             const isCurrent = index === state.index;
             return (
@@ -171,12 +175,13 @@ const styles = StyleSheet.create({
   sun: { position: "absolute", top: 0, bottom: 0, left: 0, alignItems: "center" },
   sunGlow: { position: "absolute", top: 0, width: 78, height: 46 },
   sunLine: {
+    top: -1,
     width: 30,
-    height: 2.5,
+    height: 3.5,
     borderBottomLeftRadius: 4,
     borderBottomRightRadius: 4,
   },
-  tabs: { flex: 1, flexDirection: "row", borderRadius: CORNER },
+  tabs: { flex: 1, flexDirection: "row" },
   tab: { flex: 1, alignItems: "center", justifyContent: "center", gap: 4, paddingTop: 4 },
   news: {
     position: "absolute",

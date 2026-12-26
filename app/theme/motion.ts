@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { AccessibilityInfo, Animated, useAnimatedValue } from "react-native";
 
 function useReduceMotion(): boolean {
-  const [reduceMotion, setReduceMotion] = useState(false);
+  // The phone answers a moment later. Until then nothing moves, in case it is on.
+  const [reduceMotion, setReduceMotion] = useState(true);
   useEffect(() => {
     let isShown = true;
     const change = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
@@ -12,7 +13,7 @@ function useReduceMotion(): boolean {
         if (isShown) setReduceMotion(isOn);
       },
       () => {
-        // A phone that cannot say keeps the usual motion.
+        // A phone that cannot say stays still.
       },
     );
     return () => {

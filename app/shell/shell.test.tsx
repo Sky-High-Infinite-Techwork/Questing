@@ -59,6 +59,15 @@ test("Reduce Motion moves the sun without a spring", async () => {
   expect(spring).not.toHaveBeenCalled();
 });
 
+test("nothing springs before the phone has said whether Reduce Motion is on", async () => {
+  jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockReturnValue(new Promise(() => {}));
+  const spring = jest.spyOn(Animated, "spring");
+  await render(<App />);
+  await fireEvent.press(screen.getByRole("tab", { name: "Profile" }));
+  expect(screen.getByRole("header", { name: "Profile" })).toBeVisible();
+  expect(spring).not.toHaveBeenCalled();
+});
+
 test("without Reduce Motion the sun springs to the new tab", async () => {
   await openApp();
   const spring = jest.spyOn(Animated, "spring");
