@@ -55,17 +55,27 @@ test("the app is always told which headers to send", () => {
 
 test("a file whose answer got lost still counts once it has arrived", () => {
   // The file lands, but the phone never hears back. Sending it again is refused.
-  assert.equal(afterSending(null), "send_again");
-  assert.equal(afterSending(0), "send_again");
-  assert.equal(afterSending(412), "arrived");
-  assert.equal(afterSending(200), "arrived");
+  assert.equal(afterSending(null, 1), "send_again");
+  assert.equal(afterSending(0, 1), "send_again");
+  assert.equal(afterSending(412, 1), "arrived");
 });
 
-test("the app sends again when the store is busy, and starts over when the link is dead", () => {
-  for (const status of [408, 409, 429, 500, 503]) {
-    assert.equal(afterSending(status), "send_again", String(status));
+test("each answer from the store has one next step", () => {
+  const steps = {
+    arrived: [200, 201, 204, 299, 412],
+    send_again: [408, 409, 429, 500, 503, 599],
+    start_over: [100, 199, 300, 301, 399, 400, 403, 404, 411, 413, 425],
+  };
+  for (const [step, statuses] of Object.entries(steps)) {
+    for (const status of statuses) assert.equal(afterSending(status, 1), step, String(status));
   }
-  for (const status of [301, 400, 403, 404]) {
-    assert.equal(afterSending(status), "start_over", String(status));
-  }
+});
+
+test("a file that fails on a second link stops, so it can't use up someone's data", () => {
+  assert.equal(afterSending(403, 1), "start_over");
+  assert.equal(afterSending(403, 2), "give_up");
+  assert.equal(afterSending(400, 3), "give_up");
+  // A busy store or a lost signal can still clear up on the second link.
+  assert.equal(afterSending(503, 2), "send_again");
+  assert.equal(afterSending(412, 2), "arrived");
 });

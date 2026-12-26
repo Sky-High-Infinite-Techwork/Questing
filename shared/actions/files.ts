@@ -21,8 +21,8 @@ function sizeUpTo(megabytes: number) {
  * Other actions then name it by its fileId, and refuse one that never arrived.
  *
  * The link can't hold a file to its size, and the type is only what the phone says. So before the
- * server accepts a fileId, it checks the stored file's real type and size against what was asked
- * for here. One that doesn't match is deleted, and its fileId is refused from then on.
+ * server accepts a fileId, it checks that the stored file has the real type and the exact size
+ * asked for here. One that doesn't is deleted, and its fileId gets file_missing from then on.
  */
 export const startUpload = defineAction({
   input: z.object({
@@ -50,19 +50,29 @@ export const startUpload = defineAction({
   failures: ["provider_unavailable"],
 });
 
+/** A second link covers one that expired. A problem that outlasts it won't be fixed by a third. */
+const mostLinks = 2;
+
 /**
  * What the app does once it has sent a file, from the store's answer. Null or 0 means no answer
- * came, because React Native reports a lost signal as 0.
- * "arrived": use the fileId. "send_again": send the same file to the same link, waiting longer each
- * time, until the link expires.
- * "start_over": the link is no good any more, so call startUpload for a new one.
+ * came, because React Native reports a lost signal as 0. linksTried counts the links this file has
+ * been sent to, this one included.
+ *
+ * - "arrived": use the fileId.
+ * - "send_again": send the same file to the same link, waiting longer each time. Once the link has
+ *   expired, the store's answer leads to one of the next two.
+ * - "start_over": call startUpload for a new link.
+ * - "give_up": stop, keep the file on the phone, and say it didn't send. The person can try again.
  *
  * A 412 counts as arrived. Only this person has the link, so the file already there is theirs, from
  * a try whose answer got lost.
  */
-export function afterSending(status: number | null): "arrived" | "send_again" | "start_over" {
+export function afterSending(
+  status: number | null,
+  linksTried: number,
+): "arrived" | "send_again" | "start_over" | "give_up" {
   if (status === null || status === 0) return "send_again";
   if ((status >= 200 && status < 300) || status === 412) return "arrived";
   if ([408, 409, 429].includes(status) || status >= 500) return "send_again";
-  return "start_over";
+  return linksTried < mostLinks ? "start_over" : "give_up";
 }
