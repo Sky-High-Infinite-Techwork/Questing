@@ -5,12 +5,14 @@ import { randomUUID } from "node:crypto";
 import { alwaysNeedsBackgroundCheck, jobTypes } from "@questing/shared/job-types";
 
 import {
+  favoritesFirst,
   helpRequest,
   hour,
   minute,
   paidJob,
   postingTest,
   raceTest,
+  regularsOf,
   type SentQuest,
   type World,
 } from "./testing.ts";
@@ -174,16 +176,6 @@ await postingTest("childcare always needs a background check, whatever was sent"
   assert.equal(await needsIt(paid), false);
 });
 
-const favoritesFirst = (workerId: string | null): SentQuest => ({
-  ...paid,
-  audience: { kind: "favorites_first", headStartHours: 24, workerId },
-});
-const regularsOf = (...workerIds: string[]): SentQuest => ({
-  ...paid,
-  repeats: "weekly",
-  audience: { kind: "regulars", workerIds, responseHours: 24 },
-});
-
 await postingTest("favorites first needs a favorite who can still be asked", async (world) => {
   const quest = favoritesFirst(null);
   await refuses(world, quest, "worker_unavailable");
@@ -247,7 +239,10 @@ await postingTest("a repeating job keeps its regulars in order", async (world) =
     where: { id },
     include: { repeat: { include: { regulars: { orderBy: { position: "asc" } } } } },
   });
-  assert.deepEqual([repeat?.rule, repeat?.posterId, repeat?.endedAt], ["weekly", pat, null]);
+  assert.deepEqual(
+    [repeat?.rule, repeat?.posterId, repeat?.endedAt],
+    ["every_two_weeks", pat, null],
+  );
   assert.deepEqual(
     repeat?.regulars.map(({ workerId }) => workerId),
     [lee, sam],
@@ -259,5 +254,5 @@ await postingTest("one favorite can get the first look", async (world) => {
   await world.favor(world.pat, world.sam);
   const id = await world.post(favoritesFirst(world.sam));
   const saved = await world.db.quest.findUniqueOrThrow({ where: { id } });
-  assert.deepEqual([saved.directedToId, saved.favoritesHeadStartHours], [world.sam, 24]);
+  assert.deepEqual([saved.directedToId, saved.favoritesHeadStartHours], [world.sam, 3]);
 });
