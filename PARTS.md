@@ -68,7 +68,7 @@ Server parts in other sections do not wait for this section. A screen part that 
 - E5. Server: safe repeats by request id, and the app version check. A contract change. Owns: server/src/actions/repeat/.
 - E6. Files: the upload link on the server, the file store slot and its fake, upload from the outbox, and GPS stripped on the phone. The only owner of the file store's fake. Owns: server/src/files/, server/src/services/files/, app/files/.
 - E7. Shared screen parts and the UI rules file: button, field, sheet, skeleton, empty, error, offline line, toast. Owns: app/ui/.
-- E8. Run-through tests: the seed world, the server journey runner, the phone journey runner on a simulated iPhone and Android with the server inside the same job, the version check, and a smoke journey that opens the app to its tabs. Each section adds its own journeys. Owns: tests/journeys/, .maestro/.
+- E8. Run-through tests, built first, because no section can merge into main before this run exists: the simulator builds for both phones, the seed world, the server journey runner, the phone journey runner on a simulated iPhone and Android with the server inside the same job, the version check, and a smoke journey that opens the app to its tabs. Each section adds its own journeys. Owns: tests/journeys/, .maestro/, .github/workflows/phone-journeys.yml.
 - E9. Timed work on the server, and the one way to notify. Owns: server/src/jobs/, server/src/notify/.
 - E10. Location: permission, one reading when asked, and the on-site distance. Owns: app/location/.
 - E11. Feature flags from the server, saved on the phone. Owns: server/src/flags/, app/flags/.
@@ -79,7 +79,7 @@ Branch: section/phone-build. Risky: yes (workflows, native). Blocked by: Foundat
 
 Finished result: the app installs on a real iPhone and a real Android phone, and talks to a test site that uses the fake services.
 
-- E1. Phone build: app ids and config, a build for Android and for iPhone, a simulator build for the automatic tests, the commit id inside every build, the install link and TestFlight, and the update channel. Owns: app config, .github/workflows/phone-build.yml.
+- E1. Phone build for real phones: app ids and config, a signed build for Android and for iPhone, the commit id inside every build, the install link and TestFlight, and the update channel. Owns: app config, .github/workflows/phone-build.yml.
 - E12. Test site: main deploys the server with the fake services, and shows its commit id. Waits for Skyy's hosting accounts. Owns: server/deploy/test/.
 
 ### accounts
