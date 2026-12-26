@@ -31,6 +31,12 @@ export const refusals = {
     "offers_waiting",
     "People have already offered on this. Post a new quest to change that.",
   ),
+  jobNotLive: refusal("job_not_live", "This job isn’t live anymore, so you can’t add to it."),
+  helpHasNoPay: refusal("bad_input", "A help request has no pay."),
   questGone: refusal("not_found", "This quest is no longer up."),
   oldPage: refusal("bad_input", "This list has changed. Pull down to load it again."),
 } as const;
+
+export function extraWorkWaiting(workerFirstName: string) {
+  return refusal("extra_work_waiting", `${workerFirstName} hasn’t answered your last one yet.`);
+}

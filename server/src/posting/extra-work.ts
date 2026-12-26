@@ -1,0 +1,47 @@
+// Asking the hired worker for extra work. It never changes the job they agreed to.
+import type { ActionResult, CheckedInput } from "@questing/shared/action";
+import type * as contracts from "@questing/shared/actions/posting";
+
+import type { PrismaClient } from "../../prisma/generated/client.ts";
+import { extraWorkWaiting, refusals } from "./refusals.ts";
+import { firstNameOf } from "./rows.ts";
+
+type Contract = typeof contracts.addExtraWork;
+
+const live = ["booked", "on_the_way", "working"];
+
+export function addExtraWork(
+  db: PrismaClient,
+  { questId, description, addedPayCents }: CheckedInput<Contract>,
+  posterId: string,
+  now: Date,
+): Promise<ActionResult<Contract>> {
+  return db.$transaction(async (tx) => {
+    // One ask at a time, so two sent at once can't both get in.
+    await tx.$queryRaw`SELECT 1 FROM "Quest" WHERE "id" = ${questId}::uuid AND "posterId" = ${posterId}::uuid FOR UPDATE`;
+    const quest = await tx.quest.findUnique({
+      where: { id: questId, posterId },
+      include: { hiredWorker: { include: { profile: true } } },
+    });
+    if (!quest) return refusals.questGone;
+    if (!quest.hiredWorker || !live.includes(quest.status)) return refusals.jobNotLive;
+    if (quest.kind === "help" && addedPayCents > 0) return refusals.helpHasNoPay;
+
+    const workerId = quest.hiredWorker.id;
+    const waiting = await tx.extraWork.findFirst({
+      where: { questId, workerId, status: "pending" },
+    });
+    if (waiting) {
+      // The same ask again means its answer got lost.
+      const isRepeat =
+        waiting.description === description && waiting.addedPayCents === addedPayCents;
+      return isRepeat
+        ? { ok: true, data: { extraWorkId: waiting.id } }
+        : extraWorkWaiting(firstNameOf(quest.hiredWorker));
+    }
+    const { id } = await tx.extraWork.create({
+      data: { questId, workerId, description, addedPayCents, createdAt: now },
+    });
+    return { ok: true, data: { extraWorkId: id } };
+  });
+}
