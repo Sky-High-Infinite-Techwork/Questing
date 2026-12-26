@@ -35,7 +35,7 @@ test("every picture exists, and only the test app uses the ones with the TEST ba
   expect(liveApp).toHaveLength(5);
   expect(liveApp.some((file) => file.includes("-test"))).toBe(false);
   for (const file of [...testApp, ...liveApp]) {
-    expect(() => jest.requireActual<unknown>(file)).not.toThrow();
+    expect(() => jest.requireActual<object>(file)).not.toThrow();
   }
 });
 
