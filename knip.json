@@ -1,0 +1,11 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    "app": {
+      "ignoreDependencies": ["expo-constants"]
+    },
+    "tests": {
+      "entry": ["**/*.test.ts", "journeys/*/*.{journey,phone}.ts", "journeys/*/seed.ts"]
+    }
+  }
+}
