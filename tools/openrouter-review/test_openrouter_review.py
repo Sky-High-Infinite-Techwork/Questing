@@ -151,16 +151,15 @@ class ResultTests(unittest.TestCase):
 
 
 class ModelChoiceTests(unittest.TestCase):
-    def test_best_model_first_then_another_maker(self):
-        zdr = [endpoint(MINIMAX), endpoint(KIMI)]
-        self.assertEqual(tool.pick_model(zdr, set())[0], KIMI)
-        self.assertEqual(tool.pick_model(zdr, {tool.seat_for(KIMI)})[0], MINIMAX)
+    def test_best_model_first_then_the_next_when_it_is_down(self):
+        self.assertEqual(tool.pick_model([endpoint(MINIMAX), endpoint(KIMI)])[0], KIMI)
+        self.assertEqual(tool.pick_model([endpoint(MINIMAX)])[0], MINIMAX)
 
     def test_no_model_without_private_affordable_tool_use(self):
         for zdr in ([], [endpoint(KIMI, price=50)], [endpoint(KIMI, supported_parameters=[])],
                     [endpoint("openai/gpt-6"), endpoint("anthropic/claude-opus-5.6")]):
             with self.assertRaises(tool.Stopped):
-                tool.pick_model(zdr, set())
+                tool.pick_model(zdr)
 
     def test_listed_models_are_all_from_outside_companies(self):
         for model, _, _ in tool.MODELS:
@@ -243,6 +242,16 @@ class WholeRunTests(unittest.TestCase):
             self.assertEqual(self.run_tool(fake, model)[0], 1)
             self.assertEqual((model.sent, fake.posted), ([], []))
 
+
+    def test_a_second_outside_check_never_starts(self):
+        busy = github.lease_comment(50, "critic", HEAD, "openrouter-minimax", "openrouter")
+        done = github.result_comment(51, "probe", HEAD, "openrouter-minimax", "openrouter", "pass", model=MINIMAX)
+        for taken in (busy, done):
+            fake, model = PullRequest("claude"), Model()
+            fake.comments.append(taken)
+            code, _, out = self.run_tool(fake, model)
+            self.assertEqual((code, model.sent, fake.posted), (1, [], []))
+            self.assertIn("already has this version", out)
 
     def test_no_credit_or_a_changed_reviewer_stops_before_any_lease(self):
         def changed():

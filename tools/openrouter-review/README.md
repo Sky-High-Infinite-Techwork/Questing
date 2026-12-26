@@ -11,7 +11,7 @@ Options: `--roles critic,shield,probe`, `--model`, `--max-price` (dollars, defau
 
 ## How it works
 
-1. It picks the best outside model that is up, stores nothing, and has not checked this version yet. Each maker is one seat, like `openrouter-moonshotai`. Claude, GPT, Grok and Google models are never used.
+1. It stops if an outside model already checked this version, or is checking it. Then it picks the best one that is up and stores nothing. Each maker is one seat, like `openrouter-moonshotai`. Claude, GPT, Grok and Google models are never used.
 2. It makes a throwaway copy of the exact version, and installs the locked packages without running their scripts.
 3. The model reads the change and runs tests and its own experiments in a locked box: no network, no keys, no login, no other files, not root.
 4. The script posts each result through `tools/post-result`, with its leases, exact-head check and builder check.

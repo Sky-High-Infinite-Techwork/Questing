@@ -102,12 +102,12 @@ def seat_for(model):
     return "openrouter-" + maker(model)
 
 
-def pick_model(zdr, used_seats, wanted=None):
-    """The best model that is up, stores nothing, and has not already checked this version."""
+def pick_model(zdr, wanted=None):
+    """The best outside model that is up, stores nothing, and fits the price."""
     for model, cap_in, cap_out in MODELS:
         if wanted and model != wanted:
             continue
-        if seat_for(model) in used_seats or openrouter.is_excluded(model):
+        if openrouter.is_excluded(model):
             continue
         for end in zdr:
             price = end.get("pricing") or {}
@@ -115,7 +115,7 @@ def pick_model(zdr, used_seats, wanted=None):
                     and float(price.get("prompt") or 99) * 1e6 <= cap_in
                     and float(price.get("completion") or 99) * 1e6 <= cap_out):
                 return model, cap_in, cap_out
-    raise Stopped("no outside model is free to check this version" + (" (asked for %s)" % wanted if wanted else ""))
+    raise Stopped("no outside model is up at a fair price" + (" (asked for %s)" % wanted if wanted else ""))
 
 
 class Review:
@@ -291,8 +291,13 @@ def money_left():
     return data["total_credits"] - data["total_usage"]
 
 
-def used_seats(comments, sha, roles):
-    return {r["seat"] for role in roles for r in board.results_for(comments, role, sha) + board.live_leases(comments, role, sha)}
+def outside_check_exists(comments, sha, roles):
+    """True when an OpenRouter seat already checked this version, or is checking it now.
+
+    One is enough. A second would take the place of the checker from the builder's own company.
+    """
+    return any((r["seat"] or "").startswith("openrouter-") for role in roles
+               for r in board.results_for(comments, role, sha) + board.live_leases(comments, role, sha))
 
 
 def review(a):
@@ -308,8 +313,9 @@ def review(a):
     sha = pull["head"]["sha"].lower()
     if pull.get("state") != "open" or ((pull["head"].get("repo") or {}).get("full_name") or "").lower() != a.repo.lower():
         raise Stopped("PR #%d is closed, or comes from a fork" % a.pr)
-    seats = used_seats(board.list_comments(a.repo, a.pr, token), sha, a.roles)
-    model, cap_in, cap_out = pick_model(openrouter.zdr_list(), seats, a.model)
+    if a.post and outside_check_exists(board.list_comments(a.repo, a.pr, token), sha, a.roles):
+        raise Stopped("an outside model already has this version, so another is not needed")
+    model, cap_in, cap_out = pick_model(openrouter.zdr_list(), a.model)
     seat = seat_for(model)
     print("PR #%d at %s, checked by %s as seat %s" % (a.pr, sha, model, seat), flush=True)
     issues = [board.api("GET", "/repos/%s/issues/%d" % (a.repo, n), token)
@@ -344,7 +350,7 @@ def main(argv=None):
     p.add_argument("--pr", type=int, required=True)
     p.add_argument("--roles", default="critic,shield,probe", help="comma list of critic, shield and probe")
     p.add_argument("--final", action="store_true", help="this is the big final pass on a section-to-main PR")
-    p.add_argument("--model", choices=[m[0] for m in MODELS], help="use this model instead of the best free one")
+    p.add_argument("--model", choices=[m[0] for m in MODELS], help="use this model instead of the best one that is up")
     p.add_argument("--max-price", type=float, default=2.0, help="most this review may cost, in dollars")
     p.add_argument("--post", action="store_true", help="take leases and post results on the PR")
     p.add_argument("--repo", default=board.DEFAULT_REPO)
