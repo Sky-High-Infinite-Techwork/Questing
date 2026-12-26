@@ -8,7 +8,7 @@
     "tests"
   ],
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.18"
   },
   "scripts": {
     "app": "npm run start --workspace app",
