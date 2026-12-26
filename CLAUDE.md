@@ -4,6 +4,14 @@ Read START-HERE.md first. It has the job board and the team rules.
 
 Every build follows [COMPANY-GOAL.md](COMPANY-GOAL.md). Before you build or review code, read [QUALITY.md](QUALITY.md).
 
+## The build flow
+
+Skyy, Dec 26, 2026. This is for every AI. The steps are in START-HERE.md, under the names in quotes.
+
+1. "Planning": a section is built only after its plan has passed its check.
+2. "Branches": small PRs into a section branch need only green soft checks. No review by another AI, and no asking Skyy.
+3. "Section into main", in this order: finished plan and update from main, open the PR into main, review and full test by an AI that did not build it, a test on a real phone, then the merge queue.
+
 ## Cheap helper
 
 For small, low-risk jobs, hand the job to cheap-ask instead of doing it yourself. Examples: summaries, extraction, simple drafts, classification.
