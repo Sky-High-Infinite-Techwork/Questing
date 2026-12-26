@@ -323,6 +323,47 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("different company than the builder, or a human", out)
 
+    def test_gate_risky_counts_each_seat_once(self):
+        body = "Builder seat: claude-2\nBuilder provider: claude\nRisky: yes"
+        repeats, i = [], 1
+        for role in ("critic", "shield", "probe"):
+            for _ in range(2):
+                repeats.append(result_comment(i, role, HEAD, "grok", "grok", "pass"))
+                i += 1
+        code, out, _ = self.gate(repeats, body)
+        self.assertEqual(code, 1)
+        for role in ("critic", "shield", "probe"):
+            self.assertIn("%s: needs 2 pass, has 1" % role, out)
+
+        second = [result_comment(i + n, role, HEAD, "claude-3", "claude", "pass")
+                  for n, role in enumerate(("critic", "shield", "probe"))]
+        code, out, _ = self.gate(repeats + second, body)
+        self.assertEqual(code, 0, out)
+
+    def test_repeated_pass_leaves_room_for_second_seat(self):
+        body = "Builder seat: claude-2\nBuilder provider: claude\nRisky: yes"
+        roles = ("critic", "shield", "probe")
+        fake = FakeGitHubMain(body=body)
+        for role in roles:
+            for _ in range(2):
+                fake.comments.append(result_comment(100 + len(fake.comments), role, HEAD, "grok", "grok", "pass"))
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+
+        for role in roles:
+            code, _, err = run(fake, *L(role, "dot", "gpt"))
+            self.assertEqual(code, 0, err)
+            code, _, err = run(fake, *(R(role, "dot", "gpt", "pass") + ["--final"]))
+            self.assertEqual(code, 0, err)
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+
+        code, _, err = run(fake, *L("critic", "brother", "human"))
+        self.assertEqual(code, 0, err)
+        code, _, err = run(fake, *R("critic", "brother", "human", "pass"))
+        self.assertEqual(code, 1)
+        self.assertIn("already has 2 critic result(s)", err)
+
     def test_gate_risky_with_human_ready(self):
         body = "Builder seat: claude-2\nBuilder provider: claude\nRisky: yes"
         cs = []
