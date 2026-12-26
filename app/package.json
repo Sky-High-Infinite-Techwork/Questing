@@ -9,6 +9,7 @@
     "build": "expo export --platform ios --platform android"
   },
   "dependencies": {
+    "@questing/shared": "0.0.0",
     "expo": "~58.1.5",
     "expo-status-bar": "~58.0.6",
     "expo-system-ui": "~58.0.7",

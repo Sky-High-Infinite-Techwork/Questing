@@ -1,0 +1,113 @@
+// The contracts for offers, hiring, and first-come claims.
+import { z } from "zod";
+
+import { defineAction } from "../action.ts";
+import { offerStatus, questStatus } from "../choices.ts";
+import { cents, id, moment, position, words } from "../fields.ts";
+
+const oneQuest = z.object({ questId: id });
+const oneOffer = z.object({ offerId: id });
+const questNow = oneQuest.extend({ status: questStatus });
+const newOffer = oneQuest.extend({ note: words(500).nullable() });
+
+/** What can stop a worker from taking a quest. The first two open their own screens. */
+const cannotTake = ["id_not_verified", "background_check_needed", "quest_closed"] as const;
+
+export const applyToQuest = defineAction({
+  input: newOffer,
+  output: oneOffer,
+  failures: [...cannotTake, "already_applied"],
+});
+
+export const offerToHelp = defineAction({
+  input: newOffer,
+  output: oneOffer,
+  failures: [...cannotTake, "already_applied"],
+});
+
+export const counterOffer = defineAction({
+  input: oneQuest.extend({
+    /** Whose offer this is. Either that worker or the poster may counter. */
+    workerId: id,
+    amountCents: cents.min(1),
+    reason: words(300).nullable(),
+  }),
+  output: oneOffer,
+  failures: [...cannotTake, "counters_off"],
+});
+
+/** Hires the worker at the offer's price. On a paid job this places the card hold first. */
+export const hire = defineAction({
+  input: oneOffer.extend({
+    /** The price the poster saw. A hire is refused if it changed since. Null on a help request. */
+    amountCents: cents.min(1).nullable(),
+  }),
+  output: questNow,
+  failures: ["offer_gone", "price_changed", "already_booked", "hold_failed"],
+});
+
+export const declineOffer = defineAction({
+  input: oneOffer,
+  output: oneOffer,
+  failures: ["already_hired"],
+});
+
+export const withdrawOffer = defineAction({
+  input: oneQuest,
+  output: oneOffer,
+  failures: ["already_hired", "quest_closed"],
+});
+
+export const offerSort = z.enum(["top_rated", "closest", "lowest_price"]);
+
+/** The poster's list of waiting offers. */
+export const listOffers = defineAction({
+  input: oneQuest.extend({ sort: offerSort.default("top_rated") }),
+  output: z.object({
+    offers: z.array(
+      z.object({
+        offerId: id,
+        workerId: id,
+        workerFirstName: z.string(),
+        /** Null while the worker is new. */
+        score: z.number().min(1).max(5).nullable(),
+        idVerified: z.boolean(),
+        amountCents: cents.nullable(),
+        isCounter: z.boolean(),
+        note: z.string().nullable(),
+        status: offerStatus,
+        /** Short facts to show. They never change the order. */
+        facts: z.array(z.enum(["closest", "worked_together"])),
+      }),
+    ),
+  }),
+  failures: [],
+});
+
+/** Tells others someone is on the way. It does not claim the quest. */
+export const markOnMyWay = defineAction({
+  input: oneQuest.extend({ from: position }),
+  output: oneQuest.extend({ arrivesAt: moment }),
+  failures: ["quest_closed"],
+});
+
+/** Checks the worker is there and starts the job. On a first-come quest this is the claim. */
+export const startQuest = defineAction({
+  input: oneQuest.extend({ at: position }),
+  output: questNow,
+  failures: [
+    ...cannotTake,
+    "not_hired",
+    "not_on_site",
+    "claiming_off",
+    "out_of_range",
+    "already_claimed",
+    "hold_failed",
+  ],
+});
+
+export const releaseClaim = defineAction({
+  input: oneQuest,
+  output: questNow,
+  failures: ["not_your_claim"],
+});

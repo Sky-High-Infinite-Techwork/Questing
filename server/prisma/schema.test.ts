@@ -1,0 +1,233 @@
+// Runs the real migrations on an in-memory Postgres, then checks the rules the database enforces.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { after, before, test } from "node:test";
+
+import { PGlite } from "@electric-sql/pglite";
+import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+
+import { connectDatabase } from "./client.ts";
+import type { Prisma } from "./generated/client.ts";
+
+const migrations = new URL("./migrations/", import.meta.url);
+const noon = new Date("2027-01-04T19:00:00Z");
+const two = new Date("2027-01-04T21:00:00Z");
+
+let postgres: PGlite;
+let server: PGLiteSocketServer;
+let db: ReturnType<typeof connectDatabase>;
+
+before(async () => {
+  postgres = await PGlite.create();
+  const folders = readdirSync(migrations, { withFileTypes: true }).filter((entry) =>
+    entry.isDirectory(),
+  );
+  for (const { name } of folders.sort((a, b) => a.name.localeCompare(b.name))) {
+    await postgres.exec(readFileSync(new URL(`${name}/migration.sql`, migrations), "utf8"));
+  }
+  server = new PGLiteSocketServer({ db: postgres, port: 0, host: "127.0.0.1", maxConnections: 10 });
+  await server.start();
+  db = connectDatabase(`postgresql://postgres@${server.getServerConn()}/postgres`);
+});
+
+after(async () => {
+  await db.$disconnect();
+  await server.stop();
+  await postgres.close();
+});
+
+async function addPerson(): Promise<string> {
+  const { id } = await db.account.create({
+    data: { profile: { create: { firstName: "Test", lastName: "Person", phone: randomUUID() } } },
+  });
+  return id;
+}
+
+function questBy(posterId: string): Prisma.QuestUncheckedCreateInput {
+  return {
+    posterId,
+    postKey: randomUUID(),
+    kind: "paid",
+    title: "Mow the lawn",
+    jobType: "yard-work",
+    payCents: 4000,
+    payUnit: "job",
+    startsAt: noon,
+    endsAt: two,
+    place: "1 Test Street",
+    town: "Afton",
+    state: "WY",
+    latitude: 42.7,
+    longitude: -110.9,
+    hiringMode: "apply",
+  };
+}
+
+async function addQuest(changes: Partial<Prisma.QuestUncheckedCreateInput> = {}) {
+  const posterId = changes.posterId ?? (await addPerson());
+  return db.quest.create({ data: { ...questBy(posterId), ...changes } });
+}
+
+test("a new paid quest is open, with its money and times unchanged", async () => {
+  const { id } = await addQuest();
+  const saved = await db.quest.findUniqueOrThrow({ where: { id } });
+  assert.equal(saved.status, "open");
+  assert.equal(saved.payCents, 4000);
+  assert.deepEqual(saved.startsAt, noon);
+});
+
+test("a help request has no pay", async () => {
+  const { id } = await addQuest({ kind: "help", payCents: null, payUnit: null });
+  assert.ok(id);
+  await assert.rejects(addQuest({ kind: "help" }), /Quest_pay_matches_kind/);
+});
+
+test("a paid quest needs pay above zero and a unit", async () => {
+  await assert.rejects(addQuest({ payCents: 0 }), /Quest_pay_matches_kind/);
+  await assert.rejects(addQuest({ payCents: null }), /Quest_pay_matches_kind/);
+  await assert.rejects(addQuest({ payUnit: null }), /Quest_pay_matches_kind/);
+});
+
+test("a quest ends after it starts", async () => {
+  await assert.rejects(addQuest({ endsAt: noon }), /Quest_ends_after_start/);
+});
+
+test("sending the same post twice makes one quest", async () => {
+  const quest = await addQuest();
+  const again = addQuest({ posterId: quest.posterId, postKey: quest.postKey });
+  await assert.rejects(again, { code: "P2002" });
+});
+
+test("claiming is only for first-come quests with a range", async () => {
+  await addQuest({ hiringMode: "first_come", claimingAllowed: true, claimRangeMinutes: 10 });
+  const noRange = addQuest({ hiringMode: "first_come", claimingAllowed: true });
+  await assert.rejects(noRange, /Quest_claiming_needs_range/);
+  const applyQuest = addQuest({ claimingAllowed: true, claimRangeMinutes: 10 });
+  await assert.rejects(applyQuest, /Quest_claiming_needs_range/);
+});
+
+test("a poster cannot be hired on their own quest", async () => {
+  const posterId = await addPerson();
+  await assert.rejects(
+    addQuest({ posterId, hiredWorkerId: posterId }),
+    /Quest_poster_is_not_worker/,
+  );
+});
+
+test("a worker has one offer on a quest", async () => {
+  const { id: questId } = await addQuest();
+  const workerId = await addPerson();
+  await db.offer.create({ data: { questId, workerId } });
+  await assert.rejects(db.offer.create({ data: { questId, workerId } }), { code: "P2002" });
+});
+
+test("a chat belongs to a quest or a repeating job, never both or neither", async () => {
+  const { id: questId, posterId } = await addQuest();
+  const workerId = await addPerson();
+  const { id: repeatId } = await db.questRepeat.create({ data: { posterId, rule: "weekly" } });
+  await db.chat.create({ data: { posterId, workerId, questId } });
+  await db.chat.create({ data: { posterId, workerId, repeatId } });
+  const neither = db.chat.create({ data: { posterId, workerId } });
+  await assert.rejects(neither, /Chat_quest_or_repeat/);
+  const other = await addPerson();
+  const both = db.chat.create({ data: { posterId, workerId: other, questId, repeatId } });
+  await assert.rejects(both, /Chat_quest_or_repeat/);
+});
+
+test("a repeating job keeps one chat per worker", async () => {
+  const [posterId, workerId, backupId] = [await addPerson(), await addPerson(), await addPerson()];
+  const { id: repeatId } = await db.questRepeat.create({ data: { posterId, rule: "weekly" } });
+  await db.chat.create({ data: { posterId, workerId, repeatId } });
+  await db.chat.create({ data: { posterId, workerId: backupId, repeatId } });
+  const second = db.chat.create({ data: { posterId, workerId, repeatId } });
+  await assert.rejects(second, { code: "P2002" });
+});
+
+test("a score is from 1 to 5", async () => {
+  const { id: questId, posterId } = await addQuest();
+  const rate = (score: number) =>
+    addPerson().then((fromId) =>
+      db.rating.create({
+        data: {
+          questId,
+          fromId,
+          toId: posterId,
+          scores: { create: { measure: "friendliness", score } },
+        },
+      }),
+    );
+  await rate(1);
+  await rate(5);
+  await assert.rejects(rate(0), /RatingScore_one_to_five/);
+  await assert.rejects(rate(6), /RatingScore_one_to_five/);
+});
+
+test("only a split decision has a split amount", async () => {
+  const { id: questId } = await addQuest();
+  const decidingAdminId = await addPerson();
+  const decision = {
+    questId,
+    status: "decided",
+    strike: "neither",
+    strikeReason: "Both acted fairly",
+    decisionReason: "Half the work was done",
+    decidedAt: two,
+    decidingAdminId,
+  } as const;
+  await db.dispute.create({ data: { questId, status: "fix_requested" } });
+  await db.dispute.create({ data: { ...decision, outcome: "split", splitWorkerCents: 2000 } });
+  const noAmount = db.dispute.create({ data: { ...decision, outcome: "split" } });
+  await assert.rejects(noAmount, /Dispute_split_has_amount/);
+  const extraAmount = db.dispute.create({
+    data: { ...decision, outcome: "refund_poster", splitWorkerCents: 2000 },
+  });
+  await assert.rejects(extraAmount, /Dispute_split_has_amount/);
+});
+
+test("a decision is saved whole, and a different admin handles the appeal", async () => {
+  const { id: questId } = await addQuest();
+  const adminId = await addPerson();
+  const half = db.dispute.create({ data: { questId, status: "decided", outcome: "pay_worker" } });
+  await assert.rejects(half, /Dispute_decision_is_whole/);
+  const sameAdmin = db.dispute.create({
+    data: {
+      questId,
+      status: "appealed",
+      outcome: "pay_worker",
+      strike: "poster",
+      strikeReason: "Did not answer",
+      decisionReason: "The work is done",
+      decidedAt: two,
+      decidingAdminId: adminId,
+      appealAdminId: adminId,
+    },
+  });
+  await assert.rejects(sameAdmin, /Dispute_appeal_has_new_admin/);
+});
+
+test("a silent panic never records telling the other person", async () => {
+  const accountId = await addPerson();
+  await db.safetyAlert.create({
+    data: { accountId, kind: "workplace_accident", posterNotifiedAt: noon },
+  });
+  const panic = db.safetyAlert.create({
+    data: { accountId, kind: "silent_panic", posterNotifiedAt: noon },
+  });
+  await assert.rejects(panic, /SafetyAlert_panic_stays_silent/);
+});
+
+test("nobody can favorite or block themselves", async () => {
+  const id = await addPerson();
+  const favorite = db.favorite.create({ data: { accountId: id, personId: id } });
+  await assert.rejects(favorite, /Favorite_not_self/);
+  const block = db.blockedPerson.create({ data: { blockerId: id, blockedId: id } });
+  await assert.rejects(block, /BlockedPerson_not_self/);
+});
+
+test("deleting a profile keeps the job record", async () => {
+  const quest = await addQuest();
+  await db.profile.delete({ where: { accountId: quest.posterId } });
+  assert.ok(await db.quest.findUnique({ where: { id: quest.id } }));
+  await assert.rejects(db.account.delete({ where: { id: quest.posterId } }), { code: "P2003" });
+});

@@ -1,0 +1,56 @@
+// Checked field types that more than one action uses.
+import { z } from "zod";
+
+export const id = z.uuid();
+
+/** A moment in UTC, like 2027-01-04T19:00:00Z. */
+export const moment = z.iso.datetime();
+
+/** Money is whole cents. The cap is what the database column holds. */
+export const cents = z.int32().min(0);
+
+/** Required words, with the spaces around them removed. */
+export function words(longest: number) {
+  return z.string().trim().min(1).max(longest);
+}
+
+/** A US mobile number, however it was typed. It comes out as +13075550100. */
+export const usPhone = z
+  .string()
+  .regex(/^[\d\s().+-]+$/)
+  .transform((typed) => typed.replace(/\D/g, "").replace(/^1/, ""))
+  .pipe(z.string().regex(/^[2-9]\d{2}[2-9]\d{6}$/))
+  .transform((digits) => `+1${digits}`);
+
+/** A point on the map. */
+export const position = z.object({
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+});
+
+/** A part of the map, by two of its corners. Check it with isUpright once it has all its fields. */
+export const mapBox = z.object({ southWest: position, northEast: position });
+
+export const isUpright = {
+  check: ({ southWest, northEast }: z.output<typeof mapBox>) =>
+    southWest.latitude < northEast.latitude && southWest.longitude < northEast.longitude,
+  problem: { path: ["northEast"], error: "This corner must be north and east of the other." },
+};
+
+export const stateCode = z.string().regex(/^[A-Z]{2}$/);
+
+/** Where a job is. */
+export const jobPlace = position.extend({
+  address: words(200),
+  town: words(80),
+  state: stateCode,
+});
+
+/** How far a worker will go, in miles. */
+export const travelRadius = z.int().min(1).max(500);
+
+export const emergencyContact = z.object({
+  name: words(100),
+  phone: usPhone,
+  relationship: words(40),
+});

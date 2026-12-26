@@ -3,7 +3,8 @@
   "private": true,
   "workspaces": [
     "app",
-    "server"
+    "server",
+    "shared"
   ],
   "engines": {
     "node": ">=22.13"
@@ -15,10 +16,11 @@
     "lint": "npm run lint:format && npm run lint:code && npm run lint:boundaries && npm run lint:unused",
     "lint:format": "prettier --check .",
     "lint:code": "eslint . --max-warnings 0",
-    "lint:boundaries": "depcruise app server --config .dependency-cruiser.cjs",
+    "lint:boundaries": "depcruise app server shared --config .dependency-cruiser.cjs",
     "lint:unused": "knip",
     "typecheck": "npm run typecheck --workspaces",
-    "build": "npm run build --workspaces"
+    "build": "npm run build --workspaces",
+    "test": "npm run test --workspaces --if-present"
   },
   "devDependencies": {
     "dependency-cruiser": "^18.9.1",
@@ -29,5 +31,8 @@
     "prettier": "^3.10.3",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.77.0"
+  },
+  "overrides": {
+    "mysql2": "^3.26.1"
   }
 }
