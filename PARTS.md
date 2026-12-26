@@ -33,7 +33,7 @@ Plans and decisions live in the private repo SkyyPlayz/Questing-Ops: 06-plans/bu
 Parts in the same wave can run at the same time, once their blockers are on main.
 
 - Wave 0: Section 0 Foundation. Alone.
-- Wave 1: accounts, posting, payments-services part A.
+- Wave 1: shared-base, accounts, posting, payments-services part A.
 - Wave 2: map-and-search, hiring, chat-and-notifications, settings-help, safety-sos.
 - Wave 3: live-work, profile-and-portfolio, offline-maps.
 - Wave 4: confirm-pay-rate, disputes-and-admin.
@@ -54,6 +54,27 @@ Branch: section/foundation. Risky: yes (database). Blocked by: nothing. Merges f
 
 ## Wave 1
 
+### shared-base
+
+Branch: section/shared-base. Risky: yes (database, workflows, native). Blocked by: Foundation.
+
+Finished result: every screen can show saved data with no signal, an action can wait on the phone and send once when the signal is back, the app installs on a real phone, and the full run-through tests exist.
+
+Server parts in other sections do not wait for this section. A screen part that has not started waits for E2, E3, E4 and E7.
+
+- E1. Phone build: app ids and config, a development build for Android and the iOS simulator, an install link, and the update channel. Owns: app config, .github/workflows/phone-build.yml.
+- E2. Phone storage and session: the encrypted database, the secure token, the wipe on sign out. Owns: app/store/.
+- E3. Saved answers: save every read with its time, show saved first, show the age. Owns: app/data/.
+- E4. Outbox: queued actions with request ids, order, retry, and the "Waiting to send" states. Owns: app/outbox/.
+- E5. Server: safe repeats by request id, and the app version check. A contract change. Owns: server/src/actions/repeat/.
+- E6. Files: the upload link on the server, the file store slot and its fake, upload from the outbox, and GPS stripped on the phone. Owns: server/src/files/, app/files/.
+- E7. Shared screen parts and the UI rules file: button, field, sheet, skeleton, empty, error, offline line, toast. Owns: app/ui/.
+- E8. Run-through tests: the seed world, the server journey runner, the phone journey runner, and the first journey. Owns: tests/journeys/, .maestro/.
+- E9. Timed work on the server, and the one way to notify. Owns: server/src/jobs/, server/src/notify/.
+- E10. Location: permission, one reading when asked, and the on-site distance. Owns: app/location/.
+- E11. Feature flags from the server, saved on the phone. Owns: server/src/flags/, app/flags/.
+- E12. Test site: main deploys the server with the fake services. Waits for Skyy's hosting accounts. Owns: server/deploy/test/.
+
 ### accounts
 
 Branch: section/accounts. Risky: yes (login, database). Blocked by: Foundation.
@@ -64,7 +85,8 @@ Finished result: a new adult can sign up, log in, verify ID, and land on Home.
 - A2. Screens: welcome, name and number, code, where you live, not there yet. Owns: app/screens/accounts/signup/.
 - A3. ID check through the provider. Owns: app/screens/accounts/id/, server/src/accounts/id/.
 - A4. Onboarding: what brings you here, emergency contact, promise, permissions. Owns: app/screens/accounts/onboarding/.
-- A5. Home screen: greeting, next step, current job, regular card, Find work, Post a quest. Owns: app/screens/home/.
+- A5. Home screen: greeting, next step, current job, regular card, Find work, Post a quest. Built with empty places that posting, map-and-search, live-work and regulars fill. Owns: app/screens/home/.
+- A6. Background check: disclosure, consent, paying the provider cost, status and badge. Hidden behind a flag. Blocked by: payments-services part A. Owns: app/screens/accounts/background/, server/src/accounts/background/.
 
 ### posting
 
@@ -74,17 +96,19 @@ Finished result: a poster can post a paid job or a help request and see it on Qu
 
 - P1. Server: post, edit and add extra work. Owns: server/src/posting/.
 - P2. Screens: post a quest in three steps. Owns: app/screens/posting/form/.
-- P3. Posted quest screen and the Quests list entry. Owns: app/screens/posting/posted/, app/screens/quests/.
+- P3. Posted quest screen and the Quests tab, built with empty places that hiring and map-and-search fill. Owns: app/screens/posting/posted/, app/screens/quests/.
 - P4. Choices on a post: proof asked, materials, tools, don't showcase. Owns: app/screens/posting/options/.
+- P5. Quest details screen, built with empty places for other sections' buttons. Owns: app/screens/quest/.
 
 ### payments-services part A
 
 Branch: section/payments-a. Risky: yes (payments). Blocked by: Foundation. Moved early because accounts and hiring need it.
 
-Finished result: the app can ask for a card hold and send a login code, through the fake services.
+Finished result: the app can ask for a card hold, send a login code, send an email and read the weather, through the fake services.
 
 - S1. Payments service: hold, capture, release, payout, as one interface. Owns: server/src/services/payments/.
 - S2. Texts service: send a login code, as one interface. Owns: server/src/services/sms/.
+- S6. Email and weather services, each as one interface with a fake. Owns: server/src/services/email/, server/src/services/weather/.
 
 ## Wave 2
 
@@ -94,6 +118,7 @@ Branch: section/map-and-search. Risky: no. Blocked by: posting.
 
 Finished result: a worker can find open quests on the map, in the list, and by search.
 
+- M0. Map tiles: build the area file, host it, and the map style for each theme. Owns: server/maps/.
 - M1. Server: search and map query. Owns: server/src/search/.
 - M2. Map view. Owns: app/screens/map/map/.
 - M3. List view and search. Owns: app/screens/map/list/.
@@ -157,7 +182,7 @@ Branch: section/profile-and-portfolio. Risky: no. Blocked by: accounts. The scor
 
 Finished result: a profile shows the public score, the job types graph, and proven work.
 
-- R1. Profile screens, yours and someone else's. Owns: app/screens/profile/.
+- R1. Profile screens, yours and someone else's, built with empty places that regulars, confirm-pay-rate and safety-sos fill. Owns: app/screens/profile/.
 - R2. Public score and job types graph. Owns: server/src/profile/score/, app/screens/profile/graph/.
 - R3. Proven work, portfolio and export. Owns: server/src/profile/portfolio/.
 
