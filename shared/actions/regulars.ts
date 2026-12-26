@@ -19,7 +19,14 @@ export const hireAgain = defineAction({
     quest: questDetails,
   }),
   output: postQuest.output,
-  failures: [...postQuest.failures, "job_not_done", "worker_gone"],
+  failures: [
+    "id_not_verified",
+    "outside_area",
+    "starts_in_past",
+    "worker_unavailable",
+    "job_not_done",
+    "worker_gone",
+  ],
 });
 
 /** Adds a worker to a repeating quest, behind any regulars it already has. */
