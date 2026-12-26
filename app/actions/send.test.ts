@@ -6,7 +6,7 @@ const accountId = "5f0c2f3e-7f0b-4a55-9d55-0f6b0c1d2e3f";
 const wentWrong = {
   ok: false,
   code: "server_error",
-  message: "That didn't go through. Try again.",
+  message: "Something went wrong, so this may not have gone through. Check before you try again.",
 };
 const noSignal = {
   ok: false,
@@ -66,9 +66,9 @@ test("passes on the action's own failures and the common ones", async () => {
   }
 });
 
-test("anything outside the contract comes back as a kind error", async () => {
+test("a reply outside the contract never says the action did not happen", async () => {
   const strange = [
-    "<h1>502 Bad Gateway</h1>",
+    "<h1>504 Gateway Timeout</h1>",
     "",
     "null",
     "[]",
@@ -120,7 +120,11 @@ test("stops waiting after 20 seconds", async () => {
 
 test("a phone that cannot read its token does not send as signed out", async () => {
   const locked = () => Promise.reject(new Error("The secure store is locked"));
-  expect(await sender(locked)("updateProfile", {})).toEqual(wentWrong);
+  expect(await sender(locked)("updateProfile", {})).toEqual({
+    ok: false,
+    code: "server_error",
+    message: "That didn't go through. Try again.",
+  });
   expect(fetchMock).not.toHaveBeenCalled();
 });
 

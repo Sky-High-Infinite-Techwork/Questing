@@ -17,7 +17,11 @@ const refusals: Record<CommonFailure, { status: number; message: string }> = {
   not_found: { status: 404, message: "We couldn't find that. Update the app and try again." },
   bad_input: { status: 400, message: "Something is missing or not right. Check it and try again." },
   too_many_tries: { status: 429, message: "Too many tries. Wait a bit and try again." },
-  server_error: { status: 500, message: "That didn't go through. Try again." },
+  // A handler can fail after it saved something, so this never says that nothing happened.
+  server_error: {
+    status: 500,
+    message: "Something went wrong, so this may not have gone through. Check before you try again.",
+  },
 };
 
 export interface ActionSetup {
@@ -86,8 +90,12 @@ function readSessionToken(request: Request): string | undefined {
   return /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
 }
 
-/** Undefined when the body is too long, cut off or not JSON. No contract accepts that. */
+/**
+ * Undefined when the body is too long, cut off or not JSON. No contract accepts that.
+ * Asking for the JSON type also stops other websites from sending actions through a visitor's browser.
+ */
 async function readJson(request: Request): Promise<unknown> {
+  if (!/^application\/json\b/i.test(request.headers.get("content-type") ?? "")) return undefined;
   if (!request.body) return undefined;
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -139,7 +147,7 @@ function describeSafely(error: unknown): string {
   if (!(error instanceof Error)) return "something other than an error was thrown";
   const name = knownErrors.has(error.name) ? error.name : "unknown error";
   const code = "code" in error && isKnownCode(error.code) ? ` ${error.code}` : "";
-  return [name + code, ...placesInServer(error.stack ?? "")].join("\n  at ");
+  return [name + code, ...placesInServer(error)].join("\n  at ");
 }
 
 /** Prisma's codes, like P2002, and the system's, like ECONNREFUSED. */
@@ -147,11 +155,19 @@ function isKnownCode(code: unknown): code is string {
   return typeof code === "string" && (/^P\d{4}$/.test(code) || Object.hasOwn(errno, code));
 }
 
-/** The file, line and column of each step inside the server's folder, and nothing else from the line. */
-function placesInServer(stack: string): string[] {
+/**
+ * The file, line and column of each step inside the server's folder. A stack starts with the error's
+ * message, so it is cut off first. When it cannot be found there, no places are logged.
+ */
+function placesInServer({ stack = "", message }: Error): string[] {
+  const start = `${/^[^\n:]*: /.exec(stack)?.[0] ?? ""}${message}\n`;
+  if (message === "" || !stack.startsWith(start)) return [];
   const folder = `${process.cwd()}/`;
-  return stack.split("\n").flatMap((line) => {
-    const place = /^ {4}at (?:.* \()?(?:file:\/\/)?(\/[\w./@[\]-]+:\d+:\d+)\)?$/.exec(line)?.[1];
-    return place?.startsWith(folder) ? [place.slice(folder.length)] : [];
-  });
+  return stack
+    .slice(start.length)
+    .split("\n")
+    .flatMap((line) => {
+      const place = /^ {4}at (?:.* \()?(?:file:\/\/)?(\/[\w./@[\]-]+:\d+:\d+)\)?$/.exec(line)?.[1];
+      return place?.startsWith(folder) ? [place.slice(folder.length)] : [];
+    });
 }

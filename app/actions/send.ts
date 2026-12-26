@@ -37,10 +37,17 @@ const noSignal: NoSignal = {
   message:
     "No answer came back, so this may not have gone through. Check your signal and try again.",
 };
-const wentWrong = {
+/** Nothing left the phone. */
+const notSent = {
   ok: false,
   code: "server_error",
   message: "That didn't go through. Try again.",
+} as const;
+/** A reply came that we cannot trust. The action may still have run. */
+const wentWrong = {
+  ok: false,
+  code: "server_error",
+  message: "Something went wrong, so this may not have gone through. Check before you try again.",
 } as const;
 
 export function createSend({ serverUrl, readSessionToken }: SendSetup): Send {
@@ -50,7 +57,7 @@ export function createSend({ serverUrl, readSessionToken }: SendSetup): Send {
     try {
       token = await readSessionToken();
     } catch {
-      return wentWrong; // The phone's secure store can fail. That does not mean signed out.
+      return notSent; // The phone's secure store can fail. That does not mean signed out.
     }
     const reply = await post(`${serverUrl}/actions/${name}`, token, JSON.stringify(input));
     if (!reply) return noSignal;

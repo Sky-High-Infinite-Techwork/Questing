@@ -26,7 +26,10 @@ function request(body: BodyInit | null, authorization?: string): Request {
   return new Request("https://questing.test/actions/any", {
     method: "POST",
     body,
-    ...(authorization === undefined ? {} : { headers: { authorization } }),
+    headers: {
+      "content-type": "application/json",
+      ...(authorization === undefined ? {} : { authorization }),
+    },
   });
 }
 
@@ -123,6 +126,15 @@ await test("input that breaks the contract, or is not JSON, is refused before th
   assert.deepEqual(reached, []);
 });
 
+await test("another website cannot send an action as plain text", async () => {
+  const { actions, reached } = chatActions();
+  const plain = request(JSON.stringify(message), "Bearer rowan-token");
+  plain.headers.set("content-type", "text/plain");
+  const response = await answerAction(plain, "sendMessage", { actions, findPerson });
+  assert.equal(response.status, 400);
+  assert.deepEqual(reached, []);
+});
+
 await test("unknown actions are refused, even ones named like built-in object parts", async () => {
   const { actions } = chatActions();
   for (const name of ["setPush", "SendMessage", "constructor", "__proto__", "toString", ""]) {
@@ -188,7 +200,7 @@ await test("a crash tells the app nothing and keeps typed words out of the log",
   assert.deepEqual(answer, {
     ok: false,
     code: "server_error",
-    message: "That didn't go through. Try again.",
+    message: "Something went wrong, so this may not have gone through. Check before you try again.",
   });
   assert.match(
     logged(),
@@ -199,26 +211,38 @@ await test("a crash tells the app nothing and keeps typed words out of the log",
 
 await test("the log holds only known labels and places in the server's folder", async (t) => {
   const logged = silenceLog(t);
-  const typed = "Rowan\n    at Hale (/home/rowan/afton.ts:1:2)\n    at 1 Main Street";
+  const typed =
+    "Rowan\n    at Hale (/home/rowan/afton.ts:1:2)\n    at 1 Main Street" +
+    `\n    at ${process.cwd()}/rowan@hale.test:1:2`;
   const crashes = [
     {
       error: Object.assign(new Error(typed), { name: "HaleError", code: "ROWAN" }),
       label: "unknown error",
+      hasPlaces: true,
     },
     {
       error: Object.assign(new TypeError(typed), { code: "ECONNREFUSED" }),
       label: "TypeError ECONNREFUSED",
+      hasPlaces: true,
     },
-    { error: Object.assign(new Error(typed), { code: 3075550100 }), label: "Error" },
-    { error: Object.assign(new Error(typed), { message: "changed later" }), label: "Error" },
+    {
+      error: Object.assign(new Error(typed), { code: 3075550100 }),
+      label: "Error",
+      hasPlaces: true,
+    },
+    {
+      error: Object.assign(new Error("changed later"), { stack: new Error(typed).stack }),
+      label: "Error",
+      hasPlaces: false,
+    },
   ];
-  for (const { error, label } of crashes) {
+  for (const { error, label, hasPlaces } of crashes) {
     const actions = registerActions(chat, {
       sendMessage: { who: "signed_in", run: () => Promise.reject(error) },
     });
     await send(actions, "sendMessage", { input: message });
     const [first, ...places] = (logged().split("Action ").at(-1) ?? "").trimEnd().split("\n");
-    assert.ok(places.length > 0);
+    assert.equal(places.length > 0, hasPlaces);
     assert.equal(first, `sendMessage failed: ${label}`);
     for (const place of places) assert.match(place, /^ {2}at src\/actions\/[a-z.]+\.ts:\d+:\d+$/);
   }
@@ -248,6 +272,7 @@ await test("fields outside the contract never leave, and a broken answer is a se
   assert.deepEqual(answer, { ok: true, data: { accountId } });
   const broken = await send(answerWith({ accountId: "7" }), "updateProfile", { input: {} });
   assert.equal(broken.status, 500);
+  assert.match(JSON.stringify(broken.answer), /may not have gone through/);
 });
 
 await test("the route answers by the name in its address", async () => {
