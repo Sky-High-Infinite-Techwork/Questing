@@ -1,0 +1,81 @@
+// The contracts for a person's profile, settings, tools, portfolio, data and account.
+import { z } from "zod";
+
+import { defineAction } from "../action.ts";
+import { checkStatus, colorMode, exportKind, palette } from "../choices.ts";
+import { cents, emergencyContact, id, travelRadius, words } from "../fields.ts";
+
+/** Send only what changed. Null clears a field that can be empty. */
+export const updateProfile = defineAction({
+  input: z
+    .object({
+      firstName: words(50),
+      lastName: words(50),
+      headline: words(80).nullable(),
+      bio: words(1000).nullable(),
+      town: words(80),
+      travelRadiusMiles: travelRadius,
+      findsWork: z.boolean(),
+      postsQuests: z.boolean(),
+      jobTypes: z.array(words(60)).max(50),
+      emergencyContact: emergencyContact.nullable(),
+      palette,
+      colorMode,
+      largerText: z.boolean(),
+      notifyNearby: z.boolean(),
+      notifyMessages: z.boolean(),
+      notifyPayouts: z.boolean(),
+      notifyFavorites: z.boolean(),
+    })
+    .partial(),
+  output: z.object({ accountId: id }),
+  failures: ["outside_area"],
+});
+
+const tool = z.object({ name: words(60) });
+
+export const addTool = defineAction({ input: tool, output: tool, failures: ["already_listed"] });
+
+export const removeTool = defineAction({ input: tool, output: tool, failures: ["not_listed"] });
+
+/** The other person is never told. */
+export const setBlocked = defineAction({
+  input: z.object({ personId: id, blocked: z.boolean() }),
+  output: z.object({ personId: id, blocked: z.boolean() }),
+  failures: ["is_yourself"],
+});
+
+/** The worker and the poster each have their own say. The item shows only while both allow it. */
+export const setShowcase = defineAction({
+  input: z.object({ portfolioItemId: id, allowed: z.boolean() }),
+  output: z.object({ portfolioItemId: id, shown: z.boolean() }),
+  failures: [],
+});
+
+export const startBackgroundCheck = defineAction({
+  input: z.object({
+    disclosureRead: z.literal(true),
+    consentGiven: z.literal(true),
+    /** The fee the person agreed to. The check is refused if the real cost changed since. */
+    feeCents: cents,
+  }),
+  output: z.object({ status: checkStatus }),
+  failures: ["id_not_verified", "already_running", "fee_changed", "payment_failed"],
+});
+
+/** Emails a zip: proven work alone, or everything we hold. */
+export const requestDataExport = defineAction({
+  input: z.object({ kind: exportKind, email: z.email().max(254) }),
+  output: z.object({ exportId: id }),
+  failures: ["already_queued"],
+});
+
+/** Ends this device's session only. */
+export const signOut = defineAction({ input: z.object({}), output: z.object({}), failures: [] });
+
+/** The portfolio is emailed first, when there is an address for it. */
+export const deleteAccount = defineAction({
+  input: z.object({ confirmed: z.literal(true), portfolioEmail: z.email().max(254).nullable() }),
+  output: z.object({}),
+  failures: ["job_not_finished"],
+});
