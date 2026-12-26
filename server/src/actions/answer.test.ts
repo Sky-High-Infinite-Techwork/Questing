@@ -1,0 +1,197 @@
+// Sends real requests through the one entry point, with a fake sign-in and small handlers.
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+
+import type { ActionInput } from "@questing/shared/action";
+import * as accounts from "@questing/shared/actions/accounts";
+import * as chat from "@questing/shared/actions/chat";
+import * as settings from "@questing/shared/actions/settings";
+
+import { POST } from "../../app/actions/[name]/route.ts";
+import { answerAction } from "./answer.ts";
+import { registerActions, type RegisteredActions, type SignedInPerson } from "./handlers.ts";
+
+const rowan: SignedInPerson = {
+  accountId: "5f0c2f3e-7f0b-4a55-9d55-0f6b0c1d2e3f",
+  sessionId: "0b9b8f1e-2d57-4c7e-8d0b-6a1f0e9d8c7b",
+};
+const findPerson = (token: string) => Promise.resolve(token === "rowan-token" ? rowan : null);
+const message: ActionInput<typeof chat.sendMessage> = {
+  messageId: "a3bb189e-8bf9-4c8b-9b8e-3d1f2a4b5c6d",
+  chatId: "c56a4180-65aa-42ec-a945-5fd21dec0538",
+  text: "  On my way  ",
+};
+
+function request(body: BodyInit | null, authorization?: string): Request {
+  return new Request("https://questing.test/actions/any", {
+    method: "POST",
+    body,
+    ...(authorization === undefined ? {} : { headers: { authorization } }),
+  });
+}
+
+async function send(
+  actions: RegisteredActions,
+  name: string,
+  { input, body = JSON.stringify(input), as = "Bearer rowan-token" }: Sent,
+) {
+  const response = await answerAction(request(body, as), name, { actions, findPerson });
+  return { status: response.status, answer: (await response.json()) as unknown, response };
+}
+type Sent = { input?: unknown; body?: string; as?: string };
+
+/** A sendMessage handler that remembers what reached it. */
+function chatActions() {
+  const reached: unknown[] = [];
+  const actions = registerActions(chat, {
+    sendMessage: {
+      who: "signed_in",
+      run: (input, person) => {
+        reached.push({ input, person });
+        return Promise.resolve({
+          ok: true,
+          data: { messageId: input.messageId, sentAt: "2027-01-04T19:00:00Z" },
+        });
+      },
+    },
+  });
+  return { actions, reached };
+}
+
+function code(answer: unknown): unknown {
+  return (answer as { code?: unknown }).code;
+}
+
+await test("a signed-in person's checked input reaches the handler, with who they are", async () => {
+  const { actions, reached } = chatActions();
+  const { status, answer, response } = await send(actions, "sendMessage", { input: message });
+  assert.equal(status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(answer, {
+    ok: true,
+    data: { messageId: message.messageId, sentAt: "2027-01-04T19:00:00Z" },
+  });
+  assert.deepEqual(reached, [{ input: { ...message, text: "On my way" }, person: rowan }]);
+});
+
+await test("a missing, wrong or badly written sign-in is refused before the handler", async () => {
+  const { actions, reached } = chatActions();
+  for (const as of ["", "Bearer", "Bearer ", "Bearer stolen", "Basic rowan-token", "rowan-token"]) {
+    const { status, answer } = await send(actions, "sendMessage", { input: message, as });
+    assert.equal(status, 401, as);
+    assert.equal(code(answer), "not_signed_in", as);
+  }
+  const none = await answerAction(request(JSON.stringify(message)), "sendMessage", {
+    actions,
+    findPerson,
+  });
+  assert.equal(none.status, 401);
+  assert.deepEqual(reached, []);
+});
+
+await test("who is asking cannot be claimed in the input", async () => {
+  const { actions, reached } = chatActions();
+  await send(actions, "sendMessage", { input: { ...message, accountId: "someone-else" } });
+  assert.deepEqual(reached, [{ input: { ...message, text: "On my way" }, person: rowan }]);
+});
+
+await test("an action for anyone runs without a sign-in", async () => {
+  const actions = registerActions(accounts, {
+    requestLogInCode: {
+      who: "anyone",
+      run: ({ phone }) => {
+        assert.equal(phone, "+13075550100");
+        return Promise.resolve({ ok: true, data: { expiresAt: "2027-01-04T19:10:00Z" } });
+      },
+    },
+  });
+  const sent = { input: { phone: "(307) 555-0100" }, as: "" };
+  assert.equal((await send(actions, "requestLogInCode", sent)).status, 200);
+});
+
+await test("input that breaks the contract, or is not JSON, is refused before the handler", async () => {
+  const { actions, reached } = chatActions();
+  const padded = JSON.stringify(message) + " ".repeat(100_000);
+  const bodies = ["", "{", "null", "[]", JSON.stringify({ ...message, text: " " }), padded];
+  for (const body of bodies) {
+    const { status, answer } = await send(actions, "sendMessage", { body });
+    assert.equal(status, 400, body.slice(0, 40));
+    assert.equal(code(answer), "bad_input", body.slice(0, 40));
+  }
+  const empty = request(null, "Bearer rowan-token");
+  assert.equal((await answerAction(empty, "sendMessage", { actions, findPerson })).status, 400);
+  assert.deepEqual(reached, []);
+});
+
+await test("unknown actions are refused, even ones named like built-in object parts", async () => {
+  const { actions } = chatActions();
+  for (const name of ["setPush", "SendMessage", "constructor", "__proto__", "toString", ""]) {
+    const { status, answer } = await send(actions, name, { input: message });
+    assert.equal(status, 404, name);
+    assert.equal(code(answer), "not_found", name);
+  }
+});
+
+await test("a section's own failure and its words come back as they are", async () => {
+  const refused = { ok: false, code: "chat_closed", message: "This chat has ended." } as const;
+  const actions = registerActions(chat, {
+    sendMessage: { who: "signed_in", run: () => Promise.resolve(refused) },
+  });
+  const { status, answer } = await send(actions, "sendMessage", { input: message });
+  assert.equal(status, 422);
+  assert.deepEqual(answer, refused);
+});
+
+function silenceLog(t: TestContext) {
+  const log = t.mock.method(console, "error", () => undefined);
+  return () => log.mock.calls.flatMap((call) => call.arguments).join("\n");
+}
+
+await test("a crash tells the app nothing and keeps typed words out of the log", async (t) => {
+  const logged = silenceLog(t);
+  const crash = Object.assign(new Error("bad value\n  at Afton, +13075550100"), { code: "P2002" });
+  const actions = registerActions(chat, {
+    sendMessage: { who: "signed_in", run: () => Promise.reject(crash) },
+  });
+  const { status, answer } = await send(actions, "sendMessage", { input: message });
+  assert.equal(status, 500);
+  assert.deepEqual(answer, {
+    ok: false,
+    code: "server_error",
+    message: "That didn't go through. Try again.",
+  });
+  assert.match(logged(), /^Action sendMessage failed: Error P2002\n\s+at /);
+  assert.doesNotMatch(logged(), /3075550100|Afton/);
+});
+
+await test("a failed sign-in lookup is a server error, never a way in", async (t) => {
+  silenceLog(t);
+  const { actions, reached } = chatActions();
+  const response = await answerAction(request("{}", "Bearer rowan-token"), "sendMessage", {
+    actions,
+    findPerson: () => Promise.reject(new Error("database is down")),
+  });
+  assert.equal(response.status, 500);
+  assert.deepEqual(reached, []);
+});
+
+await test("fields outside the contract never leave, and a broken answer is a server error", async (t) => {
+  silenceLog(t);
+  const answerWith = (data: { accountId: string }) =>
+    registerActions(settings, {
+      updateProfile: { who: "signed_in", run: () => Promise.resolve({ ok: true, data }) },
+    });
+  const { accountId } = rowan;
+  const extra = { accountId, phone: "+13075550100" };
+  const { answer } = await send(answerWith(extra), "updateProfile", { input: {} });
+  assert.deepEqual(answer, { ok: true, data: { accountId } });
+  const broken = await send(answerWith({ accountId: "7" }), "updateProfile", { input: {} });
+  assert.equal(broken.status, 500);
+});
+
+await test("the route answers by the name in its address", async () => {
+  const params = Promise.resolve({ name: "sendMessage" });
+  const response = await POST(request(JSON.stringify(message)), { params });
+  assert.equal(response.status, 404);
+  assert.equal(code(await response.json()), "not_found");
+});
