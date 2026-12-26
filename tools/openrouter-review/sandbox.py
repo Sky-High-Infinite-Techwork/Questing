@@ -27,8 +27,9 @@ DISK_LIMIT = 10 << 30  # all a review may write. Installing and building the who
 NO_ATTRIBUTES = "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's empty tree
 GIT = ["git", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null"]
 NPM = "https://registry.npmjs.org/"
-# How a PNG, JPEG or TrueType file starts. No JavaScript can start like this, so these are safe to name and not show.
-PICTURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"\0\1\0\0")
+# How each of these files starts. Only a file with both the name and the start is named and not shown, because a script
+# can start with any bytes, and code can have any name.
+PICTURES = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".ttf": b"\0\1\0\0"}
 PRISMA = "https://binaries.prisma.sh/all_commits/%s/debian-openssl-3.0.x/schema-engine.gz"
 # The only parts of this machine the box can see, all read-only. Everything else is not there at all.
 SYSTEM = ("/usr", "/etc/alternatives", "/etc/group", "/etc/hosts", "/etc/ld.so.cache", "/etc/localtime",
@@ -269,7 +270,8 @@ class Sandbox:
                 diffs[path] = lock_changes(*(self._file(version, path) for version in (base, head))) or diffs[path]
                 continue
             shown = (self._file(head, path) or self._file(base, path)).encode("utf-8", "surrogateescape")
-            if shown.startswith(PICTURES):
+            start = PICTURES.get(os.path.splitext(path)[1].lower())
+            if start and shown.startswith(start):
                 diffs[path] = "A picture or font of %d bytes, added, changed or removed. You can't see it, so name it in " \
                               "not_checked.\n" % len(shown)
         return diffs, self._git(*diff, "--stat=200", base, head)

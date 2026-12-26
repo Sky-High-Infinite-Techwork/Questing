@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path[:0] = [os.path.join(ROOT, "tools", name) for name in ("post-result", "cheap-ask")]
@@ -41,8 +42,6 @@ MIN_CREDIT = 0.40  # a small review costs about $0.15, and each step sets aside 
 MAX_TURNS = 80
 MAX_SECONDS = 25 * 60  # a lease dies after 30 minutes
 PAGE = 40_000  # characters of diff per read
-# Control characters, ones that reorder or hide text, and bytes that are not text.
-INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ud800-\udfff]")
 
 RULES = """You are an outside code reviewer for Questing. You did not write this change. Someone will merge it on your word,
 so find what is wrong before users do. You are the %s, one role at a time.
@@ -86,6 +85,14 @@ class Stopped(Exception):
     """The review did not finish, so there is no result."""
 
 
+def visible(match):
+    """A character as it is, or its number when a reader would not see it: control, reordering and blank ones."""
+    c = match.group()
+    unseen = (unicodedata.category(c) in ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp") or c in "\u115f\u1160\u3164\uffa0"
+              or "\ufe00" <= c <= "\ufe0f" or "\U000e0100" <= c <= "\U000e01ef")
+    return "<U+%04X>" % ord(c) if unseen else c
+
+
 def redact(text):
     """What the model or a reader gets to see: anything like a key is hidden, and hidden characters are shown.
 
@@ -97,7 +104,7 @@ def redact(text):
     for name, value in os.environ.items():
         if openrouter.SECRET_ENV_NAME.match(name) and len(value) >= 12:
             text = text.replace(value, "[hidden]")
-    return INVISIBLE.sub(lambda m: "<U+%04X>" % ord(m.group()), text)
+    return re.sub(r"[^\t\n\r -~]", visible, text)
 
 
 def maker(model):

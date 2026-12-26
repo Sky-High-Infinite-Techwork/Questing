@@ -431,6 +431,13 @@ class BoxTests(unittest.TestCase):
             self.assertIn("+text of %r" % name, work.read_diff(name, 1))
         self.assertIn("Taken", work.submit("critic", "pass", "ok", "", []))
 
+    def test_characters_a_reader_would_not_see_are_shown(self):
+        for code in (0, 0x1b, 0x7f, 0xad, 0x61c, 0x180e, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x3164, 0xfe0f, 0xfeff,
+                     0xdcff, 0xe000, 0xe0041, 0xe0101):
+            self.assertEqual(tool.redact("a%sb" % chr(code)), "a<U+%04X>b" % code)
+        plain = "tab\t, line\r\n, caf\u00e9, \u65e5\u672c, \U0001f600"
+        self.assertEqual(tool.redact(plain), plain)
+
     def test_a_lock_file_is_shown_package_by_package(self):
         def lock(**packages):
             return json.dumps({"lockfileVersion": 3, "packages": packages})
@@ -470,7 +477,7 @@ class BoxTests(unittest.TestCase):
     def test_code_with_odd_bytes_is_shown_and_only_real_pictures_are_not(self):
         code = b"console.log(1)\n//\0\xff\xe2\x80\xae\nconsole.log('hidden')\n"
         box, versions = self.git_box({"a.js": "console.log(1)\n", "old.png": b"\x89PNG\r\n\x1a\n\0"}, {
-            "a.js": code, "fake.png": code, "gif.js": b"GIF89a=1;\0\nrun()\n", "new.png": b"\x89PNG\r\n\x1a\n\0\0"})
+            "a.js": code, "fake.png": code, "gif.js": b"GIF89a=1;\0\nrun()\n", "a.sh": b"\xff\xd8\xff\nrun\n", "SKILL.md": b"\x89PNG\r\n\x1a\nrun\n", "new.png": b"\x89PNG\r\n\x1a\n\0\0"})
         os.remove(os.path.join(box.repo, "old.png"))
         box._git("add", "-A")
         box._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
@@ -479,7 +486,8 @@ class BoxTests(unittest.TestCase):
         for name in ("a.js", "fake.png"):
             shown = tool.redact(work.read_diff(name, 1))
             self.assertIn("+//<U+0000><U+DCFF><U+202E>\n+console.log('hidden')", shown)
-        self.assertIn("+run()", box.diffs["gif.js"])
+        for name in ("gif.js", "a.sh", "SKILL.md"):
+            self.assertIn("+run", box.diffs[name])
         self.assertIn("font of 10 bytes", box.diffs["new.png"])
         self.assertIn("font of 9 bytes", box.diffs["old.png"])
 
