@@ -13,13 +13,17 @@ export interface Services {
     /**
      * Gives a page where the person can send their photos. Their last check is opened again while it
      * can still be used. If it can't, or there is none, a new one starts. Asking twice with the same
-     * values gives the same check. It rejects while the last check is running, and once that check
-     * passed or found someone under 18. The page address is private, works once, and is never stored.
+     * values gives the same check. It rejects while the last check is running, and for good once that
+     * check passed or found someone under 18. The page address is private, works once, and is never stored.
      */
     openPage(person: string, last: IdCheck | null): Promise<{ check: IdCheck; pageUrl: string }>;
     result(check: IdCheck): Promise<IdCheckResult>;
-    /** Has the provider delete the photos and what they showed. Safe to repeat. */
-    forget(check: IdCheck): Promise<void>;
+    /**
+     * Deletes everything the providers hold on a person, earlier checks included. Only for an account
+     * that is closed, because it also clears their failed tries. It resolves when nothing is held,
+     * and rejects when that isn't sure, so call it again.
+     */
+    forget(person: string): Promise<void>;
   };
 }
 

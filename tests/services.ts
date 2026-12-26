@@ -45,6 +45,13 @@ export function fakeServices() {
     return found;
   }
 
+  /** Only a check that waits for photos, or failed, can be tried again. */
+  function refuseDecided({ result }: FakeIdCheck) {
+    if (result !== "photos_missing" && result !== "check_failed") {
+      throw new Error("ID check can't be reopened");
+    }
+  }
+
   const services: Services = {
     payments: {
       hold: (key, cents) =>
@@ -99,23 +106,21 @@ export function fakeServices() {
           if (!person.trim()) throw new Error("missing person");
           const previous = last && lookupIdCheck(last);
           if (previous && previous.person !== person) throw new Error("someone else's ID check");
+          if (previous) refuseDecided(previous);
           // Named after what was asked, so asking twice finds the same check.
-          const id =
-            last && !previous?.isEnded ? last.id : last ? `after:${last.id}` : `first:${person}`;
+          let id = last ? last.id : `first:${person}`;
+          if (previous?.isEnded) id = `after:${id}`;
           const check = idChecks.get(id) ?? { person, result: "photos_missing", isEnded: false };
-          if (check.result !== "photos_missing" && check.result !== "check_failed") {
-            throw new Error("ID check can't be reopened");
-          }
+          refuseDecided(check);
           idChecks.set(id, check);
           pagesOpened += 1;
           const pageUrl = `https://id.example/${encodeURIComponent(id)}/${String(pagesOpened)}`;
           return { check: { provider: "fake", id }, pageUrl };
         }),
       result: (check) => call("identity", () => lookupIdCheck(check).result),
-      forget: (check) =>
+      forget: (person) =>
         call("identity", () => {
-          if (check.provider !== "fake") throw new Error("unknown ID check");
-          idChecks.delete(check.id);
+          for (const [id, check] of idChecks) if (check.person === person) idChecks.delete(id);
         }),
     },
   };

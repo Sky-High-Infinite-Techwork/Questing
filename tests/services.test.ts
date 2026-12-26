@@ -110,23 +110,36 @@ await test("an ID check belongs to one person, and has no page while running or 
   const held = idChecks.get(check.id);
   assert.ok(held);
   for (const result of ["still_checking", "passed", "under_18"] as const) {
-    held.result = result;
-    await assert.rejects(identity.openPage("person", check), /can't be reopened/, result);
+    for (const isEnded of [false, true]) {
+      Object.assign(held, { result, isEnded });
+      await assert.rejects(identity.openPage("person", check), /can't be reopened/, result);
+    }
   }
 });
 
-await test("forgetting an ID check deletes only that one, and can be repeated", async () => {
+await test("forgetting a person deletes all their ID checks and nobody else's", async () => {
   const {
     services: { identity },
+    offline,
     idChecks,
   } = fakeServices();
-  const { check } = await identity.openPage("person", null);
+  const { check: first } = await identity.openPage("person", null);
   const { check: other } = await identity.openPage("other", null);
-  await identity.forget(check);
-  await identity.forget(check);
+  const held = idChecks.get(first.id);
+  assert.ok(held);
+  held.isEnded = true;
+  const { check: second } = await identity.openPage("person", first);
+  assert.equal(idChecks.size, 3);
+
+  offline.add("identity");
+  await assert.rejects(identity.forget("person"), /offline/);
+  assert.equal(idChecks.size, 3);
+  offline.clear();
+  await identity.forget("person");
+  await identity.forget("person");
   assert.deepEqual([...idChecks.keys()], [other.id]);
-  await assert.rejects(identity.result(check), /unknown/);
-  await assert.rejects(identity.forget({ ...other, provider: "another" }), /unknown/);
+  await assert.rejects(identity.result(first), /unknown/);
+  await assert.rejects(identity.result(second), /unknown/);
 });
 
 await test("separate fixtures never share messages, ID checks or holds", async () => {
@@ -155,7 +168,6 @@ await test("outages reject without effects and recovery allows a retry", async (
   await assert.rejects(services.push.send("person", "Hello"), /offline/);
   await assert.rejects(services.identity.openPage("person", null), /offline/);
   assert.equal(idChecks.size, 0);
-  await assert.rejects(services.identity.forget({ provider: "fake", id: "any" }), /offline/);
   assert.deepEqual([texts, notifications, payouts], [[], [], []]);
   offline.clear();
   await services.payments.payout(id, "worker");
