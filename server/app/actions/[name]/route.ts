@@ -1,6 +1,7 @@
 // The one address the app sends actions to: POST /actions/<name>.
 import { connectDatabase } from "../../../prisma/client.ts";
 import { createAccountActions } from "../../../src/accounts/actions.ts";
+import { createIdActions } from "../../../src/accounts/id/actions.ts";
 import { createOnboardingActions } from "../../../src/accounts/onboarding.ts";
 import { createFindPerson } from "../../../src/accounts/sessions.ts";
 import { answerAction, type ActionSetup } from "../../../src/actions/answer.ts";
@@ -10,10 +11,17 @@ const clock = () => new Date();
 const db = connectDatabase(process.env.DATABASE_URL ?? "");
 // The texts service replaces this. Until then every code is refused with "We couldn't text you".
 const sms = { sendCode: () => Promise.reject(new Error("There is no texts service yet")) };
+// The real ID provider replaces this. Until then every check gets "We couldn't reach the ID check".
+const noIdProvider = () => Promise.reject(new Error("There is no ID provider yet"));
+const identity = { openPage: noIdProvider, newestCheck: noIdProvider, forget: noIdProvider };
 
 const setup: ActionSetup = {
   // Each section adds its registered actions here.
-  actions: { ...createAccountActions({ db, sms, clock }), ...createOnboardingActions(db) },
+  actions: {
+    ...createAccountActions({ db, sms, clock }),
+    ...createOnboardingActions(db),
+    ...createIdActions({ db, identity, clock }),
+  },
   findPerson: createFindPerson(db, clock),
 };
 
