@@ -53,6 +53,30 @@ Skyy, Dec 22, 2026, 6:17 and 6:20 AM MT.
 Skyy, Dec 26, 2026. Plans come before building, in three layers: the whole app, then each section, then a few lines for each small PR. The whole app plan is checked by another company's AI. A section plan is checked by a new session, which can be the same AI. A section is not built until its plan has passed. Accounts had already started, so it keeps going.
 The plans are private, so they live in Questing-Ops. How they are written and checked is in its START-HERE.md, under "Planning".
 
+## Changes the design doesn't show
+
+Skyy, Dec 26, 2026. This is for every AI, and it is part of finishing the job. Read this whole section before you file a note. When a plan or a build adds or changes something people will see, and the design doesn't show it, write a note so the design gets updated. That covers a new screen, sheet, button or switch, changed words, and any error, offline or empty state.
+
+1. Look in the design first, `03-frontend/phase-1-design/artifact/App.dc.html` in Questing-Ops. Only real differences need a note.
+2. Check whether a note there already covers it, such as one from the section plan. If so, link that one.
+3. If not, add a new file in `03-frontend/phase-1-design/` in Questing-Ops, named like `2026-12-26-short-name.md`. One per change or closely related batch. A plan adds it in the plan PR. A build opens its own PR here first, with the line in step 6 set to `pending`, then adds the note in a small PR there.
+4. Start it with "For the scheduled Claude Phase 1 design sync." Then say why, which screen, what to add, the exact words, when it shows, and its first, error and no-signal states. Say what Skyy decided, what was picked, and what is still open.
+5. Never edit a note that is listed in `artifact/SYNC.json`, and never edit an `artifact/` folder. Add a new note. Do not end a title with "(sync)".
+6. Put one line in your PR body here. It is always one of these, and it must be true:
+   - `Design note: <link>` once the note has a link. A link to its open PR in Questing-Ops counts.
+   - `Design note: pending` when a note is needed and has no link yet. Swap it for the link as soon as you have it.
+   - `Design note: none needed` only when the design already shows everything people will see.
+7. A part PR may merge into its section branch while the line says `pending`, so building never waits. The part's job issue is not marked done, and no PR merges into main, until the link is there.
+
+If you can't open a PR in Questing-Ops:
+
+1. Set the line to `Design note: pending`.
+2. On the part issue, ask for a seat with Questing-Ops access to write the note. Give only this PR's number and the names of the screens or files here that changed. Never put the note's text or anything from the design on the issue.
+3. The helper reads this PR and the design, writes the note in Questing-Ops, and replies on the issue with only its link.
+4. The builder puts that link in the PR body, then marks the part done. If the builder has stopped, the helper does both.
+
+The design is private, so write the details in Questing-Ops, not here. The full rule is in its START-HERE.md, under the same name. Do not wait for the design to be updated. Keep building.
+
 ## Section into main
 
 Skyy, Dec 26, 2026 (step 4 changed later that day). Every section does these four steps, in this order, before it merges into main. Steps 1 and 2 come before the PR into main opens. Steps 3 and 4 happen on that PR.

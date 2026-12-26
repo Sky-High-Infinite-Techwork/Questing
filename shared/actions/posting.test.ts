@@ -3,8 +3,16 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 
-import type { QuestDetails } from "./posting.ts";
-import { addExtraWork, editQuest, postQuest, questDetails } from "./posting.ts";
+import type { ActionInput } from "../action.ts";
+import {
+  addExtraWork,
+  editQuest,
+  listMyPosts,
+  loadMyPost,
+  loadQuest,
+  postQuest,
+  questDetails,
+} from "./posting.ts";
 
 const shared = {
   title: "Rake the front yard",
@@ -22,7 +30,7 @@ const shared = {
   workerMaterialsAllowed: false,
   tools: [{ name: "Rake", source: "worker_brings" }],
   dontShowcase: false,
-} satisfies Omit<QuestDetails, "kind" | "payCents" | "payUnit">;
+} satisfies Omit<ActionInput<typeof postQuest>["quest"], "kind" | "payCents" | "payUnit">;
 const paid = { ...shared, kind: "paid", payCents: 6000, payUnit: "job" };
 const help = { ...shared, kind: "help" };
 
@@ -104,4 +112,65 @@ test("extra work may add no pay, but must say what it is", () => {
   const extra = { questId: randomUUID(), description: "Fix the latch", addedPayCents: 0 };
   assert.equal(addExtraWork.input.safeParse(extra).success, true);
   assert.equal(addExtraWork.input.safeParse({ ...extra, description: "" }).success, false);
+});
+
+test("a post from an older app needs no background check and comes from no extra work", () => {
+  const sent = { postKey: randomUUID(), quest: paid };
+  const checked = postQuest.input.parse(sent);
+  assert.equal(checked.quest.needsCheck, false);
+  assert.equal(checked.fromExtraWorkId, null);
+});
+
+test("a post keeps its background check and the extra work it came from", () => {
+  const fromExtraWorkId = randomUUID();
+  const quest = { ...help, needsCheck: true };
+  const checked = postQuest.input.parse({ postKey: randomUUID(), quest, fromExtraWorkId });
+  assert.equal(checked.quest.needsCheck, true);
+  assert.equal(checked.fromExtraWorkId, fromExtraWorkId);
+});
+
+test("the list of posts asks for active or finished ones, from the first page or a later one", () => {
+  const accepts = (input: unknown) => listMyPosts.input.safeParse(input).success;
+  assert.equal(accepts({ show: "active", cursor: null }), true);
+  assert.equal(accepts({ show: "finished", cursor: "page-2" }), true);
+  assert.equal(accepts({ show: "all", cursor: null }), false);
+  assert.equal(accepts({ show: "active", cursor: "" }), false);
+});
+
+test("a loaded post can be sent straight back as an edit", () => {
+  const questId = randomUUID();
+  const loaded = loadMyPost.output.parse({
+    questId,
+    status: "open",
+    quest: { ...paid, needsCheck: true },
+    picked: [],
+    waitingOffers: 0,
+    hired: null,
+    hiredPay: null,
+    extraWork: [],
+  });
+  const edit = editQuest.input.parse({ questId, quest: loaded.quest });
+  assert.deepEqual(edit.quest, { ...paid, needsCheck: true });
+});
+
+test("a quest hides its address and refuses an exact spot in place of the rough one", () => {
+  const { place, audience: _audience, ...fields } = shared;
+  const seen = {
+    ...fields,
+    needsCheck: false,
+    questId: randomUUID(),
+    status: "open",
+    kind: "paid",
+    pay: { cents: 6000, unit: "job" },
+    town: place.town,
+    roughSpot: { latitude: 42.73, longitude: -110.93 },
+    exactPlace: null,
+    posterId: randomUUID(),
+    posterFirstName: "Dana",
+    posterIdVerified: true,
+  };
+  assert.deepEqual(loadQuest.output.parse({ ...seen, place }), seen);
+  assert.deepEqual(loadQuest.output.parse({ ...seen, exactPlace: place }).exactPlace, place);
+  const exact = { ...seen, roughSpot: { latitude: 42.7312, longitude: -110.9345 } };
+  assert.equal(loadQuest.output.safeParse(exact).success, false);
 });

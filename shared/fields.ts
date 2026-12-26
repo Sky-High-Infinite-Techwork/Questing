@@ -14,6 +14,9 @@ export function words(longest: number) {
   return z.string().trim().min(1).max(longest);
 }
 
+/** Where the next page of a list starts. The server makes it, and the app only sends it back. */
+export const cursor = z.string().min(1).max(200);
+
 /** A US mobile number, however it was typed. It comes out as +13075550100. */
 export const usPhone = z
   .string()

@@ -1,0 +1,111 @@
+// The one app config: ids, name, icon, version, and what the build is told through `extra`.
+import type { ExpoConfig } from "expo/config";
+import { withAndroidManifest } from "expo/config-plugins";
+
+import { themeColors } from "./theme/colors.ts";
+
+type Env = Record<string, string | undefined>;
+
+/** The phone or the simulator's own machine. Only these may use plain http. */
+const ownMachine = ["localhost", "127.0.0.1", "10.0.2.2"];
+
+const apps = {
+  test: { name: "Questing Test", id: "com.skyhighinfinitetechwork.questing.test", art: "-test" },
+  live: { name: "Questing", id: "com.skyhighinfinitetechwork.questing", art: "" },
+};
+
+// GitHub hands over an unset setting as an empty string, so empty counts as missing here.
+function readSite(value: string | undefined): keyof typeof apps {
+  if (!value) return "test";
+  if (value === "test" || value === "live") return value;
+  throw new Error(`QUESTING_APP must be "test" or "live", not "${value}".`);
+}
+
+function readCommit(value: string | undefined): string {
+  if (!value) return "local";
+  if (/^[0-9a-f]{40}$/.test(value)) return value;
+  throw new Error(`QUESTING_COMMIT must be a full commit id, not "${value}".`);
+}
+
+function readServerUrl(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const url = URL.canParse(value) ? new URL(value) : undefined;
+  if (url?.origin !== value) {
+    throw new Error(
+      "QUESTING_SERVER_URL must be only an address, like https://example.com, with no slash at the end.",
+    );
+  }
+  if (url.protocol === "https:") return value;
+  if (url.protocol === "http:" && ownMachine.includes(url.hostname)) return value;
+  throw new Error("QUESTING_SERVER_URL must start with https, unless it is this machine.");
+}
+
+/** Goes up with every run and every rerun on GitHub, because no store takes a number twice. */
+function readBuildNumber(env: Env): number {
+  if (!env.GITHUB_RUN_NUMBER) return 1;
+  const run = Number(env.GITHUB_RUN_NUMBER);
+  const attempt = Number(env.GITHUB_RUN_ATTEMPT);
+  // From attempt 100 on, a rerun would take the next run's numbers.
+  if (Number.isInteger(run) && Number.isInteger(attempt) && attempt < 100) {
+    return run * 100 + attempt;
+  }
+  throw new Error("The run number and attempt from GitHub do not make a build number.");
+}
+
+/** Android refuses plain http in a release build. The iPhone already allows its own machine. */
+function allowPlainHttp(config: ExpoConfig): ExpoConfig {
+  return withAndroidManifest(config, (android) => {
+    for (const application of android.modResults.manifest.application ?? []) {
+      application.$["android:usesCleartextTraffic"] = "true";
+    }
+    return android;
+  });
+}
+
+export function appConfig(env: Env): ExpoConfig {
+  const site = readSite(env.QUESTING_APP);
+  const serverUrl = readServerUrl(env.QUESTING_SERVER_URL);
+  const buildNumber = readBuildNumber(env);
+  const { name, id, art } = apps[site];
+  const { light, dark } = themeColors.harbor;
+
+  const config: ExpoConfig = {
+    name,
+    slug: "questing",
+    version: "0.1.0",
+    orientation: "portrait",
+    userInterfaceStyle: "automatic",
+    platforms: ["ios", "android"],
+    ios: {
+      bundleIdentifier: id,
+      buildNumber: String(buildNumber),
+      icon: { light: `./assets/icon${art}.png`, dark: `./assets/icon${art}-dark.png` },
+    },
+    android: {
+      package: id,
+      versionCode: buildNumber,
+      adaptiveIcon: {
+        foregroundImage: `./assets/android-icon${art}.png`,
+        backgroundColor: light.accent,
+      },
+    },
+    plugins: [
+      [
+        "expo-splash-screen",
+        {
+          image: `./assets/launch${art}.png`,
+          imageWidth: 120,
+          backgroundColor: light.background,
+          dark: {
+            image: `./assets/launch${art}-dark.png`,
+            backgroundColor: dark.background,
+          },
+        },
+      ],
+    ],
+    extra: { site, commit: readCommit(env.QUESTING_COMMIT), serverUrl },
+  };
+  return serverUrl?.startsWith("http:") ? allowPlainHttp(config) : config;
+}
+
+export default appConfig(process.env);
