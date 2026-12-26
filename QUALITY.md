@@ -105,7 +105,7 @@ Every builder seat, on every provider: Grok, Claude Duet and GPT Dot. Reviewers 
 
 ### Interface quality
 
-- Match the design and its wording exactly.
+- Match the design and its wording exactly. If you must add something it doesn't show, write a design note. See "Changes the design doesn't show" in START-HERE.md.
 - Build the loading, empty, error and offline states, not just the happy path.
 - Use the theme tokens. Do not hard-code colors or sizes.
 - Every button and field has a label a screen reader can read, and is big enough to tap.
@@ -175,6 +175,7 @@ A part is done only when all of these are true:
 - Loading, empty, error and offline states are handled where the part has a screen.
 - Input and permission checks are on the server where the part has a server action.
 - No secrets, debug leftovers or dead code.
+- Anything people will see that the design doesn't show has a design note, and the PR body has the `Design note:` line.
 - Only files the part owns were changed.
 - The PR description has the plan, the check results and the proof of the user path on the full head SHA.
 - Your self-review found nothing left to fix.

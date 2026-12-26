@@ -21,6 +21,7 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    - Tests cover behavior, and no test was weakened, skipped or deleted.
    - No debug leftovers, dead code or copied code that should be shared.
    - The next change is not made harder.
+   - Anything people will see that the design doesn't show has a design note in Questing-Ops. See "Changes the design doesn't show" in START-HERE.md. A missing note is a finding.
    - The first gap a user would hit.
    - The code meets the definition of done in QUALITY.md: simple design, clear names, strict types, handled errors, edge cases tested, server-side input and permission checks.
    - None of the common AI mistakes listed in QUALITY.md are left in.
