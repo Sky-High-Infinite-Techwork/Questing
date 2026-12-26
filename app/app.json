@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "Questing",
+    "slug": "questing",
+    "version": "0.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "platforms": ["ios", "android"]
+  }
+}

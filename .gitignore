@@ -5,3 +5,13 @@
 .claude/settings.local.json
 __pycache__/
 *.pyc
+node_modules/
+.expo/
+expo-env.d.ts
+dist/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+app/ios/
+app/android/
+.DS_Store
