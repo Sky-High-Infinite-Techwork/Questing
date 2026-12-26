@@ -1,9 +1,10 @@
 // What every step after the welcome shares: the way back, the progress line, the words at the top,
 // and the button at the foot.
-import { type ReactNode, useEffect } from "react";
+import { type ComponentProps, type ReactNode, useEffect } from "react";
 import {
   AccessibilityInfo,
   Animated,
+  BackHandler,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -24,25 +25,51 @@ export interface Notice {
   isProblem: boolean;
 }
 
+/** Everything a new person does, up to the two permissions. */
+export const NEW_STEPS = 8;
+
+/** What to say when an action failed. */
+export function problem(failure: { code: string; message: string }): Notice {
+  const words =
+    failure.code === "no_signal"
+      ? "That didn’t send. Nothing was lost. Try again."
+      : failure.message;
+  return { words, isProblem: true };
+}
+
 interface Props {
   at: number;
   of: number;
+  /** Sits above the title. */
+  picture?: ReactNode;
   title: string;
   about: ReactNode;
   children: ReactNode;
   notice: Notice | null;
-  buttonLabel: string;
-  isReady: boolean;
-  isBusy: boolean;
-  onBack: () => void;
-  onContinue: () => void;
+  /** Left out where there is nothing to go back to. */
+  onBack?: () => void;
+  /** Left out where the screen has its own buttons. */
+  button?: ComponentProps<typeof MainButton>;
 }
 
 export function StepFrame(props: Props) {
   const { colors } = useTheme();
   const { top, bottom } = useSafeAreaInsets();
-  const { at, of, notice } = props;
+  const { at, of, notice, onBack } = props;
   const progress = useSpring(at / of);
+
+  // Android's own back button does the same as the one on the screen.
+  useEffect(() => {
+    if (!onBack) return;
+    const press = BackHandler.addEventListener("hardwareBackPress", () => {
+      onBack();
+      return true;
+    });
+    return () => {
+      press.remove();
+    };
+  }, [onBack]);
+
   const stepWords = `Step ${String(at)} of ${String(of)}`;
 
   return (
@@ -52,18 +79,22 @@ export function StepFrame(props: Props) {
     >
       <View style={styles.top}>
         <View style={styles.bar}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-            onPress={props.onBack}
-            style={[
-              styles.back,
-              { backgroundColor: colors.surface, boxShadow: colors.cardShadow },
-              colors.cardGradient !== undefined && { backgroundImage: colors.cardGradient },
-            ]}
-          >
-            <Icon name="back" color={colors.ink} size={18} />
-          </Pressable>
+          {onBack ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Back"
+              onPress={onBack}
+              style={[
+                styles.back,
+                { backgroundColor: colors.surface, boxShadow: colors.cardShadow },
+                colors.cardGradient !== undefined && { backgroundImage: colors.cardGradient },
+              ]}
+            >
+              <Icon name="back" color={colors.ink} size={18} />
+            </Pressable>
+          ) : (
+            <View style={styles.backSpace} />
+          )}
           <Text kind="small" weight="bold" color="muted" style={styles.stepWords}>
             {stepWords}
           </Text>
@@ -89,6 +120,7 @@ export function StepFrame(props: Props) {
         contentContainerStyle={styles.body}
         keyboardShouldPersistTaps="handled"
       >
+        {props.picture}
         <View style={styles.words}>
           <Text kind="screenTitle" accessibilityRole="header">
             {props.title}
@@ -101,12 +133,7 @@ export function StepFrame(props: Props) {
       </ScrollView>
       <View style={[styles.foot, { paddingBottom: bottom + 12 }]}>
         {notice && <NoticeLine notice={notice} />}
-        <MainButton
-          label={props.buttonLabel}
-          onPress={props.onContinue}
-          isReady={props.isReady}
-          isBusy={props.isBusy}
-        />
+        {props.button && <MainButton {...props.button} />}
       </View>
     </KeyboardAvoidingView>
   );
@@ -141,7 +168,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  backSpace: { width: 44 },
+  backSpace: { width: 44, height: 44 },
   stepWords: { flex: 1, textAlign: "center" },
   track: { height: 5, borderRadius: 3, overflow: "hidden" },
   progress: { height: "100%", borderRadius: 3, transformOrigin: "0% 50%" },

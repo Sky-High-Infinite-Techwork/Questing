@@ -1,7 +1,8 @@
-// The four server actions sign-up and log-in use. The app passes them in, so screens can be tested
+// The server actions these screens use. The app passes them in, so screens can be tested
 // without a server.
 import type { Action, ActionInput, ActionResult } from "@questing/shared/action";
 import type {
+  joinWaitlist,
   logIn,
   requestLogInCode,
   requestSignUpCode,
@@ -19,3 +20,5 @@ export interface AccountActions {
   requestLogInCode: Ask<typeof requestLogInCode>;
   logIn: Ask<typeof logIn>;
 }
+
+export type JoinWaitlist = Ask<typeof joinWaitlist>;

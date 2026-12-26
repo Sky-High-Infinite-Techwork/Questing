@@ -1,4 +1,4 @@
-// The big button at the foot of a sign-up screen.
+// The buttons on the sign-up screens: the big one, and a quieter one beside it.
 import { Pressable, StyleSheet } from "react-native";
 
 import { Text } from "../../../theme/text";
@@ -35,12 +35,33 @@ export function MainButton({ label, onPress, isReady = true, isBusy = false }: P
   );
 }
 
+export function SecondButton({ label, onPress }: { label: string; onPress: () => void }) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={[styles.second, { backgroundColor: colors.surface, borderColor: colors.line }]}
+    >
+      <Text kind="label">{label}</Text>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
   button: {
     minHeight: 56,
     borderRadius: 18,
     paddingHorizontal: 16,
     paddingVertical: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  second: {
+    minHeight: 48,
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingHorizontal: 16,
     alignItems: "center",
     justifyContent: "center",
   },
