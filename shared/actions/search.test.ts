@@ -1,9 +1,11 @@
 // Checks the rules in the search contracts.
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 
 import type { ActionInput } from "../action.ts";
-import { searchQuests } from "./search.ts";
+import { roughly } from "../fields.ts";
+import { questCard, searchQuests } from "./search.ts";
 
 const afton = { latitude: 42.7, longitude: -110.9 };
 const everything = { jobTypes: null, withinMiles: null, hiringMode: null };
@@ -53,4 +55,47 @@ test("the map on screen must have its corners the right way round", () => {
   const backwards = { southWest: { ...afton, longitude: -110.7 }, northEast: map.northEast };
   assert.equal(accepts({ ...map, ...upsideDown }), false);
   assert.equal(accepts({ ...map, ...backwards }), false);
+});
+
+const exact = { latitude: 42.72518, longitude: -110.93274 };
+const card = {
+  questId: randomUUID(),
+  roughSpot: roughly(exact),
+  kind: "paid",
+  status: "open",
+  title: "Stack firewood",
+  jobType: "firewood",
+  pay: { cents: 4000, unit: "job" },
+  startsAt: "2027-01-04T19:00:00Z",
+  endsAt: "2027-01-04T21:00:00Z",
+  town: "Afton",
+  distanceMiles: 2.4,
+  hiringMode: "apply",
+  posterId: randomUUID(),
+  posterFirstName: "Dana",
+  saved: false,
+};
+
+test("a job's exact spot can't be sent to people searching", () => {
+  assert.deepEqual(card.roughSpot, { latitude: 42.73, longitude: -110.93 });
+  assert.equal(questCard.safeParse(card).success, true);
+  for (const roughSpot of [
+    exact,
+    { ...card.roughSpot, latitude: exact.latitude },
+    { ...card.roughSpot, longitude: exact.longitude },
+  ]) {
+    assert.equal(questCard.safeParse({ ...card, roughSpot }).success, false);
+  }
+});
+
+test("an exact spot or an address added to a card is dropped", () => {
+  const sent = questCard.parse({ ...card, ...exact, address: "1 Main St" });
+  assert.deepEqual(sent, card);
+});
+
+test("every rough spot is one the card accepts", () => {
+  for (let step = 0; step <= 2000; step += 1) {
+    const spot = roughly({ latitude: -90 + step * 0.09, longitude: -180 + step * 0.17999 });
+    assert.equal(questCard.safeParse({ ...card, roughSpot: spot }).success, true);
+  }
 });

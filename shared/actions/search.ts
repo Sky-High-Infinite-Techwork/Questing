@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { defineAction } from "../action.ts";
 import { hiringMode, payUnit, questKind, questStatus } from "../choices.ts";
-import { cents, id, isUpright, mapBox, moment, position, words } from "../fields.ts";
+import { cents, id, isUpright, mapBox, moment, position, roughPosition, words } from "../fields.ts";
 
 const miles = z.number().positive().max(500);
 const hours = z.number().min(0);
@@ -43,9 +43,14 @@ export const listFilters = anyFilters.extend({
 const query = z.string().trim().max(100);
 const cursor = z.string().min(1).max(200);
 
-/** What a pin or a list tile shows. The street address stays out until the quest is opened. */
-export const questCard = position.extend({
+/**
+ * What a pin or a list tile shows. Only the poster and the hired worker may get the address or the
+ * exact spot. The map box, the distance and the "closest" order all go by the rough spot too.
+ * Otherwise someone could search again and again to work out the exact one.
+ */
+export const questCard = z.object({
   questId: id,
+  roughSpot: roughPosition,
   kind: questKind,
   status: questStatus,
   title: z.string(),
