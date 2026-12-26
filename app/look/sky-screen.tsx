@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import {
   Animated,
   Platform,
+  RefreshControl,
   StyleSheet,
   type TextStyle,
   useAnimatedValue,
@@ -47,6 +48,8 @@ interface Props {
   endSpace: number;
   /** Set while the screen is out of sight. */
   isPaused: boolean;
+  /** Lets a person pull the screen down to load it again. The spinner stays up until it is done. */
+  refresh?: { isRunning: boolean; onPull: () => void } | undefined;
 }
 
 export function SkyScreen({
@@ -57,6 +60,7 @@ export function SkyScreen({
   children,
   endSpace,
   isPaused,
+  refresh,
 }: Props) {
   const { top } = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -67,11 +71,23 @@ export function SkyScreen({
     <View style={styles.screen}>
       {!isPaused && <StatusBar style="light" />}
       <Animated.ScrollView
+        testID="sky screen"
         contentContainerStyle={{ paddingBottom: endSpace }}
         onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrolled } } }], {
           useNativeDriver: true,
         })}
         scrollEventThrottle={16}
+        refreshControl={
+          refresh && (
+            <RefreshControl
+              refreshing={refresh.isRunning}
+              onRefresh={refresh.onPull}
+              tintColor="#FFFFFF"
+              // Below the bar, where the phone's camera does not cover the spinner.
+              progressViewOffset={top + BAR}
+            />
+          )
+        }
       >
         <View style={[styles.valley, { minHeight: top + 366, paddingTop: top + BAR }]}>
           {/* Pulling the screen down past its top shows more sky. */}

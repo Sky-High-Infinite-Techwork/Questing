@@ -7,9 +7,10 @@ import { Scenery } from "../../../look/scenery";
 import { skyWords } from "../../../look/sky-screen";
 import { useView } from "../../../look/use-view";
 import type { Colors } from "../../../theme/colors";
+import { Logo } from "../../../theme/logo";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
-import { Icon, type IconName, Logo } from "./icons";
+import { Icon, type IconName } from "./icons";
 import { MainButton } from "./main-button";
 
 const promises = [

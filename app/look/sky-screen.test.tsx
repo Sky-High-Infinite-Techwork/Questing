@@ -1,5 +1,12 @@
 import { act, render, screen } from "@testing-library/react-native";
-import { AccessibilityInfo, Animated, AppState, Text } from "react-native";
+import type { ReactElement } from "react";
+import {
+  AccessibilityInfo,
+  Animated,
+  AppState,
+  type RefreshControlProps,
+  Text,
+} from "react-native";
 
 import { ThemeProvider } from "../theme/theme";
 import * as painter from "./paint";
@@ -20,7 +27,11 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-function Valley({ weather = "clear", isPaused = false }: Partial<Parameters<typeof SkyScreen>[0]>) {
+function Valley({
+  weather = "clear",
+  isPaused = false,
+  refresh,
+}: Partial<Parameters<typeof SkyScreen>[0]>) {
   return (
     <ThemeProvider>
       <SkyScreen
@@ -29,6 +40,7 @@ function Valley({ weather = "clear", isPaused = false }: Partial<Parameters<type
         heading={<Text>Good morning</Text>}
         endSpace={100}
         isPaused={isPaused}
+        refresh={refresh}
       >
         <Text>Next step</Text>
       </SkyScreen>
@@ -122,4 +134,22 @@ test("the top bar folds as the screen scrolls, and opens again at the top", asyn
   expect(title()).toHaveStyle({ transform: [{ translateY: -5 }, { scale: 0.773 }] });
   await scrollTo(0);
   expect(title()).toHaveStyle({ transform: [{ translateY: 0 }, { scale: 1 }] });
+});
+
+test("pulling the screen down loads it again, only where there is something to load", async () => {
+  const onPull = jest.fn();
+  const { rerender } = await open({ refresh: { isRunning: false, onPull } });
+  const pull = () =>
+    (
+      screen.getByTestId("sky screen").props.refreshControl as
+        ReactElement<RefreshControlProps> | undefined
+    )?.props;
+  await act(() => pull()?.onRefresh?.());
+  expect(onPull).toHaveBeenCalledTimes(1);
+  expect(pull()?.refreshing).toBe(false);
+  await rerender(<Valley refresh={{ isRunning: true, onPull }} />);
+  expect(pull()?.refreshing).toBe(true);
+
+  await rerender(<Valley />);
+  expect(pull()).toBeUndefined();
 });
