@@ -490,6 +490,11 @@ def needs_final(role, passes):
     return role in FINAL_ROLES and not any(r["final"] for r in passes)
 
 
+def places(seats):
+    """How many of a role's places these seats fill. All OpenRouter seats share one: they are the backup, not a pair."""
+    return len({"openrouter" if seat.startswith("openrouter-") else seat for seat in seats})
+
+
 def review_slots(a, comments, builders, risky, posting=False):
     """Return competing leases and capacity for this role on this exact tip."""
     seats, providers, where, _, _ = builders
@@ -524,8 +529,8 @@ def review_slots(a, comments, builders, risky, posting=False):
     active = [l for l in leases if l["seat"] not in finished]
     if any(r["verdict"] == "fail" for r in counted):
         raise Refused("A failed %s check blocks this tip. Review the fix on a new head." % a.role)
-    if len(finished) < limit:
-        return active, limit - len(finished)
+    if places(finished) < limit:
+        return active, limit - places(finished)
 
     # A third review is only useful if it can supply all missing evidence.
     passes = [r for r in counted if r["verdict"] == "pass" and r["seat"]]
@@ -961,8 +966,10 @@ def do_gate(a, token):
         state = "ok"
         if fails:
             state = "fail by " + ", ".join(str(r["seat"]) for r in fails)
-        elif len(passing_seats) < need:
-            state = "needs %d pass, has %d" % (need, len(passing_seats))
+        elif places(passing_seats) < need:
+            state = "needs %d pass, has %d" % (need, places(passing_seats))
+            if places(passing_seats) < len(passing_seats):
+                state += " (OpenRouter seats count as one. The other must be a native seat or a person)"
             if any(r["verdict"] == "same-model" for r in res):
                 state += " (a pass used the builder's model, which does not count on a normal PR)"
         elif into_main and needs_final(role, passes):

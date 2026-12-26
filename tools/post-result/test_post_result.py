@@ -1342,6 +1342,22 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("native seat or a person", err)
 
+    def test_two_openrouter_passes_leave_room_for_a_native_seat(self):
+        """However the two passes got there, they are one place, and a native seat can still finish the pair."""
+        cs = []
+        for i, role in enumerate(("critic", "shield", "probe")):
+            cs += [result_comment(10 + i, role, HEAD, "openrouter-moonshotai", "openrouter", "pass", model="moonshotai/kimi"),
+                   result_comment(20 + i, role, HEAD, "openrouter-minimax", "openrouter", "pass", model="minimax/m4")]
+        fake = FakeGitHubMain(body=BODY.replace("Risky: no", "Risky: yes"), comments=cs)
+        for role in ("critic", "shield", "probe"):
+            code, out, _ = run(fake, "gate", "--pr", "24")
+            self.assertEqual(code, 1)
+            self.assertIn("%s: needs 2 pass, has 1 (OpenRouter seats count as one" % role, out)
+            self.assertEqual(run(fake, *L(role, "claude-3", "claude"))[0], 0)
+            self.assertEqual(run(fake, *R(role, "claude-3", "claude", "pass"))[0], 0)
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+
     def test_without_graphql_an_unclear_link_is_refused(self):
         for timeline, body in (([{"event": "connected"}], BODY + "\nFixes #12"), ([{"event": "cross-referenced"}], BODY),
                                (None, BODY), ([], BODY)):
