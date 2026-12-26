@@ -28,6 +28,6 @@ Stay on ESLint 9 for now. Expo's lint rules crash on ESLint 10.
 Every section shares these files, so only Foundation or a separate small PR changes them. See [PRE-BUILD.md](PRE-BUILD.md), section 9.
 
 - `package.json`, `app/package.json`, `server/package.json` and `package-lock.json`
-- `app/app.json`, `app/index.ts` and `app/App.tsx`
+- `app/app.config.ts`, `app/index.ts` and `app/App.tsx`
 - `server/next.config.ts` and `server/app/layout.tsx`
 - `tsconfig.base.json`, `eslint.config.mjs`, `.dependency-cruiser.cjs` and the Prettier files

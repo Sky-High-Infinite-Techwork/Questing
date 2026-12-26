@@ -1,0 +1,90 @@
+import { appConfig } from "./app.config";
+
+const commit = "0123456789abcdef0123456789abcdef01234567";
+
+test("a local run is the test app, with no commit and no server", () => {
+  const config = appConfig({});
+  expect(config.name).toBe("Questing Test");
+  expect(config.extra).toEqual({ site: "test", commit: "local", serverUrl: undefined });
+  expect(config.ios?.buildNumber).toBe("1");
+  expect(config.android?.versionCode).toBe(1);
+});
+
+test("an empty setting counts as missing", () => {
+  const empty = { QUESTING_APP: "", QUESTING_COMMIT: "", QUESTING_SERVER_URL: "" };
+  expect(appConfig(empty)).toEqual(appConfig({}));
+});
+
+test("the test app and the real app can sit on one phone", () => {
+  const testApp = appConfig({ QUESTING_APP: "test" });
+  const liveApp = appConfig({ QUESTING_APP: "live" });
+  expect(testApp.ios?.bundleIdentifier).toBe("com.skyhighinfinitetechwork.questing.test");
+  expect(testApp.android?.package).toBe("com.skyhighinfinitetechwork.questing.test");
+  expect(liveApp.ios?.bundleIdentifier).toBe("com.skyhighinfinitetechwork.questing");
+  expect(liveApp.android?.package).toBe("com.skyhighinfinitetechwork.questing");
+  expect(liveApp.name).toBe("Questing");
+});
+
+test("every picture exists, and only the test app uses the ones with the TEST band", () => {
+  const pictures = (site: string) =>
+    JSON.stringify(appConfig({ QUESTING_APP: site })).match(/\.\/assets\/[^"]+/g) ?? [];
+  const testApp = pictures("test");
+  const liveApp = pictures("live");
+  expect(testApp).toHaveLength(5);
+  expect(testApp.every((file) => file.includes("-test"))).toBe(true);
+  expect(liveApp).toHaveLength(5);
+  expect(liveApp.some((file) => file.includes("-test"))).toBe(false);
+  for (const file of [...testApp, ...liveApp]) {
+    expect(() => jest.requireActual<unknown>(file)).not.toThrow();
+  }
+});
+
+test("a site that is not test or live is refused", () => {
+  expect(() => appConfig({ QUESTING_APP: "Live" })).toThrow("QUESTING_APP");
+});
+
+test("the full commit id is kept, and anything else is refused", () => {
+  expect(appConfig({ QUESTING_COMMIT: commit }).extra?.commit).toBe(commit);
+  expect(() => appConfig({ QUESTING_COMMIT: commit.slice(0, 7) })).toThrow("QUESTING_COMMIT");
+});
+
+test("a run on GitHub sets the same build number on both phones", () => {
+  const config = appConfig({ GITHUB_RUN_NUMBER: "42", GITHUB_RUN_ATTEMPT: "3" });
+  expect(config.ios?.buildNumber).toBe("4203");
+  expect(config.android?.versionCode).toBe(4203);
+});
+
+test.each([undefined, "x", "100"])("a run attempt of %s is refused", (attempt) => {
+  const env = { GITHUB_RUN_NUMBER: "42", GITHUB_RUN_ATTEMPT: attempt };
+  expect(() => appConfig(env)).toThrow("build number");
+});
+
+test.each([
+  "https://test.example.com",
+  "http://localhost:4310",
+  "http://127.0.0.1:4310",
+  "http://10.0.2.2:4310",
+])("the app may use the server at %s", (address) => {
+  expect(appConfig({ QUESTING_SERVER_URL: address }).extra?.serverUrl).toBe(address);
+});
+
+test.each([
+  "http://test.example.com",
+  "http://localhost.example.com",
+  "http://192.168.1.5:3000",
+  "https://test.example.com/",
+  "https://test.example.com/api",
+  "https://user:word@test.example.com",
+  "ftp://localhost",
+  "test.example.com",
+])("the app may not use the server at %s", (address) => {
+  expect(() => appConfig({ QUESTING_SERVER_URL: address })).toThrow("QUESTING_SERVER_URL");
+});
+
+test("only a build that talks to its own machine opens Android to plain http", () => {
+  const talkingTo = (address: string) => appConfig({ QUESTING_SERVER_URL: address });
+  const manifestChange = "mods.android.manifest";
+  expect(talkingTo("http://localhost:4310")).toHaveProperty(manifestChange);
+  expect(talkingTo("https://localhost:4310")).not.toHaveProperty(manifestChange);
+  expect(talkingTo("https://test.example.com")).not.toHaveProperty(manifestChange);
+});
