@@ -83,6 +83,7 @@ test("a job's exact spot can't be sent to people searching", () => {
     exact,
     { ...card.roughSpot, latitude: exact.latitude },
     { ...card.roughSpot, longitude: exact.longitude },
+    { ...card.roughSpot, latitude: card.roughSpot.latitude + 0.0000001 },
   ]) {
     assert.equal(questCard.safeParse({ ...card, roughSpot }).success, false);
   }

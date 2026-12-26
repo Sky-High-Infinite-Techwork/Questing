@@ -268,6 +268,12 @@ test("light or dark follows the phone until the person picks one", async () => {
   const { colorMode } = await db.profile.findUniqueOrThrow({ where: { accountId } });
   assert.equal(colorMode, "auto");
   await db.profile.update({ where: { accountId }, data: { colorMode: "dark" } });
+
+  // Prisma fills in the default itself, so ask the database for its own.
+  const { rows } = await postgres.query(
+    `SELECT column_default FROM information_schema.columns WHERE table_name = 'Profile' AND column_name = 'colorMode'`,
+  );
+  assert.deepEqual(rows, [{ column_default: `'auto'::"ColorMode"` }]);
 });
 
 test("a silent panic never records telling the other person", async () => {
