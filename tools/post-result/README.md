@@ -84,6 +84,7 @@ python3 tools/post-result/wake.py send --pr 28 --sha <40-char head> --to dot --f
 
 - `--to` is dot, duet or grok. `--roles` is critic, shield and probe unless you say otherwise. `--details` adds what changed since the last round.
 - It refuses when a field is missing, the head moved, the checks are not all green, the PR is a draft or does not go into main, pause-all is on, that seat built the PR, or that seat already has the head or a complete ask for it.
+- If GitHub fails partway, it names the step. Run the same command again and it does only what is still missing.
 - `--dry-run` runs every check and prints the ask.
 
 See if the seat really started:

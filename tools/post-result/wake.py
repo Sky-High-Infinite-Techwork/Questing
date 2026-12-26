@@ -57,7 +57,8 @@ def build_ask(a):
     lines += ["", "Take the leases, review this head, post each result with `tools/post-result/post_result.py`, "
               "and stop. Do not merge. Asked by seat %s." % a.sender]
     if a.details:
-        lines += ["", a.details]
+        # A result or lease marker in here would count as a real one, so it is escaped like post_result.py's notes.
+        lines += ["", a.details.replace("<!--", "&lt;!--")]
     return "\n".join(lines)
 
 
@@ -87,6 +88,18 @@ def minutes_since(comment):
     return (datetime.now(timezone.utc) - at).total_seconds() / 60 if at else 0
 
 
+def change(what, call, *args):
+    """Make one change on GitHub. If it fails, say which one and never claim that nothing happened."""
+    try:
+        call(*args)
+    except (pr.Refused, OSError) as err:
+        status = getattr(err, "status", None)
+        sure = status is not None and status < 500  # GitHub said no. Anything else may still have gone through.
+        reason = "GitHub answered %d" % status if status else "no clear answer from GitHub"
+        raise pr.Refused("%s %s (%s). Steps before it are done. Run the same command again: it does only what is "
+                         "still missing." % (what, "failed" if sure else "may not have gone through", reason))
+
+
 def do_send(a, token):
     pull = pr.get_pull(a.repo, a.pr, token)
     pr.check_head(a.repo, a.pr, a.sha, token)
@@ -107,26 +120,34 @@ def do_send(a, token):
     taken = taken_by(comments, a.to, a.sha)
     if taken:
         raise pr.Refused("seat %s already has this head (%s)." % (a.to, taken))
-    if asks_for(comments, a.to, a.pr, a.sha):
+    label = SEATS[a.to]["label"]
+    on = label in [l.get("name") for l in pull.get("labels") or []]
+    asked = bool(asks_for(comments, a.to, a.pr, a.sha))
+    # The label starts duet. An ask without it started nobody, so only the label is still missing.
+    if asked and (a.to != "duet" or on):
         raise pr.Refused("seat %s already has a complete ask for this head. Leave it for the heartbeat." % a.to)
 
-    body, label = build_ask(a), SEATS[a.to]["label"]
+    body = build_ask(a)
     if a.dry_run:
-        print("Dry run. Would add the label %s and post:\n\n%s" % (label or "(none)", body))
+        print("Dry run. Would add the label %s and %s" % (
+            label or "(none)", "post nothing, because the ask is already there." if asked else "post:\n\n" + body))
         return 0
     labels = "/repos/%s/issues/%d/labels" % (a.repo, a.pr)
-    on = label in [l.get("name") for l in pull.get("labels") or []]
+    add_label = ("Adding the label %s" % label, pr.api, "POST", labels, token, {"labels": [label]})
+    post_ask = ("Posting the ask", pr.post_comment, a.repo, a.pr, token, body)
     if a.to == "duet":
-        # The label starts this seat, so the ask must already be there. A label that is already on starts nobody.
-        pr.post_comment(a.repo, a.pr, token, body)
+        # The label going on starts this seat, so the ask must already be there. An old label comes off before the
+        # ask is posted. Then "ask there, label off" always means the last step is missing, and a retry can finish it.
         if on:
-            pr.api("DELETE", labels + "/" + quote(label, safe=""), token)
-        pr.api("POST", labels, token, {"labels": [label]})
+            change("Taking the old label %s off" % label, pr.api, "DELETE", labels + "/" + quote(label, safe=""), token)
+        if not asked:
+            change(*post_ask)
+        change(*add_label)
     else:
         # The comment starts this seat, and only counts when the label is already on.
         if label and not on:
-            pr.api("POST", labels, token, {"labels": [label]})
-        pr.post_comment(a.repo, a.pr, token, body)
+            change(*add_label)
+        change(*post_ask)
     print("Asked %s to review PR #%d at %s. Check with: wake.py status --pr %d --to %s"
           % (a.to, a.pr, a.sha[:8], a.pr, a.to))
     return 0

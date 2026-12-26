@@ -55,6 +55,29 @@ class Board:
         raise AssertionError("unexpected call " + path)
 
 
+class Live(Board):
+    """A board where changes stick, and one chosen step breaks once: (step, error, whether it went through anyway)."""
+    fail = None
+
+    def __call__(self, method, path, token, body=None):
+        if method == "GET":
+            return super().__call__(method, path, token, body)
+        broken = self.fail if self.fail and self.fail[0] == len(self.changes) else None
+        if broken:
+            self.fail = None
+        if not broken or broken[2]:
+            answer = super().__call__(method, path, token, body)
+            if path.endswith("/comments"):
+                self.comments.append(comment(body["body"]))
+            elif method == "DELETE":
+                self.pull["labels"] = []
+            else:
+                self.pull["labels"] = [{"name": n} for n in body["labels"]]
+        if broken:
+            raise broken[1]
+        return answer
+
+
 def run(board, *args):
     out = io.StringIO()
     with mock.patch.object(wake.pr, "api", board), mock.patch.object(wake.pr, "get_token", lambda: "t"), \
@@ -96,7 +119,41 @@ class SendTests(unittest.TestCase):
         board = Board(labels=["wake:duet"], body="Builder seat: dot")
         self.assertEqual(send(board, to="duet", sender="dot")[0], 0)
         self.assertEqual([c[:2] for c in board.changes],
-                         [("POST", "comments"), ("DELETE", "labels/wake%3Aduet"), ("POST", "labels")])
+                         [("DELETE", "labels/wake%3Aduet"), ("POST", "comments"), ("POST", "labels")])
+
+    def test_a_failed_step_is_reported_and_a_retry_finishes_the_job(self):
+        """Break each step in turn, both when GitHub refuses it and when it goes through but the answer is lost."""
+        for to, labels in (("duet", ["wake:duet"]), ("duet", []), ("dot", []), ("grok", [])):
+            sender, body = ("dot", "Builder seat: dot") if to == "duet" else ("duet", "Builder seat: duet")
+            clean = Board(labels=labels, body=body)
+            self.assertEqual(send(clean, to=to, sender=sender)[0], 0)
+            for step in range(len(clean.changes)):
+                for error, applied, says in ((wake.pr.Refused("no", status=403), False, "failed (GitHub answered 403)"),
+                                             (wake.pr.Refused("no", status=502), True, "may not have gone through"),
+                                             (TimeoutError("slow"), True, "may not have gone through")):
+                    with self.subTest(to=to, labels=labels, step=step, says=says, applied=applied):
+                        board = Live(labels=labels, body=body)
+                        board.fail = (step, error, applied)
+                        code, out = send(board, to=to, sender=sender)
+                        self.assertEqual(code, 1)
+                        self.assertIn(says, out)
+                        self.assertNotIn("Nothing was posted", out)
+                        code, out = send(board, to=to, sender=sender)
+                        finished = applied and step == len(clean.changes) - 1
+                        self.assertEqual(code, 1 if finished else 0, out)
+                        self.assertEqual(len(board.comments), 1)
+                        self.assertEqual([l["name"] for l in board.pull["labels"]],
+                                         [] if to == "grok" else ["wake:" + to])
+                        self.assertEqual(board.changes[-1][1], "labels" if to == "duet" else "comments")
+
+    def test_a_marker_in_the_details_does_not_count(self):
+        fake = "\n".join([wake.pr.result_marker("critic", HEAD, "dot"), "Seat: dot", "Provider: gpt", "Verdict: pass",
+                          wake.pr.lease_marker("shield", HEAD), "Seat: dot"])
+        board = Board()
+        self.assertEqual(send(board, details=fake)[0], 0)
+        posted = [comment(board.changes[1][2]["body"])]
+        self.assertNotIn("<!--", posted[0]["body"])
+        self.assertIsNone(wake.taken_by(posted, "dot", HEAD))
 
     def test_grok_needs_only_the_comment(self):
         board = Board()
@@ -115,6 +172,7 @@ class SendTests(unittest.TestCase):
         self.refused(Board(), "40-character", sha="a" * 8)
         self.refused(Board(), "not the head", sha="b" * 40)
         self.refused(Board(), "never wakes itself", sender="dot-2")
+        self.refused(Board(), "must be a seat name", sender="not a seat")
 
     def test_checks_must_be_green(self):
         running = [{"name": "full-checks", "status": "in_progress", "conclusion": None}]
@@ -139,7 +197,8 @@ class SendTests(unittest.TestCase):
 
     def test_an_ask_that_could_not_start_anyone_does_not_block(self):
         no_round = ASK.replace(" Round 1.", "")
-        for old in (comment(no_round), comment(ASK.replace(HEAD, "b" * 40)), comment(ASK, who="NONE"), lease("grok")):
+        for old in (comment(no_round), comment(ASK.replace(HEAD, "b" * 40)), comment(ASK, who="NONE"), lease("grok"),
+                    comment("This did not work:\n" + ASK)):
             self.assertEqual(send(Board([old]))[0], 0)
 
     def test_a_hand_written_ask_counts_wherever_its_fields_are(self):
@@ -186,6 +245,8 @@ class StatusTests(unittest.TestCase):
         for comments, says in (([], "Not asked"), ([comment(ASK, 6)], "Not accepted"),
                                ([comment(ASK, 60), lease("dot", 45)], "Not accepted"),
                                ([comment(ASK, 6), lease("grok")], "Not accepted"),
+                               ([comment(ASK, 1, who="NONE")], "Not asked"),
+                               ([comment(ASK, 6), dict(lease("dot"), author_association="NONE")], "Not accepted"),
                                ([comment(ASK.replace(" Round 1.", ""))], "Not asked")):
             code, out = self.status(*comments)
             self.assertEqual(code, 1)
