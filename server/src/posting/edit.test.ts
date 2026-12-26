@@ -1,0 +1,263 @@
+// Edits quests through the real entry point, on a real database.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+
+import { alwaysNeedsBackgroundCheck, jobTypes } from "@questing/shared/job-types";
+
+import {
+  favoritesFirst,
+  helpRequest,
+  hire,
+  hour,
+  load,
+  offer,
+  paidJob,
+  postingTest,
+  raceTest,
+  regularsOf,
+  type SentQuest,
+  type World,
+} from "./testing.ts";
+
+const read = async (world: World, questId: string) =>
+  (await load(world, "loadMyPost", { questId })).quest;
+const edit = (world: World, questId: string, quest: SentQuest, as = world.pat) =>
+  world.outcome("editQuest", { questId, quest }, as);
+const pricier = { ...paidJob, payCents: 9000 };
+
+/** Fails if the edit wrote anything at all. */
+async function staysTheSame(world: World, questId: string, run: () => Promise<void>) {
+  const look = () =>
+    world.db.$queryRaw`SELECT q.xmin::text, q.* FROM "Quest" q WHERE q."id" = ${questId}::uuid`;
+  const before = await look();
+  await run();
+  assert.deepEqual(await look(), before);
+}
+
+await postingTest("a poster can change everything but the kind before a hire", async (world) => {
+  const questId = await world.post(paidJob);
+  const { createdAt } = await world.db.quest.findUniqueOrThrow({ where: { id: questId } });
+  await world.favor(world.pat, world.sam);
+  world.pass(hour);
+  const changed: SentQuest = {
+    ...favoritesFirst(world.sam),
+    title: "Stack the firewood",
+    description: "",
+    jobType: jobTypes[1],
+    payCents: 2500,
+    payUnit: "hour",
+    startsAt: "2027-01-06T16:00:00.000Z",
+    endsAt: "2027-01-06T17:00:00.000Z",
+    place: { ...paidJob.place, address: "2 Test Street", town: "Thayne", latitude: 42.92 },
+    hiring: { mode: "first_come", claimRangeMinutes: 5 },
+    proof: { photos: false, video: true, note: false },
+    idVerifiedOnly: false,
+    needsCheck: true,
+    materials: "worker_buys",
+    workerMaterialsAllowed: true,
+    tools: [
+      { name: "Gloves", source: "worker_brings" },
+      { name: "Rake", source: "poster_has" },
+    ],
+    dontShowcase: true,
+  };
+  assert.equal(await edit(world, questId, changed), "ok");
+  assert.deepEqual(await read(world, questId), changed);
+  const saved = await world.db.quest.findUniqueOrThrow({ where: { id: questId } });
+  assert.deepEqual([saved.status, saved.createdAt], ["open", createdAt]);
+
+  assert.equal(await edit(world, questId, helpRequest), "kind_cannot_change");
+  assert.deepEqual(await read(world, questId), changed);
+});
+
+await postingTest("someone else's quest looks the same as one that never was", async (world) => {
+  const questId = await world.post(paidJob);
+  await world.verify(world.sam);
+  await staysTheSame(world, questId, async () => {
+    const theirs = await world.send("editQuest", { questId, quest: pricier }, world.sam);
+    const missing = { questId: randomUUID(), quest: pricier };
+    assert.equal(theirs.code, "not_found");
+    assert.deepEqual(theirs, await world.send("editQuest", missing, world.sam));
+  });
+});
+
+await postingTest(
+  "the terms lock at the hire, and a finished quest stays as it was",
+  async (world) => {
+    const { db } = world;
+    const questId = await world.post(paidJob);
+    await hire(world, questId, "booked");
+    assert.equal(await edit(world, questId, pricier), "already_hired");
+    for (const status of ["on_the_way", "working", "proof_sent", "fix_asked", "dispute"] as const) {
+      await db.quest.update({ where: { id: questId }, data: { status } });
+      assert.equal(await edit(world, questId, pricier), "already_hired", status);
+    }
+    await db.quest.update({ where: { id: questId }, data: { status: "private" } });
+    assert.equal(await edit(world, questId, pricier), "already_hired");
+    await db.quest.update({ where: { id: questId }, data: { hiredWorkerId: null } });
+    assert.equal(await edit(world, questId, pricier), "ok");
+    assert.equal((await db.quest.findUniqueOrThrow({ where: { id: questId } })).status, "private");
+    for (const status of ["done", "canceled"] as const) {
+      await db.quest.update({ where: { id: questId }, data: { status } });
+      assert.equal(await edit(world, questId, paidJob), "quest_closed");
+    }
+    assert.deepEqual(await read(world, questId), pricier);
+  },
+);
+
+await postingTest("an edit that changes nothing writes nothing", async (world) => {
+  const questId = await world.post(paidJob);
+  const same = {
+    ...paidJob,
+    startsAt: "2027-01-05T16:00:00Z",
+    tools: paidJob.tools.toReversed(),
+  };
+  await staysTheSame(world, questId, async () => {
+    assert.equal(await edit(world, questId, paidJob), "ok");
+    assert.equal(await edit(world, questId, same), "ok");
+  });
+});
+
+await postingTest("a changed part is checked like a new post", async (world) => {
+  const questId = await world.post(paidJob);
+  const { place } = paidJob;
+  await staysTheSame(world, questId, async () => {
+    const refused: [SentQuest, string][] = [
+      [{ ...paidJob, place: { ...place, town: "Jackson" } }, "outside_area"],
+      [{ ...paidJob, startsAt: "2027-01-04T18:00:00Z" }, "starts_in_past"],
+      [{ ...paidJob, jobType: "Juggling" }, "bad_input"],
+      [favoritesFirst(world.sam), "worker_unavailable"],
+      [favoritesFirst(null), "worker_unavailable"],
+      [regularsOf(world.sam), "worker_unavailable"],
+    ];
+    for (const [quest, code] of refused) assert.equal(await edit(world, questId, quest), code);
+  });
+});
+
+await postingTest("parts that stay the same are not checked again", async (world) => {
+  await world.favor(world.pat, world.sam);
+  const quest = favoritesFirst(world.sam);
+  const questId = await world.post(quest);
+  await world.deleteAccount(world.sam);
+  world.pass(48 * hour);
+  // The list of kinds of work can change after a quest was saved.
+  await world.db.quest.update({ where: { id: questId }, data: { jobType: "Lamp lighting" } });
+  const later = { ...quest, jobType: "Lamp lighting", payCents: 9000 };
+  assert.equal(await edit(world, questId, later), "ok");
+  assert.deepEqual(await read(world, questId), later);
+  assert.equal(await edit(world, questId, { ...later, jobType: jobTypes[0] }), "ok");
+});
+
+await postingTest(
+  "while someone's offer waits, the terms it rests on can't change",
+  async (world) => {
+    const { db } = world;
+    const questId = await world.post(paidJob);
+    await offer(world, questId, 6000);
+    const care = jobTypes.find(alwaysNeedsBackgroundCheck) ?? assert.fail();
+    const fixed: SentQuest[] = [
+      { ...paidJob, payUnit: "hour" },
+      { ...paidJob, hiring: { mode: "first_come", claimRangeMinutes: 10 } },
+      { ...paidJob, needsCheck: true },
+      { ...paidJob, jobType: care },
+    ];
+    await staysTheSame(world, questId, async () => {
+      for (const quest of fixed) assert.equal(await edit(world, questId, quest), "offers_waiting");
+    });
+    const open = { ...pricier, hiring: { mode: "apply", counterOffersAllowed: true } } as const;
+    assert.equal(await edit(world, questId, open), "ok");
+    const [waiting] = await db.offer.findMany();
+    assert.deepEqual([waiting?.amountCents, waiting?.status], [6000, "waiting"]);
+
+    await db.offer.updateMany({ data: { status: "withdrawn" } });
+    for (const quest of fixed) assert.equal(await edit(world, questId, quest), "ok");
+  },
+);
+
+await postingTest(
+  "a repeating job keeps its rows when it changes, ends or starts again",
+  async (world) => {
+    const { db, pat, sam } = world;
+    const lee = await world.addPerson("Lee");
+    for (const id of [sam, lee]) await world.favor(pat, id);
+    const questId = await world.post(regularsOf(sam, lee));
+    const look = async () => {
+      const repeat = await db.questRepeat.findFirstOrThrow({
+        include: { regulars: { orderBy: { position: "asc" } } },
+      });
+      const current = repeat.regulars.filter(({ endedAt }) => endedAt === null);
+      return {
+        id: repeat.id,
+        rule: repeat.rule,
+        isOver: repeat.endedAt !== null,
+        current: current.map(({ workerId }) => workerId),
+        kept: repeat.regulars.length,
+      };
+    };
+    const { id } = await look();
+    const start = { id, rule: "every_two_weeks", isOver: false, current: [sam, lee], kept: 2 };
+    assert.deepEqual(await look(), start);
+
+    assert.equal(await edit(world, questId, { ...regularsOf(lee), repeats: "monthly" }), "ok");
+    assert.deepEqual(await look(), { ...start, rule: "monthly", current: [lee] });
+
+    assert.equal(await edit(world, questId, paidJob), "ok");
+    assert.deepEqual(await look(), { ...start, rule: "monthly", isOver: true, current: [] });
+    assert.deepEqual(await read(world, questId), paidJob);
+
+    assert.equal(await edit(world, questId, regularsOf(lee, sam)), "ok");
+    assert.deepEqual(await look(), { ...start, current: [lee, sam] });
+    assert.equal(await db.questRepeat.count(), 1);
+  },
+);
+
+await postingTest("a pay change doesn't bring back regulars who ended", async (world) => {
+  await world.favor(world.pat, world.sam);
+  const quest = regularsOf(world.sam);
+  const questId = await world.post(quest);
+  await world.db.regular.updateMany({ data: { endedAt: new Date() } });
+  assert.equal(await edit(world, questId, { ...quest, title: "Rake it all" }), "ok");
+  assert.equal(await world.db.regular.count({ where: { endedAt: null } }), 0);
+});
+
+await raceTest(
+  "an edit and a hire at the same moment never change the hired terms",
+  async (world) => {
+    const { db, sam } = world;
+    // Hires the way hiring will: lock the quest, look at it, then book it at the pay it saw.
+    const hireNow = (questId: string) =>
+      db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1 FROM "Quest" WHERE "id" = ${questId}::uuid FOR UPDATE`;
+        const { payCents } = await tx.quest.findUniqueOrThrow({ where: { id: questId } });
+        await tx.quest.update({
+          where: { id: questId },
+          data: { status: "booked", hiredWorkerId: sam },
+        });
+        return payCents;
+      });
+    for (let round = 0; round < 10; round += 1) {
+      const questId = await world.post(paidJob);
+      const [edited, agreed] = await Promise.all([edit(world, questId, pricier), hireNow(questId)]);
+      const { payCents } = await db.quest.findUniqueOrThrow({ where: { id: questId } });
+      assert.equal(payCents, agreed);
+      assert.equal(edited, agreed === 9000 ? "ok" : "already_hired");
+    }
+  },
+);
+
+await raceTest("an offer being saved holds back an edit to its terms", async (world) => {
+  const { db, sam } = world;
+  const questId = await world.post(paidJob);
+  const byTheHour: SentQuest = { ...paidJob, payUnit: "hour" };
+  const edited = await db.$transaction(async (tx) => {
+    await tx.offer.create({ data: { questId, workerId: sam, amountCents: 6000 } });
+    const waiting = edit(world, questId, byTheHour);
+    const first = await Promise.race([
+      waiting,
+      new Promise((resolve) => setTimeout(resolve, 300, "still waiting")),
+    ]);
+    assert.equal(first, "still waiting");
+    return { waiting };
+  });
+  assert.equal(await edited.waiting, "offers_waiting");
+});

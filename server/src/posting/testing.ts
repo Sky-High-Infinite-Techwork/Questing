@@ -145,15 +145,17 @@ export async function load<Name extends "listMyPosts" | "loadMyPost" | "loadQues
   return data as Data<Name>;
 }
 
-export const favoritesFirst = (workerId: string | null): SentQuest => ({
-  ...paidJob,
-  audience: { kind: "favorites_first", headStartHours: 3, workerId },
-});
-export const regularsOf = (...workerIds: string[]): SentQuest => ({
-  ...paidJob,
-  repeats: "every_two_weeks",
-  audience: { kind: "regulars", workerIds, responseHours: 24 },
-});
+export const favoritesFirst = (workerId: string | null) =>
+  ({
+    ...paidJob,
+    audience: { kind: "favorites_first", headStartHours: 3, workerId },
+  }) satisfies SentQuest;
+export const regularsOf = (...workerIds: string[]) =>
+  ({
+    ...paidJob,
+    repeats: "every_two_weeks",
+    audience: { kind: "regulars", workerIds, responseHours: 24 },
+  }) satisfies SentQuest;
 
 export const offer = ({ db, sam }: World, questId: string, amountCents: number | null = null) =>
   db.offer.create({ data: { questId, workerId: sam, amountCents } });

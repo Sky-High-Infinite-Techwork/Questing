@@ -2,10 +2,11 @@
 import type { ActionResult, CheckedInput } from "@questing/shared/action";
 import type * as contracts from "@questing/shared/actions/posting";
 
-import type { Prisma, PrismaClient } from "../../prisma/generated/client.ts";
-import { allParts, findProblem, pickedIds } from "./checks.ts";
+import type { PrismaClient } from "../../prisma/generated/client.ts";
+import { allParts, findProblem, regularIds } from "./checks.ts";
 import { toColumns } from "./columns.ts";
 import { refusals } from "./refusals.ts";
+import { saveRegulars, saveRepeatRule } from "./repeats.ts";
 
 type Contract = typeof contracts.postQuest;
 
@@ -29,34 +30,18 @@ export function postQuest(
     if (problem) return problem;
     if (fromExtraWorkId !== null) return refusals.extraWorkNotOpen;
 
+    const repeatId = await saveRepeatRule(tx, { posterId, repeatId: null }, quest.repeats, now);
+    if (repeatId !== null) await saveRegulars(tx, repeatId, regularIds(quest), now);
     const { id, status } = await tx.quest.create({
       data: {
         ...toColumns(quest),
         posterId,
         postKey,
         createdAt: now,
-        repeatId: await startRepeat(tx, posterId, quest),
+        repeatId,
         tools: { create: quest.tools },
       },
     });
     return { ok: true, data: { questId: id, status } };
   });
-}
-
-/** Saves how the job repeats and who its regulars are. Null for a one-time job. */
-async function startRepeat(
-  tx: Prisma.TransactionClient,
-  posterId: string,
-  { repeats, audience }: CheckedInput<Contract>["quest"],
-): Promise<string | null> {
-  if (repeats === null) return null;
-  const workerIds = audience.kind === "regulars" ? pickedIds(audience) : [];
-  const { id } = await tx.questRepeat.create({
-    data: {
-      posterId,
-      rule: repeats,
-      regulars: { create: workerIds.map((workerId, position) => ({ workerId, position })) },
-    },
-  });
-  return id;
 }
