@@ -63,7 +63,8 @@ class FakeGitHub:
         if method == "GET" and "/compare/" in path:
             return {"merge_base_commit": {"sha": getattr(self, "merge_base", "b" * 40)}}
         if method == "GET" and "/pulls/" in path:
-            return {"head": {"sha": self.head}, "state": self.state, "merged": self.merged, "body": self.body,
+            return {"head": {"sha": self.head, "ref": "section/x"}, "state": self.state, "merged": self.merged,
+                    "body": self.body,
                     "base": {"ref": self.base, "sha": getattr(self, "base_sha", "b" * 40)},
                     "labels": [{"name": n} for n in self.labels]}
         if method == "GET" and "/check-runs" in path:
@@ -940,27 +941,43 @@ class Tests(unittest.TestCase):
                                                13: [{"id": 2, "body": claim % ("duet", "claude"), "author_association": "OWNER"},
                                                     {"id": 3, "body": note, "author_association": "OWNER"}]})
 
-    def test_job_that_only_mentions_the_pr_is_not_its_builder(self):
-        for note in ("Next step: merge #24 first.", "Branch or PR: section/other, PR #25.\nNext step: merge #24 first.",
-                     "Branch or PR: PR #240.", "Branch or PR: https://github.com/%s/pull/240" % pr.DEFAULT_REPO):
-            code, out, err = run(self.mentioned_by(note), "gate", "--pr", "24")
-            self.assertEqual(code, 0, note + out + err)
-            fake = self.mentioned_by(note)
-            fake.comments = []
-            self.assertEqual(run(fake, *L("critic", "duet", "claude"))[0], 0, note)
-            self.assertEqual(run(fake, *L("critic", "dot", "gpt"))[0], 1, note)
+    def check_mention(self, note, counts):
+        """Whether #13 counts as a builder, seen through both the gate and a lease by its seat."""
+        code, out, err = run(self.mentioned_by(note), "gate", "--pr", "24")
+        self.assertEqual(code, counts, note + out + err)
+        fake = self.mentioned_by(note)
+        fake.comments = []
+        self.assertEqual(run(fake, *L("critic", "duet", "claude"))[0], counts, note)
+        self.assertEqual(run(fake, *L("critic", "dot", "gpt"))[0], 1, note)
 
-    def test_job_whose_note_names_the_pr_is_its_builder(self):
-        for note in ("Branch or PR: section/x, PR #24, commit abc.", "- **Branch or PR:** #24",
-                     "Goal: x\nBranch or PR: https://github.com/%s/pull/24" % pr.DEFAULT_REPO):
-            code, out, _ = run(self.mentioned_by(note), "gate", "--pr", "24")
-            self.assertEqual(code, 1, note)
-            self.assertIn("different company", out)
+    def test_job_whose_note_names_another_pr_is_not_the_builder(self):
+        for note in ("Branch or PR: section/y, PR #25.\nNext step: merge #24 first.", "- **Branch or PR:** PR 25",
+                     "Branch or PR: PR #25, depends on #24.", "Branch or PR: PR #240.", "Branch or PR: section/x-2, PR 25.",
+                     "Branch or PR: https://github.com/%s/pull/240" % pr.DEFAULT_REPO):
+            self.check_mention(note, 0)
+
+    def test_job_whose_note_names_the_pr_or_is_unclear_still_counts(self):
+        for note in ("Branch or PR: section/y, PR #24, commit abc.", "Branch or PR: section/y, PR 24.\nNow: #24 in review.",
+                     "- **Branch or PR:** #24", "> Branch or PR: PR 24", "### Branch or PR: #24", "Branch: y, PR #24",
+                     "Branch or PR: PRs #20 and #24", "Branch or PR: section/x. Worktree ../x, PR #20.",
+                     "Branch or PR: https://github.com/%s/pull/24" % pr.DEFAULT_REPO,
+                     "Next step: merge #24 first.", "Branch or PR:\n#24", "Branch or PR: y, not open yet. See #24."):
+            self.check_mention(note, 1)
+
+    def test_outside_comment_cannot_clear_a_builder(self):
+        fake = self.mentioned_by("Branch or PR: PR #25.")
+        fake.issue_comments[13][1]["author_association"] = "NONE"
+        self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
+
+    def test_part_of_the_linked_section_counts_when_it_mentions_the_section_pr(self):
+        note = "Branch or PR: posting-duet, PR #20.\nMy part ships in section PR #24."
+        for parent, refused in ((12, 1), (99, 0), (None, 0)):
             fake = self.mentioned_by(note)
+            if parent:
+                fake.issues[13]["parent_issue_url"] = "https://api.github.com/repos/%s/issues/%d" % (pr.DEFAULT_REPO, parent)
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], refused, parent)
             fake.comments = []
-            code, _, err = run(fake, *L("critic", "duet", "claude"))
-            self.assertEqual(code, 1, note)
-            self.assertIn("built PR #24", err)
+            self.assertEqual(run(fake, *L("critic", "duet", "claude"))[0], refused, parent)
 
     def test_job_named_in_the_pr_body_still_counts_as_a_builder(self):
         code, out, _ = run(self.mentioned_by("Next step: wait.", body_ref="Part of #13"), "gate", "--pr", "24")
