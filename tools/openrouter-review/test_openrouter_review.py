@@ -1,0 +1,585 @@
+"""Offline tests for openrouter_review.py. No network and no cost.
+Run: python3 -m unittest discover -s tools/openrouter-review -p 'test_*.py'"""
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.error
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "post-result")]
+
+import openrouter_review as tool  # noqa: E402
+import sandbox  # noqa: E402
+import test_post_result as github  # noqa: E402
+
+KIMI, MINIMAX = tool.MODELS[0][0], tool.MODELS[1][0]
+HEAD = github.HEAD
+ROLES = ("critic", "shield", "probe")
+
+
+def endpoint(model, price=0.5, **changes):
+    return dict({"model_id": model, "supported_parameters": ["tools"],
+                 "pricing": {"prompt": str(price / 1e6), "completion": str(price / 1e6)}}, **changes)
+
+
+class FakeBox:
+    def __init__(self, *_):
+        self.repo = tempfile.mkdtemp()
+        with open(os.path.join(self.repo, "app.py"), "w", encoding="utf-8") as fh:
+            fh.write("one\ntwo\n")
+        self.diffs = {"app.py": "+two\n"}
+        self.stat, self.closed, self.exit = "app.py | 1 +\n", False, 0
+
+    def install(self):
+        return "ready"
+
+    def run(self, command):
+        return self.exit, "ran " + command
+
+    def close(self):
+        self.closed = True
+
+
+def call(name, **fields):
+    return {"id": name, "function": {"name": name, "arguments": json.dumps(fields)}}
+
+
+def verdict(role, result="pass", problems=()):
+    return call("submit", role=role, verdict=result, summary="Checked it.", not_checked="nothing", problems=list(problems))
+
+
+PROBLEM = {"file": "app.py", "line": 2, "problem": "Wrong.", "to_pass": "Fix it."}
+PROOF = [call("read_diff", path="app.py", page=1), call("run", command="python3 -m unittest")]
+
+
+def full_review():
+    """The turns of an honest review: the proof, then one verdict at a time."""
+    return [PROOF] + [[verdict(role)] for role in ROLES]
+
+
+class Model:
+    """Stands in for OpenRouter: gives each scripted turn once, then keeps talking without a result."""
+
+    def __init__(self, *turns, served=KIMI, cost=0.01):
+        self.turns, self.served, self.cost, self.sent = list(turns), served, cost, []
+
+    def __call__(self, url, body=None, auth=False, timeout=0):
+        self.sent.append(json.loads(json.dumps(body)))
+        turn = self.turns.pop(0) if self.turns else []
+        if isinstance(turn, Exception):
+            raise turn
+        return {"model": self.served, "usage": {"cost": self.cost},
+                "choices": [{"message": {"role": "assistant", "content": "", "tool_calls": turn}}]}
+
+
+def talk(model, roles=("critic",), budget=1.0, box=None, clock=lambda: 0):
+    work = tool.Review(box or FakeBox(), KIMI, 2.0, 10.0, list(roles), budget, call=model, clock=clock)
+    with mock.patch.object(tool.time, "sleep"):
+        work.talk("Review this.")
+    return work
+
+
+class ResultTests(unittest.TestCase):
+    def test_pass_with_proof_is_taken(self):
+        work = talk(Model(PROOF, [verdict("critic")]))
+        self.assertEqual(work.results["critic"]["verdict"], "pass")
+        self.assertIn("`python3 -m unittest` (exit 0)", work.results["critic"]["notes"])
+
+    def test_pass_without_proof_is_never_taken(self):
+        failing = FakeBox()
+        failing.exit = 1
+        cases = {"nothing read": ([PROOF[1]], verdict("critic"), None), "nothing run": ([PROOF[0]], verdict("critic"), None),
+                 "only failed commands": (PROOF, verdict("critic"), failing),
+                 "open problems": (PROOF, verdict("critic", problems=[PROBLEM]), None),
+                 "unknown verdict": (PROOF, verdict("critic", "approved"), None),
+                 "another role": (PROOF, verdict("shield"), None)}
+        for name, (proof, answer, box) in cases.items():
+            with self.subTest(name), self.assertRaises(tool.Stopped):
+                talk(Model(proof, [answer]), box=box)
+
+    def test_a_verdict_sent_before_reading_the_answers_is_never_taken(self):
+        for turn in (PROOF + [verdict("critic")], [verdict("critic")] + PROOF):  # with its own proof
+            with self.assertRaises(tool.Stopped):
+                talk(Model(turn))
+        rushed = Model(PROOF, [verdict(role) for role in ROLES])  # before the later checklists were shown
+        with self.assertRaises(tool.Stopped):
+            talk(rushed, roles=ROLES)
+        model = Model(*full_review())
+        self.assertEqual(set(talk(model, roles=ROLES).results), set(ROLES))
+        self.assertIn("ran python3 -m unittest", json.dumps(model.sent[1]))  # the answer arrived before the verdict
+        self.assertIn("Now do the shield role", json.dumps(model.sent[2]))
+
+    def test_a_role_is_only_decided_after_its_own_checklist(self):
+        model = Model(PROOF, *[[verdict(role)] for role in ("shield", "probe", "critic", "probe", "shield", "probe")])
+        work = talk(model, roles=ROLES)
+        self.assertEqual(list(work.results), list(ROLES))
+        self.assertEqual(model.turns, [])  # both early shield and probe verdicts, and the second probe, were refused
+        with self.assertRaises(tool.Stopped):
+            talk(Model(PROOF, [verdict("shield")], [verdict("probe")]), roles=ROLES)
+
+    def test_roles_are_named_once(self):
+        for roles in ("critic,critic", "critic,merge", ""):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                tool.main(["--pr", "24", "--roles", roles])
+
+    def test_every_page_of_a_long_change_must_be_read(self):
+        box = FakeBox()
+        box.diffs["big.py"] = "x" * (tool.PAGE + 1)
+        with self.assertRaises(tool.Stopped):
+            talk(Model(PROOF + [call("read_diff", path="big.py", page=1)], [verdict("critic")]), box=box)
+        pages = [call("read_diff", path="big.py", page=n) for n in (1, 2)]
+        self.assertTrue(talk(Model(PROOF + pages, [verdict("critic")]), box=box).results)
+
+    def test_a_page_that_was_not_shown_is_not_read(self):
+        for page in (1.0, True, "1", None, 0, 2, -1):
+            work = tool.Review(FakeBox(), KIMI, 1, 1, ["critic"], 1)
+            answer = work.handle(call("read_diff", path="app.py", page=page))
+            self.assertNotIn("+two", answer)
+            self.assertEqual(work.unread, {("app.py", 1)}, page)
+
+    def test_every_field_must_have_its_own_type(self):
+        fine = dict(role="critic", verdict="fail", summary="s", not_checked="n", problems=[PROBLEM])
+        for change in ({"problems": "x"}, {"problems": ["x"]}, {"problems": [dict(PROBLEM, line=2.0)]}, {"summary": None},
+                       {"problems": [{"file": "app.py"}]}, {"extra": 1}):
+            work = tool.Review(FakeBox(), KIMI, 1, 1, ["critic"], 1)
+            self.assertIn("could not be read", work.handle(call("submit", **dict(fine, **change))))
+            self.assertEqual(work.results, {})
+        self.assertIn("Taken", work.handle(call("submit", **fine)))
+
+    def test_a_change_to_only_the_lock_file_must_be_read(self):
+        box = FakeBox()
+        box.diffs = {"package-lock.json": "+lock\n"}
+        worked = [call("run", command="npm test")]
+        with self.assertRaises(tool.Stopped):
+            talk(Model(worked, [verdict("critic")]), box=box)
+        self.assertTrue(talk(Model(worked + [call("read_diff", path="package-lock.json", page=1)], [verdict("critic")]),
+                             box=box).results)
+
+    def test_a_limit_that_is_not_a_real_amount_is_refused(self):
+        for price in ("nan", "inf", "0", "-1", "two"):
+            with self.subTest(price), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                tool.main(["--pr", "24", "--max-price", price])
+        for cost in (float("nan"), float("inf"), -1, "0.01", None):  # counted as the most it could have cost
+            work = talk(Model(PROOF, [verdict("critic")], cost=cost), budget=5.0)
+            self.assertGreater(work.spent, 0.3)
+            self.assertLess(work.spent, 5)
+
+    def test_fail_needs_a_problem_and_keeps_its_place(self):
+        with self.assertRaises(tool.Stopped):
+            talk(Model([verdict("critic", "fail")]))
+        work = talk(Model([verdict("critic", "fail", [PROBLEM])]))
+        self.assertIn("app.py line 2: Wrong. To pass: Fix it.", work.results["critic"]["notes"])
+
+    def test_wrong_model_refusal_budget_and_time_end_without_a_result(self):
+        good = [PROOF, [verdict("critic")]]
+        refused = tool.openrouter.Refused("OpenRouter HTTP 429: busy")
+        for name, model, more in (
+                ("another model answers", Model(*good, served=MINIMAX), {}),
+                ("no model named", Model(*good, served=None), {}),
+                ("refused every time", Model(refused, refused, refused), {}),
+                ("no budget left", Model(*good), {"budget": 0.01}),
+                ("budget used up on the way", Model(PROOF, [verdict("critic")], cost=0.95), {}),
+                ("last answer goes over the budget", Model(PROOF, [verdict("critic")], cost=0.6), {}),
+                ("last answer comes too late", Model(*good), {"clock": iter([0, 0, 0, 0, tool.MAX_SECONDS + 1]).__next__}),
+                ("out of time", Model(*good), {"clock": iter(range(0, 10 ** 6, tool.MAX_SECONDS + 1)).__next__})):
+            with self.subTest(name), self.assertRaises(tool.Stopped):
+                talk(model, **more)
+
+    def test_a_short_outage_is_retried(self):
+        self.assertTrue(talk(Model(tool.openrouter.Refused("HTTP 503"), PROOF, [verdict("critic")])).results)
+
+    def test_a_broken_call_gets_an_answer_and_the_review_goes_on(self):
+        broken = [{"id": "x", "function": {"name": "run", "arguments": "{oops"}}, call("merge"), call("run", wrong=1)]
+        self.assertTrue(talk(Model(broken, PROOF, [verdict("critic")])).results)
+
+    def test_reads_stay_inside_the_checkout(self):
+        box = FakeBox()
+        os.symlink("/etc/passwd", os.path.join(box.repo, "link"))
+        work = tool.Review(box, KIMI, 1, 1, ["critic"], 1)
+        self.assertEqual(work.read_file("app.py", 2, 9), "2  two")
+        for path in ("../../etc/passwd", "/etc/passwd", "link"):
+            self.assertEqual(work.read_file(path, 1, 5), "No such file.")
+        with open(os.path.join(work.box.repo, "huge"), "w", encoding="utf-8") as fh:
+            fh.truncate(6 << 20)
+        self.assertIn("too big", work.read_file("huge", 1, 5))
+
+    def test_keys_never_reach_the_model_or_the_pull_request(self):
+        key = "ghp_" + "a1B2" * 9
+        with mock.patch.dict(os.environ, {"SOME_API_KEY": "plain-value-123"}):
+            model = Model(PROOF + [call("run", command="echo plain-value-123 " + key)], [verdict("critic")])
+            work = talk(model)
+        for text in (json.dumps(model.sent[1]["messages"][3:]), work.results["critic"]["notes"]):
+            answers = text.split('"role": "tool"', 1)[-1]
+            self.assertNotIn(key, answers)
+            self.assertNotIn("plain-value-123", answers)
+
+
+class ModelChoiceTests(unittest.TestCase):
+    def test_best_model_first_then_the_next_when_it_is_down(self):
+        self.assertEqual(tool.pick_model([endpoint(MINIMAX), endpoint(KIMI)])[0], KIMI)
+        self.assertEqual(tool.pick_model([endpoint(MINIMAX)])[0], MINIMAX)
+
+    def test_no_model_without_private_affordable_tool_use(self):
+        for zdr in ([], [endpoint(KIMI, price=50)], [endpoint(KIMI, supported_parameters=[])],
+                    [endpoint("openai/gpt-6"), endpoint("anthropic/claude-opus-5.6")]):
+            with self.assertRaises(tool.Stopped):
+                tool.pick_model(zdr)
+
+    def test_listed_models_are_all_from_outside_companies(self):
+        for model, _, _ in tool.MODELS:
+            self.assertTrue(tool.board.outside_model(tool.seat_for(model), model))
+            self.assertFalse(tool.openrouter.is_excluded(model))
+
+
+class PullRequest(github.FakeGitHub):
+    """A risky section PR into main, built by one company, already passed by a second seat of that company."""
+
+    def __init__(self, provider, native_pass=True):
+        body = "Fixes #12\nBuilder seat: builder-1\nBuilder provider: %s\nBuilder model: big\nRisky: yes" % provider
+        passes = [github.result_comment(i, role, HEAD, "checker-2", provider, "pass") for i, role in enumerate(ROLES)]
+        super().__init__(body=body, comments=passes if native_pass else [], issues={12: {"title": "Job", "labels": []}},
+                         issue_comments={12: [{"id": 1, "body": body, "author_association": "OWNER"}]})
+        self.source, self.private = tool.board.DEFAULT_REPO, False
+
+    def __call__(self, method, path, token, body=None):
+        if path == "/repos/" + tool.board.DEFAULT_REPO:
+            return {"private": self.private}
+        answer = super().__call__(method, path, token, body)
+        if method == "GET" and "/pulls/" in path and "/files" not in path:
+            answer["title"] = "Change"
+            answer["head"]["repo"] = {"full_name": self.source}
+        return answer
+
+
+class WholeRunTests(unittest.TestCase):
+    """The real lease, result and gate code, with GitHub, the box and the model faked."""
+
+    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None):
+        self.box = FakeBox()
+        out = io.StringIO()
+        with mock.patch.object(tool.board, "api", fake), mock.patch.object(tool.board, "get_token", lambda: "t"), \
+                mock.patch.object(tool.openrouter, "zdr_list", lambda: [endpoint(KIMI)]), \
+                mock.patch.object(tool.openrouter, "http_json", model), \
+                mock.patch.object(tool, "Sandbox", lambda *_: self.box), \
+                mock.patch.object(tool, "money_left", lambda: credit), mock.patch.object(tool, "check_own_copy", own_copy), \
+                mock.patch.object(tool.time, "sleep"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = tool.main(["--pr", "24", "--final", "--post"])
+            gate = tool.board.main(["gate", "--pr", "24"])
+        return code, gate, out.getvalue()
+
+    def test_one_company_plus_openrouter_opens_the_gate(self):
+        for only in ("claude", "gpt"):
+            with self.subTest(only + " only"):
+                fake = PullRequest(only)
+                code, gate, out = self.run_tool(fake, Model(*full_review()))
+                self.assertEqual((code, gate), (0, 0), out)
+                self.assertTrue(self.box.closed)
+
+    def test_openrouter_alone_is_not_two_checkers(self):
+        code, gate, _ = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
+        self.assertEqual((code, gate), (0, 1))
+
+    def test_a_failed_role_is_posted_and_closes_the_gate(self):
+        turns = [PROOF, [verdict("critic", "fail", [PROBLEM])], [verdict("shield")], [verdict("probe")]]
+        self.assertEqual(self.run_tool(PullRequest("gpt"), Model(*turns))[:2], (2, 1))
+
+    def test_an_unfinished_review_posts_no_result(self):
+        fake = PullRequest("claude")
+        code, gate, _ = self.run_tool(fake, Model(PROOF, [verdict("critic")]))
+        self.assertEqual((code, gate), (1, 1))
+        self.assertFalse([c for c in fake.posted if "questing-result" in c["body"]])
+        self.assertTrue(self.box.closed)
+
+    def test_a_page_asked_for_in_a_broken_way_posts_no_result(self):
+        fake = PullRequest("claude")
+        broken = [call("read_diff", path="app.py", page=1.0), PROOF[1]]
+        code, gate, _ = self.run_tool(fake, Model(broken, *full_review()[1:]))
+        self.assertEqual((code, gate), (1, 1))
+        self.assertFalse([c for c in fake.posted if "questing-result" in c["body"]])
+
+    def test_a_new_version_during_the_review_posts_no_result(self):
+        fake = PullRequest("claude")
+        model = Model(*full_review())
+
+        def move_then_answer(*args, **kwargs):
+            fake.head = "c" * 40
+            return model(*args, **kwargs)
+        code, gate, _ = self.run_tool(fake, move_then_answer)
+        self.assertEqual((code, gate), (1, 1))
+        self.assertFalse([c for c in fake.posted if "questing-result" in c["body"]])
+
+    def test_forks_closed_pull_requests_and_private_code_are_never_sent(self):
+        fork, closed, private = PullRequest("claude"), PullRequest("claude"), PullRequest("claude")
+        fork.source, closed.state, private.private = "someone/Questing", "closed", True
+        for fake in (fork, closed, private):
+            model = Model()
+            self.assertEqual(self.run_tool(fake, model)[0], 1)
+            self.assertEqual((model.sent, fake.posted), ([], []))
+
+    def test_a_second_outside_check_never_starts(self):
+        busy = github.lease_comment(50, "critic", HEAD, "openrouter-minimax", "openrouter")
+        done = github.result_comment(51, "probe", HEAD, "openrouter-minimax", "openrouter", "pass", model=MINIMAX)
+        for taken in (busy, done):
+            fake, model = PullRequest("claude"), Model()
+            fake.comments.append(taken)
+            code, _, out = self.run_tool(fake, model)
+            self.assertEqual((code, model.sent, fake.posted), (1, [], []))
+            self.assertIn("already has this version", out)
+
+    def test_another_repo_cannot_be_named(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            tool.main(["--pr", "24", "--repo", "someone/private"])
+
+    def test_no_credit_or_a_changed_reviewer_stops_before_any_lease(self):
+        def changed():
+            raise tool.Stopped("not the one on main")
+        for case in ({"credit": 0.1}, {"own_copy": changed}):
+            fake, model = PullRequest("claude"), Model()
+            code, _, out = self.run_tool(fake, model, **case)
+            self.assertEqual((code, model.sent, fake.posted), (1, [], []))
+            self.assertIn("No result: ", out)
+
+
+class MoneyTests(unittest.TestCase):
+    """The real request code runs here. Only the network is fake."""
+
+    def left(self, key, credit):
+        def network(request, timeout):
+            answer = key if request.full_url.endswith("/key") else credit
+            if isinstance(answer, int):
+                body = io.BytesIO(b'{"error": {"message": "Only management keys can do this"}}')
+                raise urllib.error.HTTPError(request.full_url, answer, "", {}, body)
+            return io.BytesIO(json.dumps({"data": answer}).encode())
+        with mock.patch.object(tool.openrouter, "api_key", lambda: "test"), \
+                mock.patch.object(tool.openrouter.urllib.request, "urlopen", network):
+            return tool.money_left()
+
+    def test_the_smallest_known_limit_counts(self):
+        key = {"limit_remaining": 9, "budgets": [{"remaining_usd": 7}, {"remaining_usd": None}]}
+        open_key = {"limit_remaining": None}
+        credit = {"total_credits": 50, "total_usage": 48}
+        self.assertEqual(self.left(key, credit), 2)
+        self.assertEqual(self.left(open_key, credit), 2)
+        self.assertEqual(self.left(dict(key, limit_remaining=0), credit), 0)
+        # An organization's key may not read the credit.
+        self.assertEqual(self.left(key, 403), 7)
+        self.assertEqual(self.left(open_key, 403), float("inf"))
+
+    def test_a_bad_key_or_a_broken_answer_stops_the_review(self):
+        with self.assertRaisesRegex(tool.openrouter.Refused, "HTTP 401.*Only management keys can do this"):
+            self.left(401, 403)
+        with self.assertRaisesRegex(tool.openrouter.Refused, "HTTP 500"):
+            self.left({"limit_remaining": 9}, 500)
+
+
+class BoxTests(unittest.TestCase):
+    def test_no_box_means_no_review(self):
+        with mock.patch.object(sandbox.os, "geteuid", lambda: 1000), self.assertRaises(sandbox.SandboxError):
+            sandbox.Sandbox("url", "head", "base")
+        with mock.patch.object(sandbox.shutil, "which", lambda _: None), self.assertRaises(sandbox.SandboxError):
+            sandbox.Sandbox("url", "head", "base")
+
+    def open_box(self, seen):
+        """Start a box whose first command reports this user and these top folders."""
+        folder = tempfile.mkdtemp()
+        self.addCleanup(sandbox.shutil.rmtree, folder, ignore_errors=True)
+        with mock.patch.object(sandbox.tempfile, "mkdtemp", lambda **_: folder), mock.patch.object(sandbox.os, "geteuid", lambda: 0), \
+                mock.patch.object(sandbox.shutil, "which", lambda n: "/usr/bin/" + n), \
+                mock.patch.multiple(sandbox.Sandbox, _checkout=lambda *_: None, _give_away=lambda *_: None,
+                                    run=lambda *_: (0, seen)):
+            sandbox.Sandbox("url", "head", "base").close()
+
+    def test_a_box_that_shows_more_than_it_should_is_refused(self):
+        folders = "bin dev etc lib lib64 proc sbin tmp usr"
+        self.open_box("65534\n" + folders)
+        for seen in ("0\n" + folders, "65534\n%s home" % folders, "65534\n%s mnt" % folders,
+                     "65534\n%s\nonline" % folders, ""):
+            with self.subTest(seen), self.assertRaises(sandbox.SandboxError):
+                self.open_box(seen)
+
+    def wait(self, command, timeout, written=0):
+        """Wait for a real command, on a disk that has lost this many bytes since the review began."""
+        box = sandbox.Sandbox.__new__(sandbox.Sandbox)
+        box.dir, box.free = "/", 100 << 30
+        proc = subprocess.Popen(["bash", "-c", command], start_new_session=True)
+        disk = mock.Mock(free=box.free - written)
+        try:
+            with mock.patch.object(sandbox.shutil, "disk_usage", lambda _: disk):
+                return box._wait(proc, timeout)
+        finally:
+            self.assertIsNotNone(proc.poll())  # nothing is left running
+
+    def test_time_and_disk_limits_end_a_command(self):
+        self.assertEqual(self.wait("exit 3", 20, written=sandbox.DISK_LIMIT), 3)
+        self.assertEqual(self.wait("sleep 30", 0.1), 124)
+        for command in ("sleep 30", "true"):
+            with self.assertRaisesRegex(sandbox.SandboxError, "filled the disk"):
+                self.wait(command, 20, written=sandbox.DISK_LIMIT + 1)
+
+    def git_box(self, before, after):
+        """A box that is only a real git checkout, and its two versions. No root or lock is needed for this part."""
+        box = sandbox.Sandbox.__new__(sandbox.Sandbox)
+        box.repo = tempfile.mkdtemp()
+        self.addCleanup(sandbox.shutil.rmtree, box.repo)
+        box._git("init", "-q")
+        versions = []
+        for files in (before, after):
+            for name, text in files.items():
+                path = os.path.join(box.repo, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as fh:
+                    fh.write(text if isinstance(text, bytes) else text.encode())
+            box._git("add", "-A")
+            box._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+            versions.append(box._git("rev-parse", "HEAD").strip())
+        return box, versions
+
+    def test_every_changed_file_must_be_read_whatever_its_name(self):
+        names = ["tools/evil.py", "zz b/tools/evil.py", 'a "quote".py', "back\\slash.py", "tab\there.py", "line\nbreak.py",
+                 "return\rname.py", "é.py", ":(exclude)x.py", "*.py"]
+        box, versions = self.git_box({"old.py": "old"}, {name: "text of %r\n" % name for name in names})
+        box.diffs, _ = box.changes(*versions)
+        self.assertEqual(sorted(box.diffs), sorted(names))
+        for name in names:
+            self.assertIn("+text of %r" % name, box.diffs[name])
+            self.assertEqual(box.diffs[name].count("diff --git"), 1)
+        work = tool.Review(box, KIMI, 1, 1, ["critic"], 1)
+        work.commands.append(("true", 0))
+        for name in names:
+            self.assertIn("Not taken", work.submit("critic", "pass", "ok", "", []))
+            self.assertIn("+text of %r" % name, work.read_diff(name, 1))
+        self.assertIn("Taken", work.submit("critic", "pass", "ok", "", []))
+
+    def test_characters_a_reader_would_not_see_are_shown(self):
+        for code in (0, 0x0d, 0x1b, 0x7f, 0xa0, 0xad, 0x34f, 0x2800, 0x3000, 0x61c, 0x180e, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x3164, 0xfe0f, 0xfeff,
+                     0xdcff, 0xe000, 0xe0041, 0xe0101):
+            self.assertEqual(tool.redact("a%sb" % chr(code)), "a<U+%04X>b" % code)
+        plain = "tab\t, line\r\n, caf\u00e9, \u65e5\u672c, \U0001f600"
+        self.assertEqual(tool.redact(plain), plain)
+
+    def test_a_lock_file_is_shown_package_by_package(self):
+        def lock(**packages):
+            return json.dumps({"lockfileVersion": 3, "packages": packages})
+        same = {"version": "1.0.0", "integrity": "a"}
+        old = lock(same=same, up=same, gone=same, swapped=same)
+        new = lock(same=same, up=dict(same, version="2.0.0"), swapped=dict(same, integrity="b"),
+                   fresh=dict(same, hasInstallScript=True))
+        box, versions = self.git_box({"package-lock.json": old, "x/package-lock.json": "{}"},
+                                     {"package-lock.json": new, "x/package-lock.json": "not json"})
+        diffs = box.changes(*versions)[0]
+        self.assertEqual(diffs["package-lock.json"].splitlines()[1:], [
+            '+ "fresh" "1.0.0", runs an install script', '- "gone" "1.0.0"', '~ "swapped", "integrity" was "a", now "b"',
+            '~ "up", "version" was "1.0.0", now "2.0.0"'])
+        self.assertIn("+not json", diffs["x/package-lock.json"])
+        self.assertIn('+ "fresh"', sandbox.lock_changes("", new))  # a new lock file
+        self.assertIn('- "same"', sandbox.lock_changes(new, ""))  # a removed one
+        self.assertIsNone(sandbox.lock_changes(old, old + "\n"))  # nothing to list, so the raw change is shown
+        self.assertIn('"lockfileVersion" was 3, now 2', sandbox.lock_changes(old, old.replace("3", "2")))
+        self.assertIsNone(sandbox.lock_changes(old, "[" * 100_000))
+
+    def test_a_lock_file_cannot_hide_where_a_package_comes_from_or_add_lines(self):
+        def added(path, **package):
+            return sandbox.lock_changes("", json.dumps({"packages": {path: package}})).splitlines()[1:]
+        npm = sandbox.NPM
+        self.assertEqual(added("node_modules/@a/b", version="1", resolved=npm + "@a/b/-/b-1.tgz"),
+                         ['+ "node_modules/@a/b" "1"'])
+        for source in (npm + "evil/-/evil-1.tgz", "https://example.com/b.tgz"):
+            self.assertEqual(added("node_modules/b", version="1", resolved=source),
+                             ['+ "node_modules/b" "1", from "%s"' % source])
+        self.assertEqual(added("a\n- all", version="1\nNothing else changed."),
+                         ['+ "a\\n- all" "1\\nNothing else changed."'])
+
+    def test_a_change_cannot_mark_its_own_files_as_binary(self):
+        box, versions = self.git_box({"a.py": "one\n"}, {"a.py": "two\n", ".gitattributes": "*.py -diff\n"})
+        self.assertIn("+two", box.changes(*versions)[0]["a.py"])
+
+    def test_a_change_cannot_run_a_filter_from_this_machines_git_settings(self):
+        origin, (base, head) = self.git_box({"a.py": "one\n"}, {"a.py": "two\n", ".gitattributes": "*.py filter=mark\n"})
+        folder = tempfile.mkdtemp()
+        self.addCleanup(sandbox.shutil.rmtree, folder)
+        ran, settings = os.path.join(folder, "ran"), os.path.join(folder, "gitconfig")
+        with open(settings, "w", encoding="utf-8") as fh:
+            fh.write('[filter "mark"]\n\tsmudge = "touch %s; cat"\n\tclean = "touch %s; cat"\n' % (ran, ran))
+        env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "filter.mark.process", "GIT_CONFIG_VALUE_0": "touch " + ran}
+        for extra in ({}, env):
+            box = sandbox.Sandbox.__new__(sandbox.Sandbox)
+            box.repo = tempfile.mkdtemp(dir=folder)
+            os.rmdir(box.repo)
+            with mock.patch.dict(os.environ, dict(extra, GIT_CONFIG_GLOBAL=settings)):
+                box._checkout(origin.repo, head, base)
+            self.assertFalse(os.path.exists(ran))
+            with open(os.path.join(box.repo, "a.py"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "two\n")
+            self.assertIn("+two", box.diffs["a.py"])
+
+    def test_code_with_odd_bytes_is_shown_and_only_real_pictures_are_not(self):
+        code = b"console.log(1)\n//\0\xff\xe2\x80\xae\nconsole.log('hidden')\n"
+        box, versions = self.git_box({"a.js": "console.log(1)\n", "old.png": b"\x89PNG\r\n\x1a\n\0"}, {
+            "a.js": code, "fake.png": code, "gif.js": b"GIF89a=1;\0\nrun()\n", "a.sh": b"\xff\xd8\xff\nrun\n", "SKILL.md": b"\x89PNG\r\n\x1a\nrun\n", "new.png": b"\x89PNG\r\n\x1a\n\0\0"})
+        os.remove(os.path.join(box.repo, "old.png"))
+        box._git("add", "-A")
+        box._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+        box.diffs = box.changes(versions[0], "HEAD")[0]
+        work = tool.Review(box, KIMI, 1, 1, ["critic"], 1)
+        for name in ("a.js", "fake.png"):
+            shown = tool.redact(work.read_diff(name, 1))
+            self.assertIn("+//<U+0000><U+DCFF><U+202E>\n+console.log('hidden')", shown)
+        for name in ("gif.js", "a.sh", "SKILL.md"):
+            self.assertIn("+run", box.diffs[name])
+        self.assertIn("font of 10 bytes", box.diffs["new.png"])
+        self.assertIn("font of 9 bytes", box.diffs["old.png"])
+
+    def test_packages_come_only_from_the_public_registry(self):
+        npm = {"resolved": "https://registry.npmjs.org/x/-/x-1.0.0.tgz"}
+        good = {"": {}, "app": {}, "node_modules/app": {"link": True, "resolved": "app"}, "node_modules/x": npm,
+                "node_modules/x/node_modules/y": {"inBundle": True}}
+        with open(os.path.join(os.path.dirname(os.path.dirname(HERE)), "package-lock.json"), encoding="utf-8") as fh:
+            real = json.load(fh)["packages"]
+        bad = [{"resolved": "https://codeload.github.com/someone/private/tar.gz/main"}, {"resolved": "git+ssh://x/y.git"},
+               {"resolved": "https://registry.npmjs.org.example.com/x.tgz"}, {"link": True, "resolved": "https://x/y"}, {}]
+        for packages, extra, safe in [(good, None, True), (real, None, True), ({}, None, False), (good, ".npmrc", False),
+                                      (good, "npm-shrinkwrap.json", False)] + [
+                                          (dict(good, **{"node_modules/z": b}), None, False) for b in bad] + [
+                                              (dict(good, vendor=bad[0]), None, False)]:
+            with self.subTest(extra or packages.get("node_modules/z")), tempfile.TemporaryDirectory() as repo:
+                for name in filter(None, ["package-lock.json", extra]):
+                    with open(os.path.join(repo, name), "w", encoding="utf-8") as fh:
+                        json.dump({"packages": packages}, fh)
+                if safe:
+                    sandbox.check_packages(repo)
+                else:
+                    with self.assertRaises(sandbox.SandboxError):
+                        sandbox.check_packages(repo)
+
+    def test_a_broken_or_linked_lock_file_is_refused(self):
+        for text in ("", "[]", "{}", "[" * 100_000, '{"packages": {"x": 1}}', None):
+            with self.subTest((text or "link")[:9]), tempfile.TemporaryDirectory() as repo:
+                path = os.path.join(repo, "package-lock.json")
+                if text is None:
+                    os.symlink("/etc/passwd", path)
+                else:
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(text)
+                with self.assertRaises(sandbox.SandboxError):
+                    sandbox.check_packages(repo)
+
+    def test_a_model_cannot_ask_for_the_internet(self):
+        box = FakeBox()
+        work = tool.Review(box, KIMI, 1, 1, ["critic"], 1)
+        self.assertIn("could not be read", work.handle(call("run", command="curl x", online=True)))
+        self.assertEqual(work.commands, [])
+
+    def test_commands_get_no_keys(self):
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k", "GH_TOKEN": "t"}):
+            self.assertFalse({"OPENROUTER_API_KEY", "GH_TOKEN"} & set(sandbox.clean_env("/home")))
+
+
+if __name__ == "__main__":
+    unittest.main()

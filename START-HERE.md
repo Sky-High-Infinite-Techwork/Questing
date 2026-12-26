@@ -145,11 +145,12 @@ Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 
 - Parallel claims. Whoever is free claims any ready part. A part is one piece of a section, listed in PARTS.md. Each seat builds its part in its own worktree on the section branch (section/<name>). A section has as many parts and PRs as it needs. Seats work on different parts at the same time. Any seat can take over any part, because the workflow, skills and structure live in this repo.
 - No fixed owners. There are no fixed default owners and no fixed backup order. A favorite seat for a job is only a soft preference, never a requirement.
-- Seat and provider. Every claim, lease and result names the seat and the provider (claude, gpt, grok or human). Results also name the model used.
+- Seat and provider. Every claim, lease and result names the seat and the provider (claude, gpt, grok, human, or openrouter for an outside model). Results also name the model used.
 - Takeover. Another seat may take over a part after 30 minutes with no update from the owner. See "Taking over a stale job".
 - Builder lines. Every PR body names the builder, each on its own line: `Builder seat:`, `Builder provider:`, `Builder model:`, and `Risky: yes` or `Risky: no`.
 - No self-checks. A seat never reviews, QAs, security-checks or compliance-checks a PR it built. The checker is a different seat.
 - Normal PRs. Any different seat that uses a different model is enough.
+- One provider is enough. If only Claude or only GPT is working, it builds and does the checks it may do. An outside model on OpenRouter does the check that needs another company. Grok goes first when it is available. See `.agents/skills/openrouter-review/` (Skyy, Dec 26, 2026).
 - Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human.
 - PRs into a section branch. These get only the smaller, faster checks: soft-checks plus a quick review by a different seat, on a cheaper model.
 - Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.

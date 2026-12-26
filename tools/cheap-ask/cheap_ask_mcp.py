@@ -122,7 +122,7 @@ def http_json(url, body=None, auth=False, timeout=30):
         except Exception:
             pass
         if e.code in (401, 403):
-            raise Refused(f"OpenRouter rejected the key (HTTP {e.code}). Check OPENROUTER_API_KEY.")
+            raise Refused(f"OpenRouter rejected the key (HTTP {e.code}). Check OPENROUTER_API_KEY. {detail}".rstrip())
         raise Refused(f"OpenRouter HTTP {e.code}: {detail}")
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise Refused(f"could not reach OpenRouter ({type(e).__name__})")
