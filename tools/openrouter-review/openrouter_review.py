@@ -145,6 +145,25 @@ def pick_model(zdr, wanted=None):
     raise Stopped("no outside model is up at a fair price" + (" (asked for %s)" % wanted if wanted else ""))
 
 
+def whole_answer(reply):
+    """The one message in a reply that finished normally. A failed, cut off or refused one may not decide anything."""
+    choices = reply.get("choices")
+    choice = choices[0] if type(choices) is list and len(choices) == 1 and type(choices[0]) is dict else {}
+    message = choice.get("message")
+    if type(message) is not dict:
+        message = {}
+    if message.get("refusal") or choice.get("finish_reason") == "content_filter":
+        raise Stopped("the model refused, or its answer was filtered")
+    calls = message.get("tool_calls") or []
+    named = type(calls) is list and all(
+        type(c) is dict and type(c.get("id")) is str and type(c.get("function")) is dict for c in calls)
+    if (reply.get("error") or choice.get("error") or choice.get("finish_reason") not in ("tool_calls", "stop")
+            or message.get("role") != "assistant" or not named):
+        raise openrouter.Refused("no whole answer (ended with %s): %s" % (
+            choice.get("finish_reason"), str(reply.get("error") or choice.get("error"))[:200]))
+    return message
+
+
 class Review:
     """One conversation with one model about one version. Holds the proof of what was read and run."""
 
@@ -185,7 +204,7 @@ class Review:
             lines = fh.read().splitlines()
         first = max(1, first)
         shown = lines[first - 1:min(last, first + 799)]
-        return "\n".join("%d  %s" % (first + i, line[:500]) for i, line in enumerate(shown)) or "No lines there."
+        return "\n".join("%d  %s" % (first + i, line[:500] + " [cut]" * (len(line) > 500)) for i, line in enumerate(shown)) or "No lines there."
 
     def run(self, command):
         code, output = self.box.run(command)
@@ -209,9 +228,11 @@ class Review:
             return "Not taken: a pass needs at least one command that ran and worked, such as the tests."
         if not summary.strip():
             return "Not taken: say what you checked."
-        self.results[role] = {"verdict": verdict, "notes": self.notes(summary, not_checked, problems)}
-        left = self.open_roles()
-        return "Taken. " + ("Now do the %s role: %s" % (left[0], role_brief(left[0])) if left else "All done.")
+        result = {"verdict": verdict, "notes": self.notes(summary, not_checked, problems)}
+        left = self.open_roles()[1:]
+        reply = "Taken. " + ("Now do the %s role: %s" % (left[0], role_brief(left[0])) if left else "All done.")
+        self.results[role] = result  # last, so a verdict counts only when everything around it worked
+        return reply
 
     def open_roles(self):
         return [r for r in self.roles if r not in self.results]
@@ -231,30 +252,33 @@ class Review:
     def ask(self, messages):
         size = len(json.dumps(messages)) // 3  # a careful guess: real counts run lower
         worst = (size * self.caps[0] + MAX_ANSWER_TOKENS * self.caps[1]) / 1e6
-        if self.spent + worst > self.budget:
-            raise Stopped("the next step could pass the $%.2f limit ($%.2f spent)" % (self.budget, self.spent))
         body = {"model": self.model, "messages": messages, "tools": TOOLS, "max_tokens": MAX_ANSWER_TOKENS,
                 "reasoning": {"effort": "high"}, "usage": {"include": True},
                 "provider": dict(openrouter.PROVIDER, require_parameters=True,
                                  max_price={"prompt": self.caps[0], "completion": self.caps[1]})}
         for wait in (5, 20, None):
+            if self.spent + worst > self.budget:
+                raise Stopped("the next step could pass the $%.2f limit ($%.2f spent)" % (self.budget, self.spent))
             try:
                 reply = self.call(openrouter.API_URL, body=body, auth=True, timeout=300)
-                if not reply.get("choices"):
-                    raise openrouter.Refused("no answer: %s" % str((reply.get("error") or {}).get("message"))[:200])
+                if type(reply) is not dict:
+                    raise openrouter.Refused("the reply could not be read")
+                usage = reply.get("usage")
+                cost = usage.get("cost") if type(usage) is dict else None
+                known = type(cost) in (int, float) and 0 <= cost < math.inf  # false and true are not amounts
+                self.spent += cost if known else worst if reply.get("choices") else 0
+                message = whole_answer(reply)
                 break
             except openrouter.Refused as err:
                 if wait is None or "rejected the key" in str(err) or "not set" in str(err):
                     raise Stopped("OpenRouter refused: %s" % err)
                 time.sleep(wait)
-        cost = (reply.get("usage") or {}).get("cost")
-        self.spent += cost if isinstance(cost, (int, float)) and 0 <= cost < math.inf else worst
         if openrouter.base_of(reply.get("model") or "", {self.model}) is None:
             raise Stopped("another model answered (%s), so nothing it said counts" % reply.get("model"))
         if self.spent > self.budget:
             raise Stopped("that answer went past the $%.2f limit ($%.2f spent)" % (self.budget, self.spent))
         self.check_time()
-        return reply["choices"][0]["message"]
+        return message
 
     def check_time(self):
         if self.clock() - self.started > MAX_SECONDS:

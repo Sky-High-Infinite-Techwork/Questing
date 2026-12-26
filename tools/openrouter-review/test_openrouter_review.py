@@ -75,8 +75,36 @@ class Model:
         turn = self.turns.pop(0) if self.turns else []
         if isinstance(turn, Exception):
             raise turn
-        return {"model": self.served, "usage": {"cost": self.cost},
-                "choices": [{"message": {"role": "assistant", "content": "", "tool_calls": turn}}]}
+        reply = {"model": self.served, "usage": {"cost": self.cost}, "choices": [{
+            "finish_reason": "tool_calls" if turn else "stop",
+            "message": {"role": "assistant", "content": "", "tool_calls": turn}}]}
+        if isinstance(turn, Broken):
+            reply["choices"][0]["message"]["tool_calls"] = list(turn)
+            turn.damage(reply, reply["choices"][0])
+        return reply
+
+
+class Broken(list):
+    """A turn whose calls are all there, in a reply that says it did not end well."""
+
+    def __init__(self, calls, damage):
+        super().__init__(calls)
+        self.damage = damage
+
+
+# Each way a reply can fail while its tool calls still look fine.
+DAMAGE = {
+    "error": lambda reply, choice: choice.update(finish_reason="error", error={"message": "died"}),
+    "error beside a normal end": lambda reply, choice: choice.update(error={"message": "died"}),
+    "error on the reply": lambda reply, choice: reply.update(error={"message": "died"}),
+    "cut off": lambda reply, choice: choice.update(finish_reason="length"),
+    "filtered": lambda reply, choice: choice.update(finish_reason="content_filter"),
+    "refused": lambda reply, choice: choice["message"].update(refusal="Request refused"),
+    "no end": lambda reply, choice: choice.pop("finish_reason"),
+    "two answers": lambda reply, choice: reply["choices"].append(choice),
+    "not the assistant": lambda reply, choice: choice["message"].update(role="user"),
+    "a call that is not one": lambda reply, choice: choice["message"]["tool_calls"].append("submit"),
+}
 
 
 def talk(model, roles=("critic",), budget=1.0, box=None, clock=lambda: 0):
@@ -166,7 +194,7 @@ class ResultTests(unittest.TestCase):
         for price in ("nan", "inf", "0", "-1", "two"):
             with self.subTest(price), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 tool.main(["--pr", "24", "--max-price", price])
-        for cost in (float("nan"), float("inf"), -1, "0.01", None):  # counted as the most it could have cost
+        for cost in (float("nan"), float("inf"), -1, "0.01", None, False, True):  # counted as the most it could have cost
             work = talk(Model(PROOF, [verdict("critic")], cost=cost), budget=5.0)
             self.assertGreater(work.spent, 0.3)
             self.assertLess(work.spent, 5)
@@ -191,6 +219,17 @@ class ResultTests(unittest.TestCase):
                 ("out of time", Model(*good), {"clock": iter(range(0, 10 ** 6, tool.MAX_SECONDS + 1)).__next__})):
             with self.subTest(name), self.assertRaises(tool.Stopped):
                 talk(model, **more)
+
+    def test_a_failed_reply_is_asked_again_and_paid_for(self):
+        turns = [Broken(PROOF, DAMAGE["error"]), PROOF, Broken([verdict("critic")], DAMAGE["cut off"]), [verdict("critic")]]
+        work = talk(Model(*turns, cost=0.1), budget=2.0)
+        self.assertEqual(list(work.results), ["critic"])
+        self.assertAlmostEqual(work.spent, 0.4)
+        self.assertEqual(len(work.commands), 1)  # the failed reply's calls were never run
+        model = Model(Broken(PROOF, DAMAGE["refused"]), PROOF, [verdict("critic")])
+        with self.assertRaisesRegex(tool.Stopped, "refused"):
+            talk(model)
+        self.assertEqual(len(model.sent), 1)  # a refusal is not asked again
 
     def test_a_short_outage_is_retried(self):
         self.assertTrue(talk(Model(tool.openrouter.Refused("HTTP 503"), PROOF, [verdict("critic")])).results)
@@ -296,6 +335,17 @@ class WholeRunTests(unittest.TestCase):
         self.assertEqual((code, gate), (1, 1))
         self.assertFalse([c for c in fake.posted if "questing-result" in c["body"]])
         self.assertTrue(self.box.closed)
+
+    def test_a_reply_that_did_not_end_well_decides_nothing(self):
+        for name, damage in DAMAGE.items():
+            for at in range(4):  # the proof, or any one of the three verdicts
+                with self.subTest(name, at=at):
+                    turns = full_review()
+                    turns[at] = Broken(turns[at], damage)
+                    fake = PullRequest("claude")
+                    code, gate, _ = self.run_tool(fake, Model(*turns))
+                    self.assertEqual((code, gate), (1, 1))
+                    self.assertFalse([c for c in fake.posted if "questing-result" in c["body"]])
 
     def test_a_page_asked_for_in_a_broken_way_posts_no_result(self):
         fake = PullRequest("claude")

@@ -242,7 +242,8 @@ class Sandbox:
         env = None
         if args[0] != "fetch":
             env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                       HOME=os.devnull, XDG_CONFIG_HOME=os.devnull)  # the last two are for git before 2.32
         done = subprocess.run(GIT + ["-C", self.repo] + list(args), capture_output=True, env=env)
         if done.returncode:
             raise SandboxError("git %s failed: %s" % (args[0] if args[0] != NO_ATTRIBUTES else args[1],
