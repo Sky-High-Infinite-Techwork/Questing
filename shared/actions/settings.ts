@@ -73,9 +73,9 @@ export const requestDataExport = defineAction({
 /** Ends this device's session only. */
 export const signOut = defineAction({ input: z.object({}), output: z.object({}), failures: [] });
 
-/** The portfolio is emailed first, when there is an address for it. */
+/** Open jobs are canceled, never a reason to refuse. The portfolio is emailed first, if asked. */
 export const deleteAccount = defineAction({
   input: z.object({ confirmed: z.literal(true), portfolioEmail: z.email().max(254).nullable() }),
   output: z.object({}),
-  failures: ["job_not_finished"],
+  failures: [],
 });

@@ -38,3 +38,7 @@ test("an account is only deleted when the person confirms", () => {
   assert.equal(accepts(true), true);
   assert.equal(accepts(false), false);
 });
+
+test("nothing about a person's jobs can stop them deleting their account", () => {
+  assert.deepEqual(deleteAccount.failures, []);
+});
