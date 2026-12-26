@@ -237,7 +237,13 @@ class Sandbox:
         return list(SYSTEM) + [self.tools] + ([os.path.dirname(os.path.dirname(os.path.realpath(node)))] if node else [])
 
     def _git(self, *args):
-        done = subprocess.run(GIT + ["-C", self.repo] + list(args), capture_output=True)
+        """Git's output. This runs outside the box, so it ignores this machine's git settings: a change can name a filter
+        in them, and git would run it. Only the fetch keeps them, for the network. It writes no files a filter sees."""
+        env = None
+        if args[0] != "fetch":
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        done = subprocess.run(GIT + ["-C", self.repo] + list(args), capture_output=True, env=env)
         if done.returncode:
             raise SandboxError("git %s failed: %s" % (args[0] if args[0] != NO_ATTRIBUTES else args[1],
                                                        done.stderr.decode("utf-8", "replace").strip()[:300]))
@@ -246,7 +252,7 @@ class Sandbox:
     def _checkout(self, url, head, base):
         os.mkdir(self.repo)
         self._git("init", "-q")
-        self._git("fetch", "-q", "--no-tags", url, head, base)
+        self._git("fetch", "-q", "--no-tags", "--no-recurse-submodules", url, head, base)
         self._git("checkout", "-q", "--detach", head)
         merge_base = self._git("merge-base", base, head).strip()
         self.diffs, self.stat = self.changes(merge_base, head)

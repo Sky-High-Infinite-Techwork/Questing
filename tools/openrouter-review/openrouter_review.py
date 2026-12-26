@@ -179,6 +179,8 @@ class Review:
         full = os.path.realpath(os.path.join(self.box.repo, path))
         if not full.startswith(os.path.realpath(self.box.repo) + os.sep) or not os.path.isfile(full):
             return "No such file."
+        if os.path.getsize(full) > 5 << 20:  # commands can write huge files, and this reads outside the box's limits
+            return "That file is too big to show. Use run to look at part of it."
         with open(full, encoding="utf-8", errors="replace") as fh:
             lines = fh.read().splitlines()
         first = max(1, first)

@@ -206,6 +206,9 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(work.read_file("app.py", 2, 9), "2  two")
         for path in ("../../etc/passwd", "/etc/passwd", "link"):
             self.assertEqual(work.read_file(path, 1, 5), "No such file.")
+        with open(os.path.join(work.box.repo, "huge"), "w", encoding="utf-8") as fh:
+            fh.truncate(6 << 20)
+        self.assertIn("too big", work.read_file("huge", 1, 5))
 
     def test_keys_never_reach_the_model_or_the_pull_request(self):
         key = "ghp_" + "a1B2" * 9
@@ -496,6 +499,25 @@ class BoxTests(unittest.TestCase):
     def test_a_change_cannot_mark_its_own_files_as_binary(self):
         box, versions = self.git_box({"a.py": "one\n"}, {"a.py": "two\n", ".gitattributes": "*.py -diff\n"})
         self.assertIn("+two", box.changes(*versions)[0]["a.py"])
+
+    def test_a_change_cannot_run_a_filter_from_this_machines_git_settings(self):
+        origin, (base, head) = self.git_box({"a.py": "one\n"}, {"a.py": "two\n", ".gitattributes": "*.py filter=mark\n"})
+        folder = tempfile.mkdtemp()
+        self.addCleanup(sandbox.shutil.rmtree, folder)
+        ran, settings = os.path.join(folder, "ran"), os.path.join(folder, "gitconfig")
+        with open(settings, "w", encoding="utf-8") as fh:
+            fh.write('[filter "mark"]\n\tsmudge = "touch %s; cat"\n\tclean = "touch %s; cat"\n' % (ran, ran))
+        env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "filter.mark.process", "GIT_CONFIG_VALUE_0": "touch " + ran}
+        for extra in ({}, env):
+            box = sandbox.Sandbox.__new__(sandbox.Sandbox)
+            box.repo = tempfile.mkdtemp(dir=folder)
+            os.rmdir(box.repo)
+            with mock.patch.dict(os.environ, dict(extra, GIT_CONFIG_GLOBAL=settings)):
+                box._checkout(origin.repo, head, base)
+            self.assertFalse(os.path.exists(ran))
+            with open(os.path.join(box.repo, "a.py"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "two\n")
+            self.assertIn("+two", box.diffs["a.py"])
 
     def test_code_with_odd_bytes_is_shown_and_only_real_pictures_are_not(self):
         code = b"console.log(1)\n//\0\xff\xe2\x80\xae\nconsole.log('hidden')\n"
