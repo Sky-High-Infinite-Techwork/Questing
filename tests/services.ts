@@ -45,13 +45,6 @@ export function fakeServices() {
     return found;
   }
 
-  /** Only a check that waits for photos, or failed, can be tried again. */
-  function refuseDecided({ result }: FakeIdCheck) {
-    if (result !== "photos_missing" && result !== "check_failed") {
-      throw new Error("ID check can't be reopened");
-    }
-  }
-
   const services: Services = {
     payments: {
       hold: (key, cents) =>
@@ -101,19 +94,21 @@ export function fakeServices() {
         }),
     },
     identity: {
-      openPage: (person, last) =>
+      openPage: (person) =>
         call("identity", () => {
           if (!person.trim()) throw new Error("missing person");
-          const previous = last && lookupIdCheck(last);
-          if (previous && previous.person !== person) throw new Error("someone else's ID check");
-          if (previous) refuseDecided(previous);
-          // Named after what was asked, so asking twice finds the same check.
-          let id = last ? last.id : `first:${person}`;
-          if (previous?.isEnded) id = `after:${id}`;
-          const check = idChecks.get(id) ?? { person, result: "photos_missing", isEnded: false };
-          refuseDecided(check);
-          idChecks.set(id, check);
+          const theirs = [...idChecks].filter(([, check]) => check.person === person);
+          const [newestId, newest] = theirs.at(-1) ?? [];
+          // Only a check that waits for photos, or failed, can be tried again.
+          if (newest && newest.result !== "photos_missing" && newest.result !== "check_failed") {
+            throw new Error("ID check can't be reopened");
+          }
           pagesOpened += 1;
+          let id = newestId;
+          if (id === undefined || newest?.isEnded) {
+            id = `${person}:${String(pagesOpened)}`;
+            idChecks.set(id, { person, result: "photos_missing", isEnded: false });
+          }
           const pageUrl = `https://id.example/${encodeURIComponent(id)}/${String(pagesOpened)}`;
           return { check: { provider: "fake", id }, pageUrl };
         }),

@@ -11,12 +11,12 @@ export interface Services {
   push: { send(person: string, message: string): Promise<void> };
   identity: {
     /**
-     * Gives a page where the person can send their photos. Their last check is opened again while it
-     * can still be used. If it can't, or there is none, a new one starts. Asking twice with the same
-     * values gives the same check. It rejects while the last check is running, and for good once that
-     * check passed or found someone under 18. The page address is private, works once, and is never stored.
+     * Gives a page where the person can send their photos. Their newest check is opened again while
+     * it can still be used. If it has ended, or there is none, a new one starts. Asking twice gives
+     * the same check. It rejects while the newest check is running, and for good once that check
+     * passed or found someone under 18. The page address is private, works once, and is never stored.
      */
-    openPage(person: string, last: IdCheck | null): Promise<{ check: IdCheck; pageUrl: string }>;
+    openPage(person: string): Promise<{ check: IdCheck; pageUrl: string }>;
     result(check: IdCheck): Promise<IdCheckResult>;
     /**
      * Deletes everything the providers hold on a person, earlier checks included. Only for an account

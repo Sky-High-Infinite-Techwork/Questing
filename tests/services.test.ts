@@ -74,8 +74,8 @@ await test("an ID check is opened again until it ends, always on a fresh page", 
     idChecks,
   } = fakeServices();
   const [first, twice] = await Promise.all([
-    identity.openPage("person", null),
-    identity.openPage("person", null),
+    identity.openPage("person"),
+    identity.openPage("person"),
   ]);
   assert.deepEqual(twice.check, first.check);
   assert.notEqual(twice.pageUrl, first.pageUrl);
@@ -85,16 +85,22 @@ await test("an ID check is opened again until it ends, always on a fresh page", 
   assert.ok(held);
   held.result = "check_failed";
   assert.equal(await identity.result(first.check), "check_failed");
-  assert.deepEqual((await identity.openPage("person", first.check)).check, first.check);
+  assert.deepEqual((await identity.openPage("person")).check, first.check);
 
   held.isEnded = true;
   const [next, nextTwice] = await Promise.all([
-    identity.openPage("person", first.check),
-    identity.openPage("person", first.check),
+    identity.openPage("person"),
+    identity.openPage("person"),
   ]);
   assert.notDeepEqual(next.check, first.check);
   assert.deepEqual(nextTwice.check, next.check);
   assert.equal(await identity.result(next.check), "photos_missing");
+
+  const heldNext = idChecks.get(next.check.id);
+  assert.ok(heldNext);
+  heldNext.isEnded = true;
+  const { check: third } = await identity.openPage("person");
+  assert.equal(new Set([first.check.id, next.check.id, third.id]).size, 3);
 });
 
 await test("an ID check belongs to one person, and has no page while running or once decided", async () => {
@@ -102,17 +108,16 @@ await test("an ID check belongs to one person, and has no page while running or 
     services: { identity },
     idChecks,
   } = fakeServices();
-  const { check } = await identity.openPage("person", null);
-  assert.notDeepEqual((await identity.openPage("other", null)).check, check);
-  await assert.rejects(identity.openPage("other", check), /someone else/);
-  await assert.rejects(identity.openPage("", null), /missing person/);
+  const { check } = await identity.openPage("person");
+  assert.notDeepEqual((await identity.openPage("other")).check, check);
+  await assert.rejects(identity.openPage(""), /missing person/);
   await assert.rejects(identity.result({ ...check, provider: "another" }), /unknown/);
   const held = idChecks.get(check.id);
   assert.ok(held);
   for (const result of ["still_checking", "passed", "under_18"] as const) {
     for (const isEnded of [false, true]) {
       Object.assign(held, { result, isEnded });
-      await assert.rejects(identity.openPage("person", check), /can't be reopened/, result);
+      await assert.rejects(identity.openPage("person"), /can't be reopened/, result);
     }
   }
 });
@@ -123,12 +128,12 @@ await test("forgetting a person deletes all their ID checks and nobody else's", 
     offline,
     idChecks,
   } = fakeServices();
-  const { check: first } = await identity.openPage("person", null);
-  const { check: other } = await identity.openPage("other", null);
+  const { check: first } = await identity.openPage("person");
+  const { check: other } = await identity.openPage("other");
   const held = idChecks.get(first.id);
   assert.ok(held);
   held.isEnded = true;
-  const { check: second } = await identity.openPage("person", first);
+  const { check: second } = await identity.openPage("person");
   assert.equal(idChecks.size, 3);
 
   offline.add("identity");
@@ -151,7 +156,7 @@ await test("separate fixtures never share messages, ID checks or holds", async (
   await a.services.push.send("person", "New offer");
   assert.deepEqual(a.texts, [{ phone: "phone", code: "sample" }]);
   assert.deepEqual(a.notifications, [{ person: "person", message: "New offer" }]);
-  const { check } = await a.services.identity.openPage("person", null);
+  const { check } = await a.services.identity.openPage("person");
   assert.equal(await a.services.identity.result(check), "photos_missing");
   await assert.rejects(b.services.identity.result(check), /unknown/);
   assert.deepEqual(b.texts, []);
@@ -168,7 +173,7 @@ await test("outages reject without effects and recovery allows a retry", async (
   await assert.rejects(services.payments.payout(id, "worker"), /offline/);
   await assert.rejects(services.sms.sendCode("phone", "sample"), /offline/);
   await assert.rejects(services.push.send("person", "Hello"), /offline/);
-  await assert.rejects(services.identity.openPage("person", null), /offline/);
+  await assert.rejects(services.identity.openPage("person"), /offline/);
   assert.equal(idChecks.size, 0);
   assert.deepEqual([texts, notifications, payouts], [[], [], []]);
   offline.clear();
