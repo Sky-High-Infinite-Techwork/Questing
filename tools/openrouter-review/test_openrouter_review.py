@@ -357,6 +357,66 @@ class BoxTests(unittest.TestCase):
             with self.subTest(seen), self.assertRaises(sandbox.SandboxError):
                 self.open_box(seen)
 
+    def git_box(self, before, after):
+        """A box that is only a real git checkout, and its two versions. No root or lock is needed for this part."""
+        box = sandbox.Sandbox.__new__(sandbox.Sandbox)
+        box.repo = tempfile.mkdtemp()
+        self.addCleanup(sandbox.shutil.rmtree, box.repo)
+        box._git("init", "-q")
+        versions = []
+        for files in (before, after):
+            for name, text in files.items():
+                path = os.path.join(box.repo, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            box._git("add", "-A")
+            box._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+            versions.append(box._git("rev-parse", "HEAD").strip())
+        return box, versions
+
+    def test_every_changed_file_must_be_read_whatever_its_name(self):
+        names = ["tools/evil.py", "zz b/tools/evil.py", 'a "quote".py', "back\\slash.py", "tab\there.py", "line\nbreak.py",
+                 "return\rname.py", "é.py", ":(exclude)x.py", "*.py"]
+        box, versions = self.git_box({"old.py": "old"}, {name: "text of %r\n" % name for name in names})
+        box.diffs, _ = box.changes(*versions)
+        self.assertEqual(sorted(box.diffs), sorted(names))
+        for name in names:
+            self.assertIn("+text of %r" % name, box.diffs[name])
+            self.assertEqual(box.diffs[name].count("diff --git"), 1)
+        work = tool.Review(box, KIMI, 1, 1, ["critic"], 1)
+        work.commands.append(("true", 0))
+        for name in names:
+            self.assertIn("Not taken", work.submit("critic", "pass", "ok", "", []))
+            self.assertIn("+text of %r" % name, work.read_diff(name, 1))
+        self.assertIn("Taken", work.submit("critic", "pass", "ok", "", []))
+
+    def test_a_change_cannot_mark_its_own_files_as_binary(self):
+        box, versions = self.git_box({"a.py": "one\n"}, {"a.py": "two\n", ".gitattributes": "*.py -diff\n"})
+        self.assertIn("+two", box.changes(*versions)[0]["a.py"])
+
+    def test_packages_come_only_from_the_public_registry(self):
+        npm = {"resolved": "https://registry.npmjs.org/x/-/x-1.0.0.tgz"}
+        good = {"": {}, "app": {}, "node_modules/app": {"link": True, "resolved": "app"}, "node_modules/x": npm,
+                "node_modules/x/node_modules/y": {"inBundle": True}}
+        with open(os.path.join(os.path.dirname(os.path.dirname(HERE)), "package-lock.json"), encoding="utf-8") as fh:
+            real = json.load(fh)["packages"]
+        bad = [{"resolved": "https://codeload.github.com/someone/private/tar.gz/main"}, {"resolved": "git+ssh://x/y.git"},
+               {"resolved": "https://registry.npmjs.org.example.com/x.tgz"}, {"link": True, "resolved": "https://x/y"}, {}]
+        for packages, extra, safe in [(good, None, True), (real, None, True), ({}, None, False), (good, ".npmrc", False),
+                                      (good, "npm-shrinkwrap.json", False)] + [
+                                          (dict(good, **{"node_modules/z": b}), None, False) for b in bad] + [
+                                              (dict(good, vendor=bad[0]), None, False)]:
+            with self.subTest(extra or packages.get("node_modules/z")), tempfile.TemporaryDirectory() as repo:
+                for name in filter(None, ["package-lock.json", extra]):
+                    with open(os.path.join(repo, name), "w", encoding="utf-8") as fh:
+                        json.dump({"packages": packages}, fh)
+                if safe:
+                    sandbox.check_packages(repo)
+                else:
+                    with self.assertRaises(sandbox.SandboxError):
+                        sandbox.check_packages(repo)
+
     def test_a_model_cannot_ask_for_the_internet(self):
         box = FakeBox()
         work = tool.Review(box, KIMI, 1, 1, ["critic"], 1)
@@ -366,10 +426,6 @@ class BoxTests(unittest.TestCase):
     def test_commands_get_no_keys(self):
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k", "GH_TOKEN": "t"}):
             self.assertFalse({"OPENROUTER_API_KEY", "GH_TOKEN"} & set(sandbox.clean_env("/home")))
-
-    def test_diff_is_split_by_file(self):
-        text = "diff --git a/x.py b/x.py\n+1\ndiff --git a/new dir/y b/new dir/y\n+2\n"
-        self.assertEqual(list(sandbox.split_diff(text)), ["x.py", "new dir/y"])
 
 
 if __name__ == "__main__":

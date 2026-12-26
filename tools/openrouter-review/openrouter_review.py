@@ -290,8 +290,10 @@ def opening_message(pull, issues, box, setup, role):
 def check_own_copy():
     """Only the reviewer that is on main may post, so nobody can post with one they changed."""
     parts = ["tools/openrouter-review", "tools/post-result", "tools/cheap-ask", ".agents/skills", "QUALITY.md"]
-    for step in (["fetch", "-q", "origin", "main"], ["diff", "--quiet", "FETCH_HEAD", "--"] + parts):
-        if subprocess.run(["git", "-C", ROOT] + step, capture_output=True).returncode:
+    for step in (["fetch", "-q", "origin", "main"], ["diff", "--exit-code", "--stat", "FETCH_HEAD", "--"] + parts,
+                 ["ls-files", "--others", "--exclude-standard", "--"] + parts):  # an added file can replace a module
+        done = subprocess.run(["git", "-C", ROOT] + step, capture_output=True)
+        if done.returncode or done.stdout:
             raise Stopped("this checkout's review files are not the ones on main. Run it from an up-to-date main")
 
 

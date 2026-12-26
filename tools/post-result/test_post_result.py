@@ -1277,6 +1277,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         for seat, model in (("openrouter-anthropic", "anthropic/claude-opus-5.6"),  # the builder's own company
                             ("openrouter-openai", "openai/gpt-6"), ("openrouter-x-ai", "x-ai/grok-4.7"),
+                            ("openrouter-openrouter", "openrouter/auto"), ("openrouter-xai", "xai/grok-4.7"),
+                            ("openrouter-amazon", "amazon/nova"),  # a router, and makers nobody approved
                             ("openrouter-minimax", "moonshotai/kimi-k3.1-pro"),  # one model posing as two seats
                             ("openrouter-moonshotai", "kimi"), ("grok", "moonshotai/kimi-k3.1-pro")):
             code, out, _ = self.outside_gate("openrouter", seat, model)
@@ -1312,6 +1314,33 @@ class Tests(unittest.TestCase):
             self.assertIn("never reviews", err)
         fake, api = self.rest_only([mention])
         self.assertEqual(run(api, *L("critic", "grok", "grok"))[0], 0)
+
+    def test_without_graphql_a_part_of_a_named_job_still_counts(self):
+        """Job #13 is a part of #12, which the PR closes in a list line. Its note names another PR."""
+        mention = {"event": "cross-referenced",
+                   "source": {"issue": {"number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}
+        for parent, refused in ((12, 1), (99, 0)):
+            fake, api = self.rest_only([mention], BODY + "\n- Fixes #12\n\nFixes #20")
+            fake.issues[20] = {"labels": []}
+            fake.issue_comments[20] = [{"id": 3, "body": "Builder seat: claude-2", "author_association": "OWNER"}]
+            fake.issue_comments[13].append({"id": 4, "body": "Branch or PR: PR #25.", "author_association": "OWNER"})
+            fake.issues[13]["parent_issue_url"] = "https://api.github.com/repos/%s/issues/%d" % (pr.DEFAULT_REPO, parent)
+            self.assertEqual(run(api, *L("critic", "dot", "gpt"))[0], refused, parent)
+
+    def test_openrouter_fills_only_one_of_the_two_places(self):
+        body = BODY.replace("Risky: no", "Risky: yes")
+        kimi, minimax = "openrouter-moonshotai", "openrouter-minimax"
+        done = result_comment(1, "critic", HEAD, kimi, "openrouter", "pass", model="moonshotai/kimi-k3.1-pro")
+        for taken in (done, lease_comment(1, "critic", HEAD, kimi, "openrouter")):
+            code, _, err = run(FakeGitHubMain(body=body, comments=[taken]), *L("critic", minimax, "openrouter"))
+            self.assertEqual(code, 1)
+            self.assertIn("native seat or a person", err)
+            self.assertEqual(run(FakeGitHubMain(body=body, comments=[taken]), *L("critic", "claude-3", "claude"))[0], 0)
+        both = [done, lease_comment(2, "critic", HEAD, minimax, "openrouter")]
+        code, _, err = run(FakeGitHubMain(body=body, comments=both),
+                           *R("critic", minimax, "openrouter", "pass", model="minimax/minimax-m4"))
+        self.assertEqual(code, 1)
+        self.assertIn("native seat or a person", err)
 
     def test_without_graphql_an_unclear_link_is_refused(self):
         for timeline, body in (([{"event": "connected"}], BODY + "\nFixes #12"), ([{"event": "cross-referenced"}], BODY),

@@ -13,7 +13,7 @@ Options: `--roles critic,shield,probe`, `--model`, `--max-price` (dollars, defau
 
 1. It stops if an outside model already checked this version, or is checking it. Then it picks the best one that is up and stores nothing. Each maker is one seat, like `openrouter-moonshotai`. Claude, GPT, Grok and Google models are never used.
 2. It makes a throwaway copy of the exact version and a locked box around it. The box shows only the system tools, read-only, and that copy. It has no network, keys, login or root.
-3. The locked packages are downloaded inside the box. That one step is online, and runs no code from the packages.
+3. The locked packages are downloaded inside the box. That one step is online, and runs no code from the packages. It stops if a package comes from anywhere but the public npm registry.
 4. The model reads the change and runs tests and its own experiments in the box.
 5. The script posts each result through `tools/post-result`, with its leases, exact-head check and builder check.
 
@@ -24,7 +24,7 @@ Options: `--roles critic,shield,probe`, `--model`, `--max-price` (dollars, defau
 - An answer from another model, a refused call, the money or time limit, or a review that stops early.
 - A head that moved during the review, a fork, or a reviewer that differs from the one on `main`.
 
-These end with exit code 1 and no result. If some roles finish and others don't, none are posted.
+These end with exit code 1 and no result. If some roles finish and others don't, none are posted. Only a refusal from GitHub during posting can leave some roles posted and others not.
 
 ## Needs
 

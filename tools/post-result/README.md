@@ -36,11 +36,11 @@ On a PR into main, the script also looks at the changed files. If they touch wor
 
 ## OpenRouter results
 
-`--provider openrouter` is for results from `tools/openrouter-review`. The company is the maker of the model, not OpenRouter. The seat must be `openrouter-<maker>` and the model `<maker>/<name>`. A pass that does not match, or whose maker is Anthropic, OpenAI, xAI or Google, does not count.
+`--provider openrouter` is for results from `tools/openrouter-review`. The company is the maker of the model, not OpenRouter. The seat must be `openrouter-<maker>` and the model `<maker>/<name>`. Only the makers in `OUTSIDE_MAKERS` count. A pass from any other maker, or from a router like `openrouter/auto`, does not count. One OpenRouter seat can check a role on a head. The other checker of a risky PR is a native seat or a person.
 
 ## Without GraphQL
 
-Claude's cloud sessions block GitHub's GraphQL. The script then finds job issues through the PR timeline and the `Fixes #N` line. If an issue is linked only in the sidebar, it refuses, because it cannot see which one.
+Claude's cloud sessions block GitHub's GraphQL. The script then finds job issues through the PR timeline and the `Fixes #N` line. It can't see which issues GitHub will close, so any issue the PR body names counts as a linked job when it looks for parts. If an issue is linked only in the sidebar, it refuses, because it cannot see which one.
 
 ## Commands
 

@@ -27,7 +27,7 @@ It does one of the two seats. The other seat is a fresh session of a provider th
    ```
 
 3. Read the exit code. 0: every role passed. 2: a role failed, so check each problem, then follow the fix-round skill. 1: no result, and the last line says why.
-4. After a 1, fix the cause and run it once more. If it still ends with 1, say so on the PR and leave the PR open. Never post a result for it by hand.
+4. After a 1, fix the cause and run it once more. If it had already taken its leases, wait until they run out, 30 minutes after they were taken. If it still ends with 1, say so on the PR and leave the PR open. Never post a result for it by hand.
 5. The model can't see the private plan, so it may fail something the plan decided on purpose. If the plan settles a problem, say it is a decision in a comment beside that code, without copying private text. That makes a new version to check. Never ignore a fail or post over it.
 6. Run the gate as usual. This skill never merges.
 

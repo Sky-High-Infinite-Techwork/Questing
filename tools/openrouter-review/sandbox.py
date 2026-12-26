@@ -21,7 +21,10 @@ import urllib.request
 
 NOBODY = 65534
 OUTPUT_LIMIT = 12_000
-GIT = ["git", "-c", "core.hooksPath=/dev/null"]
+# No attributes from the change itself: they can tell git to show a file as "binary" and hide what is in it.
+NO_ATTRIBUTES = "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's empty tree
+GIT = ["git", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null"]
+NPM = "https://registry.npmjs.org/"
 PRISMA = "https://binaries.prisma.sh/all_commits/%s/debian-openssl-3.0.x/schema-engine.gz"
 # The only parts of this machine the box can see, all read-only. Everything else is not there at all.
 SYSTEM = ("/usr", "/etc/alternatives", "/etc/group", "/etc/hosts", "/etc/ld.so.cache", "/etc/localtime",
@@ -30,7 +33,7 @@ DEVICES = ("/dev/full", "/dev/null", "/dev/random", "/dev/urandom", "/dev/zero")
 # Runs as root inside the new spaces. It builds an empty root, adds the parts above and the checkout, moves in,
 # turns on a private localhost so tests can use local ports, then drops root before the command starts.
 ENTER = """
-import fcntl, json, os, socket, struct, subprocess, sys
+import fcntl, json, os, resource, socket, struct, subprocess, sys
 box = json.loads(sys.argv[1])
 root = box["root"]
 
@@ -62,7 +65,7 @@ for path in box["devices"] + box["work"]:
 os.symlink("/proc/self/fd", root + "/dev/fd")
 for path in ("/tmp", "/dev/shm"):
     os.mkdir(root + path)
-    mount("-t", "tmpfs", "-o", "mode=1777", "tmpfs", root + path)
+    mount("-t", "tmpfs", "-o", "mode=1777,size=2g", "tmpfs", root + path)
 os.mkdir(root + "/proc")
 mount("-t", "proc", "proc", root + "/proc")
 if not box["online"]:
@@ -70,6 +73,11 @@ if not box["online"]:
     flags = struct.unpack("16sh", fcntl.ioctl(s, 0x8913, struct.pack("16sh", b"lo", 0)))[1]
     fcntl.ioctl(s, 0x8914, struct.pack("16sh", b"lo", flags | 1))
     s.close()
+# Runaway code hits these before it can fill the disk or the process table. If memory runs out, the box dies first.
+resource.setrlimit(resource.RLIMIT_FSIZE, (2 << 30, 2 << 30))
+resource.setrlimit(resource.RLIMIT_NPROC, (4000, 4000))
+with open("/proc/self/oom_score_adj", "w") as fh:
+    fh.write("1000")
 os.chroot(root)
 os.chdir(box["work"][0])
 os.execvp("setpriv", ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "--no-new-privs",
@@ -118,14 +126,27 @@ def prisma_engine(repo, folder):
     return path
 
 
-def split_diff(text):
-    """One entry per changed file: {path: diff text}."""
-    parts = {}
-    for chunk in re.split(r"(?m)^(?=diff --git )", text):
-        m = re.match(r"diff --git a/.* b/(.*)\n", chunk)
-        if m:
-            parts[m.group(1)] = chunk
-    return parts
+def check_packages(repo):
+    """Refuse packages from anywhere but the public npm registry.
+
+    The download runs with this machine's network, which may add a login to some sites. A lock file or npm setting that
+    points elsewhere could pull private files into the box, where the model would read them.
+    """
+    for name in (".npmrc", "npm-shrinkwrap.json"):
+        if os.path.lexists(os.path.join(repo, name)):
+            raise SandboxError("%s can change where packages come from, so nothing was downloaded" % name)
+    with open(os.path.join(repo, "package-lock.json"), encoding="utf-8") as fh:
+        packages = json.load(fh).get("packages")
+    if not packages:
+        raise SandboxError("the package lock file has no package list, so nothing was downloaded")
+    for path, package in packages.items():
+        source = str(package.get("resolved") or "")
+        if package.get("link") or not source:  # a folder of this repo, or part of another package
+            safe = ":" not in source and (package.get("link") or package.get("inBundle") or "node_modules/" not in path)
+        else:
+            safe = source.startswith(NPM)
+        if not safe:
+            raise SandboxError("%s does not come from the public npm registry, so nothing was downloaded" % path[:200])
 
 
 class Sandbox:
@@ -140,8 +161,10 @@ class Sandbox:
         self.repo = os.path.join(self.dir, "repo")
         self.home = os.path.join(self.dir, "home")
         self.env = clean_env(self.home)
+        self.tools = os.path.join(self.dir, "tools")  # what this script adds. The box can read it and never change it.
         self.root = os.path.join(self.dir, "root")
         os.mkdir(self.home)
+        os.mkdir(self.tools)
         os.mkdir(self.root)
         try:
             self._checkout(url, head, base)
@@ -162,13 +185,14 @@ class Sandbox:
 
     def system(self):
         node = shutil.which("node")
-        return list(SYSTEM) + ([os.path.dirname(os.path.dirname(os.path.realpath(node)))] if node else [])
+        return list(SYSTEM) + [self.tools] + ([os.path.dirname(os.path.dirname(os.path.realpath(node)))] if node else [])
 
     def _git(self, *args):
-        done = subprocess.run(GIT + ["-C", self.repo] + list(args), capture_output=True, text=True, errors="replace")
+        done = subprocess.run(GIT + ["-C", self.repo] + list(args), capture_output=True)
         if done.returncode:
-            raise SandboxError("git %s failed: %s" % (args[0], done.stderr.strip()[:300]))
-        return done.stdout
+            raise SandboxError("git %s failed: %s" % (args[0] if args[0] != NO_ATTRIBUTES else args[1],
+                                                       done.stderr.decode("utf-8", "replace").strip()[:300]))
+        return done.stdout.decode("utf-8", "surrogateescape")  # bytes stay as they are, line ends included
 
     def _checkout(self, url, head, base):
         os.mkdir(self.repo)
@@ -176,10 +200,17 @@ class Sandbox:
         self._git("fetch", "-q", "--no-tags", url, head, base)
         self._git("checkout", "-q", "--detach", head)
         merge_base = self._git("merge-base", base, head).strip()
-        self.diffs = split_diff(self._git("-c", "core.quotePath=false", "diff", "--no-renames", "--no-ext-diff",
-                                          "--no-textconv", merge_base, head))
-        self.stat = self._git("diff", "--no-renames", "--stat=200", merge_base, head)
+        self.diffs, self.stat = self.changes(merge_base, head)
         self._git("update-ref", "refs/heads/review-base", merge_base)
+
+    def changes(self, base, head):
+        """({path: its diff} for every changed file, a summary). Git gives the names, so an odd one can't hide a file."""
+        diff = [NO_ATTRIBUTES, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--submodule=short"]
+        paths = self._git(*diff, "--name-only", "-z", base, head).split("\0")[:-1]
+        diffs = {path: self._git(*diff, base, head, "--", path) for path in paths}
+        if not all(diffs.values()):
+            raise SandboxError("a changed file has no diff, so the change can't be read in full")
+        return diffs, self._git(*diff, "--stat=200", base, head)
 
     def _give_away(self):
         subprocess.run(["chown", "-R", "-h", "%d:%d" % (NOBODY, NOBODY), self.repo, self.home], check=True)
@@ -188,11 +219,12 @@ class Sandbox:
         """Install locked packages. Downloads run no package code; package scripts then run inside the box."""
         if not os.path.exists(os.path.join(self.repo, "package-lock.json")):
             return "No packages to install."
-        code, out = self.run("npm ci --ignore-scripts --no-audit --no-fund", 600, online=True)
+        check_packages(self.repo)
+        code, out = self.run("npm ci --ignore-scripts --no-audit --no-fund --registry=%s" % NPM, 600, online=True)
         if code:
             return "npm ci failed:\n" + out[-2000:]
         try:
-            engine = prisma_engine(self.repo, self.home)
+            engine = prisma_engine(self.repo, self.tools)
         except (OSError, ValueError, KeyError) as err:
             return "npm ci passed, but the Prisma engine could not be downloaded (%s)." % type(err).__name__
         if engine:
@@ -210,7 +242,7 @@ class Sandbox:
             system.append("/etc/resolv.conf")
             env.update({k: v for k, v in os.environ.items() if k.lower() in ("https_proxy", "http_proxy", "no_proxy")})
             if os.environ.get("NODE_EXTRA_CA_CERTS"):
-                env["NODE_EXTRA_CA_CERTS"] = shutil.copy(os.environ["NODE_EXTRA_CA_CERTS"], self.home)
+                env["NODE_EXTRA_CA_CERTS"] = shutil.copy(os.environ["NODE_EXTRA_CA_CERTS"], self.tools)
                 os.chmod(env["NODE_EXTRA_CA_CERTS"], 0o644)
         box = {"root": self.root, "system": system, "devices": list(DEVICES), "work": [self.repo, self.home],
                "online": online, "command": command}

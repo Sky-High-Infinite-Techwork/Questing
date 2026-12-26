@@ -36,9 +36,10 @@ API = "https://api.github.com"
 ROLES = ("orchestrator", "builder", "critic", "shield", "probe", "compliance",
          "fix-round", "incident-note", "feature-video")
 PROVIDERS = ("claude", "gpt", "grok", "human", "openrouter")
-# OpenRouter is only the road to a model, so it proves nothing by itself. These makers never count as an outside
-# company there, because their own seats already build and check here, or because we never use them.
-NOT_OUTSIDE_MAKERS = ("anthropic", "openai", "x-ai", "google")
+# OpenRouter is only the road to a model, so it proves nothing by itself. Only these makers count as an outside
+# company there. A new one must be added by hand, and never Anthropic, OpenAI, xAI, Google, or a router like
+# "openrouter/auto", which can pass the job to any of them.
+OUTSIDE_MAKERS = ("moonshotai", "minimax", "z-ai")
 SEAT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 VERDICTS = ("pass", "fail")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -205,8 +206,9 @@ def builder_info(repo, pr, token, fail_closed=True):
         if fail_closed:
             raise
         strict_linked, loose_linked = [], []
-    strict = set(strict_linked) | set(strict_body_refs(repo, body))
+    strict = set(strict_linked or []) | set(strict_body_refs(repo, body))
     named = strict | set(body_issue_refs(body))
+    jobs = named if strict_linked is None else strict  # without GitHub's own list, any issue the body names may be a job
     linked = sorted(named | set(loose_linked))
     claimed = set()
     human = False
@@ -241,7 +243,7 @@ def builder_info(repo, pr, token, fail_closed=True):
                 continue
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
-        if num not in named and not is_part_of(issue, strict) and builds_other_pr(claim_comments, pull, pr):
+        if num not in named and not is_part_of(issue, jobs) and builds_other_pr(claim_comments, pull, pr):
             continue  # another job that only talks about this PR did not build it
         is_strict = num in strict
         for label in labels:
@@ -396,7 +398,7 @@ def parse_time(value):
 def outside_model(seat, model):
     """True when an OpenRouter seat is honest: named after the maker of its model, and that maker is an outside one."""
     m = re.match(r"([a-z0-9-]+)/[^/\s]+$", model or "")
-    return bool(m) and m.group(1) not in NOT_OUTSIDE_MAKERS and seat == "openrouter-" + m.group(1)
+    return bool(m) and m.group(1) in OUTSIDE_MAKERS and seat == "openrouter-" + m.group(1)
 
 
 def results_for(comments, role, sha):
@@ -511,6 +513,12 @@ def review_slots(a, comments, builders, risky, posting=False):
         if posting and len(finished) >= limit:
             raise Refused(full)
         return leases, limit
+
+    if a.provider == "openrouter":  # the backup fills one of the two places. The other is a native seat or a person.
+        ahead = leases[:next((i for i, l in enumerate(leases) if l["seat"] == a.seat), len(leases))]
+        if any((r["seat"] or "").startswith("openrouter-") for r in counted + ahead):
+            raise Refused("An OpenRouter seat already has %s on %s. The other checker must be a native seat or a person. "
+                          "Nothing was posted." % (a.role, a.sha[:8]))
 
     # Completed reviews occupy result slots, never compete again as live leases.
     active = [l for l in leases if l["seat"] not in finished]
@@ -745,7 +753,8 @@ def linked_job_issues_rest(repo, pr, token):
     """The same answer for sessions whose network blocks GraphQL, like Claude's cloud.
 
     REST lists mentions with their issue number. It shows that an issue was linked in the sidebar, but not which one,
-    so that case is refused. Proof of the job then comes from the 'Fixes #N' line in the PR body.
+    so that case is refused. Strict is None, because REST does not say which issues the PR closes. Proof of the job then
+    comes from the 'Fixes #N' line in the PR body.
     """
     loose, sidebar, page = set(), 0, 1
     while True:
@@ -767,7 +776,7 @@ def linked_job_issues_rest(repo, pr, token):
     if sidebar > 0:
         raise Refused("PR #%d has a job issue linked in the sidebar, and this session cannot see which one. "
                       "Put 'Fixes #N' in the PR body and remove the sidebar link. Nothing was posted." % pr)
-    return [], sorted(loose)
+    return None, sorted(loose)
 
 
 STRICT_LINE = re.compile(r"^\s*(?:Fixes|Closes|Resolves) #(\d+)\s*$", re.I | re.M)
