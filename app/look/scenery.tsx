@@ -207,9 +207,10 @@ const SNOW_PATCHES = [
 /** Grass and flowers, swaying together from their roots. */
 function Flowers({ scene, season, isMoving }: { scene: Scene; season: Season; isMoving: boolean }) {
   const clock = useClock(5.5, isMoving, true);
-  const skewX = clock.interpolate({ inputRange: [0, 1], outputRange: ["-1.6deg", "1.8deg"] });
+  const sway = clock.interpolate({ inputRange: [0, 1], outputRange: ["-1.6deg", "1.8deg"] });
+  const skewX = isMoving ? sway : "0deg";
   return (
-    <Animated.View style={[styles.flowers, { transform: [{ skewX }] }]}>
+    <Animated.View testID="flowers" style={[styles.flowers, { transform: [{ skewX }] }]}>
       <Svg width={WIDTH} height={90}>
         <Plants meadow={FAR_MEADOW} season={season} land={scene.land} />
         <Plants meadow={NEAR_MEADOW} season={season} land={scene.land} />

@@ -58,11 +58,17 @@ test("shows the bar, the words and what follows, and hides the picture from scre
 });
 
 test("the valley moves, unless Reduce Motion is on or the screen is out of sight", async () => {
+  const flowers = () => screen.getByTestId("flowers", { includeHiddenElements: true });
+  const upright = { transform: [{ skewX: "0deg" }] };
+
   expect((await open()).loop).toHaveBeenCalled();
+  expect(flowers()).not.toHaveStyle(upright);
   jest.restoreAllMocks();
   expect((await open({ reduceMotion: true, weather: "rain" })).loop).not.toHaveBeenCalled();
+  expect(flowers()).toHaveStyle(upright);
   jest.restoreAllMocks();
   expect((await open({ isPaused: true })).loop).not.toHaveBeenCalled();
+  expect(flowers()).toHaveStyle(upright);
 });
 
 test("the light follows the clock each minute, and stops while out of sight", async () => {
