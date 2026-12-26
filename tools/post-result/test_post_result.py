@@ -471,7 +471,7 @@ class Tests(unittest.TestCase):
         code, out, _ = run(FakeGitHubMain(comments=cs, body=BODY), "gate", "--pr", "24")
         self.assertEqual(code, 1)
         self.assertIn("needs a final big pass", out)
-        code, out, _ = run(FakeGitHub(comments=cs, body=BODY, base="section/posting"), "gate", "--pr", "24")
+        code, out, _ = run(FakeGitHub(comments=cs, body=BODY, base="section/posting", checks=self.OK_CHECKS), "gate", "--pr", "24")
         self.assertEqual(code, 0, out)
 
     def test_gate_risky_different_company_ready(self):
@@ -1209,11 +1209,37 @@ class Tests(unittest.TestCase):
 
 
 
-    def test_gate_part_pr_needs_critic_only(self):
-        cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
-        code, out, _ = run(FakeGitHub(comments=cs, body=BODY, base="section/posting"), "gate", "--pr", "24")
+    def test_gate_part_pr_needs_checks_and_no_review(self):
+        def gate(comments=(), checks=None):
+            fake = FakeGitHub(comments=list(comments), body=BODY, base="section/posting", checks=checks)
+            code, out, _ = run(fake, "gate", "--pr", "24")
+            return code, out
+        green = self.OK_CHECKS
+        code, out = gate(checks=green)
         self.assertEqual(code, 0, out)
-        self.assertIn("Gate: role results are ready", out)
+        self.assertIn("needs no review", out)
+        for role in ("critic", "shield", "probe", "compliance"):
+            fail = result_comment(1, role, HEAD, "grok", "grok", "fail", final=False)
+            self.assertEqual(gate([fail], green)[0], 1, "a %s fail still blocks" % role)
+        soft = {"name": "soft-checks", "status": "completed", "conclusion": "success"}
+        code, out = gate(checks=[soft])
+        self.assertEqual(code, 0, out)
+        self.assertIn("compliance: no result, and none is needed", out)
+        self.assertEqual(gate(checks=[soft, dict(soft, name="changes", status="in_progress", conclusion=None)])[0], 1)
+        fake = FakeGitHub(body=BODY, base="other-branch", checks=green)
+        self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1, "only main and section/** are gated")
+        red = {"name": "soft-checks", "status": "completed", "conclusion": "failure"}
+        running = {"name": "soft-checks", "status": "in_progress", "conclusion": None}
+        other = {"name": "changes", "status": "completed", "conclusion": "success"}
+        for checks in (None, [red], [running], [other]):
+            code, out = gate(checks=checks)
+            self.assertEqual(code, 1, checks)
+            self.assertIn("checks: ", out)
+
+    def test_gate_main_still_needs_the_review_when_checks_are_green(self):
+        code, out, _ = run(FakeGitHub(body=BODY, base="main", checks=self.OK_CHECKS), "gate", "--pr", "24")
+        self.assertEqual(code, 1, out)
+        self.assertIn("critic: needs", out)
 
     def test_builder_from_dot_label(self):
         fake = FakeGitHub(body="Fixes #12", issues={12: {"labels": [{"name": "orch:dot"}]}})
@@ -1235,7 +1261,7 @@ class Tests(unittest.TestCase):
         cs = [result_comment(1, "critic", HEAD, "claude-3", "claude", "pass"),
               result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),
               result_comment(3, "probe", HEAD, "claude-3", "claude", "pass")]
-        for fpath in ("shared/actions.ts", "tools/post-result/post_result.py"):
+        for fpath in ("shared/actions.ts", "tools/post-result/post_result.py", "tools/openrouter-review/sandbox.py"):
             code, out, _ = run(FakeGitHubMain(comments=cs, body=BODY, files=[fpath]), "gate", "--pr", "24")
             self.assertEqual(code, 1, fpath)
             self.assertIn("needs 2 pass", out)
@@ -1263,6 +1289,107 @@ class Tests(unittest.TestCase):
                 {"id": 2, "body": proof, "created_at": now_iso(), "author_association": "OWNER"}]
 
     OK_CHECKS = [{"name": "full-checks", "status": "completed", "conclusion": "success"}]
+
+    def outside_gate(self, provider, seat, model):
+        """The gate on a risky PR built by claude-2, with one Claude checker and one other."""
+        cs = []
+        for i, role in enumerate(("critic", "shield", "probe")):
+            cs += [result_comment(10 + i, role, HEAD, "claude-3", "claude", "pass"),
+                   result_comment(20 + i, role, HEAD, seat, provider, "pass", model=model)]
+        return run(FakeGitHubMain(body=BODY.replace("Risky: no", "Risky: yes"), comments=cs), "gate", "--pr", "24")
+
+    def test_openrouter_pass_counts_by_the_maker_of_its_model(self):
+        code, out, _ = self.outside_gate("openrouter", "openrouter-moonshotai", "moonshotai/kimi-k3.1-pro")
+        self.assertEqual(code, 0, out)
+        for seat, model in (("openrouter-anthropic", "anthropic/claude-opus-5.6"),  # the builder's own company
+                            ("openrouter-openai", "openai/gpt-6"), ("openrouter-x-ai", "x-ai/grok-4.7"),
+                            ("openrouter-openrouter", "openrouter/auto"), ("openrouter-xai", "xai/grok-4.7"),
+                            ("openrouter-amazon", "amazon/nova"),  # a router, and makers nobody approved
+                            ("openrouter-minimax", "moonshotai/kimi-k3.1-pro"),  # one model posing as two seats
+                            ("openrouter-moonshotai", "kimi"), ("grok", "moonshotai/kimi-k3.1-pro")):
+            code, out, _ = self.outside_gate("openrouter", seat, model)
+            self.assertEqual(code, 1, (seat, model))
+
+    def test_openrouter_result_from_a_builders_company_is_refused(self):
+        fake = with_lease(FakeGitHub(), "critic", "openrouter-anthropic", "openrouter")
+        code, _, err = run(fake, *R("critic", "openrouter-anthropic", "openrouter", "pass", model="anthropic/claude-x"))
+        self.assertEqual(code, 1)
+        self.assertIn("outside company", err)
+        self.assertEqual(fake.posted, [])
+
+    def rest_only(self, timeline, body=BODY + "\nFixes #12"):
+        """A session whose network refuses GraphQL."""
+        fake = FakeGitHub(body=body, issues={12: {"labels": []}, 13: {"labels": []}}, issue_comments={
+            12: [{"id": 1, "body": "Builder seat: claude-2", "author_association": "OWNER"}],
+            13: [{"id": 2, "body": "Builder seat: dot", "author_association": "OWNER"}]})
+        fake.links = pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
+
+        def api(method, path, token, body=None):
+            if "/timeline" in path:
+                return timeline
+            return fake(method, path, token, body)
+        return fake, api
+
+    def test_without_graphql_the_builders_are_still_excluded(self):
+        mention = {"event": "cross-referenced",
+                   "source": {"issue": {"number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}
+        for seat in ("claude-2", "dot"):  # the claim on the Fixes line, and the claim on an issue that mentions the PR
+            fake, api = self.rest_only([{"event": "labeled"}, mention])
+            code, _, err = run(api, *L("critic", seat, "gpt"))
+            self.assertEqual(code, 1)
+            self.assertIn("never reviews", err)
+        fake, api = self.rest_only([mention])
+        self.assertEqual(run(api, *L("critic", "grok", "grok"))[0], 0)
+
+    def test_without_graphql_a_part_of_a_named_job_still_counts(self):
+        """Job #13 is a part of #12, which the PR closes in a list line. Its note names another PR."""
+        mention = {"event": "cross-referenced",
+                   "source": {"issue": {"number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}
+        for parent, ref, refused in ((12, "#12", 1), (12, "GH-12", 1), (99, "#12", 0)):
+            fake, api = self.rest_only([mention], BODY + "\n- Fixes %s\n\nFixes #20" % ref)
+            fake.issues[20] = {"labels": []}
+            fake.issue_comments[20] = [{"id": 3, "body": "Builder seat: claude-2", "author_association": "OWNER"}]
+            fake.issue_comments[13].append({"id": 4, "body": "Branch or PR: PR #25.", "author_association": "OWNER"})
+            fake.issues[13]["parent_issue_url"] = "https://api.github.com/repos/%s/issues/%d" % (pr.DEFAULT_REPO, parent)
+            self.assertEqual(run(api, *L("critic", "dot", "gpt"))[0], refused, parent)
+
+    def test_openrouter_fills_only_one_of_the_two_places(self):
+        body = BODY.replace("Risky: no", "Risky: yes")
+        kimi, minimax = "openrouter-moonshotai", "openrouter-minimax"
+        done = result_comment(1, "critic", HEAD, kimi, "openrouter", "pass", model="moonshotai/kimi-k3.1-pro")
+        for taken in (done, lease_comment(1, "critic", HEAD, kimi, "openrouter")):
+            code, _, err = run(FakeGitHubMain(body=body, comments=[taken]), *L("critic", minimax, "openrouter"))
+            self.assertEqual(code, 1)
+            self.assertIn("native seat or a person", err)
+            self.assertEqual(run(FakeGitHubMain(body=body, comments=[taken]), *L("critic", "claude-3", "claude"))[0], 0)
+        both = [done, lease_comment(2, "critic", HEAD, minimax, "openrouter")]
+        code, _, err = run(FakeGitHubMain(body=body, comments=both),
+                           *R("critic", minimax, "openrouter", "pass", model="minimax/minimax-m4"))
+        self.assertEqual(code, 1)
+        self.assertIn("native seat or a person", err)
+
+    def test_two_openrouter_passes_leave_room_for_a_native_seat(self):
+        """However the two passes got there, they are one place, and a native seat can still finish the pair."""
+        cs = []
+        for i, role in enumerate(("critic", "shield", "probe")):
+            cs += [result_comment(10 + i, role, HEAD, "openrouter-moonshotai", "openrouter", "pass", model="moonshotai/kimi"),
+                   result_comment(20 + i, role, HEAD, "openrouter-minimax", "openrouter", "pass", model="minimax/m4")]
+        fake = FakeGitHubMain(body=BODY.replace("Risky: no", "Risky: yes"), comments=cs)
+        for role in ("critic", "shield", "probe"):
+            code, out, _ = run(fake, "gate", "--pr", "24")
+            self.assertEqual(code, 1)
+            self.assertIn("%s: needs 2 pass, has 1 (OpenRouter seats count as one" % role, out)
+            self.assertEqual(run(fake, *L(role, "claude-3", "claude"))[0], 0)
+            self.assertEqual(run(fake, *R(role, "claude-3", "claude", "pass"))[0], 0)
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+
+    def test_without_graphql_an_unclear_link_is_refused(self):
+        for timeline, body in (([{"event": "connected"}], BODY + "\nFixes #12"), ([{"event": "cross-referenced"}], BODY),
+                               (None, BODY), ([], BODY)):
+            fake, api = self.rest_only(timeline, body)
+            self.assertEqual(run(api, *L("critic", "grok", "grok"))[0], 1)
+            self.assertEqual(fake.posted, [])
 
     def test_speed_fix_needs_benchmark_proof(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
@@ -1353,7 +1480,7 @@ class Tests(unittest.TestCase):
 
     def test_normal_pr_does_not_need_speed_proof(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
-        code, out, _ = run(FakeGitHub(comments=cs, base="section/posting"), "gate", "--pr", "24")
+        code, out, _ = run(FakeGitHub(comments=cs, base="section/posting", checks=self.OK_CHECKS), "gate", "--pr", "24")
         self.assertEqual(code, 0, out)
         self.assertNotIn("speed-fix", out)
 

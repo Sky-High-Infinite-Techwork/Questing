@@ -34,6 +34,14 @@ For a check role (critic, shield, probe, compliance), and for the gate, the scri
 
 On a PR into main, the script also looks at the changed files. If they touch workflows, login, payments or the database, the PR is treated as risky even if the body says `Risky: no`. If the file list cannot be read, the PR is treated as risky.
 
+## OpenRouter results
+
+`--provider openrouter` is for results from `tools/openrouter-review`. The company is the maker of the model, not OpenRouter. The seat must be `openrouter-<maker>` and the model `<maker>/<name>`. Only the makers in `OUTSIDE_MAKERS` count. A pass from any other maker, or from a router like `openrouter/auto`, does not count. All OpenRouter seats together count as one checker, for leases and for the gate. The other checker of a risky PR is a native seat or a person.
+
+## Without GraphQL
+
+Claude's cloud sessions block GitHub's GraphQL. The script then finds job issues through the PR timeline and the `Fixes #N` line. It can't see which issues GitHub will close, so any issue the PR body names counts as a linked job when it looks for parts. If an issue is linked only in the sidebar, it refuses, because it cannot see which one.
+
 ## Commands
 
 Take a lease:
@@ -60,12 +68,11 @@ Add `--dry-run` to check and print without posting.
 
 ## The gate check
 
-- critic, shield and probe each need a pass on the current head from a seat other than the builder.
-- A PR into main is the section-to-main PR. There, each of those roles needs a pass marked `Final: yes`.
+- On a PR into main, critic, shield and probe each need a pass on the current head, marked `Final: yes`, from a seat other than the builder.
 - A risky PR into main needs two passes per role, from two different seats. A seat that passes twice counts once. At least one passing reviewer must be from a different company than the builder, or a human.
-- A PR into a section branch needs one pass per role, from a different seat using a different model.
+- A PR into a section branch needs no role results. The gate reads its checks instead: every check on the head must be finished and passing, and `soft-checks` or `full-checks` must be one of them. A fail result on the head still blocks.
 - A compliance fail blocks. A missing compliance result does not.
-- The gate check does not read CI. Also check that every required CI check is green on the head.
+- On a PR into main, the gate check does not read CI. Also check that every required CI check is green on the head.
 
 ## Tests
 
