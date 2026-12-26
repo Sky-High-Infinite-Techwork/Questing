@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { ActionInput } from "../action.ts";
-import { finishOnboarding, logIn, signUp, startIdCheck } from "./accounts.ts";
+import { finishOnboarding, loadMyAccount, logIn, signUp, startIdCheck } from "./accounts.ts";
 
 const answers: ActionInput<typeof finishOnboarding> = {
   town: "Afton",
@@ -52,4 +52,18 @@ test("the ID check only opens a secure page", () => {
   assert.equal(startIdCheck.output.safeParse({ checkUrl: "https://id.example/a" }).success, true);
   assert.equal(startIdCheck.output.safeParse({ checkUrl: "http://id.example/a" }).success, false);
   assert.equal(startIdCheck.output.safeParse({ checkUrl: "javascript:alert(1)" }).success, false);
+});
+
+test("a person who has not finished onboarding has no town", () => {
+  const account = {
+    accountId: "5f0c2f3e-7f0b-4a55-9d55-0f6b0c1d2e3f",
+    firstName: "Rowan",
+    town: null,
+    findsWork: false,
+    postsQuests: false,
+    isIdVerified: false,
+  };
+  assert.deepEqual(loadMyAccount.output.parse(account), account);
+  assert.equal(loadMyAccount.output.safeParse({ ...account, town: "" }).success, false);
+  assert.equal(loadMyAccount.output.safeParse({ ...account, town: undefined }).success, false);
 });
