@@ -56,6 +56,7 @@ test("the app is always told which headers to send", () => {
 test("a file whose answer got lost still counts once it has arrived", () => {
   // The file lands, but the phone never hears back. Sending it again is refused.
   assert.equal(afterSending(null), "send_again");
+  assert.equal(afterSending(0), "send_again");
   assert.equal(afterSending(412), "arrived");
   assert.equal(afterSending(200), "arrived");
 });

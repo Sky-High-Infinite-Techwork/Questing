@@ -19,6 +19,10 @@ function sizeUpTo(megabytes: number) {
 /**
  * Makes room for one file and gives back where to send it. The file belongs to the person asking.
  * Other actions then name it by its fileId, and refuse one that never arrived.
+ *
+ * The link can't hold a file to its size, and the type is only what the phone says. So before the
+ * server accepts a fileId, it checks the stored file's real type and size against what was asked
+ * for here. One that doesn't match is deleted, and its fileId is refused from then on.
  */
 export const startUpload = defineAction({
   input: z.object({
@@ -36,7 +40,10 @@ export const startUpload = defineAction({
      * what to do. Once a whole file has arrived, the store refuses another with a 412.
      */
     uploadUrl: z.url({ protocol: /^https$/ }),
-    /** Send exactly these headers with the file. They hold it to its type and stop a second file. */
+    /**
+     * Send exactly these with the file. They hold it to the type it claims and stop a second file.
+     * They never include one the phone sets itself, like Content-Length or Host.
+     */
     uploadHeaders: z.record(z.string(), z.string()),
     expiresAt: moment,
   }),
@@ -44,15 +51,17 @@ export const startUpload = defineAction({
 });
 
 /**
- * What the app does once it has sent a file, from the store's answer. Null means no answer came.
- * "arrived": use the fileId. "send_again": send the same file to the same link after a short wait.
+ * What the app does once it has sent a file, from the store's answer. Null or 0 means no answer
+ * came, because React Native reports a lost signal as 0.
+ * "arrived": use the fileId. "send_again": send the same file to the same link, waiting longer each
+ * time, until the link expires.
  * "start_over": the link is no good any more, so call startUpload for a new one.
  *
  * A 412 counts as arrived. Only this person has the link, so the file already there is theirs, from
  * a try whose answer got lost.
  */
 export function afterSending(status: number | null): "arrived" | "send_again" | "start_over" {
-  if (status === null) return "send_again";
+  if (status === null || status === 0) return "send_again";
   if ((status >= 200 && status < 300) || status === 412) return "arrived";
   if ([408, 409, 429].includes(status) || status >= 500) return "send_again";
   return "start_over";
