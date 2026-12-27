@@ -408,13 +408,18 @@ def linked_jobs(pull, pr, token):
         if number in sure:
             issues.append(issue)
         titles.append(issue["title"])
-        parent = re.search(r"/issues/(\d+)$", issue.get("parent_issue_url") or "")
+        # Only a section in this repo. Another repo's issue with the same number would be the wrong text to check.
+        parent = re.fullmatch(r"https://api\.github\.com/repos/%s/issues/(\d+)" % re.escape(REPO),
+                              issue.get("parent_issue_url") or "", re.I)
         if parent:
             try:
                 section = board.api("GET", "/repos/%s/issues/%s" % (REPO, parent.group(1)), token)
             except board.Refused as err:
                 raise Stopped("can't read the section of job #%d (%s), so it can't be cleared for an outside model. "
                               "%s. %s" % (number, err, limits.RULE, limits.WHO))
+            if "pull_request" in section:
+                raise Stopped("the section of job #%d is a pull request, so it can't be cleared for an outside model. "
+                              "%s. %s" % (number, limits.RULE, limits.WHO))
             titles.append(section["title"])
             if number in sure:
                 sections.append(section)

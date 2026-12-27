@@ -280,6 +280,7 @@ class ModelChoiceTests(unittest.TestCase):
 
 
 SECTION = 37  # the ordinary section every job here is under, unless a test says otherwise
+PARENT = "https://api.github.com/repos/%s/issues/%%d" % tool.board.DEFAULT_REPO
 
 
 class PullRequest(github.FakeGitHub):
@@ -303,7 +304,7 @@ class PullRequest(github.FakeGitHub):
         except github.pr.Refused as err:  # that file loads its own copy of post_result
             raise tool.board.Refused(str(err), status=404 if str(err) == "404" else None)
         if method == "GET" and re.search(r"/issues/\d+$", path):
-            answer = {"number": int(path.rsplit("/", 1)[1]), "parent_issue_url": "x/issues/%d" % SECTION, **answer}
+            answer = {"number": int(path.rsplit("/", 1)[1]), "parent_issue_url": PARENT % SECTION, **answer}
         if method == "GET" and "/pulls/" in path and "/files" not in path:
             answer["title"], answer["changed_files"] = self.title, len(self.files) + self.unlisted
             answer["head"]["ref"] = self.branch
@@ -405,12 +406,16 @@ class WholeRunTests(unittest.TestCase):
                                                body="Fixes #12\nPart of GH-13"),
             "a job named by its path": dict(issues={12: {"title": "Job", "labels": []}, 13: {"title": "Card hold", "labels": []}},
                                             body="Fixes #12\nPart of /issues/13"),
-            "the job's section": dict(issues={12: {"title": "Part 1", "parent_issue_url": "x/issues/14", "labels": []},
+            "the job's section": dict(issues={12: {"title": "Part 1", "parent_issue_url": PARENT % 14, "labels": []},
                                               14: {"title": "payments-services part A", "labels": []}}),
-            "the section's text": dict(issues={12: {"title": "Part 1", "parent_issue_url": "x/issues/14", "labels": []},
+            "the section's text": dict(issues={12: {"title": "Part 1", "parent_issue_url": PARENT % 14, "labels": []},
                                                14: {"title": "Finishing touches", "body": "Release the card hold.", "labels": []}}),
             "a job with no section": dict(issues={12: {"title": "Job", "parent_issue_url": None, "labels": []}}),
-            "a section that can't be read": dict(issues={12: {"title": "Job", "parent_issue_url": "x/issues/99", "labels": []}}),
+            "a section in another repo": dict(issues={12: {"title": "Job", "labels": [],
+                                                           "parent_issue_url": "https://api.github.com/repos/docs/example/issues/%d" % SECTION}}),
+            "a section that is a pull request": dict(issues={12: {"title": "Job", "parent_issue_url": PARENT % 14, "labels": []},
+                                                             14: {"title": "Look", "pull_request": {}, "labels": []}}),
+            "a section that can't be read": dict(issues={12: {"title": "Job", "parent_issue_url": PARENT % 99, "labels": []}}),
             "no job at all": dict(links=[], body="A change with no job."),
             "only a job that is another's": dict(
                 links=[], body="See #13", issues={13: {"title": "Look", "labels": []}},
