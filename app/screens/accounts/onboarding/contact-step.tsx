@@ -1,6 +1,6 @@
 // Who to alert if a person ever presses SOS. It can wait.
 import { usPhone } from "@questing/shared/fields";
-import { presentContactPickerAsync } from "expo-contacts/legacy";
+import { requireNativeModule } from "expo";
 import { useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, type TextInputInstance, View } from "react-native";
 import Svg, { Circle, Path } from "react-native-svg";
@@ -38,6 +38,14 @@ function missingFrom({ name, phone, relationship }: Contact): string | null {
   return null;
 }
 
+// Only the fields used from expo-contacts 58's single-person iOS result.
+interface Picker {
+  presentContactPickerAsync(): Promise<{
+    name?: string;
+    phoneNumbers?: { number?: string; countryCode?: string }[];
+  } | null>;
+}
+
 // iOS omits the name for an unnamed contact even though Expo types it as required.
 function pickedName(name = "") {
   return name.trim().slice(0, LONGEST_NAME);
@@ -73,7 +81,8 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
     try {
       // Expo 58's legacy iOS picker returns the chosen person directly.
       // The newer API needs a separate address book lookup to read their phone.
-      const person = await presentContactPickerAsync();
+      const picker = requireNativeModule<Picker>("ExpoContacts");
+      const person = await picker.presentContactPickerAsync();
       if (!person) return;
       const number = pickedPhone(person.phoneNumbers);
       if (!number) {

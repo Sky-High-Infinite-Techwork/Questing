@@ -1,13 +1,21 @@
 import { finishOnboarding as contract } from "@questing/shared/actions/accounts";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
-import { presentContactPickerAsync } from "expo-contacts/legacy";
 import { AccessibilityInfo, Platform } from "react-native";
 
 import { ThemeProvider } from "../../../theme/theme";
 import type { FinishOnboarding } from "../signup/account-actions";
 import { Onboarding } from "./onboarding";
 
-jest.mock("expo-contacts/legacy", () => ({ presentContactPickerAsync: jest.fn() }));
+const mockPickContact = jest.fn<Promise<unknown>, []>();
+const mockLoadPicker = jest.fn(() => ({ presentContactPickerAsync: mockPickContact }));
+jest.mock("expo", () => {
+  const expo = jest.requireActual<typeof import("expo")>("expo");
+  return {
+    ...expo,
+    requireNativeModule: (name: string) =>
+      name === "ExpoContacts" ? mockLoadPicker() : expo.requireNativeModule<unknown>(name),
+  };
+});
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
 jest.mock(
   "react-native-safe-area-context",
@@ -268,12 +276,11 @@ async function openContact() {
 
 const picker = "Pick from my contacts";
 const person = { id: "fake", contactType: "person", name: "Alex Example" } as const;
-const choose = jest.mocked(presentContactPickerAsync);
 
 test("picking fills editable fields from the first usable US number and keeps the relationship", async () => {
   await openContact();
   await pick("Friend");
-  choose.mockResolvedValueOnce({
+  mockPickContact.mockResolvedValueOnce({
     ...person,
     phoneNumbers: [
       { label: "mobile", number: "+44 20 7946 0000" },
@@ -295,7 +302,7 @@ test("cancelling or declining leaves both fields alone and typing still works", 
   await openContact();
   await type("Name", "Lee");
   await type("Phone", "3075550103");
-  choose.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("Unavailable"));
+  mockPickContact.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("Unavailable"));
   await tap(picker);
   expect(screen.getByDisplayValue("Lee")).toBeVisible();
   expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
@@ -311,7 +318,7 @@ test("missing and non-US numbers never pair a new name with an old phone", async
   await openContact();
   await type("Name", "Lee");
   await type("Phone", "3075550103");
-  choose.mockResolvedValueOnce(person).mockResolvedValueOnce({
+  mockPickContact.mockResolvedValueOnce(person).mockResolvedValueOnce({
     ...person,
     phoneNumbers: [
       { label: "mobile", number: "+33 555 55555" },
@@ -326,6 +333,17 @@ test("missing and non-US numbers never pair a new name with an old phone", async
     expect(screen.getByDisplayValue(name)).toBeVisible();
     expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
   }
+});
+
+test("a build without the contacts module still accepts manual entry", async () => {
+  await openContact();
+  mockLoadPicker.mockImplementationOnce(() => {
+    throw new Error("Native module unavailable");
+  });
+  await tap(picker);
+  expect(screen.getByText(/Couldn’t open that contact/)).toBeVisible();
+  await type("Phone", "3075550103");
+  expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
 });
 
 test("Android offers manual entry without asking for contacts", async () => {
