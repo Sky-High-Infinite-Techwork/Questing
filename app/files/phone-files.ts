@@ -105,6 +105,15 @@ export async function findFile(store: FileStore, id: string): Promise<PhoneFile 
   return file && onDisk(store, file.id).exists ? file : null;
 }
 
+/** The ones that this input uses and that still go by their name on this phone. */
+export function filesToSend(store: FileStore, input: unknown): Promise<PhoneFile[]> {
+  return select(store, "instr(?, id) > 0 AND id IS NOT file_id", JSON.stringify(input));
+}
+
+export async function markSent(store: FileStore, id: string, fileId: string): Promise<void> {
+  await store.write(({ run }) => run("UPDATE files SET file_id = ? WHERE id = ?", fileId, id));
+}
+
 export async function markOpened(store: FileStore, id: string): Promise<void> {
   await store.write(({ run }) => run("UPDATE files SET opened_at = ? WHERE id = ?", now(), id));
 }

@@ -1,5 +1,7 @@
 // Sends real saved things to a stand-in server, and checks that each arrives once, in order, and
 // only as the person who made it.
+import { Directory } from "expo-file-system";
+
 import { type Database, openDatabase } from "../store/database";
 import { newFolder } from "../store/fake-sqlite";
 import { steps } from "../store/tables";
@@ -8,6 +10,7 @@ import { openOutbox, type Outbox } from "./outbox";
 import { countUnsent } from "./things";
 
 jest.mock("expo-sqlite", () => jest.requireActual<object>("../store/fake-sqlite"));
+jest.mock("expo-file-system", () => jest.requireActual<object>("../store/fake-files"));
 jest.mock("expo-crypto", () => {
   const { randomUUID } = jest.requireActual<{ randomUUID: () => string }>("node:crypto");
   return { randomUUID };
@@ -30,7 +33,12 @@ const onUpdateNeeded = jest.fn();
 
 const open = () =>
   openOutbox({
-    store: { accountId: pat, read: database.read, write: database.write },
+    store: {
+      accountId: pat,
+      folder: new Directory(newFolder()),
+      read: database.read,
+      write: database.write,
+    },
     signIn: { accountId: pat, token: "pat-token" },
     serverUrl: server.address,
     refresh,
@@ -386,7 +394,12 @@ test("everything goes as the person who made it, and a sign-in for someone else 
   expect(server.asked[0]?.token).toBe("Bearer pat-token");
   await expect(
     openOutbox({
-      store: { accountId: pat, read: database.read, write: database.write },
+      store: {
+        accountId: pat,
+        folder: new Directory(newFolder()),
+        read: database.read,
+        write: database.write,
+      },
       signIn: { accountId: "sam", token: "sam-token" },
       serverUrl: server.address,
       refresh,

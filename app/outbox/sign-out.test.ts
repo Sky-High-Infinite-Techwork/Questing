@@ -1,4 +1,6 @@
 // Signs people out with things still waiting, with and without a signal.
+import { Directory } from "expo-file-system";
+
 import { endLater, keepEndKey, readKeysToEnd } from "../store/end-keys";
 import { leftBehindWords, sendingFirstWords } from "../ui/words";
 import { sendBeforeSignOut } from "./before-sign-out";
@@ -12,6 +14,7 @@ import { steps } from "../store/tables";
 
 jest.mock("expo-sqlite", () => jest.requireActual<object>("../store/fake-sqlite"));
 jest.mock("expo-secure-store", () => jest.requireActual<object>("../store/fake-secure-store"));
+jest.mock("expo-file-system", () => jest.requireActual<object>("../store/fake-files"));
 jest.mock("expo-crypto", () => {
   const { randomUUID } = jest.requireActual<{ randomUUID: () => string }>("node:crypto");
   return { randomUUID };
@@ -30,7 +33,12 @@ beforeEach(async () => {
   jest.spyOn(globalThis, "fetch").mockImplementation(server.fetch as typeof fetch);
   database = await openDatabase(newFolder(), "ab".repeat(32), steps);
   outbox = await openOutbox({
-    store: { accountId: "pat", read: database.read, write: database.write },
+    store: {
+      accountId: "pat",
+      folder: new Directory(newFolder()),
+      read: database.read,
+      write: database.write,
+    },
     signIn: { accountId: "pat", token: "pat-token" },
     serverUrl: server.address,
     refresh: () => Promise.resolve(),

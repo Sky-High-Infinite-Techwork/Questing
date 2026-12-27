@@ -13,7 +13,7 @@ type State =
   | { at: "sending" }
   /** It was sent, and no answer came. */
   | { at: "unsure" }
-  /** Like unsure, but the server keeps slipping. */
+  /** The server keeps slipping, on this or on a photo it uses. */
   | { at: "failed" }
   | { at: "refused"; reason: string }
   /** It waited past its limit, so it asks first. */
@@ -63,7 +63,8 @@ export function describeThings(
       const isRefused = first.stage === "refused";
       return { at: "held", first: { id: first.id, name: first.words.name, isRefused } };
     }
-    return { at: isPastLimit(thing, now) ? "asking" : "waiting" };
+    if (isPastLimit(thing, now)) return { at: "asking" };
+    return { at: thing.errors >= MANY_ERRORS ? "failed" : "waiting" };
   }
 
   return things.map((thing) => ({

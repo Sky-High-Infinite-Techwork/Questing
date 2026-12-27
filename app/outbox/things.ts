@@ -49,6 +49,7 @@ const rowSchema = z
     stage: z.enum(["new", "sent", "refused", "done"]),
     reason: z.string(),
     errors: z.number(),
+    sent_files_again: z.number(),
   })
   .transform((row) => ({
     id: row.id,
@@ -64,6 +65,8 @@ const rowSchema = z
     reason: row.reason,
     /** How many times in a row the server slipped. */
     errors: row.errors,
+    /** The server said a photo never got there, so they were all sent once more. */
+    sentFilesAgain: row.sent_files_again === 1,
   }));
 
 export type Thing = Readonly<z.output<typeof rowSchema>>;
@@ -160,13 +163,49 @@ export const putBack = (database: Database, thing: Thing) =>
   change(database, thing, "sent", "UPDATE outbox SET stage = ?", thing.stage);
 
 export const countErrors = (database: Database, thing: Thing, errors: number) =>
-  change(database, thing, "sent", "UPDATE outbox SET errors = ?", errors);
+  change(database, thing, "notAnswered", "UPDATE outbox SET errors = ?", errors);
+
+/** Its photos were sent, so it names them as the server does. From here on it stays the same. */
+export const nameFiles = (database: Database, thing: Thing, input: unknown) =>
+  change(
+    database,
+    thing,
+    "notAnswered",
+    "UPDATE outbox SET errors = 0, input = ?",
+    JSON.stringify(input),
+  );
+
+/**
+ * The server doesn't have a photo that this one uses. The photos still on this phone go again, and
+ * then this does, under a new request id. False when none are here, or when that was tried already.
+ */
+export function sendFilesAgain(database: Database, thing: Thing): Promise<boolean> {
+  return database.write(async ({ read, run }) => {
+    let input = JSON.stringify(thing.input);
+    const sql = "SELECT id, file_id FROM files WHERE instr(?, file_id) > 0 AND id != file_id";
+    const files = await read(sql, input);
+    if (files.length === 0 || thing.sentFilesAgain) return false;
+    for (const { id, file_id: fileId } of files) {
+      input = input.replaceAll(String(fileId), String(id));
+      await run("UPDATE files SET file_id = NULL WHERE id = ?", String(id));
+    }
+    await run(
+      `UPDATE outbox SET stage = 'new', errors = 0, sent_files_again = 1, request_id = ?, input = ?
+      WHERE id = ? AND request_id = ? AND ${from.sent}`,
+      randomUUID(),
+      input,
+      thing.id,
+      thing.requestId,
+    );
+    return true;
+  });
+}
 
 export const markRefused = (database: Database, thing: Thing, reason: string) =>
   change(
     database,
     thing,
-    "sent",
+    "notAnswered",
     "UPDATE outbox SET stage = 'refused', errors = 0, reason = ?",
     reason,
   );
@@ -184,8 +223,8 @@ export const markTakenBack = (database: Database, thing: Thing) =>
     randomUUID(),
   );
 
-const freshStart =
-  "UPDATE outbox SET stage = 'new', errors = 0, reason = '', ask_at = ? + limit_ms, request_id = ?";
+const freshStart = `UPDATE outbox SET stage = 'new', errors = 0, reason = '', sent_files_again = 0,
+  ask_at = ? + limit_ms, request_id = ?`;
 
 /** The person changed it. It keeps its place in line. */
 export const changeInput = (database: Database, thing: Thing, input: unknown) =>
