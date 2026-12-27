@@ -85,7 +85,7 @@ async function runAction(
 }
 
 /** Keeps only what the contract lists, so a private field cannot slip out. */
-function checkResult(contract: Action, result: unknown): ActionResult<Action> {
+export function checkResult(contract: Action, result: unknown): ActionResult<Action> {
   if (typeof result === "object" && result !== null && "ok" in result) {
     if (result.ok === true && "data" in result) {
       return { ok: true, data: contract.output.parse(result.data) };
