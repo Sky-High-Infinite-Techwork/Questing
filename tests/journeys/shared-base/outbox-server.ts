@@ -1,18 +1,31 @@
-// The server for the outbox journey. It answers with our real code on the journey's real database,
-// but anyone can sign in, and one action works. Until accounts is in, our own server lets no one in.
-// It also passes the run's asks to app/journey/outbox-check.ts.
+// The server for the outbox and photo journeys. It answers with our real code on the journey's real
+// database, but anyone can sign in, and only a few actions work. Until accounts is in, our own server
+// lets no one in. It also passes the run's asks to app/journey/outbox-check.ts.
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
-import { text } from "node:stream/consumers";
+import { buffer } from "node:stream/consumers";
 
+import { photoType } from "@questing/shared/actions/files";
+import * as live from "@questing/shared/actions/live";
 import * as search from "@questing/shared/actions/search";
 
 import { connectDatabase } from "../../../server/prisma/client.ts";
 import { answerAction, type ActionSetup } from "../../../server/src/actions/answer.ts";
 import { registerActions } from "../../../server/src/actions/handlers.ts";
 import { repeatActions } from "../../../server/src/actions/repeat/take-back.ts";
-import { people } from "../seed/world.ts";
+import {
+  checkArrived,
+  fileActions,
+  fileMissing,
+  type FileSetup,
+  takeFile,
+} from "../../../server/src/files/files.ts";
+import { answerFileLink, standInFiles } from "../../../server/src/services/files/stand-in.ts";
+import { relayPort } from "../relay.ts";
+import { people, quests } from "../seed/world.ts";
 
 type Name = keyof typeof people;
 
@@ -23,6 +36,9 @@ interface Ran {
 
 export async function startOutboxServer(databaseUrl: string) {
   const db = connectDatabase(databaseUrl);
+  const clock = () => new Date();
+  const publicUrl = `http://localhost:${String(relayPort)}`;
+  const files: FileSetup = { db, clock, store: standInFiles({ db, clock, publicUrl }) };
   /** The opening of the app that spoke last, and the one the run closed. */
   let launch = "";
   let closedLaunch = "";
@@ -49,6 +65,12 @@ export async function startOutboxServer(databaseUrl: string) {
      */
     mode: "answers" as "answers" | "silent" | "loses answers",
     refused,
+    /** The next try of each action in here is done, and the phone never hears back. */
+    losesNext: new Set<string>(),
+    /** Stops the next photo on its way here, after its first piece. */
+    cutsNextFile: false,
+    /** Every time a photo started coming in. */
+    fileTries: 0,
     signIn: (name: Name) => {
       ask({ signIn: { accountId: people[name].id, token: name } });
     },
@@ -60,6 +82,29 @@ export async function startOutboxServer(databaseUrl: string) {
     save: (...saves: string[]) => {
       ask({ saves });
     },
+    /** Sends one of the photos in photos/ as proof for the paid quest. */
+    sendPhoto: (photo: string) => {
+      ask({ photo: { name: photo, questId: quests.paid } });
+    },
+    /** After this the app also says how opening it went, like "sam/nothing/ready 5120". */
+    openPhoto: (fileId: string) => {
+      ask({ open: fileId });
+    },
+    /** What the store holds, and which files a proof uses, oldest first. */
+    stored: async () => ({
+      photos: (
+        await db.standInFile.findMany({
+          where: { content: { not: null } },
+          orderBy: { createdAt: "asc" },
+        })
+      ).map(({ content }) => content ?? new Uint8Array()),
+      usedIds: (
+        await db.storedFile.findMany({
+          where: { usedAt: { not: null } },
+          orderBy: { createdAt: "asc" },
+        })
+      ).map(({ id }) => id),
+    }),
     url: "",
     stop: async () => {
       http.close();
@@ -71,6 +116,33 @@ export async function startOutboxServer(databaseUrl: string) {
   const setup: ActionSetup = {
     actions: {
       ...repeatActions(db),
+      ...fileActions({
+        ...files,
+        openRules: [
+          ({ questId }, accountId) =>
+            Promise.resolve(questId === quests.paid && accountId === people.sam.id),
+        ],
+      }),
+      ...registerActions(live, {
+        addProof: {
+          who: "signed_in",
+          kind: "write",
+          before: async ({ proof }, { accountId }) => {
+            const isHere =
+              "fileId" in proof &&
+              (await checkArrived(files, { fileId: proof.fileId, ownerId: accountId }));
+            return isHere ? null : fileMissing;
+          },
+          run: async ({ questId, proof }, { accountId }, { tx, arrivedAt }) => {
+            const file = { id: "fileId" in proof ? proof.fileId : "", ownerId: accountId, questId };
+            const contentTypes = photoType.options;
+            if (!(await takeFile(tx, { ...file, contentTypes, now: arrivedAt })))
+              return fileMissing;
+            server.ran.push({ by: nameOf(accountId), questId: "a photo" });
+            return { ok: true, data: { proofId: randomUUID() } };
+          },
+        },
+      }),
       ...registerActions(search, {
         saveQuest: {
           who: "signed_in",
@@ -91,13 +163,22 @@ export async function startOutboxServer(databaseUrl: string) {
         token in people ? { accountId: people[token as Name].id, sessionId: token } : null,
       ),
     db,
-    clock: () => new Date(),
+    clock,
   };
 
   /** Null when the phone gets no answer. */
   async function answer(incoming: IncomingMessage): Promise<Response | null> {
-    const [, kind = "", name = "", ...rest] = (incoming.url ?? "").split("/");
-    const body = await text(incoming);
+    const [path = ""] = (incoming.url ?? "").split("?");
+    const [, kind = "", name = "", ...rest] = path.split("/");
+    if (kind === "files" && incoming.method === "PUT") {
+      server.fileTries += 1;
+      if (server.cutsNextFile) {
+        server.cutsNextFile = false;
+        await once(incoming, "data");
+        return null;
+      }
+    }
+    const body = await buffer(incoming);
     if (kind === "journey" && name === "outbox") {
       const [from = "", done = "", ...said] = rest;
       if (from === closedLaunch) return null;
@@ -107,24 +188,28 @@ export async function startOutboxServer(databaseUrl: string) {
       if (!asks[0]) server.said = decodeURIComponent(said.join("/"));
       return Response.json(asks[0] ?? {});
     }
+    if (kind === "journey" && name === "photo") {
+      return new Response(await readFile(new URL(`photos/${rest.join()}`, import.meta.url)));
+    }
     if (kind === "journey") return new Response(null, { status: 404 });
     if (server.mode === "silent") return null;
     if (kind === "build") return Response.json({ commit: "the outbox journey" });
     const headers = Object.entries(incoming.headers).map(([key, value]) => [key, String(value)]);
-    const request = new Request("http://phone.test", {
-      method: "POST",
-      body,
+    const request = new Request(new URL(incoming.url ?? "", "http://phone.test"), {
+      method: incoming.method ?? "GET",
+      body: incoming.method === "GET" ? null : body,
       headers: Object.fromEntries(headers) as Record<string, string>,
     });
+    if (kind === "files") return answerFileLink(request, decodeURIComponent(name), { db, clock });
     if (name === "saveQuest") {
       server.tries.push({
         by: request.headers.get("authorization")?.replace("Bearer ", "") ?? "",
         requestId: request.headers.get("x-questing-request") ?? "",
-        questId: (JSON.parse(body) as { questId: string }).questId,
+        questId: (JSON.parse(body.toString()) as { questId: string }).questId,
       });
     }
     const real = await answerAction(request, name, setup);
-    return server.mode === "loses answers" ? null : real;
+    return server.mode === "loses answers" || server.losesNext.delete(name) ? null : real;
   }
 
   const http = createServer((incoming, reply) => {
@@ -134,8 +219,8 @@ export async function startOutboxServer(databaseUrl: string) {
           incoming.socket.destroy();
           return;
         }
-        reply.writeHead(response.status, { "content-type": "application/json" });
-        reply.end(await response.text());
+        reply.writeHead(response.status, Object.fromEntries(response.headers));
+        reply.end(Buffer.from(await response.arrayBuffer()));
       },
       (error: unknown) => {
         console.error(error);
