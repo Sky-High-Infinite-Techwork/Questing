@@ -191,6 +191,29 @@ class WhenGitHubFails(unittest.TestCase):
         self.assertEqual(repo.on(HEAD)[0], "error")
         self.assertIn("no linked job issue", repo.on(HEAD)[1])
 
+    def test_a_short_failure_anywhere_else_is_retried_too(self):
+        for part in ("/pulls/24", "/statuses?", "/statuses/", "/matching-refs/"):
+            left = [2]
+
+            def before(repo, method, path):
+                if part in path and left[0]:
+                    left[0] -= 1
+                    raise pr.Refused("GitHub answered 502", status=502)
+            repo = Repo(comments=reviews() + [FAIL], queue=[(BRANCH, GROUP)], before=before)
+            self.assertEqual(comment(repo)[0], 0, part)
+            self.assertEqual((repo.on(HEAD)[0], repo.on(GROUP)[0]), ("failure", "failure"), part)
+
+    def test_trouble_with_the_queue_does_not_leave_an_old_pass_on_the_head(self):
+        def before(repo, method, path):
+            if "/matching-refs/" in path:
+                raise pr.Refused("GitHub answered 502", status=502)
+        repo = Repo(comments=reviews())
+        comment(repo)
+        repo.comments.append(FAIL)
+        repo.before = before
+        self.assertEqual(comment(repo)[0], 1)
+        self.assertEqual(repo.on(HEAD)[0], "failure")
+
     def test_the_run_fails_when_nothing_could_be_posted(self):
         def before(repo, method, path):
             if method == "POST" and "/statuses/" in path:
@@ -247,6 +270,15 @@ class InTheMergeQueue(unittest.TestCase):
         repo = Repo(comments=reviews())
         full_checks(repo, "completed", now={"status": "in_progress", "run_attempt": 1})
         self.assertEqual(repo.on(GROUP)[0], "success")
+
+    def test_the_last_answer_is_posted_even_after_the_merge(self):
+        for comments, answer in ((reviews(), "success"), ([], "failure")):
+            repo = Repo(comments=comments)
+            repo.statuses = [{"sha": GROUP, "context": gc.CONTEXT, "state": "pending", "description": "x"}]
+            repo.state, repo.merged = "closed", True
+            full_checks(repo, "completed")
+            self.assertEqual(repo.on(GROUP)[0], answer)
+            self.assertIsNone(repo.on(HEAD)[0])
 
     def test_not_ready_is_red_at_once(self):
         repo = Repo()

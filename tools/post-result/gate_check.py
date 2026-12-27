@@ -33,6 +33,19 @@ WAIT_SECONDS = 5
 ROUNDS = 5
 
 
+def call(method, path, token, body=None):
+    """pr.api, tried again when GitHub fails for a moment. Posting the same status twice does no harm."""
+    for attempt in range(TRIES):
+        if attempt:
+            time.sleep(WAIT_SECONDS * attempt)
+        try:
+            return pr.api(method, path, token, body)
+        except Exception as err:
+            print("Try %d of %d failed: %s" % (attempt + 1, TRIES, err))
+            if attempt == TRIES - 1:
+                raise
+
+
 class Queued:
     """The merge queue's commit for one PR, and the full checks run on it that the event told about."""
 
@@ -41,14 +54,14 @@ class Queued:
 
     def checks_done(self, repo, token):
         """True when the full checks have finished right now, so this answer decides. A re-run counts as not finished."""
-        run = pr.api("GET", "/repos/%s/actions/runs/%d" % (repo, self.run_id), token)
+        run = call("GET", "/repos/%s/actions/runs/%d" % (repo, self.run_id), token)
         return run["status"] == "completed" or (self.completed and run["run_attempt"] == self.attempt)
 
 
 def open_pulls(repo, token):
     numbers, page = [], 1
     while True:
-        batch = pr.api("GET", "/repos/%s/pulls?state=open&base=main&per_page=100&page=%d" % (repo, page), token)
+        batch = call("GET", "/repos/%s/pulls?state=open&base=main&per_page=100&page=%d" % (repo, page), token)
         numbers.extend(p["number"] for p in batch)
         if len(batch) < 100:
             return numbers
@@ -105,14 +118,14 @@ def read_answer(repo, number, token):
 
 def queue_commits(repo, number, token):
     """The queue's commits for this PR right now. Empty when it is not queued."""
-    refs = pr.api("GET", "/repos/%s/git/matching-refs/heads/%spr-%d-" % (repo, QUEUE_PREFIX, number), token)
+    refs = call("GET", "/repos/%s/git/matching-refs/heads/%spr-%d-" % (repo, QUEUE_PREFIX, number), token)
     return [ref["object"]["sha"] for ref in refs]
 
 
 def queue_answer(repo, queued, head, state, description, token):
     """The answer for the queue's commit. It must hold the exact head the gate looked at."""
     if state == "success":
-        parents = [p["sha"] for p in pr.api("GET", "/repos/%s/commits/%s" % (repo, queued.sha), token)["parents"]]
+        parents = [p["sha"] for p in call("GET", "/repos/%s/commits/%s" % (repo, queued.sha), token)["parents"]]
         if len(parents) != 2 or parents[1] != head:
             state, description = "failure", "The queue's commit is not a merge of the PR's current commit."
     if state != "failure" and not queued.checks_done(repo, token):
@@ -120,22 +133,26 @@ def queue_answer(repo, queued, head, state, description, token):
     return state, description
 
 
-def wanted(repo, number, queued, token):
-    """Every status that should be there now, as (commit, state, description). The queue's commit comes first."""
+def wanted(repo, number, queued, is_open, token):
+    """Yield every status that should be there now, as (commit, state, description).
+
+    The head comes first, so that trouble with the queue can't leave an old pass on it.
+    """
     head, state, description = read_answer(repo, number, token)
-    found = [(head, state, description)]
+    if is_open:
+        yield head, state, description
     if queued:
-        found.insert(0, (queued.sha,) + queue_answer(repo, queued, head, state, description, token))
+        yield (queued.sha,) + queue_answer(repo, queued, head, state, description, token)
     elif state == "failure":
-        found = [(sha, state, description) for sha in queue_commits(repo, number, token)] + found
-    return found
+        for sha in queue_commits(repo, number, token):
+            yield sha, state, description
 
 
 def current(repo, sha, token):
     """The newest (state, description) of this status on the commit."""
     page = 1
     while True:
-        batch = pr.api("GET", "/repos/%s/commits/%s/statuses?per_page=100&page=%d" % (repo, sha, page), token)
+        batch = call("GET", "/repos/%s/commits/%s/statuses?per_page=100&page=%d" % (repo, sha, page), token)
         for status in batch:
             if status["context"] == CONTEXT:
                 return status["state"], status["description"]
@@ -146,16 +163,18 @@ def current(repo, sha, token):
 
 def settle(repo, number, queued, token, url):
     """Post the answer, and read the gate again after every post, until nothing changes."""
-    pull = pr.get_pull(repo, number, token)
-    if pull["state"] != "open" or pull["base"]["ref"] != "main":
+    pull = call("GET", "/repos/%s/pulls/%d" % (repo, number), token)
+    is_open = pull["state"] == "open"
+    # The queue may merge the PR before this runs. Its commit still gets the last answer.
+    if pull["base"]["ref"] != "main" or not (is_open or queued):
         print("PR #%d is not an open PR into main. Nothing to post." % number)
         return
     for _ in range(ROUNDS):
         posted = False
-        for sha, state, description in wanted(repo, number, queued, token):
+        for sha, state, description in wanted(repo, number, queued, is_open, token):
             if current(repo, sha, token) == (state, description):
                 continue
-            pr.api("POST", "/repos/%s/statuses/%s" % (repo, sha), token,
+            call("POST", "/repos/%s/statuses/%s" % (repo, sha), token,
                    {"state": state, "context": CONTEXT, "description": description, "target_url": url})
             print("Posted %s on %s: %s" % (state, sha, description))
             posted = True

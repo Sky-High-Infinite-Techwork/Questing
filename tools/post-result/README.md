@@ -101,7 +101,9 @@ It only reports for now. It is not a required check, so a red `review-gate` does
 
 It looks again when a result is posted, changed or deleted, after a push or an edit to the PR, when a PR's checks finish, when pause-all goes on or off, and when the gate changes on main. A fail that comes in while the PR is in the queue turns the queue's commit red too.
 
-A change on the job issue, such as a claim, does not start it. Run its last run again from the Actions page, or edit the PR's text.
+A change on the job issue, such as a claim or the risky label, does not start it, so an old red or an old green can stay until the next look. Run its last run again from the Actions page, or edit the PR's text. The merge queue always looks again.
+
+Its own job is called `review-gate-run`. Where the gate reads a PR's checks, on section PRs too, it leaves that job out, because it can't wait for itself.
 
 If you rename the `Full checks` workflow, change the name in `review-gate.yml` too. The queue's commit gets its answer only when that workflow runs.
 
