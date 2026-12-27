@@ -88,6 +88,25 @@ Add `--dry-run` to check and print without posting.
 - A compliance fail blocks. A missing compliance result does not.
 - On a PR into main, the gate check does not read CI. Also check that every required CI check is green on the head.
 
+## The gate as a GitHub check
+
+`gate_check.py` runs the gate check on GitHub and posts the answer as the `review-gate` status on the PR's head. `.github/workflows/review-gate.yml` starts it, always from main's copy. It never runs code from a PR.
+
+It only reports for now. It is not a required check, so a red `review-gate` does not stop a merge yet. Run the gate check yourself before you queue a PR, as before.
+
+- **success**: the reviews are in on this exact commit.
+- **failure**: something is missing. The text says what.
+- **pending**: only on the merge queue's commit, while the full checks run. The reviews are read once more when they finish.
+- **error**: it could not read the PR or the job issue. That is never a pass.
+
+It looks again when a result is posted, changed or deleted, after a push or an edit to the PR, when a PR's checks finish, when pause-all goes on or off, and when the gate changes on main. A fail that comes in while the PR is in the queue turns the queue's commit red too.
+
+A change on the job issue, such as a claim or the risky label, does not start it, so an old red or an old green can stay until the next look. Run its last run again from the Actions page, or edit the PR's text. The merge queue always looks again.
+
+Its own job is called `review-gate-run`. Where the gate reads a PR's checks, on section PRs too, it leaves that job out, because it can't wait for itself.
+
+If you rename the `Full checks` workflow, change the name in `review-gate.yml` too. The queue's commit gets its answer only when that workflow runs.
+
 ## Wake another seat
 
 `wake.py` asks another seat to review a PR into main. It writes the ask in the exact shape that seat's listener starts on, and adds the label in the right order. Use it instead of writing the comment by hand.
@@ -124,4 +143,5 @@ Exit 0 means it has every role you asked for, is still working, or this tool ask
 ```
 python3 tools/post-result/test_post_result.py
 python3 tools/post-result/test_wake.py
+python3 tools/post-result/test_gate_check.py
 ```

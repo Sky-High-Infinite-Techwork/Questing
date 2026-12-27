@@ -116,6 +116,7 @@ Skyy, Dec 22, 2026.
 - The merge queue puts each section PR on top of the latest main and the PRs already in the queue. It runs the medium tests on that combined result. That is the step where sections are checked together.
 - If the combined result fails, the queue removes the failing PR. The other PRs keep going.
 - A seat adds a section PR to the queue only after the double-check (see "Reviews and merges") and a passing gate on its exact head.
+- GitHub also runs the gate on every PR into main and shows it as `review-gate`. It only reports for now, so the seat still checks the gate first. See `tools/post-result/README.md`.
 - Auto-merge lets a ready PR merge, or enter the queue, as soon as its requirements pass.
 - Rulesets on main require the medium tests. CODEOWNERS can ask for review on risky paths, like login, payments, the database and workflows.
 - These are admin settings. Only Skyy or a repo admin turns them on. Seats do not change settings.
