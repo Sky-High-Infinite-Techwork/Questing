@@ -10,7 +10,8 @@ import { Icon, type IconName } from "./icon";
 import { sinceWords, words } from "./words";
 
 export type Sending =
-  | { at: "waiting" }
+  /** `own` is for one that someone else depends on: "Waiting to send. Not applied yet." */
+  | { at: "waiting"; own?: string | undefined }
   | { at: "sending" }
   /** Something before it on the same quest has not gone. A tap goes to that thing. */
   | { at: "behind"; first: { name: string } | "refused"; onOpenFirst: () => void }
@@ -88,7 +89,7 @@ interface Look {
 function describe(sending: Sending): Look {
   switch (sending.at) {
     case "waiting":
-      return { icon: "clock", color: "muted", said: words.waiting };
+      return { icon: "clock", color: "muted", said: sending.own ?? words.waiting };
     case "sending":
       return { icon: "updating", color: "accentText", said: words.sending };
     case "behind":

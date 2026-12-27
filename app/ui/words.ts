@@ -14,6 +14,9 @@ export const words = {
   waiting: "Waiting to send.",
   sending: "Sending…",
   sendFailed: "That didn’t send. It’s still on this phone. Try again.",
+  /** The person tried to take it back, and it was too late. */
+  alreadySent: "This already went through.",
+  phoneFull: "Your phone is full, so we couldn’t save this. Free up some space and try again.",
   mayHaveSent: "This may have gone through. We’ll check when you’re back online.",
 } as const;
 

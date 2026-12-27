@@ -59,6 +59,7 @@ function Parts() {
       </Section>
       <Section title="Waiting to go out">
         <SendingLine sending={{ at: "waiting" }} />
+        <SendingLine sending={{ at: "waiting", own: "Waiting to send. Not applied yet." }} />
         <SendingLine sending={{ at: "sending" }} />
         <SendingLine
           sending={{ at: "behind", first: { name: "your video" }, onOpenFirst: nothing }}

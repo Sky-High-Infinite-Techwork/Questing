@@ -74,6 +74,11 @@ const tap = {
 
 const sendings: [string, Sending, [string, jest.Mock][]][] = [
   ["Waiting to send.", { at: "waiting" }, []],
+  [
+    "Waiting to send. Not applied yet.",
+    { at: "waiting", own: "Waiting to send. Not applied yet." },
+    [],
+  ],
   ["Sending…", { at: "sending" }, []],
   ["This may have gone through. We’ll check when you’re back online.", { at: "unsure" }, []],
   [
