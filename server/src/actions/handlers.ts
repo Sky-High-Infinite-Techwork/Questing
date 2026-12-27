@@ -1,6 +1,8 @@
 // How a section hands its actions to the server, tied to their contracts by name.
 import type { Action, ActionResult, CheckedInput } from "@questing/shared/action";
 
+import type { Prisma } from "../../prisma/generated/client.ts";
+
 /** Who is asking, proven by their session. Never taken from what they sent. */
 export interface SignedInPerson {
   readonly accountId: string;
@@ -11,13 +13,51 @@ export interface SignedInPerson {
 /** Finds who a session token belongs to. Null when it is unknown or has ended. */
 export type FindPerson = (sessionToken: string) => Promise<SignedInPerson | null>;
 
-/** Every action must say who may use it, so none is left open by accident. */
+/** What a write works with. */
+interface WriteTools {
+  /** Every change goes through this, so the changes and the answer are saved together or not at all. */
+  readonly tx: Prisma.TransactionClient;
+  readonly requestId: string;
+  /** By the phone's clock, which can be wrong. */
+  readonly happenedAt: Date;
+  /** By ours. */
+  readonly arrivedAt: Date;
+}
+
+type Refusal<A extends Action> = Extract<ActionResult<A>, { ok: false }>;
+
+/** Changes our database and nothing else. However often the phone sends one tap, it runs once. */
+export interface WriteHandler<A extends Action> {
+  readonly who: "signed_in";
+  readonly kind: "write";
+  /** Runs before the transaction. It only reads or checks, and may refuse. */
+  before?(input: CheckedInput<A>, person: SignedInPerson): Promise<Refusal<A> | null>;
+  /** A refusal undoes every change made here, unless it comes from refuseAndSave. */
+  run(input: CheckedInput<A>, person: SignedInPerson, tools: WriteTools): Promise<ActionResult<A>>;
+}
+
+/**
+ * Every action must say who may use it, so none is left open by accident. It also says what a
+ * repeat does: "read" loads something, "safe" is harmless to run again by its own design, and
+ * neither has its answer stored. So an answer with a sign-in token or a private link is never "write".
+ */
 type Handler<A extends Action> =
   | {
       readonly who: "signed_in";
+      readonly kind: "read" | "safe";
       run(input: CheckedInput<A>, person: SignedInPerson): Promise<ActionResult<A>>;
     }
-  | { readonly who: "anyone"; run(input: CheckedInput<A>): Promise<ActionResult<A>> };
+  | {
+      readonly who: "anyone";
+      readonly kind: "read" | "safe";
+      run(input: CheckedInput<A>): Promise<ActionResult<A>>;
+    }
+  | WriteHandler<A>;
+
+/** For a write that refuses and still changes something by design. Its changes are kept. */
+export function refuseAndSave<Refused extends { readonly ok: false }>(refusal: Refused) {
+  return { ...refusal, keepChanges: true };
+}
 
 export interface RegisteredAction {
   readonly contract: Action;
@@ -35,7 +75,7 @@ type HandlersOf<Contracts> = {
 
 /**
  * Pairs handlers with the contracts of the same name:
- * `registerActions(contracts, { signOut: { who: "signed_in", run: ... } })`,
+ * `registerActions(contracts, { signOut: { who: "signed_in", kind: "safe", run: ... } })`,
  * where `contracts` is `import * as contracts from "@questing/shared/actions/settings"`.
  */
 export function registerActions<Contracts extends object>(
