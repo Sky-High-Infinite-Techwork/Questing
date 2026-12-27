@@ -33,7 +33,7 @@ interface OutboxSetup {
   /** Like https://api.example.com, with no slash at the end. */
   readonly serverUrl: string;
   /** Loads these again. Rejects when it couldn't, and then it is asked again later. */
-  readonly refresh: (reads: readonly ActionName[]) => Promise<void>;
+  readonly refresh: (reads: readonly ActionName[], questId: string | null) => Promise<void>;
   /** Sending stopped, because the server ended this sign-in. Lock the store. Nothing was lost. */
   readonly onSignInEnded: () => void;
   /** Sending stopped, because this app is too old. Nothing was lost. */
@@ -243,7 +243,7 @@ export async function openOutbox({
 
   /** It went through. It goes from the phone once the screens have it from the server. */
   async function finish(thing: Thing): Promise<void> {
-    if (thing.refreshes.length > 0) await refresh(thing.refreshes);
+    if (thing.refreshes.length > 0) await refresh(thing.refreshes, thing.questId);
     if (!isOver()) await saved.deleteAnswered(store, thing);
   }
 

@@ -24,7 +24,7 @@ const HOUR = 3600 * SECOND;
 let database: Database;
 let server: FakeServer;
 let outbox: Outbox;
-const refresh = jest.fn<Promise<void>, [readonly string[]]>();
+const refresh = jest.fn<Promise<void>, [readonly string[], string | null]>();
 const onSignInEnded = jest.fn();
 const onUpdateNeeded = jest.fn();
 
@@ -277,7 +277,7 @@ test("removing one that already went through says so, and the screens load it", 
   server.losesAnswers = false;
   expect(await outbox.remove(saved.ok ? saved.id : 0)).toBe("too late");
   await settle();
-  expect(refresh).toHaveBeenCalledWith(["loadQuest"]);
+  expect(refresh).toHaveBeenCalledWith(["loadQuest"], fence);
   expect(server.ran).toHaveLength(1);
 });
 
