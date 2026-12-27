@@ -15,7 +15,8 @@ interface News extends Pick<Notification, "accountId" | "kind" | "eventKey"> {
 
 /**
  * Tells one person, in the caller's transaction. `eventKey` names the one thing that happened, like
- * `hired/<offer id>`. A person hears of each event once, so telling them again does nothing.
+ * `hired/<offer id>`. A person hears of each event once, so telling them again does nothing. The
+ * name holds ids only, never a person's details.
  */
 export async function notify(tx: Prisma.TransactionClient, { line, ...news }: News): Promise<void> {
   const [saved] = await tx.notification.createManyAndReturn({

@@ -111,6 +111,7 @@ export async function runOutside(
 
   async function callAndSave({
     createdAt,
+    happenedAt: firstHappenedAt,
     unclearAnswers,
   }: ActionRequest): Promise<ActionResult<Action> | Undoing> {
     const answer = await handler.call(input, person, {
@@ -124,7 +125,13 @@ export async function runOutside(
       // Also locks the row, so no other run can take the lease before this is saved.
       const { count } = await tx.actionRequest.updateMany({ where: mine, data: lease() });
       if (count === 0) throw new NotStored(stillRunning);
-      const tools = { tx, requestId, happenedAt, arrivedAt: createdAt };
+      // The first try's times, together. A repeat can come with another time from the phone.
+      const tools = {
+        tx,
+        requestId,
+        happenedAt: firstHappenedAt ?? happenedAt,
+        arrivedAt: createdAt,
+      };
       const result = await runChanges(
         tx,
         () => handler.save(input, person, answer, tools),

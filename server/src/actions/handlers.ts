@@ -47,12 +47,12 @@ type ServiceAnswer =
   | { readonly said: "unclear" };
 
 /** For the timed job as well as the phone, so there may be no sign-in. */
-type OutsidePerson = Pick<SignedInPerson, "accountId">;
+export type OutsidePerson = Pick<SignedInPerson, "accountId">;
 
 /**
  * Calls an outside service, such as a card hold, and changes our database. The steps can each run
  * again after a crash or a lost reply, so the service must do one thing for each key.
- * None may reach main before the timed job that finishes requests whose phone never comes back.
+ * When the phone never comes back, the timed job in repeat/request-jobs.ts finishes the request.
  */
 export interface WriteOutsideHandler<A extends Action> {
   readonly who: "signed_in";
