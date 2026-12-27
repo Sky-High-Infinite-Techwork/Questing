@@ -2,4 +2,20 @@
 // done, so only ever add to the end.
 export const steps: readonly string[] = [
   "CREATE TABLE kept (name TEXT PRIMARY KEY, value TEXT NOT NULL, forget_at INTEGER NOT NULL)",
+  // Things waiting to send, for app/outbox/. The id is their order, and it is never used twice.
+  `CREATE TABLE outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    input TEXT NOT NULL,
+    happened_at TEXT NOT NULL,
+    quest_id TEXT,
+    words TEXT NOT NULL,
+    refreshes TEXT NOT NULL,
+    limit_ms INTEGER NOT NULL,
+    ask_at INTEGER NOT NULL,
+    stage TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    errors INTEGER NOT NULL
+  )`,
 ];
