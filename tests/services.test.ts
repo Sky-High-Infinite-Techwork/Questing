@@ -14,6 +14,14 @@ function refusal(reason: RefusalReason) {
   };
 }
 
+/** The outage itself, which must never look like a clear no. */
+function outage(error: unknown) {
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /offline/);
+  assert.ok(!(error instanceof ServiceRefusal), "an outage is unclear, not a clear no");
+  return true;
+}
+
 await test("concurrent retries make one hold and only one payout", async () => {
   const {
     services: { payments },
@@ -92,6 +100,8 @@ await test("a lookup by key or id follows a hold to its end and changes nothing"
   }
   await assertHold({ state: "held" });
   await payments.capture(id);
+  await assertHold({ state: "captured", paidTo: null });
+  assert.equal(await payments.hold("job", 1200), id);
   await assertHold({ state: "captured", paidTo: null });
   await payments.payout(id, "worker");
   await assertHold({ state: "captured", paidTo: "worker" });
@@ -245,14 +255,9 @@ await test("outages reject without effects and recovery allows a retry", async (
   const id = await services.payments.hold("job", 100);
   await services.payments.capture(id);
   offline.add("payments").add("sms").add("push").add("identity");
-  await assert.rejects(services.payments.payout(id, "worker"), (error) => {
-    assert.ok(error instanceof Error);
-    assert.match(error.message, /offline/);
-    assert.ok(!(error instanceof ServiceRefusal), "an outage is unclear, not a clear no");
-    return true;
-  });
-  await assert.rejects(services.payments.findHold("job"), /offline/);
-  await assert.rejects(services.payments.readHold(id), /offline/);
+  await assert.rejects(services.payments.payout(id, "worker"), outage);
+  await assert.rejects(services.payments.findHold("job"), outage);
+  await assert.rejects(services.payments.readHold(id), outage);
   await assert.rejects(services.sms.sendCode("phone", "sample"), /offline/);
   await assert.rejects(services.push.send("person", "Hello"), /offline/);
   await assert.rejects(services.identity.openPage("person"), /offline/);

@@ -4,8 +4,8 @@ export interface Services {
    * Holds a payment, then takes it or lets it go. Every call has one of three answers. It resolves
    * when the thing is done. It rejects with a ServiceRefusal when it was not and never will be by
    * asking again, except where noted. Any other error is unclear: it may have happened. Repeat the
-   * same call, or look it up first once 23 hours have passed, because a provider forgets a key after
-   * a day. Until then every call does its work once, however often it is repeated.
+   * same call, but look it up first after 3 unclear answers or 23 hours, because a provider forgets a
+   * key after a day. Until then every call does its work once, however often it is repeated.
    */
   payments: {
     /**
