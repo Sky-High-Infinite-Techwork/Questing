@@ -2,11 +2,14 @@
 import { checkSite } from "./deploy/test/check-site.ts";
 
 export function register(): void {
-  try {
-    checkSite(process.env);
-  } catch (error) {
-    // An error alone leaves Next running and answering every request with a failure, so stop it here.
-    console.error(`This server won't start. ${error instanceof Error ? error.message : ""}`);
-    process.exit(1);
+  // Next also builds this for its small "edge" servers, which we don't use and which can't be stopped.
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    try {
+      checkSite(process.env);
+    } catch (error) {
+      // An error alone leaves Next running and answering every request with a failure, so stop it here.
+      console.error(`This server won't start. ${error instanceof Error ? error.message : ""}`);
+      process.exit(1);
+    }
   }
 }
