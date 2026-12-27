@@ -12,8 +12,9 @@ Critic, shield and probe results on the exact head, from a model whose maker did
 ## When to use it
 
 1. The PR is a risky section PR into main, and the gate still needs a pass from another company.
-2. Grok was asked first and is out of usage, or did not answer on this head within 30 minutes. The other native provider (GPT for Claude's work, Claude for GPT's) did not answer either.
-3. The normal checks are green on the head. Do not spend a review on a red PR.
+2. Grok was asked first and is out of usage, or has no lease on this head 5 minutes after a complete ask. The other native provider (GPT for Claude's work, Claude for GPT's) was asked too, and also has no lease after 5 minutes. `tools/post-result/wake.py` sends the ask and shows if it was taken.
+3. The PR does not touch sign-in, payments, the ID check or safety features. Those wait for a native provider from another company, or a human.
+4. The normal checks are green on the head. Do not spend a review on a red PR.
 
 It does one of the two seats. The other seat is a fresh session of a provider that is working, on a model that did not build the PR.
 

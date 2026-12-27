@@ -295,6 +295,32 @@ test("nobody can favorite or block themselves", async () => {
   await assert.rejects(block, /BlockedPerson_not_self/);
 });
 
+test("an answered request keeps no input and no lease", async () => {
+  const accountId = await addPerson();
+  const request = () => ({ accountId, requestId: randomUUID(), action: "hire", inputHash: "abc" });
+  const lease = { input: {}, leaseId: randomUUID(), leaseUntil: two };
+  await db.actionRequest.create({ data: { ...request(), ...lease } });
+  await db.actionRequest.create({ data: { ...request(), answer: { ok: true } } });
+  for (const extra of [{ input: {} }, { leaseId: lease.leaseId, leaseUntil: two }]) {
+    const data = { ...request(), answer: { ok: true }, ...extra };
+    await assert.rejects(db.actionRequest.create({ data }), /ActionRequest_answered_is_tidy/);
+  }
+  const half = db.actionRequest.create({ data: { ...request(), leaseUntil: two } });
+  await assert.rejects(half, /ActionRequest_lease_is_whole/);
+});
+
+test("only an answered request may have no action", async () => {
+  const accountId = await addPerson();
+  const answer = { ok: false, code: "taken_back" };
+  await db.actionRequest.create({ data: { accountId, requestId: randomUUID(), answer } });
+  for (const data of [{}, { action: "hire", answer }, { inputHash: "abc", answer }]) {
+    const broken = db.actionRequest.create({
+      data: { accountId, requestId: randomUUID(), ...data },
+    });
+    await assert.rejects(broken, /ActionRequest_names_its_action/);
+  }
+});
+
 test("deleting a profile keeps the job record", async () => {
   const quest = await addQuest();
   await db.profile.delete({ where: { accountId: quest.posterId } });

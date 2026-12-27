@@ -26,6 +26,8 @@ export interface Phone {
   readonly setNetwork: (isOn: boolean) => void;
   readonly setLook: (look: "light" | "dark") => void;
   readonly screenshot: (file: string) => void;
+  /** False when the simulated phone itself stopped, which is never the app's fault. */
+  readonly isOn: () => boolean;
   /** What the phone itself logged. Empty where Maestro already saves it. */
   readonly log: () => string;
 }
@@ -68,6 +70,7 @@ export const phones = {
       screenshot: (file) => {
         simctl("io", "screenshot", file);
       },
+      isOn: () => run("xcrun", "simctl", "list", "devices", "booted").includes(device),
       log: () => "",
     };
   },
@@ -104,6 +107,7 @@ export const phones = {
       screenshot: (file) => {
         writeFileSync(file, adb("exec-out", "screencap", "-p"));
       },
+      isOn: () => run("adb", "devices").includes(`${device}\tdevice`),
       log: () => adb("logcat", "-d").toString(),
     };
   },

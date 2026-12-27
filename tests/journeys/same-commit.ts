@@ -30,6 +30,8 @@ export async function checkServerAnswersApp(
 ): Promise<void> {
   await waitUntil("the server to answer the app", limitMs, () => relay.buildAnswers.length > after);
   for (const { appCommit, serverCommit } of relay.buildAnswers.slice(after)) {
-    checkSameCommit({ ...known, "the running app": appCommit, "the server": serverCommit });
+    const commits = { ...known, "the running app": appCommit, "the server": serverCommit };
+    checkSameCommit(commits);
+    console.info("All the same commit:", commits);
   }
 }
