@@ -57,13 +57,13 @@ interface SourceMap {
   readonly sections: readonly { readonly map: { readonly sources: readonly string[] } }[];
 }
 
-// It looks for the file, not for words in it, because the app's own code may use the same words.
+// It looks for the probe's folder, not for words, because the app's own code may use the same words.
 await test("only the phone run's app holds the probe", async () => {
-  const probe = "/app/journey/probe.ts";
-  assert.ok((await filesInApp(phoneRun)).includes(probe));
+  const isProbe = (file: string) => file.startsWith("/app/journey/");
+  assert.ok((await filesInApp(phoneRun)).some(isProbe));
   const files = await filesInApp(normal);
   assert.ok(files.includes("/app/App.tsx"), "the export listed none of the app's files");
-  assert.ok(!files.includes(probe));
+  assert.deepEqual(files.filter(isProbe), []);
 });
 
 await test("only the phone run's Android app allows plain http", async () => {
