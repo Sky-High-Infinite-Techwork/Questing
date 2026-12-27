@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 from unittest import mock
 
@@ -183,9 +184,11 @@ def L(role, seat, provider, sha=HEAD):
     return ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
 
 
-def R(role, seat, provider, verdict, sha=HEAD, model="checker-model"):
+def R(role, seat, provider, verdict, sha=HEAD, model="checker-model", final=True):
+    """A result. A critic, shield or probe pass is the full, final kind unless a test says otherwise."""
+    full = ["--final"] + ["--notes", PROBE_NOTES] * (role == "probe")
     return ["result", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider,
-            "--verdict", verdict, "--model", model]
+            "--verdict", verdict, "--model", model] + full * (final and verdict == "pass" and role in pr.FINAL_ROLES)
 
 
 
@@ -410,25 +413,28 @@ class Tests(unittest.TestCase):
         self.assertIn("already has 2 critic result(s)", err)
 
     def test_repair_incomplete_risky_pairs(self):
+        # Two passes from the builder's own company, or a second one that is not final: one more reviewer can finish it.
         for company, final in (("claude", True), ("grok", False), ("claude", False)):
             for age in (0, 31):
+                if not final and age == 0:
+                    continue  # the second seat still holds its lease, and can post again with --final itself
                 with self.subTest(company=company, final=final, age=age):
                     fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nRisky: yes")
                     for role in pr.GATE_ROLES:
                         for seat, provider in (("first", "claude"), ("second", company)):
                             fake.comments.append(lease_comment(len(fake.comments), role, HEAD, seat, provider, age))
                             fake.comments.append(result_comment(len(fake.comments), role, HEAD, seat,
-                                                                provider, "pass", final=final))
+                                                                provider, "pass", final=final or seat == "first"))
                     self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
                     for role in pr.GATE_ROLES:
-                        if company == "claude":
+                        if final:
                             self.assertEqual(run(fake, *L(role, "other", "claude"))[0], 1)
                         code, _, err = run(fake, *L(role, "dot", "gpt"))
                         self.assertEqual(code, 0, err)
                         self.assertEqual(run(fake, *L(role, "fourth", "human"))[0], 1)
                         if not final:
-                            self.assertEqual(run(fake, *R(role, "dot", "gpt", "pass"))[0], 1)
-                        code, _, err = run(fake, *R(role, "dot", "gpt", "pass"), "--final", "--notes", PROBE_NOTES)
+                            self.assertEqual(run(fake, *R(role, "dot", "gpt", "pass", final=False))[0], 1)
+                        code, _, err = run(fake, *R(role, "dot", "gpt", "pass"))
                         self.assertEqual(code, 0, err)
                         self.assertEqual(run(fake, *L(role, "fourth", "human"))[0], 1)
                     code, out, _ = run(fake, "gate", "--pr", "24")
@@ -540,12 +546,110 @@ class Tests(unittest.TestCase):
         for hidden in ("<!-- the iPhone app -->", "<!-- the iPhone app"):
             self.assertEqual(pr.left_out("probe", body.replace("the iPhone app.", hidden)), ["Not tested"])
 
+    def test_lines_in_a_hidden_comment_over_several_lines_do_not_count(self):
+        every = ["Full checks", "Path", "Errors tried", "Not tested"]
+        for hidden in ("<!--\n%s\n-->", "All good. <!-- to do:\n%s -->", "<!--\n%s", "<!--\r\n%s\r\n-->"):
+            with self.subTest(hidden):
+                by_hand = "Verdict: pass\nFinal: yes\n" + hidden % PROBE_NOTES  # the script itself would show the comment
+                self.assertEqual(pr.left_out("probe", by_hand), every)
+        seen = "Verdict: pass\nFinal: yes\n<!-- a note\nfor later -->\n" + PROBE_NOTES
+        self.assertEqual(pr.left_out("probe", seen), [])
+        for end in ("\n", "\r\n", "\r"):  # the answer after the comment is not on the same line as its label
+            split = seen.replace("Path: ", "Path: <!-- a note%s-->" % end)
+            self.assertEqual(pr.left_out("probe", split), ["Path"])
+        self.assertEqual(pr.left_out("probe", seen.replace("Path: ", "Path: <!-- a note -->")), [])
+
+    def test_a_very_long_line_is_read_quickly(self):
+        many = 60000
+        for line in ("*" * many, " " * many, "#" * many + "Path", "1." + "*" * many, "9" * many, "Path" + "*" * many,
+                     "Path: " + "<>" * many, "Path: " + "<" * many, "Path: " + ">" * many + "x", "Path: " + "<_" * many + "x",
+                     "<!--" * many, "Path: " + "-->" * many, "\n".join(["*"] * many)):
+            with self.subTest(line[:10]):
+                start = time.process_time()
+                pr.left_out("probe", "Verdict: pass\nFinal: yes\n" + line)
+                self.assertLess(time.process_time() - start, 2)
+
+    def test_a_pass_into_main_is_posted_only_when_final(self):
+        for role in pr.FINAL_ROLES:
+            for extra in ([], ["--dry-run"]):
+                with self.subTest(role, extra=extra):
+                    fake = with_lease(FakeGitHub(), role, "grok", "grok")
+                    code, _, err = run(fake, *R(role, "grok", "grok", "pass", final=False), *extra)
+                    self.assertEqual((code, fake.posted), (1, []))
+                    self.assertIn("a %s pass counts only when it is final. Do the full check, then add --final" % role, err)
+                    code, _, err = run(fake, *R(role, "grok", "grok", "pass"))
+                    self.assertEqual((code, len(fake.posted)), (0, 1), err)
+            fake = with_lease(FakeGitHub(base="section/posting"), role, "grok", "grok")
+            code, _, err = run(fake, *R(role, "grok", "grok", "pass", final=False))
+            self.assertEqual((code, len(fake.posted)), (0, 1), err)
+
+    def test_a_pass_that_is_not_final_holds_no_place(self):
+        """The gate names it, and the same seat or another can post the full one on the same commit."""
+        for risky in ("no", "yes"):
+            body = BODY.replace("Risky: no", "Risky: " + risky)
+            for again in ("dot", "grok"):
+                with self.subTest(risky=risky, again=again):
+                    cs = [result_comment(10 + i, role, HEAD, "claude-3", "claude", "pass")
+                          for i, role in enumerate(pr.GATE_ROLES) if risky == "yes"]
+                    cs += [result_comment(20 + i, role, HEAD, "dot", "gpt", "pass", final=False, notes="All good.")
+                           for i, role in enumerate(pr.GATE_ROLES)]
+                    fake = FakeGitHub(comments=cs, body=body)
+                    code, out, _ = run(fake, "gate", "--pr", "24")
+                    self.assertEqual(code, 1)
+                    for role in pr.GATE_ROLES:
+                        need, has = (2, 1) if risky == "yes" else (1, 0)
+                        self.assertIn("- %s: needs %d pass, has %d; the pass by dot does not count, because it is not "
+                                      "marked final\n" % (role, need, has), out)
+                        self.assertEqual(run(fake, *L(role, again, "gpt" if again == "dot" else "grok"))[0], 0)
+                        code, _, err = run(fake, *R(role, again, "gpt" if again == "dot" else "grok", "pass"))
+                        self.assertEqual(code, 0, err)
+                    code, out, _ = run(fake, "gate", "--pr", "24")
+                    self.assertEqual(code, 0, out)
+                    self.assertIn("critic: the pass by dot does not count, because it is not marked final", out)
+
+    def test_what_a_pass_hides_in_a_comment_does_not_count(self):
+        """Posted without the script. Every line a pass rests on must be one that people can see."""
+        why = {"Final: yes": "it is not marked final", "Verdict: pass": "it shows no verdict"}
+        for role in pr.GATE_ROLES:
+            for line, reason in why.items():
+                for hidden in ("<!--\n%s\n-->", "<!-- note\r\n%s\r\n-->", "<!-- note\n%s\n--> "):
+                    for shown in ("", line.split(":")[0] + ": no\n") if line == "Final: yes" else ("",):
+                        with self.subTest(role, line=line, hidden=hidden, shown=shown):
+                            cs = [result_comment(i, r, HEAD, "dot", "gpt", "pass") for i, r in enumerate(pr.GATE_ROLES)]
+                            bad = cs[pr.GATE_ROLES.index(role)]
+                            bad["body"] = bad["body"].replace(line, shown + hidden % line)
+                            self.assertEqual(pr.results_for(cs, role, HEAD), [])
+                            code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
+                            self.assertEqual(code, 1)
+                            self.assertIn("- %s: needs 1 pass, has 0; the pass by dot does not count, because %s\n"
+                                          % (role, reason), out)
+
+    def test_a_fail_blocks_even_when_hidden(self):
+        whole = result_comment(1, "critic", HEAD, "dot", "gpt", "fail")
+        whole["body"] = whole["body"].replace("Verdict: fail", "<!--\nVerdict: fail\n-->")
+        behind = result_comment(1, "critic", HEAD, "dot", "gpt", "fail")
+        behind["body"] = behind["body"].replace("Verdict: fail", "<!--\nVerdict: pass\n-->\nVerdict: fail")
+        for comment in (whole, behind):
+            code, out, _ = run(FakeGitHub(comments=[comment]), "gate", "--pr", "24")
+            self.assertEqual(code, 1)
+            self.assertIn("- critic: fail by dot", out)
+
+    def test_a_fail_that_is_not_final_still_blocks(self):
+        for role in pr.GATE_ROLES:
+            for final in (True, False):
+                with self.subTest(role, final=final):
+                    cs = [result_comment(i, r, HEAD, "dot", "gpt", "pass") for i, r in enumerate(pr.GATE_ROLES)]
+                    cs.append(result_comment(9, role, HEAD, "grok", "grok", "fail", final=final, notes=""))
+                    code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
+                    self.assertEqual(code, 1)
+                    self.assertIn("- %s: fail by grok" % role, out)
+
     def test_only_a_final_probe_pass_needs_the_lines(self):
-        for role, answer, final in (("probe", "fail", True), ("probe", "fail", False), ("probe", "pass", False),
+        for role, answer, final in (("probe", "fail", True), ("probe", "fail", False),
                                     ("critic", "pass", True), ("shield", "pass", True)):
             with self.subTest(role, verdict=answer, final=final):
                 fake = with_lease(FakeGitHub(), role, "grok", "grok")
-                code, _, err = run(fake, *(R(role, "grok", "grok", answer) + ["--final"] * final))
+                code, _, err = run(fake, *(R(role, "grok", "grok", answer, final=False) + ["--final"] * final))
                 self.assertEqual((code, len(fake.posted)), (0, 1), err)
 
     def test_gate_does_not_count_a_final_probe_that_leaves_a_line_out(self):
@@ -556,7 +660,7 @@ class Tests(unittest.TestCase):
                 thin = result_comment(3, "probe", HEAD, "dot", "gpt", "pass", notes=notes)
                 code, out, _ = run(FakeGitHub(comments=others + [thin]), "gate", "--pr", "24")
                 self.assertEqual(code, 1)
-                self.assertIn("- probe: needs 1 pass, has 0; the final pass by dot does not count, "
+                self.assertIn("- probe: needs 1 pass, has 0; the pass by dot does not count, "
                               "because it leaves out: %s\n" % missing, out)
         again = result_comment(4, "probe", HEAD, "dot", "gpt", "pass")
         self.assertEqual(run(FakeGitHub(comments=others + [thin, again]), "gate", "--pr", "24")[0], 0)
@@ -614,7 +718,7 @@ class Tests(unittest.TestCase):
               result_comment(3, "probe", HEAD, "brother", "human", "pass")]
         code, out, _ = run(FakeGitHubMain(comments=cs, body=BODY), "gate", "--pr", "24")
         self.assertEqual(code, 1)
-        self.assertIn("needs a final big pass", out)
+        self.assertIn("- critic: needs 1 pass, has 0; the pass by grok does not count, because it is not marked final\n", out)
         code, out, _ = run(FakeGitHub(comments=cs, body=BODY, base="section/posting", checks=self.OK_CHECKS), "gate", "--pr", "24")
         self.assertEqual(code, 0, out)
 
