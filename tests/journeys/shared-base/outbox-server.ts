@@ -26,7 +26,13 @@ export async function startOutboxServer(databaseUrl: string) {
   /** The opening of the app that spoke last, and the one the run closed. */
   let launch = "";
   let closedLaunch = "";
-  const asks: object[] = [];
+  /** Each stays until the app says it did it, because an answer can get lost on the way. */
+  let asks: { readonly number: number }[] = [];
+  let lastNumber = 0;
+  const ask = (what: object) => {
+    asks.push({ ...what, number: ++lastNumber });
+    server.said = "";
+  };
   /** Quests the server refuses to save. */
   const refused = new Set<string>();
   const server = {
@@ -44,8 +50,7 @@ export async function startOutboxServer(databaseUrl: string) {
     mode: "answers" as "answers" | "silent" | "loses answers",
     refused,
     signIn: (name: Name) => {
-      asks.push({ signIn: { accountId: people[name].id, token: name } });
-      server.said = "";
+      ask({ signIn: { accountId: people[name].id, token: name } });
     },
     /** Call it after closing the app. Its last words can still be on their way, and don't count. */
     appClosed: () => {
@@ -53,8 +58,7 @@ export async function startOutboxServer(databaseUrl: string) {
       server.said = "";
     },
     save: (...saves: string[]) => {
-      asks.push({ saves });
-      server.said = "";
+      ask({ saves });
     },
     url: "",
     stop: async () => {
@@ -95,13 +99,13 @@ export async function startOutboxServer(databaseUrl: string) {
     const [, kind = "", name = "", ...rest] = (incoming.url ?? "").split("/");
     const body = await text(incoming);
     if (kind === "journey" && name === "outbox") {
-      const [from = "", ...said] = rest;
+      const [from = "", done = "", ...said] = rest;
       if (from === closedLaunch) return null;
       launch = from;
-      const ask = asks.shift();
+      asks = asks.filter(({ number }) => number > Number(done));
       // Said before it did what was asked, so it doesn't count yet.
-      if (!ask) server.said = decodeURIComponent(said.join("/"));
-      return Response.json(ask ?? {});
+      if (!asks[0]) server.said = decodeURIComponent(said.join("/"));
+      return Response.json(asks[0] ?? {});
     }
     if (kind === "journey") return new Response(null, { status: 404 });
     if (server.mode === "silent") return null;

@@ -12,6 +12,8 @@ import { storeWasChecked } from "./store-check";
 const { serverUrl } = Constants.expoConfig?.extra as { serverUrl: string };
 
 interface Ask {
+  /** Missing when there is nothing to do. */
+  readonly number?: number;
   /** Sign this person in. */
   readonly signIn?: { readonly accountId: string; readonly token: string };
   /** Save these quests, in this order. */
@@ -21,6 +23,8 @@ interface Ask {
 /** Tells the run which opening of the app is speaking, so it can ignore one it closed. */
 const launch = String(Date.now());
 const people = createPeopleStore(() => Promise.resolve(0));
+/** The last ask it did. The run repeats an ask until it hears this, because an answer can get lost. */
+let done = 0;
 let person = "nobody";
 let outbox: Outbox | null = null;
 let stopListening = () => {};
@@ -61,7 +65,7 @@ async function askTheRun(): Promise<Ask | "stop"> {
   const waits = outbox?.list().map(({ state }) => state.at) ?? [];
   const said = `${encodeURIComponent(person)}/${waits.join() || "nothing"}`;
   try {
-    const response = await fetch(`${serverUrl}/journey/outbox/${launch}/${said}`);
+    const response = await fetch(`${serverUrl}/journey/outbox/${launch}/${String(done)}/${said}`);
     return response.ok ? ((await response.json()) as Ask) : "stop";
   } catch {
     return {}; // No signal, so it asks again.
@@ -77,6 +81,7 @@ async function followTheRun(): Promise<void> {
     } catch (error) {
       person = `failed: ${String(error)}`;
     }
+    done = ask.number ?? done;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 }
