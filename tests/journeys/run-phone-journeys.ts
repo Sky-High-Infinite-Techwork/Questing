@@ -38,7 +38,11 @@ for (const file of files) {
   } catch (error) {
     // The other journeys still run, so one red run shows everything that is broken.
     process.exitCode = 1;
-    console.error(`::error::${file} failed on ${kind}.`);
+    console.error(
+      phone.isOn()
+        ? `::error::${file} failed on ${kind}.`
+        : `::error::The simulated ${kind} stopped by itself during ${file}. That is the machine, not the app.`,
+    );
     console.error(error);
   } finally {
     writeFileSync(join(folder, "server.log"), world.serverLog());
