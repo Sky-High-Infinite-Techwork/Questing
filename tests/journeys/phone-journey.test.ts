@@ -97,6 +97,36 @@ await test("taps that fail stop the journey, and name their file and Maestro's r
   );
 });
 
+await test("taps that fail say what the screen showed and what the app asked for, without the code", async () => {
+  const code = "482913";
+  const printed = await printedBy(() =>
+    tapsWith(
+      (url) => `
+        const fs = require("node:fs");
+        const { dirname, join } = require("node:path");
+        const out = dirname(process.argv[process.argv.indexOf("--output") + 1]);
+        const hierarchyRoot = {
+          attributes: { text: "" },
+          children: [
+            { attributes: { text: "That didn’t send." } },
+            { attributes: { accessibilityText: "Code ${code}" } },
+            { attributes: { text: "4" }, children: [{ attributes: { text: "48291" } }] },
+          ],
+        };
+        fs.mkdirSync(join(out, "taps"));
+        fs.writeFileSync(
+          join(out, "taps", "commands-(log-in).json"),
+          JSON.stringify([{ metadata: { error: { hierarchyRoot } } }]),
+        );
+        fetch("${url}/actions/send-code").then(() => (process.exitCode = 1));`,
+      { code, values: { CODE: code } },
+    ),
+  );
+  assert.match(printed, /on the screen\nThat didn’t send\.\nCode \[code\]\n/);
+  assert.match(printed, /during these taps\nGET \/posted\/actions\/send-code\n/);
+  assert.ok(!printed.includes(code));
+});
+
 await test("a Maestro that can't start stops the journey, with no timer left behind", async () => {
   const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
   const before = timers();

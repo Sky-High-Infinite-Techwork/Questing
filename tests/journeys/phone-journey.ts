@@ -74,6 +74,35 @@ function printLogs(folder: string): void {
   }
 }
 
+/**
+ * Every word on the screen that Maestro writes down when taps fail. It leaves out bare numbers,
+ * because the code step shows one digit in each box, and a half-typed code isn't a code to hide.
+ */
+function wordsIn(part: unknown): string[] {
+  if (typeof part !== "object" || part === null) return [];
+  return Object.entries(part).flatMap(([name, value]: [string, unknown]) => {
+    if (typeof value !== "string") return wordsIn(value);
+    const isShown = ["text", "accessibilityText"].includes(name);
+    return isShown && !/^[\d\s]*$/.test(value) ? [value] : [];
+  });
+}
+
+/** Says what the screen showed and what the app asked for, so a failed run can be understood from its log. */
+function printWhatHappened(folder: string, asked: Relay["seen"]): void {
+  const words = globSync("**/commands*.json", { cwd: folder }).flatMap((file) => {
+    try {
+      return wordsIn(JSON.parse(readFileSync(join(folder, file), "utf8")));
+    } catch {
+      return [];
+    }
+  });
+  const list = (lines: string[]) => (lines.length > 0 ? lines.join("\n") : "nothing");
+  console.error(`--- on the screen\n${list([...new Set(words)])}`);
+  console.error(
+    `--- what the app asked during these taps\n${list(asked.map(({ method, path }) => `${method} ${path}`))}`,
+  );
+}
+
 /** Runs Maestro once. Its words go to the run's log as they come, and come back at the end. */
 async function runMaestro(
   words: string[],
@@ -108,6 +137,7 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     const out = join(proof, `${String(count)}-${file.replaceAll("/", "-")}`);
     const report = join(out, "report.xml");
     mkdirSync(out, { recursive: true });
+    const askedBefore = relay.seen.length;
     const words = [
       ...["--device", device, "test"],
       ...Object.entries({ ...values, APP_ID: appId }).flatMap(([name, value]) => [
@@ -149,6 +179,7 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     hasHelper = true;
     if (status !== 0) {
       printLogs(out);
+      printWhatHappened(out, relay.seen.slice(askedBefore));
       throw new Error(`The taps in .maestro/${file} failed. ${reasonIn(report)}`);
     }
   };

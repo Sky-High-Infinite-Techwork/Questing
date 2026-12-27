@@ -11,6 +11,10 @@ appId: ${APP_ID}
     timeout: 20000
 - tapOn: "Mobile number"
 - inputText: ${PHONE}
+# The app can still be taking the numbers in. The dots stand for how it shows them.
+- extendedWaitUntil:
+    visible: ".${PHONE.slice(0, 3)}. ${PHONE.slice(3, 6)}-${PHONE.slice(6)}"
+    timeout: 20000
 - tapOn: "Continue"
 - extendedWaitUntil:
     visible: "Enter your code"
