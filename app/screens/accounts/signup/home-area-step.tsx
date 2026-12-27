@@ -7,6 +7,7 @@ import { TabIcon } from "../../../shell/tab-icons";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { Arrive } from "../../../ui/arrive";
+import { DistancePicker } from "../../../ui/distance";
 import type { JoinWaitlist } from "./account-actions";
 import { Icon } from "./icons";
 import { MainButton, SecondButton } from "./main-button";
@@ -26,10 +27,6 @@ interface Props {
 
 /** What the waitlist keeps as the town. The design does not ask for a real one. */
 const ELSEWHERE = "somewhere else";
-
-const NEAREST = 5;
-const FARTHEST = 60;
-const MILES_APART = 5;
 
 const step = { at: 3, of: NEW_STEPS };
 
@@ -114,31 +111,6 @@ export function HomeAreaStep({ joinWaitlist, picked, onPicked }: Props) {
 
 function Distance({ miles, onChange }: { miles: number; onChange: (miles: number) => void }) {
   const { colors } = useTheme();
-
-  function changeBy(change: number) {
-    const isPossible = miles + change >= NEAREST && miles + change <= FARTHEST;
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${String(MILES_APART)} miles ${change < 0 ? "less" : "more"}`}
-        disabled={!isPossible}
-        onPress={() => {
-          onChange(miles + change);
-        }}
-        style={[
-          styles.change,
-          {
-            backgroundColor: colors.surfaceSoft,
-            borderColor: colors.line,
-            opacity: isPossible ? 1 : 0.4,
-          },
-        ]}
-      >
-        <Icon name={change < 0 ? "minus" : "plus"} color={colors.ink} size={18} />
-      </Pressable>
-    );
-  }
-
   return (
     <View style={[styles.distance, { backgroundColor: colors.surface, borderColor: colors.line }]}>
       <View style={styles.row}>
@@ -149,17 +121,10 @@ function Distance({ miles, onChange }: { miles: number; onChange: (miles: number
           for work
         </Text>
       </View>
-      <View style={styles.row}>
-        {changeBy(-MILES_APART)}
-        <Text
-          kind="screenTitle"
-          accessibilityLabel={`${String(miles)} miles`}
-          accessibilityLiveRegion="polite"
-        >
-          {miles} mi
-        </Text>
-        {changeBy(MILES_APART)}
-      </View>
+      <DistancePicker miles={miles} onChange={onChange} />
+      <Text kind="caption" color="muted">
+        Tap the number to type any distance. You can change it later in Settings.
+      </Text>
     </View>
   );
 }
@@ -239,14 +204,6 @@ const styles = StyleSheet.create({
   },
   row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   question: { flexShrink: 1 },
-  change: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    borderWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   pin: {
     width: 64,
     height: 64,

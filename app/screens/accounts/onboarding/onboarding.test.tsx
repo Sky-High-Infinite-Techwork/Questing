@@ -75,7 +75,7 @@ async function openPermissions() {
 test("a person who answers everything is saved once and starts exploring", async () => {
   const { finishOnboarding, onStart } = await open();
   await pick("Thayne");
-  await tap("5 miles more");
+  await tap("More distance");
   await tap("Continue");
   await toggle("Find work");
   await toggle("Firewood");
@@ -171,9 +171,10 @@ test("the steps count to 7, with no ID step, going on and going back", async () 
   at("Step 7 of 7");
 });
 
-test("the end still reads well without a first name", async () => {
-  await open(" ");
+test("a far distance is saved, and shows with its comma at the end", async () => {
+  const { finishOnboarding } = await open(" ");
   await pick("Afton");
+  await type("How far you will go, in miles", "1250");
   await tap("Continue");
   await toggle("Post quests");
   await tap("Continue");
@@ -182,6 +183,8 @@ test("the end still reads well without a first name", async () => {
   await pick("Not now, Location");
   await pick("Not now, Notifications");
   await tap("Continue");
+  expect(finishOnboarding.mock.lastCall?.[0].travelRadiusMiles).toBe(1250);
+  expect(screen.getByText("Afton, WY · 1,250 mi")).toBeVisible();
   expect(title("You’re all set, there")).toBeVisible();
 });
 
