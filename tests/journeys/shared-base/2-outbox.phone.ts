@@ -18,6 +18,7 @@ export const journey: PhoneJourney = async ({ world, relay, openApp, closeApp, .
       if (server.said.startsWith("failed")) throw new Error(server.said);
       return what.includes(server.said);
     }).catch((error: unknown) => {
+      console.error(`What the app said:\n${server.heard.join("\n")}`);
       throw new Error(`The app last said "${server.said}".`, { cause: error });
     });
   const triesFor = (questId: string) => server.tries.filter((one) => one.questId === questId);
