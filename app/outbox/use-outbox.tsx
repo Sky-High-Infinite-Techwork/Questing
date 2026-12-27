@@ -12,12 +12,14 @@ import { onGoodMoment } from "./good-moments";
 import type { QueuedAction } from "./kinds";
 import type { Outbox } from "./outbox";
 import type { Waiting } from "./states";
+import { wakeWhileWaiting } from "./while-closed";
 
 const OutboxContext = createContext<Outbox | null>(null);
 
 /** Goes around the signed-in screens. It also tries again at each good moment. */
 export function OutboxProvider({ outbox, children }: { outbox: Outbox; children: ReactNode }) {
   useEffect(() => onGoodMoment(outbox.tryNow), [outbox]);
+  useEffect(() => wakeWhileWaiting(outbox), [outbox]);
 
   return <OutboxContext value={outbox}>{children}</OutboxContext>;
 }

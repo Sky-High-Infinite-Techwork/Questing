@@ -112,6 +112,8 @@ export function appConfig(env: Env): ExpoConfig {
       ["expo-secure-store", { faceIDPermission: false }],
       // Everything the app saves is encrypted. Without this the app refuses to save at all.
       ["expo-sqlite", { useSQLCipher: true }],
+      // Lets the iPhone wake the closed app now and then, to send what waits.
+      "expo-background-task",
     ],
     extra: {
       site,
