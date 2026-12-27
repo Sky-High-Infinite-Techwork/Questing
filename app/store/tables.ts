@@ -28,4 +28,14 @@ export const steps: readonly string[] = [
     value TEXT NOT NULL,
     PRIMARY KEY (name, input)
   )`,
+  // The photos on this phone, for app/files/. Each one is a file in the person's folder.
+  `CREATE TABLE files (
+    id TEXT PRIMARY KEY,
+    file_id TEXT,
+    is_waiting INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    opened_at INTEGER NOT NULL,
+    checked_at INTEGER NOT NULL
+  )`,
+  "ALTER TABLE outbox ADD COLUMN sent_files_again INTEGER NOT NULL DEFAULT 0",
 ];
