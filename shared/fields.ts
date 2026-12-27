@@ -3,8 +3,8 @@ import { z } from "zod";
 
 export const id = z.uuid();
 
-/** A moment in UTC, like 2027-01-04T19:00:00Z. */
-export const moment = z.iso.datetime();
+/** A moment in UTC, like 2027-01-04T19:00:00Z. There is no year 0, and the database refuses it. */
+export const moment = z.iso.datetime().refine((written) => !written.startsWith("0000"));
 
 /** Money is whole cents. The cap is what the database column holds. */
 export const cents = z.int32().min(0);
@@ -70,8 +70,8 @@ export const jobPlace = position.extend({
   state: stateCode,
 });
 
-/** How far a worker will go, in miles. */
-export const travelRadius = z.int().min(1).max(500);
+/** How far a worker will go, in miles. There is no limit. The cap is what the database column holds. */
+export const travelRadius = z.int32().min(1);
 
 export const emergencyContact = z.object({
   name: words(100),

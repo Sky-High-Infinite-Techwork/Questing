@@ -3,7 +3,30 @@ import type { z } from "zod";
 
 /** Failures any action can return, on top of its own. Being offline never reaches the server. */
 export type CommonFailure =
-  "not_signed_in" | "not_allowed" | "not_found" | "bad_input" | "too_many_tries" | "server_error";
+  | "not_signed_in"
+  | "not_allowed"
+  | "not_found"
+  | "bad_input"
+  | "too_many_tries"
+  | "server_error"
+  /** The app is too old. Nothing ran. */
+  | "update_needed"
+  /** An earlier try with this request id has not finished. Send the same one again. */
+  | "still_running"
+  /** The person took this request back, so it never runs. */
+  | "taken_back";
+
+/** What the app sends along with every action, next to its input. */
+export const actionHeaders = {
+  /** A whole number from app-version.ts. */
+  appVersion: "x-questing-app-version",
+  /** The commit the app was built from. Only for logs and Help. */
+  appCommit: "x-questing-app-commit",
+  /** A random id made once, when the person taps. Every try of the same tap sends the same one. */
+  requestId: "x-questing-request",
+  /** When it happened, by the phone's clock. */
+  happenedAt: "x-questing-happened-at",
+} as const;
 
 /**
  * One action's contract. The server knows who is asking from their session,
