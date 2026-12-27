@@ -40,6 +40,13 @@ function readServerUrl(value: string | undefined): string | undefined {
   throw new Error("QUESTING_SERVER_URL must start with https, unless it is this machine.");
 }
 
+/** Where the Update button goes. Missing until there is a store or a test page to send people to. */
+function readUpdateUrl(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (URL.canParse(value) && new URL(value).protocol === "https:") return value;
+  throw new Error("QUESTING_UPDATE_URL must be an address that starts with https.");
+}
+
 /** Goes up with every run and every rerun on GitHub, because no store takes a number twice. */
 function readBuildNumber(env: Env): number {
   if (!env.GITHUB_RUN_NUMBER) return 1;
@@ -106,7 +113,12 @@ export function appConfig(env: Env): ExpoConfig {
       // Everything the app saves is encrypted. Without this the app refuses to save at all.
       ["expo-sqlite", { useSQLCipher: true }],
     ],
-    extra: { site, commit: readCommit(env.QUESTING_COMMIT), serverUrl },
+    extra: {
+      site,
+      commit: readCommit(env.QUESTING_COMMIT),
+      serverUrl,
+      updateUrl: readUpdateUrl(env.QUESTING_UPDATE_URL),
+    },
   };
   return serverUrl?.startsWith("http:") ? allowPlainHttp(config) : config;
 }
