@@ -28,8 +28,9 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
@@ -74,8 +75,8 @@ PHONE_LINES = ("Phone run",)
 # What a plan-check pass must fill in: the link to the section plan's passed check, which is a comment or a review on a
 # PR in the ops repo.
 PLAN_LINES = ("Plan check",)
-PLAN_LINK = re.compile(r"https://github\.com/SkyyPlayz/Questing-Ops/(?:pull|issues)/\d+#(?:issuecomment|pullrequestreview)-\d+",
-                       re.I)
+PLAN_LINK = re.compile(r"(?:^|(?<=[\s<(\[*_`]))https://github\.com/SkyyPlayz/Questing-Ops/(?:pull|issues)/[1-9]\d*"
+                       r"#(?:issuecomment|pullrequestreview)-[1-9]\d*(?=[\s>)\]*_`.,;]|$)", re.I)
 # Answers that say nothing, once punctuation is gone. "Nothing" is a real answer for "Not tested" only.
 UNFILLED = ("", "tbd", "todo", "none", "nothing", "no", "n a", "na", "not applicable", "not run", "not tested",
             "skipped")
@@ -674,7 +675,8 @@ def do_result(a, token):
     missing = left_out(a.role, body)
     if missing and a.role == "plan-check":
         raise Refused("A plan-check pass must link the plan's passed check, on one line: 'Plan check: <link>'. The link "
-                      "goes to the comment on the plan's PR in Questing-Ops, and ends in #issuecomment- and a number. "
+                      "goes to the comment on the plan's PR in Questing-Ops, and ends in #issuecomment- or "
+                      "#pullrequestreview- and a number. "
                       "Nothing was posted.")
     if missing and a.role == "phone-check":
         raise Refused("A phone-check pass must say what you checked, on one line: 'Phone run: <what you checked>'. "
@@ -1009,17 +1011,62 @@ def changed_files(repo, pull, number, token):
     return [f["filename"] for f in files] + [f["previous_filename"] for f in files if f.get("previous_filename")]
 
 
-def runs_for_this_pr(pull, number, runs):
+def plain_list(path, what, token):
+    """Every item of one of GitHub's plain lists."""
+    items, page = [], 1
+    while True:
+        batch = api("GET", "%sper_page=100&page=%d" % (path, page), token)
+        if not isinstance(batch, list):
+            raise Refused("GitHub did not give the list of %s. Try again." % what)
+        items.extend(batch)
+        if len(batch) < 100:
+            return items
+        page += 1
+
+
+# GitHub starts a run a few seconds after the event it is for.
+RUN_STARTS_WITHIN = timedelta(minutes=1)
+
+
+def runs_for_this_pr(repo, pull, number, runs, token):
     """The runs that GitHub started for this PR, on the base it has now.
 
-    A commit can be on two PRs, and a PR can change its base. Only the run's title tells which one a run was for, so
-    phone-journeys.yml puts both in it.
+    A commit can be on two PRs, and a PR can change its base. GitHub doesn't record which one a run was for, so
+    phone-journeys.yml puts both in the run's title. That title comes from the copy of the file that ran, and another base
+    has its own copy. So a run must also have started after this PR opened and last changed its base, while no other PR
+    from this branch was open. GitHub keeps those times.
     """
     head = pull["head"]
     title, home = PHONE_RUN_TITLE % (number, pull["base"]["ref"]), (head.get("repo") or {}).get("id")
-    return [r for r in runs if r.get("display_title") == title and r.get("head_branch") == head["ref"]
+    mine = [r for r in runs if r.get("display_title") == title and r.get("head_branch") == head["ref"]
             and isinstance(home, int) and (r.get("head_repository") or {}).get("id") == home
             and isinstance(r.get("check_suite_id"), int)]
+    if not mine:
+        return []
+
+    def when(value):
+        moment = parse_time(value)
+        if moment is None:
+            raise Refused("GitHub gave a time that could not be read. Try again.")
+        return moment
+
+    since = when(pull.get("created_at"))
+    for event in plain_list("/repos/%s/issues/%d/events?" % (repo, number), "the PR's events", token):
+        if event.get("event") in ("base_ref_changed", "automatic_base_change_succeeded"):
+            since = max(since, when(event.get("created_at")) + RUN_STARTS_WITHIN)
+    pulls = plain_list("/repos/%s/pulls?state=all&head=%s&" % (repo, urllib.parse.quote(head["label"], safe="")),
+                       "PRs from this branch", token)
+    if number not in [p["number"] for p in pulls]:
+        raise Refused("GitHub did not give every PR from this branch. Try again.")
+    others = []
+    for p in pulls:
+        if p["number"] != number:
+            end = when(p["closed_at"]) if p.get("closed_at") else None
+            if end and p["head"]["sha"] == head["sha"]:
+                end += RUN_STARTS_WITHIN
+            others.append((when(p["created_at"]), end))
+    return [r for r in mine for t in [when(r.get("created_at"))]
+            if t >= since and not any(start <= t and (end is None or t <= end) for start, end in others)]
 
 
 def phone_problems(repo, pull, number, token, needed):
@@ -1031,7 +1078,7 @@ def phone_problems(repo, pull, number, token, needed):
     sha = pull["head"]["sha"].lower()
     listed = whole_list("/repos/%s/actions/workflows/%s/runs?head_sha=%s&event=pull_request" % (repo, PHONE_WORKFLOW, sha),
                         "workflow_runs", token)
-    started = runs_for_this_pr(pull, number, listed)
+    started = runs_for_this_pr(repo, pull, number, listed, token)
     suites = {r["check_suite_id"] for r in started}
     # filter=all: a phone that is run again must not be hidden behind its older answer.
     checks = whole_list("/repos/%s/commits/%s/check-runs?filter=all" % (repo, sha), "check_runs", token)
@@ -1046,8 +1093,9 @@ def phone_problems(repo, pull, number, token, needed):
             elif needed and found:
                 problems.append("%s was skipped on this head, so it never opened the app" % name)
             elif needed and listed and not started:
-                problems.append("%s did not run for this PR on the base it has now. The runs on this head are for another "
-                                "PR or base. Close and reopen the PR" % name)
+                problems.append("%s did not run for this PR on the base it has now. The runs on this head are, or could "
+                                "be, for another PR or base. Close any other PR from this branch, wait a minute, then close "
+                                "and reopen this PR" % name)
             elif needed:
                 problems.append("%s did not run on this head" % name)
         elif newest.get("status") != "completed":
@@ -1092,7 +1140,8 @@ def read_gate(a, token):
     try:
         return look_at_gate(a, token)
     except (AttributeError, IndexError, KeyError, TypeError, ValueError) as err:
-        raise Refused("GitHub sent an answer the gate could not read (%s: %s). Run the gate again."
+        raise Refused("GitHub sent an answer the gate could not read (%s: %s). Run the gate again. If it says the same "
+                      "twice, the gate itself needs a fix."
                       % (type(err).__name__, err)) from err
 
 
@@ -1126,7 +1175,8 @@ def look_at_gate(a, token):
     if from_section:
         required_roles += ("plan-check",)
     files = changed_files(a.repo, pull, a.pr, token) if into_main else []
-    if PHONE_WORKFLOW_FILE in files:  # the PR runs its own copy, so green phones alone don't prove anything
+    # The PR runs its own copy, so green phones alone don't prove anything. A list this long may leave the file out.
+    if PHONE_WORKFLOW_FILE in files or len(files) >= MOST_FILES:
         required_roles += ("phone-check",)
     role_passes = {}
     for role in required_roles + ("compliance",):
