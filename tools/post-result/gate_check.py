@@ -10,7 +10,8 @@ What it posts, and where:
 - A PR that stops being ready while it is queued gets a failure on the queue's commit too.
 
 Two runs can overlap, and the slower one could post an old answer. So after every post the gate is read again, and the
-answer is corrected until it holds. Whoever posts last has then also looked last.
+answer is corrected until it holds. Whoever posts last has then also looked last. The same goes for the full checks:
+their run is looked up each time, because the event that started this may be old by now.
 """
 
 import argparse
@@ -33,10 +34,15 @@ ROUNDS = 5
 
 
 class Queued:
-    """The merge queue's commit for one PR. last: the full checks are done, so this answer decides."""
+    """The merge queue's commit for one PR, and the full checks run on it that the event told about."""
 
-    def __init__(self, sha, last):
-        self.sha, self.last = sha, last
+    def __init__(self, sha, run_id, attempt, completed):
+        self.sha, self.run_id, self.attempt, self.completed = sha, run_id, attempt, completed
+
+    def checks_done(self, repo, token):
+        """True when the full checks have finished right now, so this answer decides. A re-run counts as not finished."""
+        run = pr.api("GET", "/repos/%s/actions/runs/%d" % (repo, self.run_id), token)
+        return run["status"] == "completed" or (self.completed and run["run_attempt"] == self.attempt)
 
 
 def open_pulls(repo, token):
@@ -65,7 +71,7 @@ def targets(name, event, repo, token):
         match = QUEUE_BRANCH.match(run["head_branch"])
         if not match:
             raise pr.Refused("the queue branch %s does not name its PR in the usual way" % run["head_branch"])
-        return [int(match.group(1))], Queued(run["head_sha"], event["action"] == "completed")
+        return [int(match.group(1))], Queued(run["head_sha"], run["id"], run["run_attempt"], event["action"] == "completed")
     elif name not in ("issues", "push"):
         raise pr.Refused("the gate does not know the event %s" % name)
     # pause-all went on or off, or the gate itself changed on main: every open PR may have a new answer.
@@ -109,7 +115,7 @@ def queue_answer(repo, queued, head, state, description, token):
         parents = [p["sha"] for p in pr.api("GET", "/repos/%s/commits/%s" % (repo, queued.sha), token)["parents"]]
         if len(parents) != 2 or parents[1] != head:
             state, description = "failure", "The queue's commit is not a merge of the PR's current commit."
-    if not queued.last and state != "failure":
+    if state != "failure" and not queued.checks_done(repo, token):
         return "pending", "Waiting for the full checks, then the reviews are read once more."
     return state, description
 

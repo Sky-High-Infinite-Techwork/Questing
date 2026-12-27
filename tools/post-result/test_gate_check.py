@@ -43,6 +43,7 @@ class Repo(t.FakeGitHub):
         super().__init__(**kw)
         self.statuses, self.queue, self.before = [], list(queue), before
         self.parents, self.pulls, self.calls = [MAIN, HEAD], [24], 0
+        self.run = {"id": 70, "status": "in_progress", "run_attempt": 1}  # the full checks on the queue's commit
 
     def __call__(self, method, path, token, body=None):
         self.calls += 1
@@ -59,6 +60,8 @@ class Repo(t.FakeGitHub):
         if "/matching-refs/" in path:
             wanted = path.split("matching-refs/heads/")[1]
             return [{"object": {"sha": sha}} for name, sha in self.queue if name.startswith(wanted)]
+        if path.endswith("/actions/runs/%d" % self.run["id"]):
+            return dict(self.run)
         if re.search(r"/commits/[0-9a-f]{40}$", path):
             return {"parents": [{"sha": p} for p in self.parents]}
         return super().__call__(method, path, token, body)
@@ -93,9 +96,11 @@ def comment(repo, number=24, is_pull=True):
     return fire(repo, "issue_comment", {"action": "created", "issue": issue})
 
 
-def full_checks(repo, action, branch=BRANCH):
+def full_checks(repo, action, branch=BRANCH, attempt=1, now=None):
+    """The event for one attempt. now: how the run really stands when the event is handled, if that is something else."""
+    repo.run.update(now or {"status": "completed" if action == "completed" else "queued", "run_attempt": attempt})
     return fire(repo, "workflow_run", {"action": action, "workflow_run": {
-        "event": "merge_group", "head_branch": branch, "head_sha": GROUP}})
+        "id": 70, "run_attempt": attempt, "event": "merge_group", "head_branch": branch, "head_sha": GROUP}})
 
 
 class OnThePullRequest(unittest.TestCase):
@@ -209,6 +214,38 @@ class InTheMergeQueue(unittest.TestCase):
         self.assertEqual(repo.on(GROUP)[0], "pending")
         self.assertEqual(repo.on(HEAD)[0], "success")
         full_checks(repo, "completed")
+        self.assertEqual(repo.on(GROUP)[0], "success")
+
+    def test_a_slow_start_does_not_undo_the_last_answer(self):
+        done = {"status": "completed", "run_attempt": 1}
+        repo = Repo(comments=reviews())
+        full_checks(repo, "completed")
+        full_checks(repo, "requested", now=done)
+        self.assertEqual([s["state"] for s in repo.statuses if s["sha"] == GROUP], ["success"])
+
+    def test_checks_that_finish_while_a_slow_start_posts_are_seen(self):
+        def finish(repo, method, path):
+            if method == "POST" and path.endswith("/statuses/" + GROUP):
+                repo.before = None
+                full_checks(repo, "completed")
+        repo = Repo(comments=reviews(), before=finish)
+        full_checks(repo, "requested")
+        self.assertEqual([s["state"] for s in repo.statuses if s["sha"] == GROUP], ["success", "pending", "success"])
+
+    def test_a_new_run_of_the_full_checks_waits_again(self):
+        again = {"status": "in_progress", "run_attempt": 2}
+        repo = Repo(comments=reviews())
+        full_checks(repo, "completed")
+        full_checks(repo, "requested", attempt=2)
+        self.assertEqual(repo.on(GROUP)[0], "pending")
+        full_checks(repo, "completed", attempt=1, now=again)  # the first run's end, handled late
+        self.assertEqual(repo.on(GROUP)[0], "pending")
+        full_checks(repo, "completed", attempt=2)
+        self.assertEqual(repo.on(GROUP)[0], "success")
+
+    def test_the_end_counts_even_if_github_still_shows_it_running(self):
+        repo = Repo(comments=reviews())
+        full_checks(repo, "completed", now={"status": "in_progress", "run_attempt": 1})
         self.assertEqual(repo.on(GROUP)[0], "success")
 
     def test_not_ready_is_red_at_once(self):
