@@ -109,7 +109,7 @@ GitHub blocks `pull_request_target` in public repos, so `review-gate-nudge.yml` 
 
 On the queue's commit, the status link ends in a note such as `#full-checks-123-1-done`: the full checks run, its attempt, and whether it finished. Later looks read these notes, because GitHub's own record can lag behind. Leave them in place.
 
-All of the repo's workflows share about 1,000 calls to GitHub an hour. Each of this job's logs ends with how many are left.
+All of the repo's workflows share one hourly limit on calls to GitHub. It read 5,000 on December 27, 2026. Each of this job's logs ends with how many are left.
 
 Its own job is called `review-gate-run`. Where the gate reads a PR's checks, on section PRs too, it leaves that job out, because it can't wait for itself.
 
