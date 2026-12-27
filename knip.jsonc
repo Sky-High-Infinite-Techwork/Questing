@@ -1,9 +1,0 @@
-{
-  "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
-  "workspaces": {
-    "app": {
-      // Here for the build line and the simulated phone run. Remove this once either one reads it.
-      "ignoreDependencies": ["expo-constants"],
-    },
-  },
-}
