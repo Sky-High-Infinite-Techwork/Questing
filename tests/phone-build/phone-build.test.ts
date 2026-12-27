@@ -43,7 +43,7 @@ for (const [name, value] of badSettings) {
 const good: AndroidFile = {
   summary: `package: name='${id}' versionCode='1203' versionName='0.1.0' compileSdkVersion='36'
 uses-permission: name='android.permission.INTERNET'
-uses-permission: name='android.permission.READ_EXTERNAL_STORAGE' maxSdkVersion='32'
+uses-permission: name='android.permission.VIBRATE'
 uses-permission: name='${id}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
 application-label:'Questing Test'
 native-code: 'arm64-v8a' 'x86_64'`,
@@ -104,6 +104,14 @@ const wrongApps: [what: string, file: AndroidFile, message: RegExp][] = [
     "a new permission",
     add("summary", "uses-permission-sdk-23: name='android.permission.CAMERA'"),
     /asks for android\.permission\.CAMERA/,
+  ],
+  [
+    "a permission from Expo's own project",
+    add(
+      "summary",
+      "uses-permission: name='android.permission.READ_EXTERNAL_STORAGE' maxSdkVersion='32'",
+    ),
+    /asks for android\.permission\.READ_EXTERNAL_STORAGE/,
   ],
   ["another signer", swap("signers", "fac6", "0000"), /test key/],
   [
