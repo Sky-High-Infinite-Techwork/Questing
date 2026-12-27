@@ -368,6 +368,14 @@ def field(body, name):
     return m.group(1).lower() if m else None
 
 
+def result_text(body):
+    """What a result says to the people who read it. A hidden comment proves nothing, so it is taken out. What follows one
+    that spans lines stays on its own line. A fail is read as it is, because it blocks wherever it stands."""
+    if field(body, "Verdict") == "fail":
+        return body
+    return re.sub(r"<!--.*?(-->|\Z)", lambda m: "\n" * (len(m.group().splitlines()) > 1), body, flags=re.S)
+
+
 def leases_for(comments, role, sha):
     marker = lease_marker(role, sha)
     found = []
@@ -419,6 +427,7 @@ def outside_model(seat, model):
 def left_out(role, body):
     """The lines a final probe pass, a plan-check pass or a phone-check pass did not fill in. Empty for every other
     result: a fail blocks whatever it says."""
+    body = result_text(body)
     lines = {"plan-check": PLAN_LINES, "phone-check": PHONE_LINES,
              "probe": PROBE_LINES if field(body, "Final") == "yes" else ()}.get(role, ())
     if field(body, "Verdict") != "pass":
@@ -427,15 +436,14 @@ def left_out(role, body):
     for name in lines:
         # A bullet, a number, a heading, bold or code marks are fine. The answer must be on the same line, or an empty
         # line would borrow the next one.
-        label = r"[ \t>*_`#+-]*(?:\d+[.)])?[ \t*_`]*%s[ \t*_`]*:(.*)" % name
-        answers = [m.group(1) for m in (re.match(label, line, re.I) for line in body.splitlines()) if m]
-        # Hidden comments, and an example like <what you ran> on its own, are not answers.
-        seen = [re.sub(r"<!--.*?(-->|$)", "", answer) for answer in answers]
+        label = r"[ \t>*_`#+-]*(?:\d+[.)][ \t*_`]*)?%s[ \t*_`]*:(.*)" % name
+        seen = [m.group(1) for m in (re.match(label, line, re.I) for line in body.splitlines()) if m]
         if name in PLAN_LINES:
             if not any(PLAN_LINK.search(answer) for answer in seen):
                 missing.append(name)
             continue
-        said = ["" if re.fullmatch(r"[\W_]*<[^<>]*>[\W_]*", answer) else re.sub(r"[\W_]+", " ", answer).strip().lower()
+        # An example like <what you ran> on its own is not an answer.
+        said = ["" if re.fullmatch(r"[\W_]*<(?=[^<>]*[^\W_])[^<>]*>[\W_]*", answer) else re.sub(r"[\W_]+", " ", answer).strip().lower()
                 for answer in seen]
         if all(answer in UNFILLED and (name, answer) != ("Not tested", "nothing") for answer in said):
             missing.append(name)
@@ -446,11 +454,22 @@ def result_prefix(role, sha):
     return "<!-- questing-result role=%s sha=%s seat=" % (role, sha)
 
 
-def thin_passes(comments, role, sha):
-    """(seat, the lines left out) for each pass on this head that does not count, because it leaves lines out."""
+def why_incomplete(role, body):
+    """Why this pass counts for nothing as it was posted. Empty when it is complete, and for a fail, which always blocks."""
+    body = result_text(body)
+    if not field(body, "Verdict"):
+        return "it shows no verdict"
+    if role in FINAL_ROLES and field(body, "Verdict") == "pass" and field(body, "Final") != "yes":
+        return "it is not marked final"
+    missing = left_out(role, body)
+    return "it leaves out: " + ", ".join(missing) if missing else ""
+
+
+def incomplete_passes(comments, role, sha):
+    """(seat, why) for each pass on this head that does not count, because of how it was posted."""
     bodies = [c.get("body") or "" for c in comments]
-    return [(field(body, "Seat"), left_out(role, body)) for body in bodies
-            if result_prefix(role, sha) in body and left_out(role, body)]
+    return [(field(body, "Seat"), why_incomplete(role, body)) for body in bodies
+            if result_prefix(role, sha) in body and why_incomplete(role, body)]
 
 
 def results_for(comments, role, sha):
@@ -459,11 +478,12 @@ def results_for(comments, role, sha):
     for c in comments:
         body = c.get("body") or ""
         if prefix in body:
+            body = result_text(body)
             if (field(body, "Provider") == "openrouter" and field(body, "Verdict") == "pass"
                     and not outside_model(field(body, "Seat"), field(body, "Model"))):
                 continue  # a pass that does not prove who made the model counts for nothing
-            if left_out(role, body):
-                continue  # nor does a pass that leaves out a line it must fill in. Its seat may post again
+            if why_incomplete(role, body):
+                continue  # nor does a pass that is not final, or hides or leaves out a line. It holds no place, and its seat may post again
             found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
                           "verdict": field(body, "Verdict"), "model": field(body, "Model"),
                           "final": (field(body, "Final") or "no") == "yes"})
@@ -538,10 +558,6 @@ def check_pause_all(repo, token):
 
 def independent_provider(provider, builders):
     return provider in PROVIDERS and (provider == "human" or provider not in builders)
-
-
-def needs_final(role, passes):
-    return role in FINAL_ROLES and not any(r["final"] for r in passes)
 
 
 def places(seats):
@@ -619,16 +635,12 @@ def review_slots(a, comments, builders, risky, posting=False):
     if places(finished) < limit:
         return active, limit - places(finished)
 
-    # A third review is only useful if it can supply all missing evidence.
+    # A third review is only useful if it comes from another company and none has yet.
     passes = [r for r in counted if r["verdict"] == "pass" and r["seat"]]
-    missing_provider = not any(independent_provider(r["provider"], providers) for r in passes)
-    missing_final = needs_final(a.role, passes)
-    if not (missing_provider or missing_final):
+    if any(independent_provider(r["provider"], providers) for r in passes):
         raise Refused(full)
-    if missing_provider and not independent_provider(a.provider, providers):
+    if not independent_provider(a.provider, providers):
         raise Refused("This role needs a checker from another company or a human.")
-    if posting and a.verdict == "pass" and missing_final and not a.final:
-        raise Refused("This role needs a final review. Run the full check before using --final.")
     return active, 1
 
 
@@ -682,7 +694,8 @@ def do_result(a, token):
     if not a.model:
         raise Refused("--model is required for a result, so the model used can be checked. Nothing was posted.")
     builders = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
-    risky = bool(builders[3]) and base_ref(a.repo, a.pr, token) == "main"
+    into_main = base_ref(a.repo, a.pr, token) == "main"
+    risky = bool(builders[3]) and into_main
     check_model(a, builders, risky)
     comments = list_comments(a.repo, a.pr, token)
     leases, limit = review_slots(a, comments, builders, risky, posting=True)
@@ -699,6 +712,9 @@ def do_result(a, token):
     elif a.notes:
         notes = a.notes
     body = build_result(a.role, a.sha, a.seat, a.provider, a.verdict, notes, a.pr, a.model, a.final)
+    if into_main and a.role in FINAL_ROLES and a.verdict == "pass" and not a.final:
+        raise Refused("On a PR into main, a %s pass counts only when it is final. Do the full check, then add --final. "
+                      "Nothing was posted." % a.role)
     missing = left_out(a.role, body)
     if missing and a.role == "plan-check":
         raise Refused("A plan-check pass must link the plan's passed check, on one line: 'Plan check: <link>'. The link "
@@ -1224,15 +1240,12 @@ def look_at_gate(a, token):
                 state += " (OpenRouter seats count as one. The other must be a native seat or a person)"
             if any(r["verdict"] == "same-model" for r in res):
                 state += " (a pass used the builder's model, which does not count here)"
-        elif into_main and needs_final(role, passes):
-            state = "needs a final big pass (Final: yes)"
         if role in required_roles:
-            for seat, missing in thin_passes(comments, role, sha):
-                thin = "the %s by %s does not count, because it leaves out: %s" % (
-                    "final pass" if role in FINAL_ROLES else "pass", seat, ", ".join(missing))
-                print("%s: %s" % (role, thin))
+            for seat, why in incomplete_passes(comments, role, sha):
+                skipped = "the pass by %s does not count, because %s" % (seat, why)
+                print("%s: %s" % (role, skipped))
                 if state != "ok":
-                    state += "; " + thin
+                    state += "; " + skipped
         if role in required_roles and state != "ok":
             problems.append("%s: %s" % (role, state))
         if role == "compliance" and fails:
@@ -1308,7 +1321,7 @@ def main(argv=None):
     p.add_argument("--seat", help="your seat name, one per agent or person, like claude-2 or brother")
     p.add_argument("--provider", choices=PROVIDERS, help="claude, gpt, grok, human or openrouter")
     p.add_argument("--model", help="the model you used, like opus or gpt-top. Use 'human' if you are a person")
-    p.add_argument("--final", action="store_true", help="this is the final big pass before merging to main")
+    p.add_argument("--final", action="store_true", help="this is the full check of a PR into main. A critic, shield or probe pass there needs it")
     p.add_argument("--verdict", choices=VERDICTS, help="required for result")
     p.add_argument("--file", help="markdown file with the findings, added under the result")
     p.add_argument("--notes", help="short findings text, if there is no file")

@@ -349,7 +349,7 @@ class PullRequest(github.FakeGitHub):
 class WholeRunTests(unittest.TestCase):
     """The real lease, result and gate code, with GitHub, the box and the model faked."""
 
-    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None, moved=(), line="+moved"):
+    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None, moved=(), line="+moved", final=True):
         self.box, self.asked = FakeBox(), []  # what was asked of OpenRouter before the review itself
         self.box.diffs.update({path: line + "\n" for path in moved})
         out = io.StringIO()
@@ -361,7 +361,7 @@ class WholeRunTests(unittest.TestCase):
                 mock.patch.object(tool, "Sandbox", lambda *_: self.box), \
                 mock.patch.object(tool, "money_left", lambda: self.asked.append("credit") or credit), mock.patch.object(tool, "check_own_copy", own_copy), \
                 mock.patch.object(tool.time, "sleep"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            code = tool.main(["--pr", "24", "--final", "--post"])
+            code = tool.main(["--pr", "24", "--post"] + ["--final"] * final)
             gate = tool.board.main(["gate", "--pr", "24"])
         return code, gate, out.getvalue()
 
@@ -374,6 +374,12 @@ class WholeRunTests(unittest.TestCase):
                 self.assertEqual((code, gate), (0, 0), out)
                 self.assertTrue(self.box.closed)
                 self.assertNotIn("Only the section says this", str(model.sent))  # read here, never sent
+
+    def test_a_run_whose_passes_would_not_count_stops_before_it_costs_anything(self):
+        fake, model = PullRequest("claude"), Model(*full_review())
+        code, _, out = self.run_tool(fake, model, final=False)
+        self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
+        self.assertIn("Add --final", out)
 
     def test_openrouter_alone_is_not_two_checkers(self):
         code, gate, out = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
