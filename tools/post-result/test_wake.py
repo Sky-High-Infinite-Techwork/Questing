@@ -22,6 +22,7 @@ def ago(minutes):
 
 
 GREEN = [{"name": n, "status": "completed", "conclusion": "success"} for n in ("soft-checks", "full-checks")]
+PHONES = [{"name": n, "status": "in_progress", "conclusion": None} for n in wake.pr.PHONE_CHECKS]
 IDS = itertools.count(1)
 
 
@@ -224,6 +225,93 @@ class SendTests(unittest.TestCase):
         self.refused(Board(checks=GREEN[1:]), "soft-checks")
         self.refused(Board(checks=[dict(GREEN[0], conclusion="skipped"), GREEN[1]]), "soft-checks")
         self.assertEqual(send(Board(), round="6")[0], 0)
+
+    def test_the_ask_does_not_wait_for_running_phones_and_says_so(self):
+        """One phone, both, or one queued: the first line is the same as with everything green, and one ask goes out."""
+        green = Live()
+        send(green)
+        first = green.comments[0]["body"].split("\n")[0]
+        for running in (PHONES, PHONES[:1], PHONES[1:], [dict(PHONES[0], status="queued"), PHONES[1]]):
+            with self.subTest(running):
+                done = [dict(p, status="completed", conclusion="success") for p in PHONES if p["name"] not in
+                        [r["name"] for r in running]]
+                board = Live(checks=GREEN + running + done)
+                self.assertEqual(send(board)[0], 0)
+                self.assertEqual([c[1] for c in board.changes], ["labels", "comments"])
+                body = board.comments[0]["body"]
+                self.assertEqual(body.split("\n")[0], first)
+                self.assertIn("Still running: %s. This PR can't merge until both simulated phones pass on this head."
+                              % " and ".join(r["name"] for r in running), body)
+                self.assertIn("Hold only the probe result until both have passed,", body)
+                self.assertTrue(body.endswith(wake.ask_marker("dot", HEAD)))
+                self.refused_again(board)
+
+    def test_a_finished_or_skipped_phone_leaves_the_ask_as_it_was(self):
+        green = Live()
+        send(green)
+        for end in ("success", "skipped"):
+            board = Live(checks=GREEN + [dict(p, status="completed", conclusion=end) for p in PHONES])
+            self.assertEqual(send(board)[0], 0)
+            self.assertEqual(board.comments[0]["body"], green.comments[0]["body"])
+
+    def test_a_failed_phone_stops_the_ask_even_while_the_other_runs(self):
+        for end in ("failure", "cancelled", "timed_out"):
+            for bad in (0, 1):
+                ended = dict(PHONES[bad], status="completed", conclusion=end)
+                self.refused(Board(checks=GREEN + [ended, PHONES[1 - bad]]), "ended with " + end)
+
+    def test_only_the_two_phones_may_still_run(self):
+        for name in ("soft-checks", "full-checks", "phone-journeys-needed", "phone-journeys-iphone-2", "other"):
+            others = [c for c in GREEN if c["name"] != name]
+            running = {"name": name, "status": "in_progress", "conclusion": None}
+            self.refused(Board(checks=others + PHONES + [running]), name + " (not finished)")
+        self.refused(Board(checks=GREEN[:1] + PHONES), "not finished")
+        self.refused(Board(checks=GREEN[1:] + PHONES), "not finished")
+        self.refused(Board(checks=[dict(GREEN[0], conclusion="skipped"), GREEN[1]] + PHONES), "soft-checks")
+
+    def test_the_probe_alone_waits_for_the_phones(self):
+        """Its result needs both phones, so an ask before that would wake a seat for nothing."""
+        self.refused(Board(checks=GREEN + PHONES), "phone-journeys-iphone (not finished)", roles="probe")
+        board = Live(checks=GREEN + PHONES)
+        self.assertEqual(send(board, roles="critic,shield")[0], 0)
+        self.assertIn("Still running", board.comments[0]["body"])
+        self.assertNotIn("probe", board.comments[0]["body"])
+
+    def test_after_early_reviews_a_rerun_phone_needs_only_the_missing_probe(self):
+        """The seat posted critic and shield while the phones ran, and its probe lease ran out."""
+        done = [ask(50), result("dot", 45), result("dot", 45, "shield")]
+        passed = [dict(p, status="completed", conclusion="success") for p in PHONES]
+        board = Live(done, labels=["wake:dot"], risky=True, checks=GREEN + passed)
+        self.refused(board, "already has this head")
+        self.assertEqual(send(board, roles="probe")[0], 0)
+        self.assertNotIn("Still running", board.comments[-1]["body"])
+        self.refused_again(board, roles="probe")
+
+    def test_a_fix_after_early_reviews_is_asked_for_again(self):
+        """A phone failed after the reviews. The old head can't be asked for again, and the new head can, once."""
+        reviewed = [ask(50)] + [result("dot", 45, role) for role in ("critic", "shield")]
+        failed = [dict(PHONES[0], status="completed", conclusion="failure")]
+        board = Live(reviewed, labels=["wake:dot"], risky=True, checks=GREEN + failed)
+        self.refused(board, "ended with failure", roles="probe")
+        new = "b" * 40
+        board.pull["head"] = {"sha": new}
+        board.checks = GREEN + PHONES
+        self.refused(board, "not the head", round="2")
+        self.assertEqual(send(board, sha=new, round="2")[0], 0)
+        self.assertIn("critic, shield and probe roles, marked final. Head %s. Round 2." % new,
+                      board.comments[-1]["body"])
+        self.refused_again(board, sha=new, round="2")
+
+    def test_phones_that_finish_between_two_reads_do_not_lose_the_ask(self):
+        class Finishes(Live):
+            def __call__(self, method, path, token, body=None):
+                answer = super().__call__(method, path, token, body)
+                if "/check-runs" in path:
+                    self.checks = GREEN + [dict(p, status="completed", conclusion="success") for p in PHONES]
+                return answer
+        board = Finishes(checks=GREEN + PHONES)
+        self.assertEqual(send(board)[0], 0)
+        self.assertNotIn("Still running", board.comments[0]["body"])
 
     def test_a_push_during_the_checks_stops_the_ask(self):
         class Moves(Board):
@@ -432,15 +520,36 @@ class WaitTests(unittest.TestCase):
         self.stops("not the head", lambda: self.board.pull["head"].update(sha="b" * 40))
         self.assertEqual(len(self.sleeps), 1)
 
-    def test_waits_for_a_27_minute_phone_check_then_asks_once(self):
-        phone = {"name": "phone-journeys-iphone", "status": "in_progress"}
+    def test_asks_when_soft_and_full_pass_and_does_not_wait_for_the_phones(self):
+        self.board.checks = [GREEN[0], dict(GREEN[1], status="in_progress", conclusion=None)] + PHONES
+
+        def finish_full():
+            if self.elapsed >= 4 * 60:
+                self.board.checks = GREEN + PHONES
+
+        code, out = self.wait(finish_full)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.elapsed, 4 * 60)
+        self.assertEqual([c[1] for c in self.board.changes], ["labels", "comments"])
+        self.assertIn("Still running: phone-journeys-iphone and phone-journeys-android.",
+                      self.board.comments[0]["body"])
+
+    def test_a_phone_that_fails_during_the_wait_stops_it(self):
+        self.board.checks = GREEN[:1] + PHONES
+        failed = dict(PHONES[1], status="completed", conclusion="failure")
+        self.stops("phone-journeys-android ended with failure",
+                   lambda: setattr(self.board, "checks", GREEN[:1] + [PHONES[0], failed]))
+        self.assertEqual(len(self.sleeps), 1)
+
+    def test_the_probe_alone_waits_27_minutes_for_a_phone_then_asks_once(self):
+        phone = dict(PHONES[0])
         self.board.checks = GREEN + [phone]
 
         def finish_phone():
             if self.elapsed >= 27 * 60:
                 phone.update(status="completed", conclusion="success")
 
-        code, out = self.wait(finish_phone)
+        code, out = self.wait(finish_phone, "--roles", "probe")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.elapsed, 27 * 60)
         self.assertEqual([c[1] for c in self.board.changes], ["labels", "comments"])
