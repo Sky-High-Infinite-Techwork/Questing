@@ -14,7 +14,9 @@ A journey is one thing a person does from start to end, like posting a job and h
 
 Every journey starts with an empty Postgres 16, the real migrations, the made-up people, the real built server and a clean app. So their order never matters. The runner finds the files by itself, and finding none is a failure.
 
-You need Postgres 16. On Ubuntu: `sudo apt install postgresql-16`. On a Mac: `brew install postgresql@16`.
+It uses the Postgres 16 on your machine. On a Mac you must install it: `brew install postgresql@16`. On Linux, a machine without one uses a pinned copy that `npm ci` brings, so there is nothing to install. The run says so when it does. To use your own: `sudo apt install postgresql-16`.
+
+The copy is `@embedded-postgres/linux-x64` or `linux-arm64`, a community package with the PostgreSQL programs. It is only for these tests. When you raise its version, stay on 16 and check its files against [the builds it packs](https://github.com/zonkyio/embedded-postgres-binaries).
 
 ## Add a server journey
 
