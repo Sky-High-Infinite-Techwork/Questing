@@ -1,0 +1,12 @@
+# Types TEXT one letter at a time, like a person. On the iPhone, Maestro types the first letter and
+# then the rest in a burst, and the phone sometimes drops the whole burst (PR 309).
+# Never use it for a texted code: single numbers can't be kept out of the public logs.
+appId: ${APP_ID}
+---
+- evalScript: ${output.typed = 0}
+- repeat:
+    while:
+      true: ${output.typed < TEXT.length}
+    commands:
+      - inputText: ${TEXT[output.typed]}
+      - evalScript: ${output.typed = output.typed + 1}

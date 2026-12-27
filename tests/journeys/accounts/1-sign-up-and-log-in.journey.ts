@@ -4,7 +4,14 @@ import { statSync } from "node:fs";
 
 import { serverJourney } from "../server-journey.ts";
 import { newestCode, textsIn } from "../texts.ts";
-import { assertFailed, assertNothingLeaked, assertWorked, robin, tokenIn } from "./people.ts";
+import {
+  assertFailed,
+  assertNothingLeaked,
+  assertWorked,
+  robin,
+  tokenIn,
+  waitlist,
+} from "./people.ts";
 
 const { phone } = robin;
 
@@ -40,7 +47,14 @@ await serverJourney("Robin signs up, and logs in on a new phone", async (world) 
     emergencyContact: null,
     promiseAccepted: true,
   };
+
+  // Jackson is outside the area, so Robin can only join the waitlist, until they pick a town in it.
+  const outside = { ...answers, town: "Jackson" };
+  assertFailed(await send("finishOnboarding", outside, { token }), "outside_area");
+  assertWorked(await send("joinWaitlist", { town: "Jackson" }, { token }));
+  assert.deepEqual(await waitlist(world.databaseUrl), [{ phone, town: "Jackson" }]);
   assertWorked(await send("finishOnboarding", answers, { token }));
+  assert.deepEqual(await waitlist(world.databaseUrl), []);
 
   assertFailed(await send("requestSignUpCode", robin), "number_taken");
   assertWorked(await send("requestLogInCode", { phone }));
@@ -51,8 +65,12 @@ await serverJourney("Robin signs up, and logs in on a new phone", async (world) 
   for (const each of [token, newToken]) {
     const account = await send("loadMyAccount", {}, { token: each });
     assertWorked(account);
-    const { firstName, town } = account.data as { firstName: string; town: string | null };
-    assert.deepEqual({ firstName, town }, { firstName: "Robin", town: "Afton" });
+    const { firstName, town, isIdVerified } = account.data as Record<string, unknown>;
+    assert.deepEqual(
+      { firstName, town, isIdVerified },
+      { firstName: "Robin", town: "Afton", isIdVerified: false },
+      "sign-up finishes without an ID check",
+    );
   }
   assertFailed(await send("loadMyAccount", {}, { token: "not a token" }), "not_signed_in");
   await assertNothingLeaked(world, [token, newToken]);

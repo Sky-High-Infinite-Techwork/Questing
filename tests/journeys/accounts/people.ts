@@ -5,6 +5,7 @@ import { connectDatabase } from "../../../server/prisma/client.ts";
 import type { Database } from "../seed/world.ts";
 import type { serverJourney } from "../server-journey.ts";
 import { textsIn } from "../texts.ts";
+import type { World } from "../world.ts";
 
 type Tools = Parameters<Parameters<typeof serverJourney>[1]>[0];
 type Answer = Awaited<ReturnType<Tools["send"]>>;
@@ -41,8 +42,18 @@ export async function withDatabase<T>(url: string, ask: (db: Database) => Promis
   }
 }
 
+/** Who is on the waitlist, and for which town. */
+export function waitlist(databaseUrl: string): Promise<{ phone: string; town: string }[]> {
+  return withDatabase(databaseUrl, (db) =>
+    db.waitlistEntry.findMany({ select: { phone: true, town: true } }),
+  );
+}
+
 /** No code, phone number or token in what the server printed, and no code or token in the database. */
-export async function assertNothingLeaked(world: Tools, tokens: string[] = []): Promise<void> {
+export async function assertNothingLeaked(
+  world: Pick<World, "textsFile" | "databaseUrl" | "serverLog">,
+  tokens: string[] = [],
+): Promise<void> {
   const texts = textsIn(world.textsFile);
   const saved = await withDatabase(world.databaseUrl, async (db) =>
     JSON.stringify([await db.loginCode.findMany(), await db.session.findMany()]),

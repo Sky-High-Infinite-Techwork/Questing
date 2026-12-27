@@ -10,6 +10,11 @@ export function textsIn(file: string): Text[] {
   return lines.map((line) => JSON.parse(line) as Text);
 }
 
+/** Every code texted so far, to keep them out of what a run shows. */
+export function codesIn(file: string): string[] {
+  return textsIn(file).map(({ code }) => code);
+}
+
 /** The phone is written like +13075550100. */
 export function newestCode(file: string, phone: string): string {
   const text = textsIn(file)
