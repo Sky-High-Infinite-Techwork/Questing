@@ -14,10 +14,3 @@ askForCommit();
 AppState.addEventListener("change", (state) => {
   if (state === "active") askForCommit();
 });
-
-// Temporary (PR 309): shows whether the app's own program keeps running. It comes out before the merge.
-const opened = Date.now();
-setInterval(() => {
-  const at = Math.round((Date.now() - opened) / 1000);
-  fetch(`${serverUrl}/alive-${String(at)}`).catch(() => null);
-}, 4000);

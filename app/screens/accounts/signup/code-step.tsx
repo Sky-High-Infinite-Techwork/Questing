@@ -44,10 +44,6 @@ export function CodeStep({ code, isChecking, onChange, onResend }: Props) {
           accessibilityLabel="6-digit code"
           value={code}
           onChangeText={(typed) => {
-            // Temporary (PR 309): how many numbers the app heard, never which.
-            if (process.env.EXPO_PUBLIC_QUESTING_JOURNEY) {
-              fetch(`http://localhost:4310/heard-${String(typed.length)}`).catch(() => null);
-            }
             onChange(typed.replace(/\D/g, "").slice(0, CODE_LENGTH));
           }}
           inputMode="numeric"
