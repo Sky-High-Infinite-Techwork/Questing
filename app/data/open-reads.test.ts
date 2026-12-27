@@ -315,7 +315,7 @@ test("past 50 MB the ones opened longest ago go, and things waiting to send stay
     await run(add, "older", Date.now() - 2 * DAY, 26 * MEGABYTE);
     await run(add, "newer", Date.now() - DAY, 24 * MEGABYTE);
     await run(`INSERT INTO outbox VALUES
-      (1, 'id', 'saveQuest', '{}', '', NULL, '{}', '[]', 0, 0, 'waiting', '', 0)`);
+      (1, 'id', 'saveQuest', '{}', '', NULL, '{}', '[]', 0, 0, 'waiting', '', 0, 0)`);
   });
   await save(reads, "loadMyAccount", {}, account);
   const left = await store.read("SELECT input FROM answers ORDER BY opened_at");
