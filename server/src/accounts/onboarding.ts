@@ -1,5 +1,6 @@
 // What a signed-in person does next: join the waitlist or finish onboarding, and load their account.
 import * as contracts from "@questing/shared/actions/accounts";
+import { isJobType } from "@questing/shared/job-types";
 import { isServiceTown } from "@questing/shared/service-area";
 
 import type { PrismaClient } from "../../prisma/generated/client.ts";
@@ -28,6 +29,13 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
             ok: false,
             code: "outside_area",
             message: "Questing isn’t open in that town yet. Go back and join the waitlist.",
+          };
+        }
+        if (!jobTypes.every(isJobType)) {
+          return {
+            ok: false,
+            code: "bad_input",
+            message: "Something is missing or not right. Check it and try again.",
           };
         }
         const contact = answers.emergencyContact;

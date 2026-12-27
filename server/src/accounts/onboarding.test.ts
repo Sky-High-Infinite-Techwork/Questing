@@ -11,7 +11,7 @@ const answers = {
   travelRadiusMiles: 25,
   findsWork: true,
   postsQuests: false,
-  jobTypes: ["Yard work"],
+  jobTypes: ["Yard cleanup"],
   emergencyContact: { name: "Sam Lee", phone: "307-555-0177", relationship: "Friend" },
   promiseAccepted: true,
 };
@@ -51,7 +51,7 @@ await onboardingTest("the answers are saved to the person who sent them", async 
   const saved = await world.profile();
   assert.deepEqual(
     [saved.town, saved.travelRadiusMiles, saved.findsWork, saved.postsQuests, saved.jobTypes],
-    ["Afton", 25, true, false, ["Yard work"]],
+    ["Afton", 25, true, false, ["Yard cleanup"]],
   );
   assert.deepEqual(
     [saved.emergencyName, saved.emergencyPhone, saved.emergencyRelationship],
@@ -59,6 +59,29 @@ await onboardingTest("the answers are saved to the person who sent them", async 
   );
   const other = await world.db.profile.findUniqueOrThrow({ where: { accountId: world.otherId } });
   assert.equal(other.town, null);
+});
+
+await onboardingTest("one unknown kind of work rejects the whole submission", async (world) => {
+  await world.send("joinWaitlist", { town: elsewhere });
+  const before = await world.profile();
+  const answer = await world.send("finishOnboarding", {
+    ...answers,
+    jobTypes: ["Moving", "Yard work"],
+  });
+  assert.partialDeepStrictEqual(answer, { ok: false, code: "bad_input" });
+  assert.deepEqual(await world.profile(), before);
+  assert.equal(await world.db.waitlistEntry.count(), 1);
+});
+
+await onboardingTest("someone who only posts can choose no kinds of work", async (world) => {
+  const answer = await world.send("finishOnboarding", {
+    ...answers,
+    findsWork: false,
+    postsQuests: true,
+    jobTypes: [],
+  });
+  assert.deepEqual(answer, { ok: true, data: { accountId: world.accountId } });
+  assert.deepEqual((await world.profile()).jobTypes, []);
 });
 
 await onboardingTest("sending the answers again replaces them", async (world) => {
