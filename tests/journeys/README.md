@@ -22,16 +22,18 @@ You need Postgres 16. On Ubuntu: `sudo apt install postgresql-16`. On a Mac: `br
 
 ```ts
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 
 import { serverJourney } from "../server-journey.ts";
 
 await serverJourney("Pat posts a job", async ({ send }) => {
-  const refused = await send("postQuest", {});
+  const tap = { requestId: randomUUID(), happenedAt: new Date().toISOString() };
+  const refused = await send("postQuest", {}, { tap });
   assert.equal(refused.ok, false);
 });
 ```
 
-`send(name, input, token)` sends a real action over HTTP, signed in when you give it a session token. `serverUrl` and `databaseUrl` are there for anything else. When a journey fails, it prints what the server printed.
+`send(name, input, { token, tap })` sends a real action over HTTP, with the headers the app sends. Give it a session `token` to be signed in. Give it a `tap` when the action changes something, because the server refuses it without one. Send the same `tap` again to try a repeat. `serverUrl` and `databaseUrl` are there for anything else. When a journey fails, it prints what the server printed.
 
 ## Add a phone journey
 

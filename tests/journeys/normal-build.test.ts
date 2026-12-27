@@ -33,25 +33,37 @@ async function runExpo(settings: Record<string, string>, ...words: string[]): Pr
   return stdout;
 }
 
-/** The app's finished code, readable because it is not turned into bytecode. */
-async function appCode(settings: Record<string, string>): Promise<string> {
+/** Every file inside the finished app, like "/app/App.tsx". The app's source map lists them. */
+async function filesInApp(settings: Record<string, string>): Promise<string[]> {
   const folder = await mkdtemp(join(tmpdir(), "app-code-"));
   try {
-    const where = ["--platform", "android", "--no-bytecode", "--output-dir", folder];
-    await runExpo(settings, "export", ...where);
-    const files = (await readdir(folder, { recursive: true })).filter((file) =>
-      file.endsWith(".js"),
+    const where = ["--platform", "android", "--no-bytecode", "--source-maps"];
+    await runExpo(settings, "export", ...where, "--output-dir", folder);
+    const maps = (await readdir(folder, { recursive: true })).filter((file) =>
+      file.endsWith(".map"),
     );
-    assert.ok(files.length > 0, "the export made no code");
-    return (await Promise.all(files.map((file) => readFile(join(folder, file), "utf8")))).join();
+    const files = await Promise.all(
+      maps.map(async (file) => {
+        const map = JSON.parse(await readFile(join(folder, file), "utf8")) as SourceMap;
+        return map.sections.flatMap((section) => section.map.sources);
+      }),
+    );
+    return files.flat();
   } finally {
     await rm(folder, { recursive: true });
   }
 }
+interface SourceMap {
+  readonly sections: readonly { readonly map: { readonly sources: readonly string[] } }[];
+}
 
+// It looks for the file, not for words in it, because the app's own code may use the same words.
 await test("only the phone run's app holds the probe", async () => {
-  assert.match(await appCode(phoneRun), /x-questing-app-commit/);
-  assert.doesNotMatch(await appCode(normal), /x-questing-app-commit/);
+  const probe = "/app/journey/probe.ts";
+  assert.ok((await filesInApp(phoneRun)).includes(probe));
+  const files = await filesInApp(normal);
+  assert.ok(files.includes("/app/App.tsx"), "the export listed none of the app's files");
+  assert.ok(!files.includes(probe));
 });
 
 await test("only the phone run's Android app allows plain http", async () => {
