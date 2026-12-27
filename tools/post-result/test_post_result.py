@@ -4,6 +4,9 @@ import importlib.util
 import io
 import os
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +24,9 @@ def now_iso(minutes_ago=0):
     return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+SUITE = 7  # the group GitHub puts one run's checks in
+
+
 class FakeGitHub:
     def __init__(self, head=HEAD, state="open", merged=False, comments=None, race=None,
                  body=BODY, issues=None, issue_comments=None,
@@ -28,6 +34,7 @@ class FakeGitHub:
         self.branch = branch
         self.labels = labels or []
         self.checks = checks
+        self.phone_runs = [{"id": 1, "check_suite_id": SUITE, "status": "completed"}]
         self.base = base
         self.files = files or []
         self.paused_issues = paused_issues or []
@@ -70,9 +77,11 @@ class FakeGitHub:
             return {"head": {"sha": self.head, "ref": self.branch}, "state": self.state, "merged": self.merged,
                     "body": self.body,
                     "base": {"ref": self.base, "sha": getattr(self, "base_sha", "b" * 40)},
-                    "labels": [{"name": n} for n in self.labels]}
+                    "changed_files": len(self.files), "labels": [{"name": n} for n in self.labels]}
         if method == "GET" and "/check-runs" in path:
-            return {"check_runs": list(self.checks or [])}
+            return {"total_count": len(self.checks or []), "check_runs": list(self.checks or [])}
+        if method == "GET" and "/actions/workflows/phone-journeys.yml/runs?head_sha=%s&event=pull_request&" % self.head in path:
+            return {"total_count": len(self.phone_runs), "workflow_runs": list(self.phone_runs)}
         if method == "GET" and "/issues/" in path and "/comments" not in path:
             num = int(path.rsplit("/", 1)[1])
             if num in self.issues:
@@ -1611,9 +1620,9 @@ class Tests(unittest.TestCase):
 IPHONE, ANDROID = pr.PHONE_CHECKS
 
 
-def phone(name, conclusion="success", cid=1, app="github-actions"):
+def phone(name, conclusion="success", cid=1, suite=SUITE):
     """A check run. conclusion None: still running."""
-    return {"id": cid, "name": name, "conclusion": conclusion, "app": {"slug": app},
+    return {"id": cid, "name": name, "conclusion": conclusion, "check_suite": {"id": suite},
             "status": "completed" if conclusion else "in_progress"}
 
 
@@ -1663,7 +1672,7 @@ class SectionIntoMain(unittest.TestCase):
                     out = self.blocked("- phones: %s ended with %s" % (name, end), checks=[phone(name, end), phone(other)])
                     self.assertNotIn("- phones: " + other, out)
             self.blocked("- phones: %s is not finished" % name, checks=[phone(name, None), phone(other)])
-            for checks in ([phone(other)], [phone(name, "skipped"), phone(other)], [phone(name, app="other"), phone(other)],
+            for checks in ([phone(other)], [phone(name, "skipped"), phone(other)], [phone(name, suite=8), phone(other)],
                            [phone(name + "-2"), phone(other)]):
                 self.blocked("- phones: %s did not run on this head" % name, checks=checks)
 
@@ -1686,7 +1695,8 @@ class SectionIntoMain(unittest.TestCase):
                 if "/check-runs" in path:
                     asked.append(path)
                     first = [phone("other", cid=i) for i in range(98)] + PHONES
-                    return {"check_runs": first if path.endswith("page=1") else [phone(IPHONE, "failure", 500)]}
+                    return {"total_count": 101,
+                            "check_runs": first if path.endswith("page=1") else [phone(IPHONE, "failure", 500)]}
                 return super().__call__(method, path, token, body)
         self.assertEqual(run(Pages(files=["app/x.ts"]), "gate", "--pr", "24")[0], 1)
         self.assertEqual(len(asked), 2)
@@ -1696,8 +1706,65 @@ class SectionIntoMain(unittest.TestCase):
         pr.api = fake
         self.assertEqual(pr.phone_problems("a/b", HEAD, "t", True), [IPHONE + " ended with failure"])
 
+    def test_only_the_phone_workflow_counts(self):
+        for own in ("failure", "cancelled", None):
+            for name, other in ((IPHONE, ANDROID), (ANDROID, IPHONE)):
+                self.blocked("- phones: " + name, checks=[phone(name, own, 4), phone(name, "success", 5, suite=8), phone(other)])
+        # Another workflow's check of the same name says nothing bad either.
+        self.ready(checks=PHONES + [phone(IPHONE, "failure", 5, suite=8)])
+
+    def test_a_phone_run_that_started_again_blocks_before_its_phones_are_listed(self):
+        fake = FakeGitHub(checks=PHONES)
+        fake.phone_runs.append({"id": 2, "check_suite_id": 9, "status": "queued"})
+        pr.api = fake
+        self.assertEqual(pr.phone_problems("a/b", HEAD, "t", True), ["a phone run on this head is not finished"])
+
+    def test_a_list_that_is_missing_or_cut_short_is_never_ready(self):
+        whole = {"/files": [{"filename": "docs/x.txt"}], "/check-runs": {"total_count": 2, "check_runs": PHONES},
+                 "/workflows/": {"total_count": 1, "workflow_runs": [{"id": 1, "check_suite_id": SUITE, "status": "completed"}]}}
+        bad = {"/files": (None, [], {}, [{}], [{"filename": ""}]),
+               "/check-runs": (None, {}, {"check_runs": PHONES}, {"total_count": 2}, {"total_count": 3, "check_runs": PHONES}),
+               "/workflows/": (None, {}, {"total_count": 1, "workflow_runs": []}, {"total_count": 0, "workflow_runs": None})}
+        for branch in ("section/x", "work"):
+            for part, answers in bad.items():
+                for answer in answers + (whole[part],):
+                    class Odd(FakeGitHub):
+                        def __call__(self, method, path, token, body=None):
+                            return answer if part in path else super().__call__(method, path, token, body)
+                    comments = [result_comment(i, role, HEAD, "dot", "gpt", "pass", notes=PLAN if role == "plan-check" else None)
+                                for i, role in enumerate(pr.GATE_ROLES + ("plan-check",))]
+                    with self.subTest(part, answer=answer, branch=branch):
+                        code, out, err = run(Odd(comments=comments, branch=branch, checks=PHONES, files=["docs/x.txt"]),
+                                             "gate", "--pr", "24")
+                        self.assertEqual(code, 0 if answer is whole[part] else 1, out + err)
+                        if code:
+                            self.assertIn("GitHub ", err)
+
+    def test_a_pr_that_changes_while_it_is_read_is_never_ready(self):
+        for later in ({"head": OLD}, {"base": "section/y"}):
+            class Moving(FakeGitHub):
+                def __call__(self, method, path, token, body=None):
+                    if "/check-runs" in path:
+                        answer = super().__call__(method, path, token, body)
+                        for key, value in later.items():
+                            setattr(self, key, value)
+                        return answer
+                    return super().__call__(method, path, token, body)
+            comments = [result_comment(i, role, HEAD, "dot", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES)]
+            code, out, err = run(Moving(comments=comments, files=["docs/x.txt"]), "gate", "--pr", "24")
+            self.assertEqual(code, 1, out)
+            self.assertIn("changed while the gate was reading it", err)
+
+    def test_a_plan_check_with_the_builders_model_never_counts(self):
+        for risky in (False, True):
+            self.blocked("- plan-check: needs 1 pass, has 0", risky=risky, plan_kw={"seat": "claude-5", "model": "sonnet"})
+
+    def test_says_when_the_workflows_changed(self):
+        self.assertIn("workflows: this PR changes them", self.ready(files=[".github/workflows/x.yml"], risky=True))
+        self.assertNotIn("workflows:", self.ready())
+
     def test_checks_or_files_that_can_not_be_read_are_never_ready(self):
-        for part in ("/check-runs", "/files"):
+        for part in ("/check-runs", "/files", "/workflows/"):
             class Down(FakeGitHub):
                 def __call__(self, method, path, token, body=None):
                     if part in path:
@@ -1798,13 +1865,55 @@ class OtherPullRequests(unittest.TestCase):
         self.assertNotIn("plan-check:", out)
 
     def test_the_gate_and_the_workflow_start_the_phones_for_the_same_files(self):
+        """Runs the workflow's own script on real commits, and asks the gate about the same files."""
         with open(os.path.join(HERE, "../../.github/workflows/phone-journeys.yml"), encoding="utf-8") as f:
             workflow = f.read()
-        self.assertEqual(re.findall(r"grep -v?q?E '([^']+)'", workflow)[:3],
-                         [pr.MARKDOWN_FILE, pr.APP_FILE, pr.PHONE_RUN_FILE])
-        self.assertIn('if [[ "$BASE_REF" == main && "$HEAD_REF" == section/* && -n "$code" ]]; then', workflow)
+        step = workflow.split("        id: detect\n", 1)[1]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n\n  iphone:", 1)[0])
+        names = ["app/x.ts", "app/caf\u00e9.ts", "app/a b.ts", "app/README.md", "app/n.mdx", "app/n.markdown", "server/x.ts",
+                 "shared/x.ts", "package.json", "package-lock.json", "app/package.json", "app/app.config.ts", "app/journey/x.md",
+                 "tests/journeys/README.md", "tests/x.ts", ".maestro/a.yaml", ".github/workflows/phone-journeys.yml",
+                 ".github/workflows/full-checks.yml", "README.md", "docs/x.txt", "docs/app/x.ts", "tools/package.json"]
+        with tempfile.TemporaryDirectory() as repo:
+            env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GITHUB_OUTPUT=os.path.join(repo, ".git/out"))
+
+            def git(*args):
+                return subprocess.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args, cwd=repo, env=env,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(change):
+                git("checkout", "-q", "--detach", start)
+                change()
+                git("add", "-A")
+                git("commit", "-q", "--allow-empty", "-m", "x")
+
+            def write(name):
+                os.makedirs(os.path.dirname(os.path.join(repo, name)), exist_ok=True)
+                with open(os.path.join(repo, name), "w", encoding="utf-8") as f:
+                    f.write("changed " + name)
+
+            git("init", "-q")
+            write("app/old.ts")
+            git("add", "-A")
+            git("commit", "-q", "-m", "x")
+            start = git("rev-parse", "HEAD")
+            cases = [([name], lambda name=name: write(name)) for name in names]
+            cases += [([], lambda: None), (["docs/new.ts", "app/old.ts"], lambda: write("docs/x") or git("mv", "app/old.ts", "docs/new.ts"))]
+            cases += [(["README.md", "docs/x.txt"], lambda: write("README.md") or write("docs/x.txt"))]
+            for files, change in cases:
+                commit(change)
+                for branch in ("section/x", "work"):
+                    with self.subTest(files, branch=branch):
+                        done = subprocess.run(("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script), cwd=repo, check=True,
+                                              capture_output=True, text=True, env=dict(env, BASE=start, BASE_REF="main", HEAD_REF=branch))
+                        said = done.stdout.strip().splitlines()[-1]
+                        self.assertEqual(said, "phones=%s" % str(pr.phones_needed(files, branch == "section/x")).lower())
+        # The rest of what decides whether a phone runs, and whether its answer is honest.
+        self.assertIn("\non:\n  pull_request:\n\nconcurrency:", workflow)
+        self.assertEqual(workflow.count("    if: needs.changes.outputs.phones == 'true'\n"), len(pr.PHONE_CHECKS))
+        self.assertNotIn("continue-on-error", workflow)
         for name in pr.PHONE_CHECKS:
-            self.assertRegex(workflow, r"(?m)^    name: %s$" % name)
+            self.assertRegex(workflow, r"(?m)^    name: %s\n    needs: changes\n    if: needs" % name)
 
 
 if __name__ == "__main__":

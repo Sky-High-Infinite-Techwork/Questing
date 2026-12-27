@@ -322,14 +322,11 @@ def builds_other_pr(comments, pull, pr):
     return names_other
 
 
-def list_files(repo, pr, token, moved_from=False):
-    """The files a PR changes. moved_from: also name the place each moved file came from."""
+def list_files(repo, pr, token):
     files, page = [], 1
     while True:
         batch = api("GET", "/repos/%s/pulls/%d/files?per_page=100&page=%d" % (repo, pr, page), token)
         files.extend(f.get("filename") or "" for f in (batch or []))
-        if moved_from:
-            files.extend(f["previous_filename"] for f in (batch or []) if f.get("previous_filename"))
         if not batch or len(batch) < 100:
             return files
         page += 1
@@ -946,6 +943,7 @@ def base_commits(repo, pull, token):
 
 
 # The two jobs in phone-journeys.yml that open the app on a simulated phone.
+PHONE_WORKFLOW = "phone-journeys.yml"
 PHONE_CHECKS = ("phone-journeys-iphone", "phone-journeys-android")
 # When that workflow starts them for a PR into main. A test keeps these the same as the workflow. The gate works it out
 # itself, so a phone run that should have started and didn't is never taken for one that wasn't needed.
@@ -963,24 +961,54 @@ def phones_needed(files, from_section):
             or any(re.search(PHONE_RUN_FILE, f) for f in files))
 
 
-def phone_problems(repo, sha, token, needed):
-    """What is wrong with the simulated phones on this exact head. Only a finished pass counts.
-
-    A phone that was not needed but started anyway must pass too.
-    """
-    runs, page = [], 1
+def whole_list(path, key, token):
+    """Every item of one of GitHub's counted lists. A list that is missing or cut short is refused, never taken as empty."""
+    items, page = [], 1
     while True:
-        # filter=all: a phone that is run again must not be hidden behind its older answer.
-        batch = (api("GET", "/repos/%s/commits/%s/check-runs?filter=all&per_page=100&page=%d" % (repo, sha, page), token)
-                 or {}).get("check_runs") or []
-        runs.extend(batch)
+        data = api("GET", "%s&per_page=100&page=%d" % (path, page), token) or {}
+        batch, total = data.get(key), data.get("total_count")
+        if not isinstance(batch, list) or not isinstance(total, int):
+            raise Refused("GitHub did not give the list of %s. Try again." % key.replace("_", " "))
+        items.extend(batch)
         if len(batch) < 100:
             break
         page += 1
+    if len(items) < total:
+        raise Refused("GitHub gave only %d of %d %s. Try again." % (len(items), total, key.replace("_", " ")))
+    return items
+
+
+def changed_files(repo, pull, number, token):
+    """Every file the PR changes, and the old place of each moved one. A list that is not whole is refused."""
+    files, page = [], 1
+    while True:
+        batch = api("GET", "/repos/%s/pulls/%d/files?per_page=100&page=%d" % (repo, number, page), token)
+        if not isinstance(batch, list) or not all(isinstance(f, dict) and f.get("filename") for f in batch):
+            raise Refused("GitHub did not give the list of changed files. Try again.")
+        files.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    total = pull.get("changed_files")
+    if not isinstance(total, int) or len(files) < min(total, MOST_FILES):
+        raise Refused("GitHub gave only %d of %s changed files. Try again." % (len(files), total))
+    return [f["filename"] for f in files] + [f["previous_filename"] for f in files if f.get("previous_filename")]
+
+
+def phone_problems(repo, sha, token, needed):
+    """What is wrong with the simulated phones on this exact head. Only a finished pass of the phone workflow counts.
+
+    A phone that was not needed but started anyway must pass too.
+    """
+    started = whole_list("/repos/%s/actions/workflows/%s/runs?head_sha=%s&event=pull_request" % (repo, PHONE_WORKFLOW, sha),
+                         "workflow_runs", token)
+    suites = {r["check_suite_id"] for r in started}
+    # filter=all: a phone that is run again must not be hidden behind its older answer.
+    checks = whole_list("/repos/%s/commits/%s/check-runs?filter=all" % (repo, sha), "check_runs", token)
     problems = []
     for name in PHONE_CHECKS:
         # A skipped run never opened the app, so it says nothing, good or bad.
-        ran = [r for r in runs if r.get("name") == name and (r.get("app") or {}).get("slug") == "github-actions"
+        ran = [r for r in checks if r.get("name") == name and (r.get("check_suite") or {}).get("id") in suites
                and r.get("conclusion") != "skipped"]
         newest = max(ran, key=lambda r: r["id"], default=None)
         if newest is None:
@@ -990,6 +1018,8 @@ def phone_problems(repo, sha, token, needed):
             problems.append("%s is not finished" % name)
         elif newest.get("conclusion") != "success":
             problems.append("%s ended with %s" % (name, newest.get("conclusion")))
+    if not problems and any(r.get("status") != "completed" for r in started):
+        problems.append("a phone run on this head is not finished")  # started again, and its phones are not listed yet
     return problems
 
 
@@ -1065,7 +1095,7 @@ def read_gate(a, token):
                if r["seat"] not in seats or r["verdict"] == "fail"]
         if where == "human claim":
             res = [r for r in res if not (r["verdict"] == "pass" and (r["provider"] or "").lower() == "human")]
-        if not risky_final and bmodels:
+        if (not risky_final or role == "plan-check") and bmodels:
             res = [r for r in res if not (r["verdict"] == "pass" and r["model"] in bmodels)] or \
                   [dict(r, verdict="same-model") for r in res]
         passes = [r for r in res if r["verdict"] == "pass"]
@@ -1081,7 +1111,7 @@ def read_gate(a, token):
             if places(passing_seats) < len(passing_seats):
                 state += " (OpenRouter seats count as one. The other must be a native seat or a person)"
             if any(r["verdict"] == "same-model" for r in res):
-                state += " (a pass used the builder's model, which does not count on a normal PR)"
+                state += " (a pass used the builder's model, which does not count here)"
         elif into_main and needs_final(role, passes):
             state = "needs a final big pass (Final: yes)"
         if role in required_roles:
@@ -1120,14 +1150,21 @@ def read_gate(a, token):
                 if passes and not ok_provider:
                     problems.append("risky (%s): at least one passing reviewer must be from a different company than the builder, or a human" % role)
     if into_main:
-        needed = phones_needed(list_files(a.repo, a.pr, token, moved_from=True), from_section)
+        files = changed_files(a.repo, pull, a.pr, token)
+        needed = phones_needed(files, from_section)
         phones = phone_problems(a.repo, sha, token, needed)
         print("phones: %s" % ("; ".join(phones) or ("both passed" if needed else "not needed for this change")))
         problems.extend("phones: " + p for p in phones)
+        if any(f.startswith(".github/workflows/") for f in files):
+            print("workflows: this PR changes them, so read that part of the diff before you trust a green check")
     if is_speed_fix(a.repo, pull, token):
         speed = speed_proof_problems(comments, sha, base_commits(a.repo, pull, token)) + ci_problems(a.repo, sha, token, base)
         print("speed-fix: %s" % ("benchmark proof and CI ok" if not speed else "; ".join(speed)))
         problems.extend(speed)
+    if into_main:  # everything above has to be about one commit
+        now = get_pull(a.repo, a.pr, token)
+        if now["head"]["sha"].lower() != sha or (now.get("base") or {}).get("ref") != base:
+            raise Refused("PR #%d changed while the gate was reading it. Run the gate again." % a.pr)
     return sha, into_main, problems
 
 

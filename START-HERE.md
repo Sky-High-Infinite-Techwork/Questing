@@ -102,7 +102,7 @@ Skyy, Dec 26, 2026 (step 4 changed later that day). Every section does these fou
 The section issue records the proof: a link to the passed plan check, and a link to the simulated phone run with its head SHA. Whoever merges the section PR checks that both are there.
 On the PR itself, a seat other than the builder records the plan check with the post-result script and the role `plan-check`, on the exact head. The gate is not ready without it, or without both simulated phones green on that head. The gate sees only that the plan check was recorded, so the merger still opens the link. See `tools/post-result/README.md`.
 If a step cannot be done yet, for example because the simulated phone run is not built, the section waits on its branch. Do not skip the step. Say what is missing on the section issue.
-A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks. If it changes the app, the server, the shared code or the phone run, both simulated phones run on it too, and must be green on its exact head.
+A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks. If it changes the app, the server, the shared code or the phone run, both simulated phones run on it too, and must be green on its exact head. That last part is Claude's pick (Dec 27, 2026), not a yes from Skyy.
 
 ## Real phone test
 
