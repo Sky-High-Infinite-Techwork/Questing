@@ -7,24 +7,17 @@ import {
   useMemo,
   useSyncExternalStore,
 } from "react";
-import { AppState } from "react-native";
 
+import { onGoodMoment } from "./good-moments";
 import type { QueuedAction } from "./kinds";
 import type { Outbox } from "./outbox";
 import type { Waiting } from "./states";
 
 const OutboxContext = createContext<Outbox | null>(null);
 
-/** Goes around the signed-in screens. It also tries again when the app comes to the front. */
+/** Goes around the signed-in screens. It also tries again at each good moment. */
 export function OutboxProvider({ outbox, children }: { outbox: Outbox; children: ReactNode }) {
-  useEffect(() => {
-    const listening = AppState.addEventListener("change", (state) => {
-      if (state === "active") outbox.tryNow();
-    });
-    return () => {
-      listening.remove();
-    };
-  }, [outbox]);
+  useEffect(() => onGoodMoment(outbox.tryNow), [outbox]);
 
   return <OutboxContext value={outbox}>{children}</OutboxContext>;
 }
