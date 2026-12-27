@@ -1,11 +1,13 @@
 import { finishOnboarding as contract } from "@questing/shared/actions/accounts";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
-import { AccessibilityInfo } from "react-native";
+import { presentContactPickerAsync } from "expo-contacts/legacy";
+import { AccessibilityInfo, Platform } from "react-native";
 
 import { ThemeProvider } from "../../../theme/theme";
 import type { FinishOnboarding } from "../signup/account-actions";
 import { Onboarding } from "./onboarding";
 
+jest.mock("expo-contacts/legacy", () => ({ presentContactPickerAsync: jest.fn() }));
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
 jest.mock(
   "react-native-safe-area-context",
@@ -254,4 +256,83 @@ test("a fast second tap or Back while saving does nothing", async () => {
   });
   expect(finishOnboarding).toHaveBeenCalledTimes(1);
   expect(title("You’re all set, Rowan")).toBeVisible();
+});
+
+async function openContact() {
+  await open();
+  await pick("Afton");
+  await tap("Continue");
+  await toggle("Post quests");
+  await tap("Continue");
+}
+
+const picker = "Pick from my contacts";
+const person = { id: "fake", contactType: "person", name: "Alex Example" } as const;
+const choose = jest.mocked(presentContactPickerAsync);
+
+test("picking fills editable fields from the first usable US number and keeps the relationship", async () => {
+  await openContact();
+  await pick("Friend");
+  choose.mockResolvedValueOnce({
+    ...person,
+    phoneNumbers: [
+      { label: "mobile", number: "+44 20 7946 0000" },
+      { label: "mobile", number: "+1 (307) 555-0142", countryCode: "US" },
+      { label: "mobile", number: "3075550101" },
+    ],
+  });
+  await tap(picker);
+  expect(screen.getByDisplayValue(person.name)).toBeVisible();
+  expect(screen.getByDisplayValue("(307) 555-0142")).toBeVisible();
+  await type("Name", "Lee");
+  await type("Phone", "3075550103");
+  expect(screen.getByDisplayValue("Lee")).toBeVisible();
+  expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
+  expect(screen.getByRole("radio", { name: "Friend", checked: true })).toBeVisible();
+});
+
+test("cancelling or declining leaves both fields alone and typing still works", async () => {
+  await openContact();
+  await type("Name", "Lee");
+  await type("Phone", "3075550103");
+  choose.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("Unavailable"));
+  await tap(picker);
+  expect(screen.getByDisplayValue("Lee")).toBeVisible();
+  expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
+  await tap(picker);
+  expect(screen.getByText(/Couldn’t open that contact/)).toBeVisible();
+  expect(screen.getByDisplayValue("Lee")).toBeVisible();
+  expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
+  await type("Name", "Alex");
+  expect(screen.queryByText(/Couldn’t open that contact/)).toBeNull();
+});
+
+test("missing and non-US numbers never pair a new name with an old phone", async () => {
+  await openContact();
+  await type("Name", "Lee");
+  await type("Phone", "3075550103");
+  choose.mockResolvedValueOnce(person).mockResolvedValueOnce({
+    ...person,
+    phoneNumbers: [
+      { label: "mobile", number: "+33 555 55555" },
+      { label: "mobile", number: "3075550142 ext 4" },
+      { label: "mobile", number: "4165550101", countryCode: "ca" },
+    ],
+  });
+  for (const name of ["Lee", "Sam"]) {
+    await type("Name", name);
+    await tap(picker);
+    expect(screen.getByText(/No US phone number found/)).toBeVisible();
+    expect(screen.getByDisplayValue(name)).toBeVisible();
+    expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
+  }
+});
+
+test("Android offers manual entry without asking for contacts", async () => {
+  jest.replaceProperty(Platform, "OS", "android");
+  await openContact();
+  expect(screen.queryByRole("button", { name: picker })).toBeNull();
+  await type("Name", "Lee");
+  await type("Phone", "3075550103");
+  expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
 });

@@ -1,7 +1,9 @@
 // Who to alert if a person ever presses SOS. It can wait.
 import { usPhone } from "@questing/shared/fields";
 import { useRef, useState } from "react";
-import { Pressable, StyleSheet, type TextInputInstance, View } from "react-native";
+import { Platform, Pressable, StyleSheet, type TextInputInstance, View } from "react-native";
+
+import Svg, { Circle, Path } from "react-native-svg";
 
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
@@ -36,6 +38,19 @@ function missingFrom({ name, phone, relationship }: Contact): string | null {
   return null;
 }
 
+// Validate the entire number. phoneDigits truncates pasted input and can turn
+// an international number or an extension into a different, valid-looking number.
+function pickedPhone(numbers: readonly { number?: string; countryCode?: string }[] = []) {
+  for (const { number, countryCode } of numbers) {
+    if (!number || (countryCode && countryCode.toLowerCase() !== "us")) continue;
+    const value = number.trim();
+    if (value.includes("+") && !/^\+1[^+]*$/.test(value)) continue;
+    const parsed = usPhone.safeParse(value);
+    if (parsed.success) return parsed.data.slice(2);
+  }
+  return "";
+}
+
 export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props) {
   const { colors } = useTheme();
   const phone = useRef<TextInputInstance>(null);
@@ -45,6 +60,36 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
   function change(next: Partial<Contact>) {
     setNotice(null);
     onChange(next);
+  }
+
+  const [picking, setPicking] = useState(false);
+
+  async function pickContact() {
+    setPicking(true);
+    try {
+      // Expo 58's legacy iOS picker returns the chosen person directly.
+      // The newer API needs a separate address book lookup to read their phone.
+      const { presentContactPickerAsync } = await import("expo-contacts/legacy");
+      const person = await presentContactPickerAsync();
+      if (!person) return;
+      const number = pickedPhone(person.phoneNumbers);
+      if (!number) {
+        setNotice({
+          words: "No US phone number found. Type one or pick someone else.",
+          isProblem: true,
+        });
+        phone.current?.focus();
+        return;
+      }
+      change({ name: (person.name ?? "").trim().slice(0, LONGEST_NAME), phone: number });
+    } catch {
+      setNotice({
+        words: "Couldn’t open that contact. Type their name and phone number.",
+        isProblem: true,
+      });
+    } finally {
+      setPicking(false);
+    }
   }
 
   return (
@@ -65,6 +110,37 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
         },
       }}
     >
+      {/* Android's Expo picker needs READ_CONTACTS to look up the number. */}
+      {Platform.OS === "ios" && (
+        <Pressable
+          accessibilityRole="button"
+          disabled={picking}
+          onPress={pickContact}
+          style={[
+            styles.picker,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.line,
+              boxShadow: colors.cardShadow,
+            },
+          ]}
+        >
+          <Svg
+            width={18}
+            height={18}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke={colors.accentText}
+            strokeWidth={2}
+          >
+            <Circle cx={12} cy={8} r={4} />
+            <Path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2" strokeLinecap="round" />
+          </Svg>
+          <Text kind="label" style={{ flexShrink: 1 }}>
+            Pick from my contacts
+          </Text>
+        </Pressable>
+      )}
       <Field
         label="Name"
         value={contact.name}
@@ -129,6 +205,16 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
 }
 
 const styles = StyleSheet.create({
+  picker: {
+    minHeight: 48,
+    paddingHorizontal: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
   relationships: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   relationship: {
     minHeight: 44,
