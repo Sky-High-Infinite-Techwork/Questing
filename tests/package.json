@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"**/*.test.ts\""
+    "test": "node --test \"**/*.test.ts\"",
+    "journeys": "node journeys/run-server-journeys.ts",
+    "journeys:phone": "node journeys/run-phone-journeys.ts",
+    "seed": "node journeys/seed/run.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.4",

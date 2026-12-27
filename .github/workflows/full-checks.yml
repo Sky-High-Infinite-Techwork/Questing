@@ -46,7 +46,8 @@ jobs:
   full-checks-run:
     needs: changes
     if: needs.changes.outputs.heavy == 'true'
-    runs-on: ubuntu-latest
+    # Has Postgres 16, which the server journeys need.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

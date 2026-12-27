@@ -1,0 +1,101 @@
+# Journeys
+
+A journey is one thing a person does from start to end, like posting a job and hiring someone. Each is written twice: once against the real server, and once on both simulated phones. You add files in your own section's folder. You never touch the workflow.
+
+## What runs, and when
+
+| | Server journeys | Phone journeys |
+| --- | --- | --- |
+| Files | `tests/journeys/<section>/<number>-<name>.journey.ts` | `tests/journeys/<section>/<number>-<name>.phone.ts`, with its taps in `.maestro/<section>/` |
+| On your machine | `npm run test:full` | Only on GitHub, because it needs the phones |
+| On GitHub | In the full checks | `phone-journeys-iphone` and `phone-journeys-android`, on a section's pull request into main, and on any change to this run itself |
+
+**A skipped phone check is not a pass.** Whoever merges a section looks for both checks in green on the exact head.
+
+Every journey starts with an empty Postgres 16, the real migrations, the made-up people, the real built server and a clean app. So their order never matters. The runner finds the files by itself, and finding none is a failure.
+
+You need Postgres 16. On Ubuntu: `sudo apt install postgresql-16`. On a Mac: `brew install postgresql@16`.
+
+## Add a server journey
+
+`tests/journeys/posting/2-post-a-job.journey.ts`:
+
+```ts
+import assert from "node:assert/strict";
+
+import { serverJourney } from "../server-journey.ts";
+
+await serverJourney("Pat posts a job", async ({ send }) => {
+  const refused = await send("postQuest", {});
+  assert.equal(refused.ok, false);
+});
+```
+
+`send(name, input, token)` sends a real action over HTTP, signed in when you give it a session token. `serverUrl` and `databaseUrl` are there for anything else. When a journey fails, it prints what the server printed.
+
+## Add a phone journey
+
+The steps, in `tests/journeys/posting/2-post-a-job.phone.ts`:
+
+```ts
+import type { PhoneJourney } from "../phone-journey.ts";
+
+export const journey: PhoneJourney = async (phone) => {
+  phone.openApp();
+  await phone.taps("posting/write-a-job.yaml");
+  phone.relay.loseNextReply();
+  await phone.taps("posting/send-it.yaml");
+  await phone.pictures("sent");
+};
+```
+
+The taps, in `.maestro/posting/send-it.yaml`:
+
+```yaml
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Post the job"
+- assertVisible: "Posted"
+```
+
+| Step | What it does |
+| --- | --- |
+| `openApp()`, `closeApp()` | Opens the app like a tap on its icon. Closes it fully |
+| `await taps(file)` | Runs one file of [Maestro](https://docs.maestro.dev) taps on the open app. The server keeps answering the app while they run. Each file takes a while to start, so use a few longer ones |
+| `await cutSignal()`, `await bringSignalBack()` | Nothing reaches the server until it is back |
+| `relay.loseNextReply()` | The server does the work, but the phone never hears back |
+| `relay.seen` | What the app tried to send so far: the method, the path and the app's commit. No bodies and no sign-in tokens. It doesn't prove the server answered |
+| `relay.buildAnswers` | Each good answer the server gave the app about its commit. Use it to prove the app really reached the server |
+| `await pictures(name)` | Saves the screen in light and in dark |
+
+- Start each file of taps with `launchApp` and `stopApp: false`, as above. It brings the app back in front of Maestro's own helper without starting it again.
+- The iPhone can lose the first tap after that. So make the first tap one that changes nothing, like the tab that is already open.
+- The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey never shows that an animation works.
+- Find things by the words or labels a person or a screen reader gets, never by hidden test names.
+- The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
+- If your section changes the first screen a new phone shows, change `.maestro/smoke/first-screen.yaml`.
+
+## Add made-up rows
+
+`tests/journeys/seed/world.ts` has Pat, who posts, Sam, who works, Lee, who must never see Pat's or Sam's things, an admin, one paid job and one help request. A section adds its own rows in `tests/journeys/<section>/seed.ts`:
+
+```ts
+import type { Database } from "../seed/world.ts";
+
+export async function seed(db: Database): Promise<void> {
+  await db.savedQuest.createMany({ data: [], skipDuplicates: true });
+}
+```
+
+- Give every row a fixed id, and use `skipDuplicates`. The test site adds the rows again on every deploy, so a second time must change nothing.
+- Never change another section's rows.
+- Phone numbers are 555-0100 to 555-0199, which are never real.
+- `QUESTING_SITE=test npm run seed --workspace tests` adds it all to the database in `DATABASE_URL`. It refuses without `QUESTING_SITE=test`, because one of the people is an admin.
+
+## When a phone check is red
+
+1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" are GitHub's machine, not the app.
+2. The pictures, the taps' report, and the server, relay and phone logs are at the bottom of the run's page for 14 days.
+3. You may run it again once by hand. If it then passes, open an issue and mark the journey flaky. Never run it again until it is green.
