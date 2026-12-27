@@ -5,6 +5,7 @@ import { createIdActions } from "../../../src/accounts/id/actions.ts";
 import { createOnboardingActions } from "../../../src/accounts/onboarding.ts";
 import { createFindPerson } from "../../../src/accounts/sessions.ts";
 import { answerAction, type ActionSetup } from "../../../src/actions/answer.ts";
+import { repeatActions } from "../../../src/actions/repeat/take-back.ts";
 
 const clock = () => new Date();
 // Connects on the first question it is asked, so the build and the tests need no database.
@@ -18,11 +19,14 @@ const identity = { openPage: noIdProvider, newestCheck: noIdProvider, forget: no
 const setup: ActionSetup = {
   // Each section adds its registered actions here.
   actions: {
+    ...repeatActions(db),
     ...createAccountActions({ db, sms, clock }),
     ...createOnboardingActions(db),
     ...createIdActions({ db, identity, clock }),
   },
   findPerson: createFindPerson(db, clock),
+  db,
+  clock,
 };
 
 export async function POST(

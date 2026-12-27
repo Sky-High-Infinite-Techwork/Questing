@@ -18,6 +18,8 @@ export function closeAccount(
     if (count === 0) return;
     await tx.session.deleteMany({ where: { accountId } });
     await tx.loginCode.deleteMany({ where: { phone } });
+    // A saved request can hold what the person typed.
+    await tx.actionRequest.deleteMany({ where: { accountId } });
     await tx.waitlistEntry.deleteMany({ where: { phone } });
     await tx.account.update({ where: { id: accountId }, data: { deletedAt: now } });
   });

@@ -58,6 +58,20 @@ python3 tools/post-result/post_result.py result --pr 28 --role probe --sha <40-c
 
 Use `--final` only for the big final pass on the section-to-main PR.
 
+A final probe pass must fill in these four lines in its findings, each with its answer on the same line:
+
+```
+Full checks: npm run lint, npm run typecheck, npm test and npm run build, all green.
+Path: signed in, posted a job, opened it on the map, went back.
+Errors tried: empty title, wrong code, no signal.
+Not tested: the iPhone app.
+```
+
+- If one is missing or empty, the script names it and posts nothing. The gate skips such a pass too, so one posted by hand does not count. The seat can post it again on the same head.
+- If a line does not apply, keep it and say why, like `Path: none, only rules text changed`. A bare "none" or "n/a" does not count, except that `Not tested: nothing` is fine.
+- A fail always posts and always blocks, with or without the lines.
+- **This proves the lines are filled in. It does not prove the work was done.** Nothing here can see what a seat really ran. Whoever merges still reads the lines.
+
 Check if the role results on the current head are ready:
 
 ```
@@ -68,7 +82,7 @@ Add `--dry-run` to check and print without posting.
 
 ## The gate check
 
-- On a PR into main, critic, shield and probe each need a pass on the current head, marked `Final: yes`, from a seat other than the builder.
+- On a PR into main, critic, shield and probe each need a pass on the current head, marked `Final: yes`, from a seat other than the builder. A final probe pass also needs its four lines filled in, as above.
 - A risky PR into main needs two passes per role, from two different seats. A seat that passes twice counts once. At least one passing reviewer must be from a different company than the builder, or a human.
 - A PR into a section branch needs no role results. The gate reads its checks instead: every check on the head must be finished and passing, and `soft-checks` or `full-checks` must be one of them. A fail result on the head still blocks.
 - A compliance fail blocks. A missing compliance result does not.
@@ -81,6 +95,14 @@ Add `--dry-run` to check and print without posting.
 ```
 python3 tools/post-result/wake.py send --pr 28 --sha <40-char head> --to dot --from duet --round 1
 ```
+
+After pushing a fix, start the next ask immediately with `send --wait`. Use the new full head SHA and the next review round (up to 6).
+
+```
+python3 tools/post-result/wake.py send --wait --pr 28 --sha <new 40-char head> --to dot --from duet --round 2
+```
+
+The command checks every 15 seconds for up to 60 minutes to allow for queued phone checks. It retries lost connections while waiting. Once both `soft-checks` and `full-checks` pass and the remaining jobs finish cleanly, it repeats all the usual checks before sending. A failed check, a new head or a timeout stops the wait without posting. It never retries a write automatically. Without `--wait` the command still refuses immediately if checks are pending.
 
 - `--to` is dot, duet or grok. `--roles` is critic, shield and probe unless you say otherwise. `--details` adds what changed since the last round.
 - It refuses when a field is missing, the head moved, the checks are not all green, the PR is a draft or does not go into main, pause-all is on, or that seat could not take the lease: it built the PR, nothing proves who did, or every place is taken. A risky PR has two places for each role, so one other checker leaves room.

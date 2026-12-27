@@ -10,6 +10,7 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
   return registerActions(contracts, {
     joinWaitlist: {
       who: "signed_in",
+      kind: "safe",
       run: async ({ town }, { accountId }) => {
         const { phone } = await db.profile.findUniqueOrThrow({ where: { accountId } });
         await db.waitlistEntry.upsert({
@@ -22,6 +23,7 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
     },
     finishOnboarding: {
       who: "signed_in",
+      kind: "safe",
       run: async (answers, { accountId }) => {
         const { town, travelRadiusMiles, findsWork, postsQuests, jobTypes } = answers;
         if (!isServiceTown(town)) {
@@ -61,6 +63,7 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
     },
     loadMyAccount: {
       who: "signed_in",
+      kind: "read",
       run: async (_input, { accountId }) => {
         const { firstName, town, findsWork, postsQuests, idVerifiedAt } =
           await db.profile.findUniqueOrThrow({ where: { accountId } });

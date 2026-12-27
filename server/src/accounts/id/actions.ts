@@ -88,6 +88,7 @@ export function createIdActions({ db, identity, clock }: Setup): RegisteredActio
   return registerActions(contracts, {
     startIdCheck: {
       who: "signed_in",
+      kind: "safe",
       run: async (_input, { accountId }) => {
         const profile = await findProfile(accountId);
         if (!profile) return signedOut;
@@ -114,6 +115,7 @@ export function createIdActions({ db, identity, clock }: Setup): RegisteredActio
     },
     finishIdCheck: {
       who: "signed_in",
+      kind: "safe",
       run: async (_input, { accountId }) => {
         const profile = await findProfile(accountId);
         if (!profile) return signedOut;

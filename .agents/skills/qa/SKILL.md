@@ -21,6 +21,13 @@ One QA result for the exact head SHA, from a seat other than the builder, posted
 8. Check that earlier review findings on this PR are really fixed.
 9. Decide pass or fail. A fail gives the steps to reproduce.
 10. Post the result with role probe. Add `--final` if this is the big final pass on the section-to-main PR. Say what ran, and any platform you could not test.
+11. A final pass must fill in these four lines, each with its answer on the same line. Without them the script does not post it, and the gate does not count it:
+    - `Full checks:` the full checks you ran yourself, and how they ended.
+    - `Path:` the path you used in the running app.
+    - `Errors tried:` the bad input and failures you tried.
+    - `Not tested:` what you did not test, or "nothing".
+
+    If a line does not apply, like the path on a change to rules text only, keep it and say why. "None" is not a reason.
 
 ## Example of good work
 
@@ -34,15 +41,19 @@ Provider: gpt
 Model: gpt-top
 Final: yes
 
-What ran: npm test (full checks) green. This head's app on an Android emulator, whole section start to finish, then again with no signal.
-- Post a help request, leave the town empty, tap Post. Expected: a clear error. Got: the page froze. Repro: open Post, choose Help, leave town empty, tap Post.
+Full checks: npm run lint, npm run typecheck, npm test and npm run build, all green.
+Path: this head's app on an Android emulator. Signed in, posted a job, posted a help request, went back to the map.
+Errors tried: empty town, empty price, going back halfway, no signal.
 Not tested: the iPhone app build.
+
+- Post a help request, leave the town empty, tap Post. Expected: a clear error. Got: the page froze. Repro: open Post, choose Help, leave town empty, tap Post.
 ```
 
 ## How to check the result
 
 - The result names the full head SHA that was tested, a seat other than the builder, and the model used.
 - The big final pass on the section-to-main PR says Final: yes.
+- A final pass fills in Full checks, Path, Errors tried and Not tested. The tool checks only that they are filled in, so read them: do they fit what this PR changes?
 - Every fail has steps to reproduce.
 - Claims say what was actually run.
 
