@@ -73,14 +73,14 @@ class Repo(t.FakeGitHub):
 
 
 def fire(repo, name, event):
-    pr.api, pr.get_token, gc.time.sleep = repo, lambda: "test-token", lambda seconds: None
     out = io.StringIO()
     with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
         json.dump(event, f)
         f.flush()
         env = {"GITHUB_REPOSITORY": pr.DEFAULT_REPO, "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "7",
                "GITHUB_EVENT_NAME": name, "GITHUB_EVENT_PATH": f.name}
-        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, env), mock.patch("time.sleep"), contextlib.redirect_stdout(out), \
+                mock.patch.multiple(pr, api=repo, get_token=lambda: "test-token"):
             code = gc.main()
     return code, out.getvalue()
 
@@ -418,8 +418,8 @@ class OtherEvents(unittest.TestCase):
     def test_the_gate_does_not_wait_for_its_own_job(self):
         done = {"name": "full-checks", "status": "completed", "conclusion": "success"}
         mine = {"name": pr.GATE_JOB, "status": "in_progress", "conclusion": None}
-        pr.api = Repo(checks=[done, mine])
-        self.assertEqual(pr.ci_problems(pr.DEFAULT_REPO, HEAD, "x", "main"), [])
+        with mock.patch.object(pr, "api", Repo(checks=[done, mine])):
+            self.assertEqual(pr.ci_problems(pr.DEFAULT_REPO, HEAD, "x", "main"), [])
 
 
 class TheWorkflow(unittest.TestCase):
