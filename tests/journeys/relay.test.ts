@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { networkInterfaces } from "node:os";
 import { test } from "node:test";
 
 import { createRelay, type Relay } from "./relay.ts";
@@ -10,9 +9,19 @@ import { checkServerAnswersApp } from "./same-commit.ts";
 import { freePort } from "./wait.ts";
 
 /** Some cloud machines have only the older kind of address. GitHub's have both. */
-const hasNewerAddress = Object.values(networkInterfaces())
-  .flat()
-  .some((place) => place?.address === "::1");
+const hasNewerAddress = await canListenOn("::1");
+
+/** Tries it for a moment, because some machines don't allow asking for the list of addresses. */
+async function canListenOn(host: string): Promise<boolean> {
+  const server = createServer().listen(0, host);
+  try {
+    await once(server, "listening");
+  } catch {
+    return false;
+  }
+  server.close();
+  return true;
+}
 
 /** A small server that counts what reached it, with a relay in front. */
 async function withRelay(

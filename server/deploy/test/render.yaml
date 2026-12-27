@@ -1,0 +1,43 @@
+# The test site's whole setup on Render: a free server with the stand-in services and made-up people.
+# Render reads this file from main and deploys by itself. The two secrets are typed in on Render only.
+services:
+  - type: web
+    name: questing-test
+    runtime: node
+    plan: free
+    branch: main
+    # Deploys when one of these changes. The phone build uses the same list, so both are the same commit.
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - app/**
+        - server/**
+        - shared/**
+        - package.json
+        - package-lock.json
+    # The database is only touched after the build worked, so a failed build changes nothing.
+    buildCommand: >-
+      npm ci --include=dev --workspace server --workspace shared --workspace tests
+      && npm run build --workspace server
+      && node server/deploy/test/prepare.ts
+      && npm run seed --workspace tests
+    startCommand: QUESTING_COMMIT=$RENDER_GIT_COMMIT npm start --workspace server
+    healthCheckPath: /build
+    envVars:
+      - key: QUESTING_SITE
+        value: test
+      # Change this number to start the made-up data over on the next deploy.
+      - key: TEST_DATA_ROUND
+        value: "1"
+      # Neon's connection string, with connection pooling off.
+      - key: DATABASE_URL
+        sync: false
+      # For the page that shows sign-in codes. 16 characters or more.
+      - key: TEST_INBOX_PASSWORD
+        sync: false
+      - key: NODE_VERSION
+        value: 22.23.5
+      - key: PORT
+        value: "10000"
+      - key: NEXT_TELEMETRY_DISABLED
+        value: "1"

@@ -31,6 +31,14 @@ export const position = z.object({
   longitude: z.number().min(-180).max(180),
 });
 
+/** Where the phone was, once, when someone tapped something that needs it. */
+export const reading = position.extend({
+  /** The phone is this close to the point, or closer. */
+  accuracyMeters: z.number().min(0),
+  /** By the phone's clock. */
+  readAt: moment,
+});
+
 /** The grid that hides a job's exact spot. One step is up to about 0.7 miles. */
 const stepsPerDegree = 100;
 

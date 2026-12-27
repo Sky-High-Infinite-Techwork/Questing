@@ -4,6 +4,10 @@ import { AccessibilityInfo, Animated } from "react-native";
 import App from "../App";
 
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
+jest.mock("expo-constants", () => ({
+  __esModule: true,
+  default: { expoConfig: { extra: { site: "test", commit: "local" } } },
+}));
 jest.mock(
   "react-native-safe-area-context",
   () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
@@ -73,4 +77,11 @@ test("without Reduce Motion the sun springs to the new tab", async () => {
   const spring = jest.spyOn(Animated, "spring");
   await fireEvent.press(screen.getByRole("tab", { name: "Profile" }));
   expect(spring).toHaveBeenCalled();
+});
+
+test("the test app says at the bottom of Profile which build it is", async () => {
+  await openApp();
+  expect(screen.queryByText(/^App /)).toBeNull();
+  await fireEvent.press(screen.getByRole("tab", { name: "Profile" }));
+  expect(screen.getByText("App local · No test site yet")).toBeVisible();
 });

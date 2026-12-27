@@ -44,6 +44,10 @@ test("every picture exists, and only the test app uses the ones with the TEST ba
   }
 });
 
+test("Android copies nothing a person saved off the phone", () => {
+  expect(appConfig({}).android?.allowBackup).toBe(false);
+});
+
 test("a site that is not test or live is refused", () => {
   expect(() => appConfig({ QUESTING_APP: "Live" })).toThrow("QUESTING_APP");
 });

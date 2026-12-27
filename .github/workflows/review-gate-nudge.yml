@@ -1,0 +1,20 @@
+# Does nothing itself. When it ends, review-gate.yml (always main's copy) reads the PR's reviews again.
+# It covers the changes that start no other check: the PR's text, its labels, and marking it ready.
+# GitHub blocks `pull_request_target` in public repositories, so the gate can't hear these directly.
+name: Review gate nudge
+
+on:
+  pull_request:
+    types: [edited, labeled, unlabeled, ready_for_review]
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  review-gate-nudge:
+    if: ${{ !github.event.label || contains(fromJSON('["pause-all", "speed-fix"]'), github.event.label.name) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "The review gate looks again when this ends."
