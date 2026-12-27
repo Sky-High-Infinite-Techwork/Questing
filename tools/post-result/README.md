@@ -58,6 +58,20 @@ python3 tools/post-result/post_result.py result --pr 28 --role probe --sha <40-c
 
 Use `--final` only for the big final pass on the section-to-main PR.
 
+A final probe pass must fill in these four lines in its findings, each with its answer on the same line:
+
+```
+Full checks: npm run lint, npm run typecheck, npm test and npm run build, all green.
+Path: signed in, posted a job, opened it on the map, went back.
+Errors tried: empty title, wrong code, no signal.
+Not tested: the iPhone app.
+```
+
+- If one is missing or empty, the script names it and posts nothing. The gate skips such a pass too, so one posted by hand does not count. The seat can post it again on the same head.
+- If a line does not apply, keep it and say why, like `Path: none, only rules text changed`. A bare "none" or "n/a" does not count, except that `Not tested: nothing` is fine.
+- A fail always posts and always blocks, with or without the lines.
+- **This proves the lines are filled in. It does not prove the work was done.** Nothing here can see what a seat really ran. Whoever merges still reads the lines.
+
 Check if the role results on the current head are ready:
 
 ```
@@ -68,7 +82,7 @@ Add `--dry-run` to check and print without posting.
 
 ## The gate check
 
-- On a PR into main, critic, shield and probe each need a pass on the current head, marked `Final: yes`, from a seat other than the builder.
+- On a PR into main, critic, shield and probe each need a pass on the current head, marked `Final: yes`, from a seat other than the builder. A final probe pass also needs its four lines filled in, as above.
 - A risky PR into main needs two passes per role, from two different seats. A seat that passes twice counts once. At least one passing reviewer must be from a different company than the builder, or a human.
 - A PR into a section branch needs no role results. The gate reads its checks instead: every check on the head must be finished and passing, and `soft-checks` or `full-checks` must be one of them. A fail result on the head still blocks.
 - A compliance fail blocks. A missing compliance result does not.

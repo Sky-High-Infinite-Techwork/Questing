@@ -76,6 +76,12 @@ TOOLS = [
          role={"type": "string", "enum": list(ROLE_SKILLS)}, verdict={"type": "string", "enum": ["pass", "fail"]},
          summary={"type": "string", "description": "What you checked and found, in a few plain sentences."},
          not_checked={"type": "string", "description": "What you could not check, or 'nothing'."},
+         full_checks={"type": "string", "description": "Probe only, else empty. The full checks you ran and how each "
+                                                       "ended, or why one could not run."},
+         path={"type": "string", "description": "Probe only, else empty. The path through the running change you used, "
+                                                "or why there is none."},
+         errors_tried={"type": "string", "description": "Probe only, else empty. The bad input and failures you tried, "
+                                                        "or why none apply."},
          problems={"type": "array", "items": {
              "type": "object", "required": ["file", "line", "problem", "to_pass"], "additionalProperties": False,
              "properties": {"file": TEXT, "line": NUMBER, "problem": TEXT, "to_pass": TEXT}}}),
@@ -212,7 +218,7 @@ class Review:
         self.commands.append((command, code))
         return "exit code %d\n%s" % (code, output)
 
-    def submit(self, role, verdict, summary, not_checked, problems):
+    def submit(self, role, verdict, summary, not_checked, problems, full_checks="", path="", errors_tried=""):
         """Take a result only when the proof behind it is there."""
         if role != self.open_roles()[0]:  # only the role whose checklist was shown can be decided
             return "Not taken: you are doing the %s role now. The others come after it." % self.open_roles()[0]
@@ -229,7 +235,13 @@ class Review:
             return "Not taken: a pass needs at least one command that ran and worked, such as the tests."
         if not summary.strip():
             return "Not taken: say what you checked."
-        result = {"verdict": verdict, "notes": self.notes(summary, not_checked, problems)}
+        probe = (full_checks, path, errors_tried, not_checked) if role == "probe" else None
+        notes = self.notes(summary, not_checked, problems, probe)
+        # The same test the posting tool makes, now, while the model can still answer it.
+        missing = board.left_out(role, board.build_result(role, "", "", "", verdict, notes, 0, final=True))
+        if missing:
+            return "Not taken: a probe pass must say these, or why they do not apply: %s." % ", ".join(missing)
+        result = {"verdict": verdict, "notes": notes}
         left = self.open_roles()[1:]
         reply = "Taken. " + ("Now do the %s role: %s" % (left[0], role_brief(left[0])) if left else "All done.")
         self.results[role] = result  # last, so a verdict counts only when everything around it worked
@@ -238,12 +250,15 @@ class Review:
     def open_roles(self):
         return [r for r in self.roles if r not in self.results]
 
-    def notes(self, summary, not_checked, problems):
+    def notes(self, summary, not_checked, problems, probe=None):
         lines = [summary.strip(), ""]
         lines += ["- %s line %d: %s To pass: %s" % (p["file"], p["line"], p["problem"], p["to_pass"]) for p in problems]
         ran = ["- `%s` (exit %d)" % (" ".join(c.replace("`", "'").split())[:160], code) for c, code in self.commands]
-        lines += ["", "Not checked: %s" % (not_checked.strip() or "nothing named"),
-                  "", "Commands run in the locked box, recorded by the script:"] + (ran[-15:] or ["- none"])
+        if probe:  # one line each, in the words the posting tool and the gate look for
+            said = ["%s: %s" % (name, " ".join(answer.split())) for name, answer in zip(board.PROBE_LINES, probe)]
+        else:
+            said = ["Not checked: %s" % (not_checked.strip() or "nothing named")]
+        lines += [""] + said + ["", "Commands run in the locked box, recorded by the script:"] + (ran[-15:] or ["- none"])
         if len(ran) > 15:
             lines.append("- and %d earlier ones" % (len(ran) - 15))
         return redact("\n".join(lines)).replace("@", "@\u200b")  # a quoted name must not notify anyone

@@ -53,8 +53,12 @@ def call(name, **fields):
     return {"id": name, "function": {"name": name, "arguments": json.dumps(fields)}}
 
 
-def verdict(role, result="pass", problems=()):
-    return call("submit", role=role, verdict=result, summary="Checked it.", not_checked="nothing", problems=list(problems))
+def verdict(role, result="pass", problems=(), **changes):
+    fields = dict(role=role, verdict=result, summary="Checked it.", not_checked="nothing", problems=list(problems),
+                  full_checks="", path="", errors_tried="")
+    if role == "probe":
+        fields.update(full_checks="npm test, green.", path="Opened it\nand sent it.", errors_tried="No signal.")
+    return call("submit", **dict(fields, **changes))
 
 
 PROBLEM = {"file": "app.py", "line": 2, "problem": "Wrong.", "to_pass": "Fix it."}
@@ -146,6 +150,18 @@ class ResultTests(unittest.TestCase):
         self.assertIn("ran python3 -m unittest", json.dumps(model.sent[1]))  # the answer arrived before the verdict
         self.assertIn("Now do the shield role", json.dumps(model.sent[2]))
 
+    def test_a_probe_pass_must_say_what_it_ran(self):
+        for field in ("full_checks", "path", "errors_tried", "not_checked"):
+            with self.subTest(field), self.assertRaises(tool.Stopped):
+                talk(Model(PROOF, [verdict("probe", **{field: " "})]), roles=["probe"])
+        model = Model(PROOF, [verdict("probe", path="n/a")], [verdict("probe")])  # told what is missing, then it answers
+        notes = talk(model, roles=["probe"]).results["probe"]["notes"]
+        self.assertIn("or why they do not apply: Path.", json.dumps(model.sent[2]))
+        self.assertIn("\nFull checks: npm test, green.\nPath: Opened it and sent it.\nErrors tried: No signal.\n"
+                      "Not tested: nothing\n", notes)
+        failed = talk(Model([verdict("probe", "fail", [PROBLEM], path="", full_checks="")]), roles=["probe"])
+        self.assertEqual(failed.results["probe"]["verdict"], "fail")
+
     def test_a_role_is_only_decided_after_its_own_checklist(self):
         model = Model(PROOF, *[[verdict(role)] for role in ("shield", "probe", "critic", "probe", "shield", "probe")])
         work = talk(model, roles=ROLES)
@@ -175,7 +191,8 @@ class ResultTests(unittest.TestCase):
             self.assertEqual(work.unread, {("app.py", 1)}, page)
 
     def test_every_field_must_have_its_own_type(self):
-        fine = dict(role="critic", verdict="fail", summary="s", not_checked="n", problems=[PROBLEM])
+        fine = dict(role="critic", verdict="fail", summary="s", not_checked="n", problems=[PROBLEM],
+                    full_checks="", path="", errors_tried="")
         for change in ({"problems": "x"}, {"problems": ["x"]}, {"problems": [dict(PROBLEM, line=2.0)]}, {"summary": None},
                        {"problems": [{"file": "app.py"}]}, {"extra": 1}):
             work = tool.Review(FakeBox(), KIMI, 1, 1, ["critic"], 1)

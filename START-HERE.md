@@ -197,6 +197,11 @@ Seat: brother
 Provider: human
 Model: human
 Final: yes
+
+Full checks: npm run lint, npm run typecheck, npm test and npm run build, all green.
+Path: signed in on an iPhone, posted a job, opened it on the map, went back.
+Errors tried: empty title, wrong code, no signal.
+Not tested: Android.
 ```
 
 ## Teams working in parallel
