@@ -4,12 +4,12 @@ import { lazy } from "react";
 
 import App from "./App";
 
-// The gallery of shared parts opens in place of the app. A normal build never holds it.
+// Each of these opens in place of the app, and only in its own build. A normal build holds neither.
+// The phone run's one is the app itself, with a test screen the run can ask for.
 registerRootComponent(
   process.env.EXPO_PUBLIC_QUESTING_GALLERY === "1"
     ? lazy(() => import("./ui/gallery/gallery"))
-    : App,
+    : process.env.EXPO_PUBLIC_QUESTING_JOURNEY === "1"
+      ? lazy(() => import("./journey/journey-app"))
+      : App,
 );
-
-// Left out of the app when this is off, so a normal build never holds the probe.
-if (process.env.EXPO_PUBLIC_QUESTING_JOURNEY === "1") void import("./journey/probe");

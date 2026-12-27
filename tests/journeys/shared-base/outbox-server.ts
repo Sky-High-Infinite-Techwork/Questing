@@ -1,4 +1,4 @@
-// The server for the outbox and photo journeys. It answers with our real code on the journey's real
+// The server for the outbox, photo and saved answer journeys. It answers with our real code on the journey's real
 // database, but anyone can sign in, and only a few actions work. Until accounts is in, our own server
 // lets no one in. It also passes the run's asks to app/journey/outbox-check.ts.
 import { randomUUID } from "node:crypto";
@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net";
 import { buffer } from "node:stream/consumers";
 
 import { photoType } from "@questing/shared/actions/files";
+import * as accounts from "@questing/shared/actions/accounts";
 import * as live from "@questing/shared/actions/live";
 import * as search from "@questing/shared/actions/search";
 
@@ -79,6 +80,13 @@ export async function startOutboxServer(databaseUrl: string) {
     signIn: (name: Name) => {
       ask({ signIn: { accountId: people[name].id, token: name } });
     },
+    /** Signs them in and shows their account on a test screen, now and each time the app opens. */
+    showAccount: (name: Name) => {
+      ask({ show: { accountId: people[name].id, token: name } });
+    },
+    moveTo: async (name: Name, town: string) => {
+      await db.profile.update({ where: { accountId: people[name].id }, data: { town } });
+    },
     /** Call it after closing the app. Its last words can still be on their way, and don't count. */
     appClosed: () => {
       closedLaunch = launch;
@@ -127,6 +135,20 @@ export async function startOutboxServer(databaseUrl: string) {
           ({ questId }, accountId) =>
             Promise.resolve(questId === quests.paid && accountId === people.sam.id),
         ],
+      }),
+      ...registerActions(accounts, {
+        loadMyAccount: {
+          who: "signed_in",
+          kind: "read",
+          run: async (_input, { accountId }) => {
+            const { firstName, town, findsWork, postsQuests } = await db.profile.findUniqueOrThrow({
+              where: { accountId },
+            });
+            const isIdVerified = false;
+            const data = { accountId, firstName, town, findsWork, postsQuests, isIdVerified };
+            return { ok: true, data };
+          },
+        },
       }),
       ...registerActions(live, {
         addProof: {

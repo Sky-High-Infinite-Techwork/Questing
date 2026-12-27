@@ -1,9 +1,10 @@
-// Only for the simulated phone run. It uses the real store and outbox with no screen: it tells the
-// run what waits on this phone, and does what the run asks. Our server has no such address, so in
-// every other journey it stops at once.
+// Only for the simulated phone run. It uses the real store, outbox and saved answers: it tells the run
+// what waits on this phone, and does what the run asks. Only journey-app.tsx shows any of it. Our
+// server has no such address, so in every other journey it stops at once.
 import Constants from "expo-constants";
 import { File, Paths } from "expo-file-system";
 
+import { openReads, type Reads } from "../data/open-reads";
 import { cleanPhoto } from "../files/clean-photo";
 import { type Files, openFiles } from "../files/open-files";
 import { addPhoto } from "../files/phone-files";
@@ -16,11 +17,18 @@ import { storeWasChecked } from "./store-check";
 
 const { serverUrl } = Constants.expoConfig?.extra as { serverUrl: string };
 
+interface Person {
+  readonly accountId: string;
+  readonly token: string;
+}
+
 interface Ask {
   /** Missing when there is nothing to do. */
   readonly number?: number;
   /** Sign this person in. */
-  readonly signIn?: { readonly accountId: string; readonly token: string };
+  readonly signIn?: Person;
+  /** Sign this person in, show their account, and do both again by itself when the app opens. */
+  readonly show?: Person;
   /** Save these quests, in this order. */
   readonly saves?: readonly string[];
   /** Get this photo as if the person chose it, and send it as proof. */
@@ -38,16 +46,38 @@ let person = "nobody";
 let outbox: Outbox | null = null;
 let store: Store | null = null;
 let files: Files | null = null;
+let reads: Reads | null = null;
+/** What the test screen shows. Null while the usual app is on screen. */
+let shownReads: Reads | null = null;
+const screens = new Set<() => void>();
+/** Who the test screen is for, so it opens with no word from the run. Always a made-up person. */
+const shownPerson = new File(Paths.document, "journey-person.json");
 /** The photo that is open. */
 let openId: string | null = null;
 let stopListening = () => {};
 
 setUpWakeUps(() => Promise.resolve(outbox));
 
-async function signIn({ accountId, token }: NonNullable<Ask["signIn"]>): Promise<void> {
+export const lookAtShownReads = () => shownReads;
+
+export function watchShownReads(onChange: () => void): () => void {
+  screens.add(onChange);
+  return () => screens.delete(onChange);
+}
+
+function showReads(next: Reads | null): void {
+  shownReads = next;
+  screens.forEach((onChange) => {
+    onChange();
+  });
+}
+
+async function signIn({ accountId, token }: Person): Promise<void> {
   stopListening();
   outbox?.close();
   files?.close();
+  reads?.close();
+  showReads(null);
   openId = null;
   const opened = await people.open(accountId);
   if (!opened.ok) throw new Error(`could not open, ${opened.why}: ${String(opened.cause)}`);
@@ -58,7 +88,9 @@ async function signIn({ accountId, token }: NonNullable<Ask["signIn"]>): Promise
     onSignInEnded: () => (person = "signed out"),
     onUpdateNeeded: () => (person = "too old"),
   };
-  const mine = await openOutbox({ ...setup, refresh: () => Promise.resolve() });
+  const myReads = openReads(setup);
+  reads = myReads;
+  const mine = await openOutbox({ ...setup, refresh: myReads.refresh });
   files = openFiles(setup);
   store = opened.store;
   const stops = [onGoodMoment(mine.tryNow), wakeWhileWaiting(mine)];
@@ -69,6 +101,12 @@ async function signIn({ accountId, token }: NonNullable<Ask["signIn"]>): Promise
   };
   person = token;
   outbox = mine;
+}
+
+async function show(who: Person): Promise<void> {
+  await signIn(who);
+  await shownPerson.write(JSON.stringify(who));
+  showReads(reads);
 }
 
 async function save(questId: string): Promise<void> {
@@ -116,9 +154,15 @@ async function askTheRun(): Promise<Ask | "stop"> {
 
 async function followTheRun(): Promise<void> {
   await storeWasChecked; // Both use the phone's one list of keys.
+  if (shownPerson.exists) {
+    await show(JSON.parse(await shownPerson.text()) as Person).catch((error: unknown) => {
+      person = `failed: ${String(error)}`;
+    });
+  }
   for (let ask = await askTheRun(); ask !== "stop"; ask = await askTheRun()) {
     try {
       if (ask.signIn) await signIn(ask.signIn);
+      if (ask.show) await show(ask.show);
       if (ask.photo) await sendPhoto(ask.photo);
       if (ask.open !== undefined) {
         openId = ask.open;
