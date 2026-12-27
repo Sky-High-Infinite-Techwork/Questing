@@ -151,10 +151,19 @@ After pushing a fix, start the next ask immediately with `send --wait`. Use the 
 python3 tools/post-result/wake.py send --wait --pr 28 --sha <new 40-char head> --to dot --from duet --round 2
 ```
 
-The command checks every 15 seconds for up to 60 minutes to allow for queued phone checks. It retries lost connections while waiting. Once both `soft-checks` and `full-checks` pass and the remaining jobs finish cleanly (all but the gate's own `review-gate-run`), it repeats all the usual checks before sending. A failed check, a new head or a timeout stops the wait without posting. It never retries a write automatically. Without `--wait` the command still refuses immediately if checks are pending.
+The command checks every 15 seconds for up to 60 minutes to allow for queued jobs. It retries lost connections while waiting. Once both `soft-checks` and `full-checks` pass and the remaining jobs finish cleanly (all but the simulated phones and the gate's own `review-gate-run`), it repeats all the usual checks before sending. A failed check, a new head or a timeout stops the wait without posting. It never retries a write automatically. Without `--wait` the command still refuses immediately if those checks are pending.
+
+### While the simulated phones run
+
+The ask doesn't wait for `phone-journeys-iphone` and `phone-journeys-android`, so a reviewer can find problems while they run. The merge still waits: the gate needs both phones to pass on the same head. The ask names the phones that are still running and tells the reviewer to hold the probe result until both have passed. A phone that is still running or has failed is never a reason on its own to post a failed probe, because a fail blocks that head for good.
+
+- **Both pass and the probe result is missing:** ask again with `--roles probe` and the same head and round. An ask for the probe alone waits for the phones.
+- **A phone fails for a reason that isn't the PR's:** run it again on the same head. The reviews still count, so it needs no new ask and no new round.
+- **A phone fails because of the PR:** push the fix, then use `send --wait` with the new head and the next round. Reviews of the old head don't count for it.
+- A phone that has already failed or was cancelled stops the ask, so no review is spent on that head.
 
 - `--to` is dot, duet or grok. `--roles` is critic, shield and probe unless you say otherwise. `--details` adds what changed since the last round.
-- It refuses when a field is missing, the head moved, the checks are not all green, the PR is a draft or does not go into main, pause-all is on, or that seat could not take the lease: it built the PR, nothing proves who did, or every place is taken. A risky PR has two places for each role, so one other checker leaves room.
+- It refuses when a field is missing, the head moved, a check failed or is unfinished (a running phone is fine), the PR is a draft or does not go into main, pause-all is on, or that seat could not take the lease: it built the PR, nothing proves who did, or every place is taken. A risky PR has two places for each role, so one other checker leaves room.
 - It refuses while the seat is still working on this head, and while an ask it wrote is waiting. It does not count asks written by hand, because a comment does not show whether it started anyone. So a seat asked by hand may get one extra ask, and the leases stop double work.
 - If the seat stopped after some of the roles, ask for the rest with `--roles`, 5 minutes after its last result.
 - If GitHub fails partway, it names the step. Run the same command again to finish it. For duet that may post the ask a second time, but only the label starts it.
