@@ -1,4 +1,5 @@
 import { act, fireEvent, screen } from "@testing-library/react-native";
+import { impactAsync } from "expo-haptics";
 import { AccessibilityInfo, StyleSheet } from "react-native";
 
 import { themeColors } from "../theme/colors";
@@ -11,6 +12,11 @@ jest.mock(
   "react-native-safe-area-context",
   () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
 );
+
+jest.mock("expo-haptics", () => ({
+  impactAsync: jest.fn(() => Promise.reject(new Error("This phone can't."))),
+  ImpactFeedbackStyle: { Light: "light" },
+}));
 
 const onPress = jest.fn();
 
@@ -37,6 +43,22 @@ test("a busy button takes no second tap, and says it is busy", async () => {
   await fireEvent.press(screen.getByText("Sending…"));
   expect(onPress).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { busy: true, disabled: true })).toBeVisible();
+});
+
+test("only a button that asks for it taps the hand, and it works on a phone that can't", async () => {
+  jest.mocked(impactAsync).mockClear();
+  await show(
+    <>
+      <Button label="Not yet" onPress={onPress} />
+      <Button label="I’m in" onPress={onPress} hasTap />
+    </>,
+  );
+  await fireEvent.press(screen.getByRole("button", { name: "Not yet" }));
+  expect(impactAsync).not.toHaveBeenCalled();
+  await fireEvent.press(screen.getByRole("button", { name: "I’m in" }));
+  expect(impactAsync).toHaveBeenCalledTimes(1);
+  expect(impactAsync).toHaveBeenCalledWith("light");
+  expect(onPress).toHaveBeenCalledTimes(2);
 });
 
 test("a note shows under the button and is read with it, once", async () => {
