@@ -167,7 +167,6 @@ class OnThePullRequest(unittest.TestCase):
         push(repo)
         self.assertLessEqual(len(repo.on(HEAD)[1]), 140)
 
-
     def test_the_log_says_how_many_calls_are_left(self):
         self.assertIn("900 of 1000", push(Repo())[1])
 
@@ -325,7 +324,9 @@ class InTheMergeQueue(unittest.TestCase):
 
     def test_another_run_of_the_full_checks_does_not_count(self):
         ours = "https://github.com/%s/actions/runs/7#full-checks-" % pr.DEFAULT_REPO
-        for link in (ours + "7-1-done", "https://github.com/x/y/actions/runs/7#full-checks-70-1-done", ours + "70-1-done-", None):
+        for link in (ours + "7-1-done", "https://github.com/x/y/actions/runs/7#full-checks-70-1-done", ours + "70-1-done-",
+                     ours.replace("github.com", "example.com") + "70-1-done", "https://example.com/?" + ours + "70-1-done",
+                     ours + "70-1-done\n", None):
             repo = Repo(comments=reviews())
             repo.statuses = [{"sha": GROUP, "context": gc.CONTEXT, "state": "success", "description": "x",
                               "target_url": link}]
@@ -409,8 +410,12 @@ class OtherEvents(unittest.TestCase):
         self.assertEqual(repo.on(HEAD)[0], "failure")
         self.assertEqual(repo.on(GROUP)[0], "failure")
         repo.paused_issues = []
-        fire(repo, "issues", {"action": "labeled"})
+        fire(repo, "issues", {"action": "unlabeled"})
         self.assertEqual(repo.on(HEAD)[0], "success")
+        # The queue's commit stays red. Only a look that starts from its own full checks may turn it green.
+        self.assertEqual(repo.on(GROUP)[0], "failure")
+        full_checks(repo, "completed")
+        self.assertEqual(repo.on(GROUP)[0], "success")
 
     def test_an_unknown_event_does_not_touch_every_pull_request(self):
         repo = Repo()
@@ -451,10 +456,17 @@ class TheWorkflow(unittest.TestCase):
         self.assertEqual(events, ["issue_comment", "issues", "workflow_run", "push"])
         self.assertEqual(re.findall(r"^ +ref: (.*)$", WORKFLOW, re.M), ["main"])
 
+    def test_a_pull_requests_checks_count_once_they_end_and_only_if_they_ran(self):
+        """A skipped run changes no answer, and every look costs calls to GitHub."""
+        rule = re.search(r"\(github\.event\.workflow_run\.event == 'pull_request'(.*?)\)\)", WORKFLOW, re.S).group(1)
+        self.assertEqual(" ".join(rule.split()), "&& github.event.action == 'completed' && "
+                         "github.event.workflow_run.conclusion != 'skipped'")
+
     def test_no_workflow_uses_the_event_github_blocks(self):
         """GitHub ends a `pull_request_target` run in a public repository before it starts."""
         for name in os.listdir(WORKFLOWS):
-            self.assertNotRegex(workflow(name), r"(?m)^  pull_request_target:|^on:.*pull_request_target", name)
+            lines = [line.split("#")[0] for line in workflow(name).splitlines()]
+            self.assertNotIn("pull_request_target", "\n".join(lines), name)
 
     def test_the_nudge_covers_what_starts_no_check_and_can_do_nothing(self):
         nudge = workflow("review-gate-nudge.yml")

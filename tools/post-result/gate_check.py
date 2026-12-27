@@ -61,9 +61,10 @@ class Queued:
             seen.append((run["run_attempt"], run["status"] == "completed"))
         except Exception:  # the event and the notes still tell enough
             print("The full checks run could not be looked up. Going by the event and the earlier notes.")
-        note = re.compile(r"/%s/actions/runs/\d+#full-checks-(\d{1,18})-(\d{1,9})-(started|done)$" % re.escape(repo))
+        ours = re.escape("%s/%s/actions/runs/" % (os.environ["GITHUB_SERVER_URL"], repo))
+        note = re.compile(ours + r"\d+#full-checks-(\d{1,18})-(\d{1,9})-(started|done)")
         for status in statuses(repo, self.sha, token):
-            match = note.search(status.get("target_url") or "")
+            match = note.fullmatch(status.get("target_url") or "")
             if match and int(match.group(1)) == self.run_id:
                 seen.append((int(match.group(2)), match.group(3) == "done"))
         attempt, done = max(seen)  # the newest attempt, and done when anything saw it finish
