@@ -1,5 +1,6 @@
 // Runs what a screen uses of the outbox, on a real database and a stand-in server.
 import { act, fireEvent, renderHook, screen, waitFor } from "@testing-library/react-native";
+import { Directory } from "expo-file-system";
 import { AppState, Text } from "react-native";
 
 import { createSend } from "../actions/send";
@@ -22,6 +23,7 @@ jest.mock(
   "react-native-safe-area-context",
   () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
 );
+jest.mock("expo-file-system", () => jest.requireActual<object>("../store/fake-files"));
 jest.mock("expo-crypto", () => {
   const { randomUUID } = jest.requireActual<{ randomUUID: () => string }>("node:crypto");
   return { randomUUID };
@@ -38,7 +40,12 @@ beforeEach(async () => {
   jest.spyOn(globalThis, "fetch").mockImplementation(server.fetch as typeof fetch);
   database = await openDatabase(newFolder(), "ab".repeat(32), steps);
   outbox = await openOutbox({
-    store: { accountId: "pat", read: database.read, write: database.write },
+    store: {
+      accountId: "pat",
+      folder: new Directory(newFolder()),
+      read: database.read,
+      write: database.write,
+    },
     signIn: { accountId: "pat", token: "pat-token" },
     serverUrl: server.address,
     refresh: () => Promise.resolve(),

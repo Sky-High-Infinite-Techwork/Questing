@@ -4,6 +4,15 @@ import type { ActionInput, CommonFailure } from "@questing/shared/action";
 
 import type { ActionName, ContractOf } from "../actions/contracts";
 import { createSend, type Send } from "../actions/send";
+import {
+  deleteUnneeded,
+  filesToSend,
+  keepAsCopies,
+  markSent,
+  type PhoneFile,
+  tidyFiles,
+} from "../files/phone-files";
+import { createSendFile } from "../files/send-file";
 import { isPhoneFull } from "../store/database";
 import type { Store } from "../store/people-store";
 import type { QueuedAction } from "./kinds";
@@ -27,7 +36,7 @@ const didNothing: ReadonlySet<string> = new Set<CommonFailure>([
 ]);
 
 interface OutboxSetup {
-  readonly store: Pick<Store, "accountId" | "read" | "write">;
+  readonly store: Pick<Store, "accountId" | "folder" | "read" | "write">;
   /** The sign-in of the person the store belongs to. Everything is sent with it, whoever comes next. */
   readonly signIn: { readonly accountId: string; readonly token: string };
   /** Like https://api.example.com, with no slash at the end. */
@@ -97,13 +106,17 @@ export async function openOutbox({
     throw new Error("The sign-in and the store must belong to the same person.");
   }
   const send = createSend({ serverUrl, readSessionToken: () => Promise.resolve(signIn.token) });
+  const sendFile = createSendFile({ store, send, serverUrl });
   const signal = createSignal(serverUrl);
   const listeners = new Set<() => void>();
 
+  await tidyFiles(store).catch(() => null); // The next start tidies them.
   let things = await saved.readThings(store);
   /** Things something is being done about, each until it is over. */
   const busy = new Map<number, Promise<unknown>>();
   const onTheirWay = new Set<number>();
+  /** Things whose photos are going now, each with how to stop that. */
+  const sendingFiles = new Map<number, AbortController>();
   const pausedThings = new Map<number, Pause>();
   let noSignal: Pause | null = null;
   let slowDownUntil = 0;
@@ -132,6 +145,9 @@ export async function openOutbox({
     show();
     isStopped = true;
     clearTimeout(timer);
+    sendingFiles.forEach((stopping) => {
+      stopping.abort();
+    });
   }
 
   /** Starts everything that may go now, and comes back when the next one may. */
@@ -183,8 +199,10 @@ export async function openOutbox({
     }
   }
 
-  async function sendThing(thing: Thing): Promise<void> {
+  async function sendThing(before: Thing): Promise<void> {
     if (!(await hasSignal()) || isOver()) return;
+    const thing = await withFilesSent(before);
+    if (!thing || isOver()) return;
     if (thing.stage === "sent" && isPastLimit(thing, Date.now())) {
       const wasRefused = await stopLateOne(thing);
       if (!wasRefused) return;
@@ -216,9 +234,68 @@ export async function openOutbox({
         return;
       case "no_signal":
         return;
-      default:
-        await saved.markRefused(store, thing, answer.message);
+      case "file_missing":
+        if (await saved.sendFilesAgain(store, thing)) return;
+        break;
     }
+    await saved.markRefused(store, thing, answer.message);
+  }
+
+  /**
+   * The thing with the server's names for its photos, once they are all there. Until then it hasn't
+   * left the phone, and the person can still change it. Null when it can't go now.
+   */
+  async function withFilesSent(thing: Thing): Promise<Thing | null> {
+    const files = await filesToSend(store, thing.input);
+    if (files.length === 0) return thing;
+    const stopping = new AbortController();
+    sendingFiles.set(thing.id, stopping);
+    try {
+      let input = JSON.stringify(thing.input);
+      for (const file of files) {
+        const fileId = file.fileId ?? (await fileSent(thing, file, stopping.signal));
+        if (fileId === null || isOver()) return null;
+        input = input.replaceAll(file.id, fileId);
+      }
+      const named: Thing = { ...thing, input: JSON.parse(input) as unknown, errors: 0 };
+      // It can take a while. The person may have changed it, or it may have to ask first by now.
+      const isSame = await saved.nameFiles(store, thing, named.input);
+      return isSame && canGo(named, Date.now()) ? named : null;
+    } finally {
+      sendingFiles.delete(thing.id);
+    }
+  }
+
+  /** The server's name for it. Null when it isn't there yet, or can't be sent. */
+  async function fileSent(
+    thing: Thing,
+    file: PhoneFile,
+    stop: AbortSignal,
+  ): Promise<string | null> {
+    const sent = await sendFile(file, thing.questId, stop);
+    if (isOver()) return null;
+    if (sent.ok) {
+      await markSent(store, file.id, sent.fileId);
+      return sent.fileId;
+    }
+    if (sent.why === "stopped") {
+      signal.lost(); // The next try asks our server first, so with no signal nothing starts.
+      pause(thing);
+      return null;
+    }
+    if (sent.why === "refused") {
+      await saved.markRefused(store, thing, sent.message);
+      return null;
+    }
+    const { code, message } = sent.answer;
+    noteAnswer(sent.answer);
+    if (code === "server_error" || code === "provider_unavailable" || code === "still_running") {
+      pause(thing);
+      await saved.countErrors(store, thing, thing.errors + 1);
+    } else if (code !== "no_signal" && !didNothing.has(code)) {
+      await saved.markRefused(store, thing, message);
+    }
+    return null;
   }
 
   /**
@@ -243,6 +320,7 @@ export async function openOutbox({
 
   /** It went through. It goes from the phone once the screens have it from the server. */
   async function finish(thing: Thing): Promise<void> {
+    await keepAsCopies(store, thing.input);
     if (thing.refreshes.length > 0) await refresh(thing.refreshes, thing.questId);
     if (!isOver()) await saved.deleteAnswered(store, thing);
   }
@@ -300,9 +378,16 @@ export async function openOutbox({
     } catch (error) {
       return isPhoneFull(error) ? "full" : "failed";
     }
+    await letFilesGo(thing);
     await reload();
     tryNow();
     return "saved";
+  }
+
+  /** The person changed or removed it, so photos that only it used stop, and go from the phone. */
+  async function letFilesGo(thing: Thing): Promise<void> {
+    sendingFiles.get(thing.id)?.abort();
+    await deleteUnneeded(store, thing.input).catch(() => null); // A later start tidies them.
   }
 
   async function retry(id: number): Promise<ChangeResult> {
@@ -313,12 +398,14 @@ export async function openOutbox({
   }
 
   async function remove(id: number): Promise<RemoveResult> {
+    sendingFiles.get(id)?.abort();
     while (busy.has(id)) await busy.get(id)?.catch(() => null);
     const thing = things.find((one) => one.id === id);
     if (!thing || thing.stage === "done") return "too late";
     try {
       if (thing.stage === "sent") return await whileBusy(id, () => removeSent(thing));
       const isGone = await saved.deleteUnsent(store, thing);
+      if (isGone) await letFilesGo(thing);
       await reload();
       go();
       return isGone ? "removed" : "failed";
@@ -336,6 +423,7 @@ export async function openOutbox({
       return "too late";
     }
     await saved.deleteAnswered(store, thing);
+    await letFilesGo(thing);
     return "removed";
   }
 
