@@ -414,6 +414,15 @@ class WaitTests(unittest.TestCase):
         self.stops("full-checks")
         self.assertFalse(self.sleeps)
 
+    def test_the_review_gate_job_is_not_waited_for(self):
+        for job in ({"status": "in_progress"}, {"status": "completed", "conclusion": "failure"}):
+            with self.subTest(job):
+                self.board.checks, self.board.changes = GREEN + [dict(job, name="review-gate-run")], []
+                self.board.comments = []
+                code, out = self.wait()
+                self.assertEqual(code, 0, out)
+                self.assertFalse(self.sleeps)
+
     def test_required_check_skipped_is_not_success(self):
         self.board.checks = [GREEN[0], dict(GREEN[1], conclusion="skipped")]
         self.stops("skipped")

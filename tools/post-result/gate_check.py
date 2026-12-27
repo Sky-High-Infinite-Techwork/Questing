@@ -28,7 +28,6 @@ CONTEXT = "review-gate"
 # GitHub names the queue's branch after the PR it tests and the commit it builds on.
 QUEUE_PREFIX = "gh-readonly-queue/main/"
 QUEUE_BRANCH = re.compile(re.escape(QUEUE_PREFIX) + r"pr-(\d+)-[0-9a-f]{40}$")
-NOTE = re.compile(r"#full-checks-(\d+)-(\d+)-(started|done)$")
 DESCRIPTION_LIMIT = 140  # GitHub refuses a longer one
 TRIES = 3
 WAIT_SECONDS = 5
@@ -62,8 +61,10 @@ class Queued:
             seen.append((run["run_attempt"], run["status"] == "completed"))
         except Exception:  # the event and the notes still tell enough
             print("The full checks run could not be looked up. Going by the event and the earlier notes.")
+        ours = re.escape("%s/%s/actions/runs/" % (os.environ["GITHUB_SERVER_URL"], repo))
+        note = re.compile(ours + r"\d+#full-checks-(\d{1,18})-(\d{1,9})-(started|done)")
         for status in statuses(repo, self.sha, token):
-            match = NOTE.search(status.get("target_url") or "")
+            match = note.fullmatch(status.get("target_url") or "")
             if match and int(match.group(1)) == self.run_id:
                 seen.append((int(match.group(2)), match.group(3) == "done"))
         attempt, done = max(seen)  # the newest attempt, and done when anything saw it finish
@@ -82,10 +83,7 @@ def open_pulls(repo, token):
 
 def targets(name, event, repo, token):
     """(PR numbers, Queued or None) this event may change the answer for."""
-    if name == "pull_request_target":
-        if (event.get("label") or {}).get("name") != "pause-all":
-            return [event["pull_request"]["number"]], None
-    elif name == "issue_comment":
+    if name == "issue_comment":
         return [event["issue"]["number"]] if event["issue"].get("pull_request") else [], None
     elif name == "workflow_run":
         run = event["workflow_run"]
@@ -201,6 +199,15 @@ def settle(repo, number, queued, token, url):
     raise pr.Refused("the answer for PR #%d kept changing" % number)
 
 
+def print_calls_left(token):
+    """GitHub gives the whole repo's workflows one hourly budget. Asking how much is left costs nothing."""
+    try:
+        core = pr.api("GET", "/rate_limit", token)["resources"]["core"]
+        print("Calls to GitHub left this hour: %d of %d" % (core["remaining"], core["limit"]))
+    except Exception as err:  # only a note in the log
+        print("Could not read how many calls are left: %r" % err)
+
+
 def main():
     repo, token = os.environ["GITHUB_REPOSITORY"], pr.get_token()
     url = "%s/%s/actions/runs/%s" % (os.environ["GITHUB_SERVER_URL"], repo, os.environ["GITHUB_RUN_ID"])
@@ -214,6 +221,8 @@ def main():
         except Exception as err:  # one PR's trouble must not leave the others without an answer
             print("::error::PR #%d: %s" % (number, err if isinstance(err, pr.Refused) else repr(err)))
             failed = True
+    if numbers:
+        print_calls_left(token)
     return 1 if failed else 0
 
 

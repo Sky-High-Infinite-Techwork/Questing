@@ -1,22 +1,20 @@
 # Runs the review gate and posts its answer as the `review-gate` status on the exact commit.
 # Every event below uses main's copy of this file, and the job checks out main. It never runs code from a pull request.
 # Do not add `pull_request` or `merge_group` here: those run the copy that is being reviewed.
+# `pull_request_target` never starts: GitHub blocks it in public repositories. A new pull request or push is heard
+# through the checks it starts, and an edit or a label through review-gate-nudge.yml.
 name: Review gate
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, edited, ready_for_review, labeled, unlabeled]
-    branches:
-      - main
   # Results are comments, so a new, changed or deleted one can change the answer.
   issue_comment:
     types: [created, edited, deleted]
   # The pause-all switch.
   issues:
     types: [opened, labeled, unlabeled, closed, reopened]
-  # The merge queue, and checks the gate reads.
+  # The merge queue, new and changed pull requests, and checks the gate reads.
   workflow_run:
-    workflows: [Full checks, Soft checks, Phone journeys]
+    workflows: [Full checks, Soft checks, Phone journeys, Review gate nudge]
     # GitHub sends no `requested` when a run is started again, so `in_progress` is what tells about a re-run.
     types: [requested, in_progress, completed]
   # When the gate changes, every open pull request gets a new answer.
@@ -40,8 +38,6 @@ jobs:
   review-gate-run:
     if: >-
       github.event_name == 'push' ||
-      (github.event_name == 'pull_request_target' &&
-        (!github.event.label || contains(fromJSON('["pause-all", "speed-fix"]'), github.event.label.name))) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
         (contains(github.event.comment.body, '<!-- questing-result') ||
          contains(github.event.comment.body, '<!-- questing-speed-proof') ||
@@ -52,7 +48,8 @@ jobs:
          (!github.event.label && contains(github.event.issue.labels.*.name, 'pause-all')))) ||
       (github.event_name == 'workflow_run' &&
         ((github.event.workflow_run.event == 'merge_group' && github.event.workflow_run.name == 'Full checks') ||
-         (github.event.workflow_run.event == 'pull_request' && github.event.action == 'completed')))
+         (github.event.workflow_run.event == 'pull_request' && github.event.action == 'completed' &&
+          github.event.workflow_run.conclusion != 'skipped')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

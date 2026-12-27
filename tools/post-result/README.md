@@ -99,9 +99,17 @@ It only reports for now. It is not a required check, so a red `review-gate` does
 - **pending**: only on the merge queue's commit, while the full checks run. The reviews are read once more when they finish.
 - **error**: it could not read the PR or the job issue. That is never a pass.
 
-It looks again when a result is posted, changed or deleted, after a push or an edit to the PR, when a PR's checks finish, when pause-all goes on or off, and when the gate changes on main. A fail that comes in while the PR is in the queue turns the queue's commit red too.
+It looks again when a result is posted, changed or deleted, when a PR's checks finish, after an edit to the PR, when pause-all goes on or off on an issue, and when the gate changes on main. A new PR or a push gets its answer when its first check finishes, usually within a minute. A fail that comes in while the PR is in the queue turns the queue's commit red too.
 
 A change on the job issue, such as a claim or the risky label, does not start it, so an old red or an old green can stay until the next look. Run its last run again from the Actions page, or edit the PR's text. The merge queue always looks again.
+
+To pause every merge, put pause-all on an issue. On a PR it counts too, but only that PR is looked at right away. The others keep their old answer until their next look or the merge queue. A PR that was in the queue during a pause stays red there. When the pause is over, take it out of the queue if it is still in it, and put it back in.
+
+GitHub blocks `pull_request_target` in public repos, so `review-gate-nudge.yml` passes on edits and labels instead. It does nothing itself. When it ends, the gate looks again. For some PRs the gate hears only the results posted on it, not the pushes, edits, labels or checks: a PR from a fork, one with conflicts, and one whose last commit says to skip CI. Such a PR gets its first answer when a result is posted.
+
+On the queue's commit, the status link ends in a note such as `#full-checks-123-1-done`: the full checks run, its attempt, and whether it finished. Later looks read these notes, because GitHub's own record can lag behind. Leave them in place.
+
+All of the repo's workflows share one hourly limit on calls to GitHub. It read 5,000 on December 27, 2026. Each of this job's logs ends with how many are left.
 
 Its own job is called `review-gate-run`. Where the gate reads a PR's checks, on section PRs too, it leaves that job out, because it can't wait for itself.
 
@@ -121,7 +129,7 @@ After pushing a fix, start the next ask immediately with `send --wait`. Use the 
 python3 tools/post-result/wake.py send --wait --pr 28 --sha <new 40-char head> --to dot --from duet --round 2
 ```
 
-The command checks every 15 seconds for up to 60 minutes to allow for queued phone checks. It retries lost connections while waiting. Once both `soft-checks` and `full-checks` pass and the remaining jobs finish cleanly, it repeats all the usual checks before sending. A failed check, a new head or a timeout stops the wait without posting. It never retries a write automatically. Without `--wait` the command still refuses immediately if checks are pending.
+The command checks every 15 seconds for up to 60 minutes to allow for queued phone checks. It retries lost connections while waiting. Once both `soft-checks` and `full-checks` pass and the remaining jobs finish cleanly (all but the gate's own `review-gate-run`), it repeats all the usual checks before sending. A failed check, a new head or a timeout stops the wait without posting. It never retries a write automatically. Without `--wait` the command still refuses immediately if checks are pending.
 
 - `--to` is dot, duet or grok. `--roles` is critic, shield and probe unless you say otherwise. `--details` adds what changed since the last round.
 - It refuses when a field is missing, the head moved, the checks are not all green, the PR is a draft or does not go into main, pause-all is on, or that seat could not take the lease: it built the PR, nothing proves who did, or every place is taken. A risky PR has two places for each role, so one other checker leaves room.
