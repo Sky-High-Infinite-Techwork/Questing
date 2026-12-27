@@ -80,7 +80,7 @@ Branch: section/phone-build. Risky: yes (workflows, native). Blocked by: Foundat
 
 Finished result: the app installs on a real iPhone and a real Android phone, and talks to a test site that uses the fake services.
 
-- E1. Phone build for real phones: app ids and config, a signed build for Android and for iPhone, the commit id inside every build, the install link and TestFlight, and the update channel. The Android build needs nothing from Skyy. Only the signed iPhone build and TestFlight wait for Skyy's Apple developer account; the rest of E1 does not wait for it. Owns: app/app.config.ts, app/assets/, app/build-info/, app/fingerprint.config.js, .github/workflows/phone-build.yml.
+- E1. Phone build for real phones: app ids and config, a signed build for Android and for iPhone, the commit id inside every build, the install link and TestFlight, and the update channel. The Android build needs nothing from Skyy. Only the signed iPhone build and TestFlight wait for Skyy's Apple developer account; the rest of E1 does not wait for it. Owns: app/app.config.ts, app/assets/, app/build-info/, app/fingerprint.config.js, tests/phone-build/, .maestro/phone-build/, .github/workflows/phone-build.yml.
 - E12. Test site: main deploys the server with the fake services, and shows its commit id. Waits for Skyy's hosting accounts. Owns: server/deploy/test/, server/app/test-inbox/.
 
 ### accounts
