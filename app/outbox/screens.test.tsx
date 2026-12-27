@@ -14,6 +14,7 @@ import { SendContext, useAction } from "./use-action";
 import { OutboxProvider, useWaiting } from "./use-outbox";
 import { WaitingLine } from "./waiting-line";
 
+jest.mock("expo-network", () => ({ addNetworkStateListener: () => ({ remove: jest.fn() }) }));
 jest.mock("expo-sqlite", () => jest.requireActual<object>("../store/fake-sqlite"));
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
 jest.mock(

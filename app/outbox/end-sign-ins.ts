@@ -4,7 +4,7 @@ import { readKeysToEnd, removeKeyToEnd } from "../store/end-keys";
 import { longer, type Pause } from "./pauses";
 
 interface Ending {
-  /** When the app starts, comes to the front or gets a signal, and after each sign-out. */
+  /** When the app starts, at each good moment (`onGoodMoment`), and after each sign-out. */
   readonly tryNow: () => void;
 }
 
