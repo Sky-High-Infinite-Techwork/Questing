@@ -5,9 +5,10 @@ appId: ${APP_ID}
 - launchApp:
     stopApp: false
 - runFlow: ../smoke/first-screen.yaml
-- tapOn:
-    text: "Profile"
-    retryTapIfNoChange: true
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Profile"
 - extendedWaitUntil:
     visible: "${VERSION_LINE}"
     timeout: 30000
