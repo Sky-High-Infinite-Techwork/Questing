@@ -22,7 +22,6 @@ const shapes = {
       </G>
     </>
   ),
-  minus: ({ color }) => <Line d="M5 12h14" color={color} width={2.8} />,
   plus: ({ color }) => <Line d="M12 5v14M5 12h14" color={color} width={2.8} />,
   star: ({ color }) => (
     <Path

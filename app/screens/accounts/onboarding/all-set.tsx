@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { Arrive } from "../../../ui/arrive";
+import { showMiles } from "../../../ui/distance";
 import type { HomeArea } from "../signup/home-area-step";
 import { Icon } from "../signup/icons";
 import { MainButton } from "../signup/main-button";
@@ -29,7 +30,7 @@ export function AllSet({ firstName, area, goals, contactName, onStart }: Props) 
   const { top, bottom } = useSafeAreaInsets();
   const done = <Icon name="check" color={colors.good} size={18} />;
   const lines = [
-    { words: `${area.town}, WY · ${String(area.travelRadiusMiles)} mi`, picture: done },
+    { words: `${area.town}, WY · ${showMiles(area.travelRadiusMiles)} mi`, picture: done },
     { words: describe(goals), picture: done },
     contactName !== null
       ? { words: `${contactName} · emergency contact`, picture: done }

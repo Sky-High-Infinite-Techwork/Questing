@@ -42,7 +42,7 @@ const pick = (name: string) => fireEvent.press(screen.getByRole("radio", { name 
 test("a person picks one town and moves on", async () => {
   const { onPicked } = await open();
   expect(screen.getByRole("header", { name: "Where do you live?" })).toBeVisible();
-  expect(screen.getAllByRole("radio")).toHaveLength(18);
+  expect(screen.getAllByRole("radio", { name: /^[^0-9]+$/ })).toHaveLength(18);
   await pick("Thayne");
   await pick("La Barge");
   expect(screen.getByRole("radio", { name: "La Barge" })).toBeChecked();
@@ -65,17 +65,14 @@ test("a signed-in person has no way back to the used code", async () => {
   expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 });
 
-test.each([
-  ["less", 5, 4],
-  ["more", 60, 7],
-])("the distance stops at its end going %s", async (way, end, taps) => {
+test("any distance can be picked, however far", async () => {
   const { onPicked } = await open();
+  expect(screen.getByRole("radio", { name: "25 miles" })).toBeChecked();
   await pick("Afton");
-  for (let tapped = 0; tapped < taps; tapped += 1) await tap(`5 miles ${way}`);
-  expect(screen.getByLabelText(`${String(end)} miles`)).toBeVisible();
-  expect(screen.getByRole("button", { name: `5 miles ${way}` })).toBeDisabled();
+  await pick("500 miles");
+  await tap("More distance");
   await tap("Continue");
-  expect(onPicked).toHaveBeenCalledWith({ town: "Afton", travelRadiusMiles: end });
+  expect(onPicked).toHaveBeenCalledWith({ town: "Afton", travelRadiusMiles: 600 });
 });
 
 test("a person who lives somewhere else joins the waitlist", async () => {
@@ -119,11 +116,11 @@ test("a fast second tap joins once", async () => {
 test.each(["I live in Lincoln County", "Back"])("'%s' returns to the towns", async (name) => {
   const { onPicked } = await open();
   await pick("Afton");
-  await tap("5 miles more");
+  await tap("More distance");
   await tap("I live somewhere else");
   await tap(name);
   expect(screen.getByRole("radio", { name: "Afton" })).not.toBeChecked();
-  expect(screen.getByLabelText("30 miles")).toBeVisible();
+  expect(screen.getByLabelText("How far you will go, in miles")).toHaveDisplayValue("30");
   expect(onPicked).not.toHaveBeenCalled();
 });
 
