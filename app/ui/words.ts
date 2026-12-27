@@ -20,6 +20,22 @@ export const words = {
   mayHaveSent: "This may have gone through. We’ll check when you’re back online.",
 } as const;
 
+const things = (count: number) => `${String(count)} ${count === 1 ? "thing" : "things"}`;
+
+/** While someone who signs out waits for the last ones to go. */
+export const sendingFirstWords = (count: number) => `Sending ${things(count)} first…`;
+
+/** What signing out now would delete. Buttons: "Keep me signed in" and "Sign out and delete them". */
+export function leftBehindWords({ unsent, unsure }: { unsent: number; unsure: number }): string {
+  const lines = [];
+  if (unsent > 0) {
+    const [have, they] = unsent === 1 ? ["hasn’t", "it’ll"] : ["haven’t", "they’ll"];
+    lines.push(`${things(unsent)} ${have} sent. If you sign out now, ${they} be deleted.`);
+  }
+  if (unsure > 0) lines.push(`${things(unsure)} may have gone through already.`);
+  return lines.join(" ");
+}
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;

@@ -7,14 +7,13 @@ import { createSend, type Send } from "../actions/send";
 import { isPhoneFull } from "../store/database";
 import type { Store } from "../store/people-store";
 import type { QueuedAction } from "./kinds";
+import { longer, type Pause } from "./pauses";
 import { createSignal } from "./signal";
 import { describeThings, firstInLines, isPastLimit, type Waiting } from "./states";
 import * as saved from "./things";
 import type { AboutAction, Thing } from "./things";
 
 const SECOND = 1000;
-/** How long to wait after each try that didn't work. The last one repeats. */
-const pauses = [5, 15, 30, 60, 120, 300].map((seconds) => seconds * SECOND);
 /** After the server says "too many tries". Nothing goes before this is over. */
 const SLOW_DOWN = 60 * SECOND;
 const MOST_AT_ONCE = 3;
@@ -68,6 +67,8 @@ export interface Outbox {
   readonly list: () => readonly Waiting[];
   /** Calls back after each change to the list. Returns how to stop. */
   readonly subscribe: (onChange: () => void) => () => void;
+  /** The last try got no answer, and the next one hasn't had one yet. */
+  readonly hasNoSignal: () => boolean;
   /** Only for one that never left the phone or was refused. It keeps its place. */
   readonly change: <Name extends QueuedAction>(
     id: number,
@@ -82,11 +83,6 @@ export interface Outbox {
   readonly tryNow: () => void;
   /** Nothing is sent or saved after this. An answer still on its way is dropped, and asked for again. */
   readonly close: () => void;
-}
-
-interface Pause {
-  tries: number;
-  until: number;
 }
 
 export async function openOutbox({
@@ -353,6 +349,7 @@ export async function openOutbox({
   return {
     enqueue,
     list: () => shown,
+    hasNoSignal: () => noSignal !== null,
     subscribe: (onChange) => {
       listeners.add(onChange);
       return () => listeners.delete(onChange);
@@ -372,12 +369,4 @@ export async function openOutbox({
 function canGo(thing: Thing, now: number): boolean {
   if (thing.stage === "new") return !isPastLimit(thing, now);
   return thing.stage !== "refused";
-}
-
-/** Several that fail together count as one try. */
-function longer(before: Pause | null): Pause {
-  const now = Date.now();
-  if (before && before.until > now) return before;
-  const tries = before ? before.tries + 1 : 0;
-  return { tries, until: now + (pauses[tries] ?? pauses.at(-1) ?? 0) };
 }
