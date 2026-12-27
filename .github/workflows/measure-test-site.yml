@@ -1,0 +1,38 @@
+name: Measure the test site
+on:
+  pull_request:
+    branches: [section/phone-build]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.5
+      - name: Build and run render.yaml's own commands with the host's limits
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres psql -qc "create role site login superuser password 'site'" -c "create database site owner site"
+          python3 -c "import yaml; s=yaml.safe_load(open('server/deploy/test/render.yaml'))['services'][0]; open('/tmp/build.sh','w').write(s['buildCommand']); open('/tmp/start.sh','w').write(s['startCommand'])"
+          cat > /tmp/env.sh <<EOF
+          export QUESTING_SITE=test TEST_DATA_ROUND=1 PORT=10000 NEXT_TELEMETRY_DISABLED=1 TEST_INBOX_PASSWORD=a-made-up-password RENDER_GIT_COMMIT=$GITHUB_SHA
+          export DATABASE_URL=postgresql://site:site@127.0.0.1:5432/site PATH="$PATH"
+          EOF
+          . /tmp/env.sh
+          echo "== build"; time bash -c "$(cat /tmp/build.sh)"
+          for cpu in 100 10; do
+            echo "== start with 512 MB and ${cpu}% of one processor"
+            printf '. /tmp/env.sh; export NODE_ENV=production; cd %s; %s\n' "$PWD" "$(cat /tmp/start.sh)" > /tmp/run.sh
+            began=$(date +%s)
+            sudo systemd-run --unit "site$cpu" --uid "$(id -u)" -p MemoryMax=512M -p MemorySwapMax=0 -p "CPUQuota=${cpu}%" bash /tmp/run.sh
+            until curl -sf localhost:10000/build; do sleep 1; [ $(( $(date +%s) - began )) -lt 240 ] || { sudo journalctl -u "site$cpu"; exit 1; }; done
+            echo; echo "answered after $(( $(date +%s) - began )) seconds"
+            for i in $(seq 200); do curl -s -o /dev/null -X POST localhost:10000/actions/nothing -d '{}'; curl -s -o /dev/null localhost:10000/; done
+            g=/sys/fs/cgroup/system.slice/site$cpu.service
+            echo "peak MB: $(( $(cat $g/memory.peak) / 1048576 )), now MB: $(( $(cat $g/memory.current) / 1048576 ))"; cat $g/memory.events
+            sudo systemctl stop "site$cpu"
+          done
