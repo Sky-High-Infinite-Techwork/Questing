@@ -31,7 +31,7 @@ const waitForVersion = (version: string) => {
 // Only a simulated phone allows this. It lets the run look inside the app's own folder.
 adb("root");
 adb("wait-for-device");
-phone.reduceMotion();
+phone.setReduceMotion(true);
 phones.android(device, older).installFresh();
 const olderBuild = installedBuild();
 if (!(olderBuild < buildNumber)) {
