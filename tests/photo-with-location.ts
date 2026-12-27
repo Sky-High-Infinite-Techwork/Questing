@@ -18,5 +18,5 @@ const saved = [
 
 /** A fresh copy each time. It also names a phone and has a written note. */
 export function photoWithLocation(): Uint8Array {
-  return Uint8Array.from(Buffer.from(saved.join(""), "base64"));
+  return Uint8Array.from(atob(saved.join("")), (letter) => letter.charCodeAt(0));
 }
