@@ -5,9 +5,10 @@
   python3 tools/post-result/wake.py status --pr 28 --to dot
 
 `send` refuses when the ask would not start a review: a missing field, an old head, checks that are not green, a
-draft, or an ask from this tool that is still waiting. The two simulated phones may still be running, because they take
-about half an hour and most of a review doesn't need them. The merge still waits for them. `status` says whether the
-seat really took the job. Needs only Python 3 and a GitHub login, like post_result.py.
+draft, or an ask from this tool that is still waiting. A lost or declined ask can be sent once more. The two simulated
+phones may still be running, because they take about half an hour and most of a review doesn't need them. The merge
+still waits for them. `status` says whether the seat really took the job. Needs only Python 3 and a GitHub login, like
+post_result.py.
 """
 import argparse
 import http.client
@@ -32,6 +33,8 @@ MAX_ROUND = 6
 WAIT_SECONDS = 60 * 60
 POLL_SECONDS = 15
 START_MINUTES = 5  # a woken seat usually takes its lease within 2 to 3 minutes
+LOST_MINUTES = 75  # an ask this old also missed the seat's hourly run, so it is lost
+MAX_ASKS = 2  # asks on one head that lead to no lease or result. After that, more asks are only noise
 LOST = (OSError, http.client.HTTPException)  # the connection broke, so there is no answer
 
 
@@ -59,8 +62,8 @@ def ask_marker(seat, sha):
     return "<!-- questing-wake seat=%s sha=%s -->" % (seat, sha)
 
 
-def build_ask(a, phones=()):
-    """phones: the simulated phones that are still running."""
+def build_ask(a, phones=(), again_after=None):
+    """phones: the simulated phones that are still running. again_after: when the ask before this one went out."""
     roles = a.roles[0] if len(a.roles) == 1 else ", ".join(a.roles[:-1]) + " and " + a.roles[-1]
     lines = [
         "[wake %s] Please review PR #%d as seat %s, provider %s, for the %s role%s, marked final. "
@@ -76,6 +79,9 @@ def build_ask(a, phones=()):
             lines[-1] += (" Hold only the probe result until both have passed, and take its lease again first if it "
                           "ran out. Never fail the probe only because a phone is still running or has failed. Post no "
                           "probe result then: the builder runs the phone again or pushes a fix.")
+    if again_after:
+        lines += ["", "This is a second ask for this head. The one at %s UTC led to no lease or result."
+                  % again_after.strftime("%Y-%m-%d %H:%M")]
     if a.details:
         # A result, lease or ask marker in here would count as a real one, so it is escaped like post_result.py's notes.
         lines += ["", a.details.replace("<!--", "&lt;!--")]
@@ -83,19 +89,34 @@ def build_ask(a, phones=()):
     return "\n".join(lines)
 
 
-def asked_at(comments, seat, sha, pull, answered_at=None):
-    """When this tool last asked the seat to review this head, if that ask is still waiting. None if none is.
+class Asks:
+    """This tool's asks to the seat on this head that led to no lease or result. at: the newest, None if there is none.
+    count: how many. declined: the seat only answered the newest with a comment. waiting: too soon to ask again.
 
     Hand-written asks are not counted, because a comment does not show whether it started anyone. The worst case is
     one extra ask, and the leases stop double work. answered_at is the seat's last lease or result on this head: an
     ask from before it was already answered."""
-    if seat == "duet" and not label_is_on(pull, seat):
-        return None  # the label going on is what starts duet, so an ask without it has started nobody
-    # A quote of an ask starts with something else, so it does not count.
-    times = [pr.parse_time(c.get("created_at")) for c in comments
-             if (c.get("body") or "").startswith("[wake %s]" % seat) and ask_marker(seat, sha) in c["body"].splitlines()]
-    newest = max((t for t in times if t), default=None)
-    return newest if newest and not (answered_at and newest <= answered_at) else None
+
+    def __init__(self, comments, seat, sha, pull, answered_at=None):
+        found = []
+        # The label going on is what starts duet, so an ask without it has started nobody.
+        if seat != "duet" or label_is_on(pull, seat):
+            # A quote of an ask starts with something else, so it does not count.
+            found = [pr.parse_time(c.get("created_at")) for c in comments
+                     if (c.get("body") or "").startswith("[wake %s]" % seat)
+                     and ask_marker(seat, sha) in c["body"].splitlines()]
+        found = sorted(t for t in found if t and not (answered_at and t <= answered_at))
+        self.at, self.count, self.declined, self.waiting = None, len(found), False, False
+        if not found:
+            return
+        self.at = found[-1]
+        tag = re.compile(r"\[%s(-\d+)?\]" % re.escape(seat), re.I)
+        replies = [pr.parse_time(c.get("created_at")) for c in comments if tag.match(c.get("body") or "")]
+        replies = [t for t in replies if t and t > self.at]
+        self.declined = bool(replies)
+        # Another run of the seat can still take the lease a minute after one run declined.
+        self.waiting = minutes_since(self.at) < LOST_MINUTES and not (
+            replies and minutes_since(max(replies)) >= START_MINUTES)
 
 
 class Work:
@@ -263,9 +284,19 @@ def do_send(a, token):
     if work.going:
         raise pr.Refused("seat %s is still working on this head. Wait until its leases end, and at least %d minutes "
                          "after its last lease or result." % (a.to, START_MINUTES))
-    if asked_at(comments, a.to, a.sha, pull, work.last):
-        raise pr.Refused("seat %s was already asked to review this head. Do not ask again. If it has not started after "
-                         "%d minutes, another seat takes the check." % (a.to, START_MINUTES))
+    asks = Asks(comments, a.to, a.sha, pull, work.last)
+    if asks.waiting:
+        raise pr.Refused("seat %s was already asked to review this head. Do not ask again yet. If it has not started "
+                         "after %d minutes, another seat takes the check. One more ask can go out %d minutes after it "
+                         "answers with only a comment, or %d minutes after the ask."
+                         % (a.to, START_MINUTES, START_MINUTES, LOST_MINUTES))
+    if asks.count >= MAX_ASKS:
+        raise pr.Refused("seat %s was already asked %d times to review this head and took nothing. Do not ask again. "
+                         "Leave it for that seat's hourly run, or another seat takes the check." % (a.to, asks.count))
+    if asks.at and not (a.details or "").strip():
+        raise pr.Refused("seat %s %s the last ask for this head. Add --details with what is different now, or what "
+                         "you know about why it did not start."
+                         % (a.to, "answered with only a comment to" if asks.declined else "never answered"))
     for seat.role in a.roles:
         # A risky PR has two places for each role, so one other checker's claim leaves room for this seat.
         # On any other PR one result fills the only place, even after its lease has run out.
@@ -275,7 +306,7 @@ def do_send(a, token):
             raise pr.Refused("every %s place on this head is taken (%s)." % (seat.role, ", ".join(
                 str(l["seat"]) for l in held)))
 
-    label, on, body = SEATS[a.to]["label"], label_is_on(pull, a.to), build_ask(a, phones)
+    label, on, body = SEATS[a.to]["label"], label_is_on(pull, a.to), build_ask(a, phones, asks.at)
     if deadline is not None:
         time_left(deadline)
     if a.dry_run:
@@ -316,11 +347,15 @@ def do_status(a, token):
         return 0
     if work.taken:
         print("Partly done: %s Not taken: %s." % (has, ", ".join(left)))
-    asked = asked_at(comments, a.to, sha, pull, work.last)
-    if not asked:
+    asks = Asks(comments, a.to, sha, pull, work.last)
+    if not asks.at:
         print("Not asked: no ask from this tool is waiting for %s on %s. Do not wait for it." % (a.to, sha[:8]))
         return 1
-    waited = minutes_since(asked)
+    waited = minutes_since(asks.at)
+    if asks.declined:
+        print("Declined: asked %d minutes ago and %s answered with only a comment on %s. Read it. Do not wait for it."
+              % (waited, a.to, sha[:8]))
+        return 1
     if waited < START_MINUTES:
         print("Starting: asked %d minutes ago. Give it %d." % (waited, START_MINUTES))
         return 0
