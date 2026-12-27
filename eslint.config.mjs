@@ -33,6 +33,21 @@ export default defineConfig([
       ],
     },
   },
+  {
+    // Colors come from the theme, so every screen works in all four. app/ui/README.md says how.
+    files: ["app/screens/**/*.{ts,tsx}"],
+    // Home was built before this rule. #187 moves it over and takes this line out.
+    ignores: ["app/screens/home/home.tsx", "**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...["Literal[value=", "TemplateElement[value.raw="].map((text) => ({
+          selector: `${text}/^#[0-9a-f]{3,4}$|#([0-9a-f]{6}|[0-9a-f]{8})\\b|\\b(rgb|hsl)a?\\(/i]`,
+          message: "Use a color from useTheme() instead of a raw one. See app/ui/README.md.",
+        })),
+      ],
+    },
+  },
   { rules: { "no-empty": ["error", { allowEmptyCatch: false }] } },
   prettier,
 ]);
