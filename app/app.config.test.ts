@@ -92,3 +92,20 @@ test("only a build that talks to its own machine opens Android to plain http", (
 test("the phone's database is built with encryption", () => {
   expect(appConfig({}).plugins).toContainEqual(["expo-sqlite", { useSQLCipher: true }]);
 });
+
+test("the phone's keys are left out of Android's backups, and so is everything saved in files", () => {
+  const { readFileSync } = jest.requireActual<{
+    readFileSync: (path: string, kind: "utf8") => string;
+  }>("node:fs");
+  // The tests run from app/, and packages sit beside it.
+  const folder = "../node_modules/expo-secure-store/android/src/main/res/xml/";
+  for (const name of ["secure_store_backup_rules", "secure_store_data_extraction_rules"]) {
+    const rules = readFileSync(`${folder}${name}.xml`, "utf8");
+    // Android backs up only what is included, once anything is. Files are not, so they stay here.
+    expect(new Set(rules.match(/<include [^>]*>/g))).toEqual(
+      new Set(['<include domain="sharedpref" path="."/>']),
+    );
+    expect(rules).toContain('<exclude domain="sharedpref" path="SecureStore"/>');
+  }
+  expect(appConfig({}).plugins).toContainEqual(["expo-secure-store", { faceIDPermission: false }]);
+});
