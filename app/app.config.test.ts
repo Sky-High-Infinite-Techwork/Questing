@@ -98,6 +98,10 @@ test("the phone's database is built with encryption", () => {
   expect(appConfig({}).plugins).toContainEqual(["expo-sqlite", { useSQLCipher: true }]);
 });
 
+test("the iPhone may wake the closed app, which it refuses without this", () => {
+  expect(appConfig({}).plugins).toContain("expo-background-task");
+});
+
 test("the Update button's address must be https", () => {
   const address = "https://example.com/app";
   expect(appConfig({ QUESTING_UPDATE_URL: address }).extra?.updateUrl).toBe(address);
