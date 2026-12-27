@@ -1,10 +1,11 @@
 // The one address the host calls every minute to run timed jobs: POST /jobs/run.
 import { requestJobs } from "../../../src/actions/repeat/request-jobs.ts";
+import { fileJobs } from "../../../src/files/files.ts";
 import { answerHost } from "../../../src/jobs/answer-host.ts";
 import type { JobSetup } from "../../../src/jobs/run-jobs.ts";
 import { notifyJobs } from "../../../src/notify/notify.ts";
 import { standInJobs } from "../../../src/services/files/stand-in.ts";
-import { actions, clock, db, isTestSite } from "../../setup.ts";
+import { actions, clock, db, files, isTestSite } from "../../setup.ts";
 
 const setup: JobSetup = {
   db,
@@ -13,6 +14,7 @@ const setup: JobSetup = {
   kinds: {
     ...notifyJobs(db),
     ...requestJobs({ db, actions, clock }),
+    ...fileJobs(files),
     ...(isTestSite && standInJobs({ db, clock })),
   },
   clock,
