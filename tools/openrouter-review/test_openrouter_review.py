@@ -279,6 +279,9 @@ class ModelChoiceTests(unittest.TestCase):
             self.assertFalse(tool.openrouter.is_excluded(model))
 
 
+SECTION = 37  # the ordinary section every job here is under, unless a test says otherwise
+
+
 class PullRequest(github.FakeGitHub):
     """A risky section PR into main, built by one company, already passed by a second seat of that company."""
 
@@ -293,10 +296,14 @@ class PullRequest(github.FakeGitHub):
     def __call__(self, method, path, token, body=None):
         if path == "/repos/" + tool.board.DEFAULT_REPO:
             return {"private": self.private}
+        if path.endswith("/issues/%d" % SECTION):
+            return {"number": SECTION, "title": "Section: offline-maps", "body": "Only the section says this.", "labels": []}
         try:
             answer = super().__call__(method, path, token, body)
         except github.pr.Refused as err:  # that file loads its own copy of post_result
             raise tool.board.Refused(str(err), status=404 if str(err) == "404" else None)
+        if method == "GET" and re.search(r"/issues/\d+$", path):
+            answer = {"number": int(path.rsplit("/", 1)[1]), "parent_issue_url": "x/issues/%d" % SECTION, **answer}
         if method == "GET" and "/pulls/" in path and "/files" not in path:
             answer["title"], answer["changed_files"] = self.title, len(self.files) + self.unlisted
             answer["head"]["ref"] = self.branch
@@ -327,9 +334,11 @@ class WholeRunTests(unittest.TestCase):
         for only in ("claude", "gpt"):
             with self.subTest(only + " only"):
                 fake = PullRequest(only)
-                code, gate, out = self.run_tool(fake, Model(*full_review()))
+                model = Model(*full_review())
+                code, gate, out = self.run_tool(fake, model)
                 self.assertEqual((code, gate), (0, 0), out)
                 self.assertTrue(self.box.closed)
+                self.assertNotIn("Only the section says this", str(model.sent))  # read here, never sent
 
     def test_openrouter_alone_is_not_two_checkers(self):
         code, gate, _ = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
@@ -398,6 +407,10 @@ class WholeRunTests(unittest.TestCase):
                                             body="Fixes #12\nPart of /issues/13"),
             "the job's section": dict(issues={12: {"title": "Part 1", "parent_issue_url": "x/issues/14", "labels": []},
                                               14: {"title": "payments-services part A", "labels": []}}),
+            "the section's text": dict(issues={12: {"title": "Part 1", "parent_issue_url": "x/issues/14", "labels": []},
+                                               14: {"title": "Finishing touches", "body": "Release the card hold.", "labels": []}}),
+            "a job with no section": dict(issues={12: {"title": "Job", "parent_issue_url": None, "labels": []}}),
+            "a section that can't be read": dict(issues={12: {"title": "Job", "parent_issue_url": "x/issues/99", "labels": []}}),
             "no job at all": dict(links=[], body="A change with no job."),
             "only a job that is another's": dict(
                 links=[], body="See #13", issues={13: {"title": "Look", "labels": []}},

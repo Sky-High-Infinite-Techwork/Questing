@@ -387,14 +387,14 @@ def check_allowed(paths, names, texts, diffs=None):
 
 
 def linked_jobs(pull, pr, token):
-    """(the jobs this pull request finishes, the titles of every job and section it may belong to).
+    """(the jobs this pull request finishes, their sections, the titles of every job and section it may belong to).
 
     A job is confirmed only by a "Fixes #12" line or GitHub's own link. A mention proves nothing, but its title is still
     looked at, however it is written, unless its handoff note names another pull request. A list that can't be read ends the review.
     """
     strict, loose = board.linked_job_issues(REPO, pr, token)
     sure = set(board.strict_body_refs(REPO, pull.get("body"))) | set(strict or [])
-    issues, titles = [], []
+    issues, sections, titles = [], [], []
     for number in sorted(sure | set(loose) | set(board.body_issue_refs(pull.get("body")))):
         try:
             issue = board.api("GET", "/repos/%s/issues/%d" % (REPO, number), token)
@@ -408,10 +408,20 @@ def linked_jobs(pull, pr, token):
         if number in sure:
             issues.append(issue)
         titles.append(issue["title"])
-        section = re.search(r"/issues/(\d+)$", issue.get("parent_issue_url") or "")
-        if section:
-            titles.append(board.api("GET", "/repos/%s/issues/%s" % (REPO, section.group(1)), token)["title"])
-    return issues, titles
+        parent = re.search(r"/issues/(\d+)$", issue.get("parent_issue_url") or "")
+        if parent:
+            try:
+                section = board.api("GET", "/repos/%s/issues/%s" % (REPO, parent.group(1)), token)
+            except board.Refused as err:
+                raise Stopped("can't read the section of job #%d (%s), so it can't be cleared for an outside model. "
+                              "%s. %s" % (number, err, limits.RULE, limits.WHO))
+            titles.append(section["title"])
+            if number in sure:
+                sections.append(section)
+        elif number in sure:
+            raise Stopped("can't tell which section job #%d belongs to, so it can't be cleared for an outside model. "
+                          "%s. %s" % (number, limits.RULE, limits.WHO))
+    return issues, sections, titles
 
 
 def review(a):
@@ -425,12 +435,14 @@ def review(a):
     sha = pull["head"]["sha"].lower()
     if pull.get("state") != "open" or ((pull["head"].get("repo") or {}).get("full_name") or "").lower() != REPO.lower():
         raise Stopped("PR #%d is closed, or comes from a fork" % a.pr)
-    issues, jobs = linked_jobs(pull, a.pr, token)
+    issues, sections, titles = linked_jobs(pull, a.pr, token)
     if not issues:
         raise Stopped("can't tell which job this pull request belongs to, so it can't be cleared for an outside model. "
                       "%s. %s" % (limits.RULE, limits.WHO))
-    texts = dict([("its description", pull.get("body"))] + [("job #%d" % i["number"], i.get("body")) for i in issues])
-    names = [pull["title"], pull["head"]["ref"], pull["base"]["ref"]] + jobs
+    # A section's text is only read here. The model is not given it.
+    texts = dict([("its description", pull.get("body"))] + [("job #%d" % i["number"], i.get("body")) for i in issues] +
+                 [("section #%d" % s["number"], s.get("body")) for s in sections])
+    names = [pull["title"], pull["head"]["ref"], pull["base"]["ref"]] + titles
     paths = board.list_files(REPO, a.pr, token)
     if len(paths) != pull.get("changed_files"):  # GitHub lists at most 3,000 files
         raise Stopped("GitHub did not list every changed file, so this can't be cleared for an outside model. "
