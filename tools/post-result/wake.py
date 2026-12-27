@@ -28,7 +28,7 @@ SEATS = {
     "grok": {"provider": "grok", "label": None},
 }
 MAX_ROUND = 6
-WAIT_SECONDS = 20 * 60
+WAIT_SECONDS = 60 * 60
 POLL_SECONDS = 15
 START_MINUTES = 5  # a woken seat usually takes its lease within 2 to 3 minutes
 LOST = (OSError, http.client.HTTPException)  # the connection broke, so there is no answer
@@ -320,7 +320,7 @@ def main(argv=None):
                       help="1 for the first ask on this PR, then 2, up to %d" % MAX_ROUND)
     send.add_argument("--roles", type=roles_list, default=["critic", "shield", "probe"])
     send.add_argument("--details", help="what changed since the last round, or what to look at")
-    send.add_argument("--wait", action="store_true", help="wait up to 20 minutes for green checks on this head")
+    send.add_argument("--wait", action="store_true", help="wait up to 60 minutes for green checks on this head")
     send.add_argument("--dry-run", action="store_true", help="run every check and print the ask, post nothing")
     status = sub.add_parser("status", help="did the seat really take the job?")
     status.add_argument("--pr", type=int, required=True)

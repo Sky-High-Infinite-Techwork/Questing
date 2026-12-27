@@ -423,13 +423,60 @@ class WaitTests(unittest.TestCase):
         self.stops("not the head", lambda: self.board.pull["head"].update(sha="b" * 40))
         self.assertEqual(len(self.sleeps), 1)
 
+    def test_waits_for_a_27_minute_phone_check_then_asks_once(self):
+        phone = {"name": "phone-journeys-iphone", "status": "in_progress"}
+        self.board.checks = GREEN + [phone]
+
+        def finish_phone():
+            if self.elapsed >= 27 * 60:
+                phone.update(status="completed", conclusion="success")
+
+        code, out = self.wait(finish_phone)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.elapsed, 27 * 60)
+        self.assertEqual([c[1] for c in self.board.changes], ["labels", "comments"])
+        self.assertTrue(self.board.comments[0]["body"].endswith(wake.ask_marker("dot", HEAD)))
+
+    def test_failure_on_second_page_stops_the_wait(self):
+        board = self.board
+
+        def pages(method, path, token, body=None):
+            if "/check-runs" in path:
+                if path.endswith("&page=1"):
+                    return {"check_runs": GREEN * 50}
+                self.assertTrue(path.endswith("&page=2"), path)
+                return {"check_runs": [dict(GREEN[0], name="phone", conclusion="failure")]}
+            return board(method, path, token, body)
+
+        with mock.patch.object(self, "board", pages):
+            code, out = self.wait()
+        self.assertEqual(code, 1, out)
+        self.assertIn("Check phone ended with failure", out)
+        self.assertFalse(self.sleeps)
+        self.assertFalse(board.changes)
+
+    def test_timeout_during_final_head_read_stops_before_writing(self):
+        self.board.checks = GREEN
+        check = wake.pr.check_head
+        reads = 0
+
+        def slow_head(*args):
+            nonlocal reads
+            check(*args)
+            reads += 1
+            if reads == 3:  # poll, eligibility, then the last read before posting
+                self.elapsed = 3600
+
+        with mock.patch.object(wake.pr, "check_head", slow_head):
+            self.stops("Timed out")
+
     def test_timeout_stops_without_writes(self):
         self.stops("Timed out")
-        self.assertEqual(self.elapsed, 1200)
+        self.assertEqual(self.elapsed, 3600)
 
     def test_late_green_is_too_late(self):
         def late():
-            self.elapsed = 1201
+            self.elapsed = 3601
             self.board.checks = GREEN
         self.stops("Timed out", late)
 

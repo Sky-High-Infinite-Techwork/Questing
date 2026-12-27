@@ -20,6 +20,7 @@ Every must-fix finding is fixed in one push, or the PR is stopped after two roun
 6. Before you push, run the pre-flight check in QUALITY.md again on the new commit.
 7. Push, then update the handoff note with what changed. Keep the builder lines in the PR body.
    For a PR into main, run this immediately after pushing to ask an eligible checker as soon as checks pass.
+   Run it in the background if your shell stops long commands. The wait can take up to 60 minutes.
    Use the full new head SHA and the next review round (1 to 6). For example, after the first review:
 
    ```

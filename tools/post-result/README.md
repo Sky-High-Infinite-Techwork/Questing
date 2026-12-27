@@ -88,7 +88,7 @@ After pushing a fix, start the next ask immediately with `send --wait`. Use the 
 python3 tools/post-result/wake.py send --wait --pr 28 --sha <new 40-char head> --to dot --from duet --round 2
 ```
 
-The command checks every 15 seconds for up to 20 minutes. It retries lost connections while waiting. Once both `soft-checks` and `full-checks` pass and the remaining jobs finish cleanly, it repeats all the usual checks before sending. A failed check, a new head or a timeout stops the wait without posting. It never retries a write automatically. Without `--wait` the command still refuses immediately if checks are pending.
+The command checks every 15 seconds for up to 60 minutes to allow for queued phone checks. It retries lost connections while waiting. Once both `soft-checks` and `full-checks` pass and the remaining jobs finish cleanly, it repeats all the usual checks before sending. A failed check, a new head or a timeout stops the wait without posting. It never retries a write automatically. Without `--wait` the command still refuses immediately if checks are pending.
 
 - `--to` is dot, duet or grok. `--roles` is critic, shield and probe unless you say otherwise. `--details` adds what changed since the last round.
 - It refuses when a field is missing, the head moved, the checks are not all green, the PR is a draft or does not go into main, pause-all is on, or that seat could not take the lease: it built the PR, nothing proves who did, or every place is taken. A risky PR has two places for each role, so one other checker leaves room.
