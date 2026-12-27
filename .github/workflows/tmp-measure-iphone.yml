@@ -156,11 +156,19 @@ jobs:
             xcrun simctl spawn "$PHONE" launchctl disable "user/foreground/$name" < /dev/null || true
             xcrun simctl spawn "$PHONE" launchctl bootout "user/foreground/$name" < /dev/null 2>/dev/null && echo "off: $name" || echo "still on: $name"
           done
+      - name: Wait until it is calm
+        run: |
+          # The rest calms down by itself. The journeys start anyway after 5 minutes, because their own checks decide.
+          for _ in {1..30}; do
+            sysctl -n vm.loadavg
+            [ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt 12 ] && break
+            sleep 10
+          done
       - name: Look at the machine
         if: ${{ !cancelled() }}
         run: &look |
-          uptime; sysctl vm.swapusage; vm_stat | head -8
-          ps -A -o rss=,pcpu=,comm= | sort -rn | head -45 | awk '{n=split($0,p,"/"); print $1/1024" MB", $2"%", p[n]}'
+          uptime; sysctl vm.swapusage; vm_stat | head -8 || true
+          ps -A -o rss=,pcpu=,comm= | sort -rn | head -45 | awk '{n=split($0,p,"/"); print $1/1024" MB", $2"%", p[n]}' || true
       - name: Run the journeys
         run: npm run journeys:phone --workspace tests -- iphone "$PHONE" "$APP_FILE" "$RUNNER_TEMP/proof"
       - name: Look again
