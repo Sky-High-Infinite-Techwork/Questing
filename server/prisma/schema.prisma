@@ -878,10 +878,13 @@ model Notification {
   questId    String?   @db.Uuid
   quest      Quest?    @relation(fields: [questId], references: [id])
   kind       String
+  /// Names the one thing that happened. Many people can hear of it, and each of them only once.
+  eventKey   String
   newestLine String
   readAt     DateTime? @db.Timestamptz(3)
   createdAt  DateTime  @default(now()) @db.Timestamptz(3)
 
+  @@unique([accountId, eventKey])
   @@index([accountId, createdAt])
 }
 
@@ -992,4 +995,30 @@ model ActionRequest {
   @@id([accountId, requestId])
   @@index([createdAt])
   @@index([leaseUntil])
+}
+
+// ---------- Timed work ----------
+
+/// Something the server does later, such as sending a push. It is deleted once it is done.
+/// The kind and the key say what to do. Everything else is read again when it runs, so no job
+/// acts on old facts and none holds anything personal.
+model Job {
+  id             String    @id @default(uuid()) @db.Uuid
+  kind           String
+  /// What it is about, like a notification's id.
+  key            String
+  /// When to run it, or to try it again.
+  runAt          DateTime  @db.Timestamptz(3)
+  /// How often it was started since it was last scheduled.
+  attempts       Int       @default(0)
+  /// True when it was scheduled after its last start, so the run going on now must not be its last.
+  scheduledAgain Boolean   @default(false)
+  /// Which run has it, and until when. After that, another run may take it.
+  leaseId        String?   @db.Uuid
+  leaseUntil     DateTime? @db.Timestamptz(3)
+  /// Set when it failed too often. It stays, but never runs until it is scheduled again.
+  stuckAt        DateTime? @db.Timestamptz(3)
+
+  @@unique([kind, key])
+  @@index([runAt])
 }
