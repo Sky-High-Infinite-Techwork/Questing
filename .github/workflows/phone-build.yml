@@ -1,8 +1,24 @@
-# Builds the test app for real phones.
+# Builds the test app for real phones, and puts the Android one on the install page:
+# https://github.com/Sky-High-Infinite-Techwork/Questing/releases/tag/phone-test
 # A pull request builds and checks everything, and publishes nothing.
 name: Phone build
 
 on:
+  # What the apps and the test site are made from. The test site uses this same list, so both are
+  # always the same commit.
+  push:
+    branches:
+      - main
+    paths:
+      - app/**
+      - server/**
+      - shared/**
+      - package.json
+      - package-lock.json
+  # The first of each month, because an iPhone test build stops working after 90 days.
+  schedule:
+    - cron: '17 9 1 * *'
+  workflow_dispatch:
   pull_request:
     branches:
       - main
@@ -14,9 +30,10 @@ on:
       - app/app.config.ts
       - app/package.json
 
+# One build at a time. While one runs, only the newest waiting one is kept.
 concurrency:
-  group: phone-build-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: phone-build-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -27,18 +44,48 @@ defaults:
 
 env:
   QUESTING_APP: test
-  QUESTING_COMMIT: ${{ github.event.pull_request.head.sha }}
   # The test site's address goes here when the site is live. Until then the app says "No test site yet".
   QUESTING_SERVER_URL: ''
   EXPO_NO_TELEMETRY: '1'
   NODE_VERSION: 22.23.5
 
 jobs:
+  commit:
+    name: phone-build-commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.pick.outputs.commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Pick the commit to build
+        id: pick
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NEWEST: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          commit="$NEWEST"
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # The same commit again, so the app still matches the test site.
+            published=$(node tests/phone-build/run-publish.ts)
+            commit="${published:-$NEWEST}"
+            git merge-base --is-ancestor "$commit" origin/main || { echo "::error::$commit is not on main."; exit 1; }
+          fi
+          echo "commit=$commit" | tee -a "$GITHUB_OUTPUT"
+
   android:
     name: phone-build-android
+    needs: commit
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
+      QUESTING_COMMIT: ${{ needs.commit.outputs.commit }}
       MAESTRO_VERSION: 2.14.0
       MAESTRO_SHA256: 8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500
       MAESTRO_CLI_NO_ANALYTICS: '1'
@@ -95,10 +142,17 @@ jobs:
           SCRIPT
           bash "$RUNNER_TEMP/build-android" "$RUNNER_TEMP/questing-test.apk"
           ls -l "$RUNNER_TEMP/questing-test.apk"
-      # The same commit with a lower build number, to have something to install the new one over.
-      - name: Build an older one
+      - name: Get the build people have now, or make an older one
         run: |
-          GITHUB_RUN_ATTEMPT=0 bash "$RUNNER_TEMP/build-android" "$RUNNER_TEMP/older.apk"
+          link="https://github.com/$GITHUB_REPOSITORY/releases/download/phone-test/questing-test.apk"
+          answer=$(curl -sSL --retry 3 -o "$RUNNER_TEMP/older.apk" -w '%{http_code}' "$link")
+          if [ "$answer" = 404 ]; then
+            # Nothing is published yet. This is the same commit with a lower build number.
+            GITHUB_RUN_ATTEMPT=0 bash "$RUNNER_TEMP/build-android" "$RUNNER_TEMP/older.apk"
+          elif [ "$answer" != 200 ]; then
+            echo "::error::GitHub said $answer to $link."
+            exit 1
+          fi
           # The build leaves its helpers running, and the phone needs their memory.
           (cd app/android && ./gradlew --stop > /dev/null)
           pkill -f KotlinCompileDaemon || true
@@ -147,3 +201,37 @@ jobs:
           name: phone-build-android-proof
           path: ${{ runner.temp }}/proof
           retention-days: 14
+      - name: Hand the app to the publishing job
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: questing-test-android
+          path: ${{ runner.temp }}/questing-test.apk
+          retention-days: 7
+
+  # The only job that may write to the repo. It installs no packages and runs nothing from the app.
+  publish:
+    name: phone-build-publish
+    needs: [commit, android]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      QUESTING_COMMIT: ${{ needs.commit.outputs.commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: questing-test-android
+          path: ${{ runner.temp }}
+      - name: Put it on the install page
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tests/phone-build/run-publish.ts "$RUNNER_TEMP/questing-test.apk"
