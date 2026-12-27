@@ -78,7 +78,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.phones == 'true'
     runs-on: macos-26
-    timeout-minutes: 45
+    # Each file of taps takes about a minute to start on the iPhone, so signing up and logging in alone took 26.
+    timeout-minutes: 75
     permissions:
       contents: read
       # To find the native parts an earlier run kept.
