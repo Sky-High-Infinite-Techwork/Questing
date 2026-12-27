@@ -8,7 +8,7 @@ A journey is one thing a person does from start to end, like posting a job and h
 | --- | --- | --- |
 | Files | `tests/journeys/<section>/<number>-<name>.journey.ts` | `tests/journeys/<section>/<number>-<name>.phone.ts`, with its taps in `.maestro/<section>/` |
 | On your machine | `npm run test:full` | Only on GitHub, because it needs the phones |
-| On GitHub | In the full checks | `phone-journeys-iphone` and `phone-journeys-android`, on a section's pull request into main, and on any change to this run itself |
+| On GitHub | In the full checks | `phone-journeys-iphone` and `phone-journeys-android`, on a section's pull request into main, on any other pull request into main that changes the app or the server, and on any change to this run itself |
 
 **A skipped phone check is not a pass.** Whoever merges a section looks for both checks in green on the exact head.
 
@@ -70,12 +70,14 @@ appId: ${APP_ID}
 | `relay.loseNextReply()` | The server does the work, but the phone never hears back |
 | `relay.seen` | What the app tried to send so far: the method, the path and the app's commit. No bodies and no sign-in tokens. It doesn't prove the server answered |
 | `relay.buildAnswers` | Each good answer the server gave the app about its commit. Use it to prove the app really reached the server |
+| `setReduceMotion(isOn)` | For the next time the app opens. Every journey starts with it on |
+| `await watchForMovement(name)` | Takes three pictures and says if the screen moved between them |
 | `await pictures(name)` | Saves the screen in light and in dark |
 
 - Start each file of taps with `launchApp` and `stopApp: false`, as above. It brings the app back in front of Maestro's own helper without starting it again.
 - The iPhone can lose the first tap after that. So make the first tap one that changes nothing, like the tab that is already open.
 - `retryTapIfNoChange: true` taps again when the screen stays the same. Use it only where a second tap is harmless, like a tab. Never use it on something that sends, because it could hide a button that sends twice.
-- The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey never shows that an animation works.
+- The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey only shows that something moves if it turns that off, like `smoke/1-moves.phone.ts`. Each tap on a moving screen then takes about 20 seconds.
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
 - If your section changes the first screen a new phone shows, change `.maestro/smoke/first-screen.yaml`.

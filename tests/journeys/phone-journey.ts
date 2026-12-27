@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, globSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { appId, type Phone } from "./phones.ts";
@@ -29,6 +30,13 @@ export interface PhoneTools {
   readonly taps: (file: string) => Promise<void>;
   readonly cutSignal: () => Promise<void>;
   readonly bringSignalBack: () => Promise<void>;
+  /** Turns the phone's Reduce Motion on or off, for the next time the app opens. It starts on. */
+  readonly setReduceMotion: (isOn: boolean) => void;
+  /**
+   * Takes three pictures, two seconds apart, and says which pairs differ. A screen that moves gives
+   * [true, true]. The phone's clock can change one pair at most.
+   */
+  readonly watchForMovement: (name: string) => Promise<[boolean, boolean]>;
   /** Saves a picture of the screen in light and in dark. */
   readonly pictures: (name: string) => Promise<void>;
 }
@@ -59,6 +67,28 @@ function printLogs(folder: string): void {
   }
 }
 
+/** Runs Maestro once. Its words go to the run's log as they come, and come back at the end. */
+async function runMaestro(words: string[]): Promise<{ status: number | null; said: string }> {
+  // The relay is in this program, so waiting must not stop it from answering the app.
+  const maestro = spawn("maestro", words, {
+    stdio: ["inherit", "pipe", "pipe"],
+    // This timer never keeps the run alive, unlike the "timeout" setting when Maestro can't start.
+    signal: AbortSignal.timeout(600_000),
+  });
+  let said = "";
+  for (const [from, to] of [
+    [maestro.stdout, process.stdout],
+    [maestro.stderr, process.stderr],
+  ] as const) {
+    from.setEncoding("utf8").on("data", (words: string) => {
+      said += words;
+      to.write(words);
+    });
+  }
+  const [status] = (await once(maestro, "close")) as [number | null];
+  return { status, said };
+}
+
 export function phoneTools({ device, phone, world, relay, proof }: Setup): PhoneTools {
   let count = 0;
   const taps: PhoneTools["taps"] = async (file) => {
@@ -66,23 +96,27 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     const out = join(proof, `${String(count)}-${file.replaceAll("/", "-")}`);
     const report = join(out, "report.xml");
     mkdirSync(out, { recursive: true });
-    // The relay is in this program, so waiting must not stop it from answering the app.
-    const maestro = spawn(
-      "maestro",
-      [
-        ...["--device", device, "test", "-e", `APP_ID=${appId}`],
-        ...(hasHelper ? ["--no-reinstall-driver"] : []),
-        ...["--format", "junit", "--output", report, "--test-output-dir", out],
-        join(flows, file),
-      ],
-      // This timer never keeps the run alive, unlike the "timeout" setting when Maestro can't start.
-      { stdio: "inherit", signal: AbortSignal.timeout(600_000) },
-    );
-    // Ends at once with an error when Maestro can't start or takes too long.
-    const [status] = (await once(maestro, "close").catch((cause: unknown) => {
-      printLogs(out);
-      throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
-    })) as [number | null];
+    const words = [
+      ...["--device", device, "test", "-e", `APP_ID=${appId}`],
+      ...(hasHelper ? ["--no-reinstall-driver"] : []),
+      ...["--format", "junit", "--output", report, "--test-output-dir", out],
+      join(flows, file),
+    ];
+    const start = () =>
+      // Ends at once with an error when Maestro can't start or takes too long.
+      runMaestro(words).catch((cause: unknown) => {
+        printLogs(out);
+        throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
+      });
+    let { status, said } = await start();
+    // Maestro says this before its first tap, so starting again can't hide a tap that failed.
+    if (status !== 0 && said.includes("was requested, but it is not connected") && phone.isOn()) {
+      console.error(
+        "::warning::Maestro didn't find the phone, which is on. Starting it once more.",
+      );
+      await pause(2000);
+      ({ status, said } = await start());
+    }
     hasHelper = true;
     if (status !== 0) {
       printLogs(out);
@@ -96,6 +130,20 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     taps,
     openApp: phone.openApp,
     closeApp: phone.closeApp,
+    setReduceMotion: phone.setReduceMotion,
+    watchForMovement: async (name) => {
+      const files = [1, 2, 3].map((number) => join(proof, `${name}-${String(number)}.png`));
+      for (const file of files) {
+        phone.screenshot(file);
+        await pause(2000);
+      }
+      const [first, second, third] = files.map((file) => readFileSync(file)) as [
+        Buffer,
+        Buffer,
+        Buffer,
+      ];
+      return [!first.equals(second), !second.equals(third)];
+    },
     cutSignal: async () => {
       await relay.close();
       phone.setNetwork(false);
@@ -107,7 +155,7 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     pictures: async (name) => {
       for (const look of ["light", "dark"] as const) {
         phone.setLook(look);
-        await new Promise((done) => setTimeout(done, 3000));
+        await pause(3000);
         phone.screenshot(join(proof, `${name}-${look}.png`));
       }
       phone.setLook("light");

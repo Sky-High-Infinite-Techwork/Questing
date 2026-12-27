@@ -1,0 +1,17 @@
+# Leaves Home while its sky moves, and comes back to it. Each step is slow, because the sky never stops.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- runFlow: first-screen.yaml
+- tapOn: "Home"
+- tapOn:
+    text: "Map"
+    retryTapIfNoChange: true
+- assertVisible:
+    text: "Map"
+    selected: true
+- tapOn: "Home"
+- assertVisible:
+    text: "Home"
+    selected: true

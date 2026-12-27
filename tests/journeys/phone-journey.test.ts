@@ -13,7 +13,10 @@ import { createRelay } from "./relay.ts";
 import { freePort } from "./wait.ts";
 
 /** Runs one file of taps with a stand-in for Maestro, which asks the relay like the app would. */
-async function tapsWith(standIn: (relayUrl: string) => string, runner = process.execPath) {
+async function tapsWith(
+  standIn: (relayUrl: string) => string,
+  { runner = process.execPath, isOn = true } = {},
+) {
   const folder = mkdtempSync(join(tmpdir(), "taps-"));
   const server = createServer((_, reply) => reply.end("{}")).listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -27,7 +30,11 @@ async function tapsWith(standIn: (relayUrl: string) => string, runner = process.
     chmodSync(join(folder, "maestro"), 0o755);
     process.env.PATH = `${folder}${delimiter}${path}`;
     await relay.open();
-    const phone = { ...phones.iphone("none", "none"), commitInApp: () => undefined };
+    const phone = {
+      ...phones.iphone("none", "none"),
+      commitInApp: () => undefined,
+      isOn: () => isOn,
+    };
     const world = { serverUrl, databaseUrl: "", serverLog: () => "", stop: () => undefined };
     const tools = phoneTools({ device: "none", phone, world, relay, proof: folder });
     await tools.taps("smoke/tabs.yaml");
@@ -69,8 +76,29 @@ await test("a Maestro that can't start stops the journey, with no timer left beh
   const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
   const before = timers();
   await assert.rejects(
-    tapsWith(() => "", "/no/such/program"),
+    tapsWith(() => "", { runner: "/no/such/program" }),
     /Maestro couldn't start/,
   );
   assert.equal(timers(), before);
+});
+
+/** A Maestro that asks the relay, so each start is counted, then says `words` and fails until start `good`. */
+const failsUntil = (good: number, words: string) => (url: string) => `
+  const fs = require("node:fs");
+  const file = __filename + ".starts";
+  const start = (fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0) + 1;
+  fs.writeFileSync(file, String(start));
+  fetch("${url}?" + start).then(() => {
+    if (start >= ${String(good)}) return;
+    console.error("${words}");
+    process.exitCode = 1;
+  });`;
+const notFound = "Device none was requested, but it is not connected.";
+
+await test("a Maestro that didn't find a phone that is on starts once more, and only then", async () => {
+  assert.equal((await tapsWith(failsUntil(2, notFound))).length, 2);
+  await assert.rejects(tapsWith(failsUntil(3, notFound)), /smoke\/tabs\.yaml failed/);
+  // A phone that stopped, and any failure after that, still end the journey at once.
+  await assert.rejects(tapsWith(failsUntil(2, notFound), { isOn: false }), /failed/);
+  await assert.rejects(tapsWith(failsUntil(2, "Assertion is false")), /failed/);
 });
