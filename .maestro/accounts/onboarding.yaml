@@ -3,7 +3,8 @@ appId: ${APP_ID}
 ---
 - launchApp:
     stopApp: false
-- tapOn: 'Where do you live\?'
+# Changes nothing, and stays in place when the keyboard moves the rest.
+- tapOn: "Step . of ."
 - tapOn: "Afton"
 - tapOn: "Continue"
 - extendedWaitUntil:

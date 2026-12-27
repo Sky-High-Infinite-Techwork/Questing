@@ -3,7 +3,8 @@ appId: ${APP_ID}
 ---
 - launchApp:
     stopApp: false
-- tapOn: "Enter your code"
+# Changes nothing, and stays in place when the keyboard moves the rest.
+- tapOn: "Step . of ."
 - tapOn: "6-digit code"
 - inputText: ${CODE}
 - extendedWaitUntil:

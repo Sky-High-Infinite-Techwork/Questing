@@ -3,7 +3,8 @@ appId: ${APP_ID}
 ---
 - launchApp:
     stopApp: false
-- tapOn: "Let’s get you set up"
+# Changes nothing, and stays in place when the keyboard moves the rest.
+- tapOn: "Step . of ."
 - tapOn: "Continue"
 - extendedWaitUntil:
     visible: "Enter your code"
