@@ -28,14 +28,13 @@ import subprocess
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
 ROLES = ("orchestrator", "builder", "critic", "shield", "probe", "compliance",
-         "plan-check", "fix-round", "incident-note", "feature-video")
+         "plan-check", "phone-check", "fix-round", "incident-note", "feature-video")
 PROVIDERS = ("claude", "gpt", "grok", "human", "openrouter")
 # OpenRouter is only the road to a model, so it proves nothing by itself. Only these makers count as an outside
 # company there. A new one must be added by hand, and never Anthropic, OpenAI, xAI, Google, or a router like
@@ -56,7 +55,7 @@ RISKY_PATHS = re.compile(
     r"(^|/)shared/|(^|/)tools/(post-result|openrouter-review)/|(^|/)\.claude/settings\.json$",
     re.I)
 # Roles that check someone else's work. The team that built the PR may never post these.
-CHECK_ROLES = ("critic", "shield", "probe", "compliance", "plan-check")
+CHECK_ROLES = ("critic", "shield", "probe", "compliance", "plan-check", "phone-check")
 LABEL_SEATS = {"orch:grok": ("grok", "grok"), "orch:duet": ("duet", "claude"), "orch:dot": ("dot", "gpt")}
 SEAT_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -](?:seat|team)\s*:\s*\**\s*([A-Za-z0-9][A-Za-z0-9-]*)", re.I | re.M)
 PROVIDER_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]provider\s*:\s*\**\s*([A-Za-z]+)", re.I | re.M)
@@ -68,8 +67,15 @@ NOTE_PR_NAME = re.compile(r"/pull/\d+|\bPRs?\s*#?\d+", re.I)
 FINAL_ROLES = ("critic", "shield", "probe")
 # What a final probe pass must fill in, one line each. This proves the lines are there, not that the work was done.
 PROBE_LINES = ("Full checks", "Path", "Errors tried", "Not tested")
-# What a plan-check pass must fill in: the link to the section plan's passed check.
+# Checks that one seat records once, on a risky PR too.
+SINGLE_ROLES = ("plan-check", "phone-check")
+# What a phone-check pass must fill in: what the seat checked, when a PR changes phone-journeys.yml itself.
+PHONE_LINES = ("Phone run",)
+# What a plan-check pass must fill in: the link to the section plan's passed check, which is a comment or a review on a
+# PR in the ops repo.
 PLAN_LINES = ("Plan check",)
+PLAN_LINK = re.compile(r"https://github\.com/SkyyPlayz/Questing-Ops/(?:pull|issues)/\d+#(?:issuecomment|pullrequestreview)-\d+",
+                       re.I)
 # Answers that say nothing, once punctuation is gone. "Nothing" is a real answer for "Not tested" only.
 UNFILLED = ("", "tbd", "todo", "none", "nothing", "no", "n a", "na", "not applicable", "not run", "not tested",
             "skipped")
@@ -410,9 +416,10 @@ def outside_model(seat, model):
 
 
 def left_out(role, body):
-    """The lines a final probe pass or a plan-check pass did not fill in. Empty for every other result: a fail blocks
-    whatever it says."""
-    lines = PLAN_LINES if role == "plan-check" else PROBE_LINES if role == "probe" and field(body, "Final") == "yes" else ()
+    """The lines a final probe pass, a plan-check pass or a phone-check pass did not fill in. Empty for every other
+    result: a fail blocks whatever it says."""
+    lines = {"plan-check": PLAN_LINES, "phone-check": PHONE_LINES,
+             "probe": PROBE_LINES if field(body, "Final") == "yes" else ()}.get(role, ())
     if field(body, "Verdict") != "pass":
         return []
     missing = []
@@ -424,7 +431,7 @@ def left_out(role, body):
         # Hidden comments, and an example like <what you ran> on its own, are not answers.
         seen = [re.sub(r"<!--.*?(-->|$)", "", answer) for answer in answers]
         if name in PLAN_LINES:
-            if not any(re.search(r"https://[^\s<>]+/[^\s<>]+", answer) for answer in seen):
+            if not any(PLAN_LINK.search(answer) for answer in seen):
                 missing.append(name)
             continue
         said = ["" if re.fullmatch(r"[\W_]*<[^<>]*>[\W_]*", answer) else re.sub(r"[\W_]+", " ", answer).strip().lower()
@@ -477,7 +484,7 @@ def build_lease(role, sha, seat, provider, pr, risky, model=None):
         "Taken: %s" % utc_now(),
         "",
     ]
-    if risky and role in CHECK_ROLES and role != "plan-check":
+    if risky and role in CHECK_ROLES and role not in SINGLE_ROLES:
         lines.append("This seat is one of the two checkers for this risky PR on this exact head. "
                      "A third seat skips this role.")
     else:
@@ -509,7 +516,7 @@ def post_comment(repo, pr, token, body):
 
 
 def slots(a, risky):
-    return 2 if (risky and a.role in CHECK_ROLES and a.role != "plan-check") else 1
+    return 2 if (risky and a.role in CHECK_ROLES and a.role not in SINGLE_ROLES) else 1
 
 
 def pause_all_issues(repo, token):
@@ -666,7 +673,11 @@ def do_result(a, token):
     body = build_result(a.role, a.sha, a.seat, a.provider, a.verdict, notes, a.pr, a.model, a.final)
     missing = left_out(a.role, body)
     if missing and a.role == "plan-check":
-        raise Refused("A plan-check pass must link the plan's passed check, on one line: 'Plan check: https://...'. "
+        raise Refused("A plan-check pass must link the plan's passed check, on one line: 'Plan check: <link>'. The link "
+                      "goes to the comment on the plan's PR in Questing-Ops, and ends in #issuecomment- and a number. "
+                      "Nothing was posted.")
+    if missing and a.role == "phone-check":
+        raise Refused("A phone-check pass must say what you checked, on one line: 'Phone run: <what you checked>'. "
                       "Nothing was posted.")
     if missing:
         raise Refused("A final probe pass must fill in these lines, each with its answer on the same line: %s. "
@@ -945,7 +956,9 @@ def base_commits(repo, pull, token):
 
 # The two jobs in phone-journeys.yml that open the app on a simulated phone.
 PHONE_WORKFLOW = "phone-journeys.yml"
+PHONE_WORKFLOW_FILE = ".github/workflows/" + PHONE_WORKFLOW
 PHONE_CHECKS = ("phone-journeys-iphone", "phone-journeys-android")
+PHONE_RUN_TITLE = "Phone journeys for #%d into %s"  # the workflow's run-name
 # When that workflow starts them for a PR into main. A test keeps these the same as the workflow. The gate works it out
 # itself, so a phone run that should have started and didn't is never taken for one that wasn't needed.
 MARKDOWN_FILE = r"\.(md|mdx|markdown)$"
@@ -996,59 +1009,17 @@ def changed_files(repo, pull, number, token):
     return [f["filename"] for f in files] + [f["previous_filename"] for f in files if f.get("previous_filename")]
 
 
-def plain_list(path, what, token):
-    """Every item of one of GitHub's plain lists."""
-    items, page = [], 1
-    while True:
-        batch = api("GET", "%sper_page=100&page=%d" % (path, page), token)
-        if not isinstance(batch, list):
-            raise Refused("GitHub did not give the list of %s. Try again." % what)
-        items.extend(batch)
-        if len(batch) < 100:
-            return items
-        page += 1
-
-
-# GitHub starts a run a few seconds after the event it is for.
-RUN_STARTS_WITHIN = timedelta(minutes=1)
-
-
-def runs_for_this_pr(repo, pull, number, runs, token):
+def runs_for_this_pr(pull, number, runs):
     """The runs that GitHub started for this PR, on the base it has now.
 
-    A run does not say which PR it was for: its pull_requests list shows what is open today, on today's base. So a run
-    counts only if it could not have been for anything else: it started after this PR opened and last changed its base,
-    from this PR's branch, while no other PR from that branch was open.
+    A commit can be on two PRs, and a PR can change its base. Only the run's title tells which one a run was for, so
+    phone-journeys.yml puts both in it.
     """
-    head, sha = pull["head"], pull["head"]["sha"]
-    mine = [r for r in runs if r.get("head_branch") == head["ref"]
-            and (r.get("head_repository") or {}).get("id") == (head.get("repo") or {}).get("id")]
-    if not mine:
-        return []
-
-    def when(value):
-        moment = parse_time(value)
-        if moment is None:
-            raise Refused("GitHub gave a time that could not be read. Try again.")
-        return moment
-
-    since = when(pull.get("created_at"))
-    for event in plain_list("/repos/%s/issues/%d/events?" % (repo, number), "the PR's events", token):
-        if event.get("event") in ("base_ref_changed", "automatic_base_change_succeeded"):
-            since = max(since, when(event.get("created_at")) + RUN_STARTS_WITHIN)
-    pulls = plain_list("/repos/%s/pulls?state=all&head=%s&" % (repo, urllib.parse.quote(head["label"], safe="")),
-                       "PRs from this branch", token)
-    if number not in [p["number"] for p in pulls]:
-        raise Refused("GitHub did not give every PR from this branch. Try again.")
-    others = []
-    for p in pulls:
-        if p["number"] != number:
-            end = when(p["closed_at"]) if p.get("closed_at") else None
-            if end and p["head"]["sha"] == sha:
-                end += RUN_STARTS_WITHIN
-            others.append((when(p["created_at"]), end))
-    return [r for r in mine for t in [when(r.get("created_at"))]
-            if t >= since and not any(start <= t and (end is None or t <= end) for start, end in others)]
+    head = pull["head"]
+    title, home = PHONE_RUN_TITLE % (number, pull["base"]["ref"]), (head.get("repo") or {}).get("id")
+    return [r for r in runs if r.get("display_title") == title and r.get("head_branch") == head["ref"]
+            and isinstance(home, int) and (r.get("head_repository") or {}).get("id") == home
+            and isinstance(r.get("check_suite_id"), int)]
 
 
 def phone_problems(repo, pull, number, token, needed):
@@ -1060,19 +1031,25 @@ def phone_problems(repo, pull, number, token, needed):
     sha = pull["head"]["sha"].lower()
     listed = whole_list("/repos/%s/actions/workflows/%s/runs?head_sha=%s&event=pull_request" % (repo, PHONE_WORKFLOW, sha),
                         "workflow_runs", token)
-    started = runs_for_this_pr(repo, pull, number, listed, token)
+    started = runs_for_this_pr(pull, number, listed)
     suites = {r["check_suite_id"] for r in started}
     # filter=all: a phone that is run again must not be hidden behind its older answer.
     checks = whole_list("/repos/%s/commits/%s/check-runs?filter=all" % (repo, sha), "check_runs", token)
     problems = []
     for name in PHONE_CHECKS:
+        found = [r for r in checks if r.get("name") == name and (r.get("check_suite") or {}).get("id") in suites]
         # A skipped run never opened the app, so it says nothing, good or bad.
-        ran = [r for r in checks if r.get("name") == name and (r.get("check_suite") or {}).get("id") in suites
-               and r.get("conclusion") != "skipped"]
-        newest = max(ran, key=lambda r: r["id"], default=None)
+        newest = max((r for r in found if r.get("conclusion") != "skipped"), key=lambda r: r["id"], default=None)
         if newest is None:
-            if needed:
-                problems.append("%s did not run on this head for this PR" % name)
+            if needed and any(r.get("status") != "completed" for r in started):
+                problems.append("%s is not finished" % name)
+            elif needed and found:
+                problems.append("%s was skipped on this head, so it never opened the app" % name)
+            elif needed and listed and not started:
+                problems.append("%s did not run for this PR on the base it has now. The runs on this head are for another "
+                                "PR or base. Close and reopen the PR" % name)
+            elif needed:
+                problems.append("%s did not run on this head" % name)
         elif newest.get("status") != "completed":
             problems.append("%s is not finished" % name)
         elif newest.get("conclusion") != "success":
@@ -1113,12 +1090,19 @@ def ci_problems(repo, sha, token, base="", label="speed-fix"):
     return []
 
 
-
 GATE_ROLES = ("critic", "shield", "probe")
 
 
 def read_gate(a, token):
     """Read-only. Print what the gate sees. Return the head it looked at, whether the PR goes into main, and the problems."""
+    try:
+        return look_at_gate(a, token)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as err:
+        raise Refused("GitHub sent an answer the gate could not read (%s: %s). Run the gate again."
+                      % (type(err).__name__, err)) from err
+
+
+def look_at_gate(a, token):
     pull = get_pull(a.repo, a.pr, token)
     sha = pull["head"]["sha"].lower()
     base = (pull.get("base") or {}).get("ref") or ""
@@ -1147,6 +1131,9 @@ def read_gate(a, token):
     required_roles = GATE_ROLES if into_main else ()  # a part PR needs only its checks, no review
     if from_section:
         required_roles += ("plan-check",)
+    files = changed_files(a.repo, pull, a.pr, token) if into_main else []
+    if PHONE_WORKFLOW_FILE in files:  # the PR runs its own copy, so green phones alone don't prove anything
+        required_roles += ("phone-check",)
     role_passes = {}
     for role in required_roles + ("compliance",):
         need = 2 if risky_final and role in GATE_ROLES else 1
@@ -1154,7 +1141,7 @@ def read_gate(a, token):
                if r["seat"] not in seats or r["verdict"] == "fail"]
         if where == "human claim":
             res = [r for r in res if not (r["verdict"] == "pass" and (r["provider"] or "").lower() == "human")]
-        if (not risky_final or role == "plan-check") and bmodels:
+        if (not risky_final or role in SINGLE_ROLES) and bmodels:
             res = [r for r in res if not (r["verdict"] == "pass" and r["model"] in bmodels)] or \
                   [dict(r, verdict="same-model") for r in res]
         passes = [r for r in res if r["verdict"] == "pass"]
@@ -1187,15 +1174,13 @@ def read_gate(a, token):
         role_passes[role] = passes
         print("%s: %s%s" % (role, state, "".join(" [%s/%s/%s %s%s]" % (
             r["seat"], r["provider"], r["model"], r["verdict"], " final" if r["final"] else "") for r in res)))
+    for role in GATE_ROLES + SINGLE_ROLES:  # a fail blocks, even where no result is needed
+        fails = [r for r in results_for(comments, role, sha) if r["verdict"] == "fail"]
+        if fails and role not in required_roles:
+            msg = "%s: fail by %s" % (role, ", ".join(str(r["seat"]) for r in fails))
+            problems.append(msg)
+            print(msg)
     if not into_main:
-        for role in GATE_ROLES:
-            if role in required_roles:
-                continue
-            fails = [r for r in results_for(comments, role, sha) if r["verdict"] == "fail"]
-            if fails:
-                msg = "%s: fail by %s" % (role, ", ".join(str(r["seat"]) for r in fails))
-                problems.append(msg)
-                print(msg)
         checks = ci_problems(a.repo, sha, token, base, label="checks")
         print("; ".join(checks) or "checks: ok")
         problems.extend(checks)
@@ -1209,7 +1194,6 @@ def read_gate(a, token):
                 if passes and not ok_provider:
                     problems.append("risky (%s): at least one passing reviewer must be from a different company than the builder, or a human" % role)
     if into_main:
-        files = changed_files(a.repo, pull, a.pr, token)
         needed = phones_needed(files, from_section)
         phones = phone_problems(a.repo, pull, a.pr, token, needed)
         print("phones: %s" % ("; ".join(phones) or ("both passed" if needed else "not needed for this change")))
@@ -1242,6 +1226,7 @@ def do_gate(a, token):
         print("- The files changed are the ones expected, and the diff does what the PR says.")
         print("- For a section: open the plan-check link. The plan passed its check, and it matches what was built. "
               "The gate sees only that a seat recorded it.")
+        print("- For a PR that changes phone-journeys.yml: the phone-check says what was checked, and it fits the diff.")
         print("- For a section: the phone run covers its main paths, with a signal and with none.")
     else:
         print("Gate: ready. The checks are green on this head, and a PR into a section branch needs no review.")

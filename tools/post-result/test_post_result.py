@@ -27,16 +27,10 @@ def now_iso(minutes_ago=0):
 SUITE = 7  # the group GitHub puts one run's checks in
 
 
-def phone_run(at="10:00:03", suite=SUITE, status="completed", branch="work", home=1):
-    """One run of phone-journeys.yml. The PR in these tests opened at 10:00:00."""
-    return {"id": suite, "check_suite_id": suite, "status": status, "created_at": "2026-12-27T%sZ" % at,
+def phone_run(suite=SUITE, status="completed", branch="work", home=1, number=24, base="main"):
+    """One run of phone-journeys.yml, with the title that the workflow gives it."""
+    return {"id": suite, "check_suite_id": suite, "status": status, "display_title": pr.PHONE_RUN_TITLE % (number, base),
             "head_branch": branch, "head_repository": {"id": home}}
-
-
-def other_pr(opened, closed=None, head=None, number=20):
-    """Another PR from the same branch."""
-    return {"number": number, "head": {"sha": head or HEAD}, "created_at": "2026-12-27T%sZ" % opened,
-            "closed_at": closed and "2026-12-27T%sZ" % closed}
 
 
 class FakeGitHub:
@@ -47,7 +41,6 @@ class FakeGitHub:
         self.labels = labels or []
         self.checks = checks
         self.phone_runs = [phone_run()]
-        self.events, self.other_prs = [], []
         self.base = base
         self.files = files or []
         self.paused_issues = paused_issues or []
@@ -88,7 +81,7 @@ class FakeGitHub:
             return {"merge_base_commit": {"sha": getattr(self, "merge_base", "b" * 40)}}
         if method == "GET" and "/pulls/" in path:
             return {"head": {"sha": self.head, "ref": self.branch, "label": "a:" + self.branch, "repo": {"id": 1}},
-                    "created_at": "2026-12-27T10:00:00Z", "state": self.state, "merged": self.merged,
+                    "state": self.state, "merged": self.merged,
                     "body": self.body,
                     "base": {"ref": self.base, "sha": getattr(self, "base_sha", "b" * 40)},
                     "changed_files": len(self.files), "labels": [{"name": n} for n in self.labels]}
@@ -97,10 +90,6 @@ class FakeGitHub:
         if method == "GET" and "/actions/workflows/phone-journeys.yml/runs?head_sha=%s&event=pull_request&" % self.head in path:
             return {"total_count": len(self.phone_runs), "workflow_runs": [dict(r, head_branch=self.branch) if r["head_branch"] == "work" else r
                                                                                for r in self.phone_runs]}
-        if method == "GET" and "/pulls?state=all&head=a%%3A%s&" % self.branch.replace("/", "%2F") in path:
-            return [other_pr("10:00:00", number=24)] + self.other_prs
-        if method == "GET" and re.search(r"/issues/24/events\?per_page=100&page=1$", path):
-            return list(self.events)
         if method == "GET" and "/issues/" in path and "/comments" not in path:
             num = int(path.rsplit("/", 1)[1])
             if num in self.issues:
@@ -1646,7 +1635,8 @@ def phone(name, conclusion="success", cid=1, suite=SUITE):
 
 
 PHONES = [phone(IPHONE), phone(ANDROID)]
-PLAN = "Plan check: https://github.com/a/b/pull/7#issuecomment-1"
+PLAN_LINK = "https://github.com/SkyyPlayz/Questing-Ops/pull/7#issuecomment-1"
+PLAN = "Plan check: " + PLAN_LINK
 
 
 class SectionIntoMain(unittest.TestCase):
@@ -1691,9 +1681,9 @@ class SectionIntoMain(unittest.TestCase):
                     out = self.blocked("- phones: %s ended with %s" % (name, end), checks=[phone(name, end), phone(other)])
                     self.assertNotIn("- phones: " + other, out)
             self.blocked("- phones: %s is not finished" % name, checks=[phone(name, None), phone(other)])
-            for checks in ([phone(other)], [phone(name, "skipped"), phone(other)], [phone(name, suite=8), phone(other)],
-                           [phone(name + "-2"), phone(other)]):
+            for checks in ([phone(other)], [phone(name, suite=8), phone(other)], [phone(name + "-2"), phone(other)]):
                 self.blocked("- phones: %s did not run on this head" % name, checks=checks)
+            self.blocked("- phones: %s was skipped on this head" % name, checks=[phone(name, "skipped"), phone(other)])
 
     def test_the_newest_run_of_a_phone_counts(self):
         for old in ("failure", "cancelled"):
@@ -1732,56 +1722,69 @@ class SectionIntoMain(unittest.TestCase):
         # Another workflow's check of the same name says nothing bad either.
         self.ready(checks=PHONES + [phone(IPHONE, "failure", 5, suite=8)])
 
-    def phones(self, runs, events=(), others=(), needed=True):
-        fake = FakeGitHub(checks=PHONES)
-        fake.phone_runs, fake.events, fake.other_prs = list(runs), list(events), list(others)
+    def phones(self, runs, checks=PHONES, needed=True, home=1, base="main"):
+        fake = FakeGitHub(checks=checks, base=base)
+        fake.phone_runs = list(runs)
         pr.api = fake
-        return pr.phone_problems("a/b", fake("GET", "/pulls/24", "t"), 24, "t", needed)
+        pull = fake("GET", "/pulls/24", "t")
+        pull["head"]["repo"] = home and {"id": home}
+        return pr.phone_problems("a/b", pull, 24, "t", needed)
 
     def test_only_a_run_started_for_this_pr_counts(self):
-        run_ = phone_run()
-        good = ([run_], [run_, phone_run("09:00:00", 8, "queued")])
-        for runs in good:
+        for runs in ([phone_run()], [phone_run(8, "queued", number=20), phone_run()]):
             self.assertEqual(self.phones(runs), [])
-        for bad in (phone_run("09:59:59"), phone_run(branch="elsewhere"), phone_run(home=2)):
-            self.assertEqual(self.phones([bad]), ["%s did not run on this head for this PR" % n for n in pr.PHONE_CHECKS])
+        untitled = dict(phone_run(), display_title="Add a button")
+        for bad in (phone_run(number=20), phone_run(number=240), phone_run(branch="elsewhere"), phone_run(home=2), untitled,
+                    dict(phone_run(), display_title=None)):
+            said = self.phones([bad])
+            self.assertEqual(len(said), 2)
+            for name, line in zip(pr.PHONE_CHECKS, said):
+                self.assertIn(name + " did not run for this PR on the base it has now", line)
             self.assertEqual(self.phones([bad], needed=False), [])
 
-    def test_a_run_from_before_the_base_changed_does_not_count(self):
-        for name in ("base_ref_changed", "automatic_base_change_succeeded"):
-            def changed(at):
-                return [{"event": "labeled"}, {"event": name, "created_at": "2026-12-27T%sZ" % at}]
-            self.assertEqual(len(self.phones([phone_run()], changed("10:30:00"))), 2)
-            self.assertEqual(len(self.phones([phone_run("10:30:05")], changed("10:30:00"))), 2)
-            self.assertEqual(self.phones([phone_run("10:31:00")], changed("10:30:00")), [])
+    def test_a_run_for_another_base_does_not_count(self):
+        """However late GitHub starts it."""
+        self.assertEqual(len(self.phones([phone_run(base="section/x")])), 2)
+        self.assertEqual(len(self.phones([phone_run(base="main-2")])), 2)
+        self.assertEqual(self.phones([phone_run(base="section/x"), phone_run()]), [])
+        self.assertEqual(self.phones([phone_run(base="section/x")], base="section/x"), [])
 
-    def test_a_run_that_may_be_for_another_pr_from_the_branch_does_not_count(self):
-        for other, counts in ((other_pr("09:00:00"), False), (other_pr("09:00:00", "11:00:00", head=OLD), False),
-                              (other_pr("09:00:00", "09:59:50"), False), (other_pr("09:00:00", "09:59:50", head=OLD), True),
-                              (other_pr("09:00:00", "09:50:00"), True), (other_pr("10:05:00"), True)):
-            self.assertEqual(self.phones([phone_run()], others=[other]) == [], counts, other)
+    def test_a_failed_run_for_another_pr_does_not_block(self):
+        """A second open PR from the same branch no longer holds up this one."""
+        checks = PHONES + [phone(n, "failure", 9, suite=8) for n in pr.PHONE_CHECKS]
+        self.assertEqual(self.phones([phone_run(), phone_run(8, number=20)], checks), [])
 
-    def test_a_time_that_can_not_be_read_is_refused(self):
-        for kw in ({"runs": [dict(phone_run(), created_at=None)]}, {"runs": [phone_run()], "others": [other_pr("x")]},
-                   {"runs": [phone_run()], "events": [{"event": "base_ref_changed"}]}):
-            with self.assertRaises(pr.Refused):
-                self.phones(**kw)
+    def test_a_missing_id_never_matches_a_missing_id(self):
+        for lost in ({"head_repository": None}, {"head_repository": {}}, {"head_repository": {"id": None}}):
+            for home in (None, 1):
+                self.assertEqual(len(self.phones([dict(phone_run(), **lost)], home=home)), 2, lost)
+        for lost in (None, {}, {"id": None}):
+            checks = [dict(c, check_suite=lost) for c in PHONES]
+            self.assertEqual(len(self.phones([dict(phone_run(), check_suite_id=None)], checks)), 2, lost)
+
+    def test_says_why_a_phone_has_no_answer(self):
+        """Never started, skipped and still running need different things from the builder."""
+        skipped = [phone(n, "skipped") for n in pr.PHONE_CHECKS]
+        for runs, checks, text in (([], [], "did not run on this head"), ([phone_run()], skipped, "was skipped on this head"),
+                                   ([phone_run(status="queued")], [], "is not finished")):
+            said = self.phones(runs, checks)
+            self.assertEqual([line.startswith("%s %s" % (n, text)) for n, line in zip(pr.PHONE_CHECKS, said)], [True, True], said)
 
     def test_a_phone_run_that_started_again_blocks_before_its_phones_are_listed(self):
         fake = FakeGitHub(checks=PHONES)
-        fake.phone_runs.append(phone_run("10:20:00", 9, "queued"))
+        fake.phone_runs.append(phone_run(9, "queued"))
         pr.api = fake
         self.assertEqual(pr.phone_problems("a/b", fake("GET", "/pulls/24", "t"), 24, "t", True), ["a phone run on this head is not finished"])
 
     def test_a_list_that_is_missing_or_cut_short_is_never_ready(self):
         whole = {"/files": [{"filename": "docs/x.txt"}], "/check-runs": {"total_count": 2, "check_runs": PHONES},
-                 "/workflows/": {"total_count": 1, "workflow_runs": [phone_run(branch="section/x")]},
-                 "/pulls?": [other_pr("10:00:00", number=24)], "/issues/24/events": []}
+                 "/workflows/": {"total_count": 1, "workflow_runs": [phone_run()]}}
         bad = {"/files": (None, [], {}, [{}], [{"filename": ""}]),
                "/check-runs": (None, {}, {"check_runs": PHONES}, {"total_count": 2}, {"total_count": 3, "check_runs": PHONES}),
-               "/workflows/": (None, {}, {"total_count": 1, "workflow_runs": []}, {"total_count": 0, "workflow_runs": None}),
-               "/pulls?": (None, {}, [], [other_pr("09:00:00", "09:10:00")]), "/issues/24/events": (None, {})}
-        for branch in ("section/x",):
+               "/workflows/": (None, {}, {"total_count": 1, "workflow_runs": []}, {"total_count": 0, "workflow_runs": None},
+                               {"total_count": 1, "workflow_runs": [None]})}
+        for branch in ("section/x", "work"):
+            whole["/workflows/"]["workflow_runs"][0]["head_branch"] = branch
             for part, answers in bad.items():
                 for answer in answers + (whole[part],):
                     class Odd(FakeGitHub):
@@ -1795,6 +1798,19 @@ class SectionIntoMain(unittest.TestCase):
                         self.assertEqual(code, 0 if answer is whole[part] else 1, out + err)
                         if code:
                             self.assertIn("GitHub ", err)
+
+    def test_an_answer_that_can_not_be_read_is_refused_in_plain_words(self):
+        good = FakeGitHub(branch="section/x")("GET", "/pulls/24", "t")
+        for part, answer in (("/pulls/24", dict(good, head=None)), ("/pulls/24", dict(good, base="main")), ("/pulls/24", []),
+                             ("/check-runs", {"total_count": 1, "check_runs": [{"name": IPHONE, "check_suite": {"id": SUITE}}]}),
+                             ("/check-runs", {"total_count": 1, "check_runs": [{"name": IPHONE, "check_suite": "x"}]})):
+            class Odd(FakeGitHub):
+                def __call__(self, method, path, token, body=None):
+                    return answer if path.split("?")[0].endswith(part) else super().__call__(method, path, token, body)
+            with self.subTest(part, answer=answer):
+                code, out, err = run(Odd(branch="section/x"), "gate", "--pr", "24")
+                self.assertEqual(code, 1, out)
+                self.assertIn("Refused: GitHub sent an answer the gate could not read", err)
 
     def test_a_pr_that_changes_while_it_is_read_is_never_ready(self):
         for later in ({"head": OLD}, {"base": "section/y"}):
@@ -1839,12 +1855,53 @@ class SectionIntoMain(unittest.TestCase):
         self.blocked("- plan-check: fail by dot", plan_kw={"verdict": "fail"})
         for fields in ({"sha": OLD}, {"assoc": "NONE"}, {"assoc": "CONTRIBUTOR"}, {"seat": "claude-2"}):
             self.blocked("- plan-check: needs 1 pass, has 0", plan_kw=fields)
-        for notes in ("", "All good.", "Plan check: yes", "Plan check:\nhttps://github.com/a/b/pull/7"):
+        page = PLAN_LINK.split("#")[0]
+        for notes in ("", "All good.", "Plan check: yes", "Plan check:\n" + PLAN_LINK, "Plan check: https://example.com/a",
+                      "Plan check: " + page, "Plan check: " + page + "#issuecomment-", PLAN.replace("SkyyPlayz", "someone")):
             self.blocked("the pass by dot does not count, because it leaves out: Plan check", plan=notes)
-        hidden = "Verdict: pass\nPlan check: <!-- https://github.com/a/b/pull/7 -->"  # posted without the script
+        hidden = "Verdict: pass\nPlan check: <!-- %s -->" % PLAN_LINK  # posted without the script
         self.assertEqual(pr.left_out("plan-check", hidden), ["Plan check"])
-        for notes in ("- **Plan check:** <https://github.com/a/b/pull/7>", "Plan check: [passed](https://github.com/a/b/pull/7)"):
+        for notes in ("- **Plan check:** <%s>" % PLAN_LINK, "Plan check: [passed](%s)" % PLAN_LINK,
+                      PLAN.replace("issuecomment", "pullrequestreview")):
             self.ready(plan=notes)
+
+    def test_a_failed_single_check_blocks_where_none_is_needed(self):
+        for role in pr.SINGLE_ROLES:
+            for where in ({"branch": "work"}, {"branch": "section/x-part", "base": "section/x", "checks": [
+                    {"name": "soft-checks", "status": "completed", "conclusion": "success"}]}):
+                kw = dict({"files": ["tools/x.py"]}, **where)
+                self.ready(plan=None, **kw)
+                self.blocked("- %s: fail by dot" % role, plan_kw={"role": role, "verdict": "fail"}, **kw)
+
+    def test_a_pr_that_changes_the_phone_run_needs_a_seat_to_check_it(self):
+        path = ".github/workflows/phone-journeys.yml"
+        said = "Phone run: read the diff. Both phones still open the app, and a broken journey still fails."
+        for files in ([path], [("docs/old.yml", path)]):  # changed, or moved away
+            kw = {"files": files, "branch": "work", "risky": True}  # a change to the workflows always is
+            self.blocked("- phone-check: needs 1 pass, has 0", plan=None, **kw)
+            self.ready(plan=said, plan_kw={"role": "phone-check"}, **kw)
+            for fields in ({"sha": OLD}, {"assoc": "NONE"}, {"seat": "claude-2"}, {"model": "sonnet"}):
+                self.blocked("- phone-check: needs 1 pass, has 0", plan=said, plan_kw=dict(fields, role="phone-check"), **kw)
+            for notes in ("", "Looks good.", "Phone run:", "Phone run: n/a", "Phone run: <what you checked>"):
+                self.blocked("it leaves out: Phone run", plan=notes, plan_kw={"role": "phone-check"}, **kw)
+        self.assertNotIn("phone-check", self.ready(files=[".maestro/a.yaml"]).split("Gate:")[0])
+
+    def test_posting_a_phone_check_on_a_pr_whose_reviews_are_all_in(self):
+        """The reviews fill their places, so this check has its own. A PR is never stuck for want of one line."""
+        risky = BODY.replace("Risky: no", "Risky: yes")
+        done = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
+                for n, (seat, provider) in enumerate((("dot", "gpt"), ("claude-3", "claude"))) for i, role in enumerate(pr.GATE_ROLES)]
+        fake = FakeGitHub(comments=done, body=risky, files=[".github/workflows/phone-journeys.yml"], checks=PHONES)
+        self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
+        self.assertEqual(run(fake, *L("phone-check", "dot", "gpt"))[0], 0)
+        self.assertIn("already held by dot", run(fake, *L("phone-check", "claude-3", "claude"))[2])
+        code, _, err = run(fake, *(R("phone-check", "dot", "gpt", "pass") + ["--notes", "Fine."]))
+        self.assertEqual(code, 1)
+        self.assertIn("must say what you checked", err)
+        code, _, err = run(fake, *(R("phone-check", "dot", "gpt", "pass") + ["--notes", "Phone run: both still open the app."]))
+        self.assertEqual(code, 0, err)
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
 
     def test_posting_a_plan_check(self):
         def post(notes, *more, seat="dot", provider="gpt", verdict="pass", **kw):
@@ -1872,7 +1929,7 @@ class SectionIntoMain(unittest.TestCase):
         skipped = [phone(n, "skipped") for n in pr.PHONE_CHECKS]
         for checks in ([], skipped):
             self.assertIn("phones: not needed", self.ready(files=["README.md", "app/notes.mdx"], checks=checks))
-        self.blocked("did not run", files=["README.md", "x.txt"], checks=skipped)
+        self.blocked("was skipped", files=["README.md", "x.txt"], checks=skipped)
         self.blocked("plan-check: needs", files=["README.md"], checks=skipped, plan=None)
 
 
@@ -1900,7 +1957,9 @@ class OtherPullRequests(unittest.TestCase):
                 self.assertEqual(code, 1, out)
                 self.assertIn("- phones: %s did not run" % IPHONE, out)
                 self.assertNotIn("plan-check:", out)
-                self.assertEqual(self.gate(PHONES, files=[name])[0], 0)
+                ready = self.gate(PHONES, files=[name])[1].splitlines()
+                extra = ["- phone-check: needs 1 pass, has 0"] if name == pr.PHONE_WORKFLOW_FILE else []
+                self.assertEqual([line for line in ready if line.startswith("- p")], extra)
 
     def test_a_phone_that_started_anyway_must_pass(self):
         for end in (None, "failure", "cancelled"):
@@ -1958,18 +2017,46 @@ class OtherPullRequests(unittest.TestCase):
             cases += [(["README.md", "docs/x.txt"], lambda: write("README.md") or write("docs/x.txt"))]
             for files, change in cases:
                 commit(change)
-                for branch in ("section/x", "work"):
-                    with self.subTest(files, branch=branch):
+                for branch, base in (("section/x", "main"), ("work", "main"), ("section/x", "section/y")):
+                    with self.subTest(files, branch=branch, base=base):
                         done = subprocess.run(("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script), cwd=repo, check=True,
-                                              capture_output=True, text=True, env=dict(env, BASE=start, BASE_REF="main", HEAD_REF=branch))
+                                              capture_output=True, text=True, env=dict(env, BASE=start, BASE_REF=base, HEAD_REF=branch))
                         said = done.stdout.strip().splitlines()[-1]
-                        self.assertEqual(said, "phones=%s" % str(pr.phones_needed(files, branch == "section/x")).lower())
-        # The rest of what decides whether a phone runs, and whether its answer is honest.
-        self.assertIn("\non:\n  pull_request:\n\nconcurrency:", workflow)
-        self.assertEqual(workflow.count("    if: needs.changes.outputs.phones == 'true'\n"), len(pr.PHONE_CHECKS))
+                        needed = (pr.phones_needed(files, branch == "section/x") if base == "main"
+                                  else any(re.search(pr.PHONE_RUN_FILE, f) for f in files))
+                        self.assertEqual(said, "phones=%s" % str(needed).lower())
+
+    def test_nothing_else_in_the_workflow_decides_whether_a_phone_runs(self):
+        with open(os.path.join(HERE, "../../.github/workflows/phone-journeys.yml"), encoding="utf-8") as f:
+            workflow = f.read()
+        top, jobs = workflow.split("\njobs:\n", 1)
+        self.assertIn("\non:\n  pull_request:\n\nconcurrency:", top)
+        blocks = re.split(r"(?m)^(?=  [\w-]+:\n)", jobs)[1:]
+        self.assertEqual([re.search(r"(?m)^    name: (.+)$", b).group(1) for b in blocks], ["phone-journeys-needed"] + list(pr.PHONE_CHECKS))
+        changes, phones = blocks[0], blocks[1:]
+        self.assertNotRegex(changes, r"(?m)^ +(- )?if:")
+        self.assertIn("      phones: ${{ steps.detect.outputs.phones }}\n", changes)
+        for name, value in (("BASE", "base.sha"), ("BASE_REF", "base.ref"), ("HEAD_REF", "head.ref")):
+            self.assertIn("          %s: ${{ github.event.pull_request.%s }}\n" % (name, value), changes)
         self.assertNotIn("continue-on-error", workflow)
-        for name in pr.PHONE_CHECKS:
-            self.assertRegex(workflow, r"(?m)^    name: %s\n    needs: changes\n    if: needs" % name)
+        for block, kind in zip(phones, ("iphone", "android")):
+            self.assertEqual(re.findall(r"(?m)^    (?:needs|if): .*$", block),
+                             ["    needs: changes", "    if: needs.changes.outputs.phones == 'true'"])
+            # The journeys always run, as a step of their own, and nothing swallows a failure.
+            steps = re.split(r"(?m)^      (?=- )", block)[1:]
+            taps = [step for step in steps if "journeys:phone" in step]
+            self.assertEqual(taps, ["""- name: Run the journeys
+        run: npm run journeys:phone --workspace tests -- %s "$PHONE" "$APP_FILE" "$RUNNER_TEMP/proof"
+""" % kind])
+            for step in steps:  # only what comes after the journeys may have a condition
+                self.assertEqual("        if: " in step, steps.index(step) > steps.index(taps[0]), step)
+            self.assertEqual(set(re.findall(r"(?m)^        if: (.*)$", block)), {"${{ !cancelled() }}"})
+
+    def test_the_workflow_names_its_runs_the_way_the_gate_reads_them(self):
+        with open(os.path.join(HERE, "../../.github/workflows/phone-journeys.yml"), encoding="utf-8") as f:
+            names = re.findall(r'(?m)^run-name: "(.*)"$', f.read())
+        pull = "${{ github.event.pull_request.%s }}"
+        self.assertEqual(names, [pr.PHONE_RUN_TITLE.replace("%d", "%s") % (pull % "number", pull % "base.ref")])
 
 
 if __name__ == "__main__":
