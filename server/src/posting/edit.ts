@@ -98,6 +98,7 @@ const partOf: Record<QuestPart, (quest: QuestDetails) => unknown> = {
   startsAt: ({ startsAt }) => startsAt,
   jobType: ({ jobType }) => jobType,
   headStart: ({ audience }) => audience.kind === "favorites_first" && audience.headStartHours,
+  video: ({ proof }) => proof.video,
   people: ({ audience }) => [audience.kind, pickedIds(audience)],
 };
 

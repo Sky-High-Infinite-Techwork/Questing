@@ -23,6 +23,7 @@ const read = async (world: World, questId: string) =>
   (await load(world, "loadMyPost", { questId })).quest;
 const edit = (world: World, questId: string, quest: SentQuest, as = world.pat) =>
   world.outcome("editQuest", { questId, quest }, as);
+const asksVideo = { ...paidJob, proof: { ...paidJob.proof, video: true } };
 const pricier = { ...paidJob, payCents: 9000 };
 
 /** Fails if the edit wrote anything at all. */
@@ -50,7 +51,7 @@ await postingTest("a poster can change everything but the kind before a hire", a
     endsAt: "2027-01-06T17:00:00.000Z",
     place: { ...paidJob.place, address: "2 Test Street", town: "Thayne", latitude: 42.92 },
     hiring: { mode: "first_come", claimRangeMinutes: 5 },
-    proof: { photos: false, video: true, note: false },
+    proof: { photos: false, video: false, note: false },
     idVerifiedOnly: false,
     needsCheck: true,
     materials: "worker_buys",
@@ -126,6 +127,7 @@ await postingTest("a changed part is checked like a new post", async (world) => 
       [{ ...paidJob, place: { ...place, town: "Jackson" } }, "outside_area"],
       [{ ...paidJob, startsAt: "2027-01-04T18:00:00Z" }, "starts_in_past"],
       [{ ...paidJob, jobType: "Juggling" }, "bad_input"],
+      [asksVideo, "bad_input"],
       [favoritesFirst(world.sam), "worker_unavailable"],
       [favoritesFirst(null), "worker_unavailable"],
       [regularsOf(world.sam), "worker_unavailable"],
@@ -147,6 +149,23 @@ await postingTest("parts that stay the same are not checked again", async (world
   assert.deepEqual(await read(world, questId), later);
   assert.equal(await edit(world, questId, { ...later, jobType: jobTypes[0] }), "ok");
 });
+
+await postingTest(
+  "a job that already asked for a video keeps it until it's taken off",
+  async (world) => {
+    const questId = await world.post(paidJob);
+    await world.db.quest.update({ where: { id: questId }, data: { asksVideo: true } });
+    assert.deepEqual(await read(world, questId), asksVideo);
+
+    const changed = { ...asksVideo, payCents: 9000, proof: { ...asksVideo.proof, photos: false } };
+    assert.equal(await edit(world, questId, changed), "ok");
+    assert.deepEqual(await read(world, questId), changed);
+
+    assert.equal(await edit(world, questId, paidJob), "ok");
+    assert.equal(await edit(world, questId, asksVideo), "bad_input");
+    assert.deepEqual(await read(world, questId), paidJob);
+  },
+);
 
 await postingTest(
   "while someone's offer waits, the terms it rests on can't change",

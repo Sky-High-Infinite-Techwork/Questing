@@ -13,6 +13,10 @@ export const refusals = {
   startsInPast: refusal("starts_in_past", "The start time passed. Pick a new time."),
   unknownJobType: refusal("bad_input", "Pick a job type from the list."),
   headStartTooLong: refusal("bad_input", "Favorites can go first for up to 1 week."),
+  videoOff: refusal(
+    "bad_input",
+    "Videos aren’t ready yet. Ask for photos or a written note instead.",
+  ),
   workerUnavailable: refusal(
     "worker_unavailable",
     "One of the people you picked can’t be asked. Pick someone else.",

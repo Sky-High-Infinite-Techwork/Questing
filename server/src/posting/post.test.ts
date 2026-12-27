@@ -164,6 +164,17 @@ await postingTest("a job type or head start that isn't on offer is refused", asy
   assert.equal(await world.outcome("postQuest", headStart(169)), "bad_input");
 });
 
+await postingTest("a job that asks for a video is refused while video is off", async (world) => {
+  for (const quest of [paid, helpRequest]) {
+    for (const photos of [true, false]) {
+      await refuses(world, { ...quest, proof: { photos, video: true, note: true } }, "bad_input");
+    }
+  }
+  const asksVideo = postOf({ ...paid, proof: { ...paid.proof, video: true } });
+  const { message } = await world.send("postQuest", asksVideo);
+  assert.equal(message, "Videos aren’t ready yet. Ask for photos or a written note instead.");
+});
+
 await postingTest("childcare always needs a background check, whatever was sent", async (world) => {
   const needsIt = async (quest: SentQuest) => {
     const id = await world.post(quest);
