@@ -217,6 +217,34 @@ await fileTest("a file is used only where it fits, and can be used again", async
   assert.equal(await take(file, right), true);
 });
 
+for (const reason of ["invalid", "unused"]) {
+  await fileTest(`a slow database still queues deletion of an ${reason} photo`, async (world) => {
+    const { db, start, poster, stored, check, setup, pass } = world;
+    const file = await start(poster.id);
+    // Longer than Prisma's default transaction, shorter than the shared statement limit.
+    await db.$executeRaw`
+      CREATE FUNCTION slow_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        PERFORM pg_sleep(5.5);
+        RETURN OLD;
+      END $$`;
+    await db.$executeRaw`
+      CREATE TRIGGER slow_delete BEFORE DELETE ON "StoredFile"
+      FOR EACH ROW EXECUTE FUNCTION slow_delete()`;
+
+    if (reason === "invalid") {
+      stored.set(file.storageKey, new Uint8Array([0]));
+      assert.equal(await check(file), false);
+    } else {
+      pass(8 * day);
+      await fileJobs(setup).delete_unused_files.run();
+    }
+
+    assert.equal(await db.storedFile.count(), 0);
+    assert.equal(await db.job.count({ where: { kind: "delete_file", key: file.storageKey } }), 1);
+  });
+}
+
 await fileTest("only a file nobody used in 7 days is deleted", async (world) => {
   const { db, poster, stored, start, arrive, take, pass, runJobs } = world;
   const used = await arrive(poster.id);

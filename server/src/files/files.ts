@@ -10,6 +10,7 @@ import type { Prisma, PrismaClient, StoredFile } from "../../prisma/generated/cl
 import { describeSafely } from "../actions/describe-safely.ts";
 import { registerActions } from "../actions/handlers.ts";
 import { refuse } from "../actions/refuse.ts";
+import { inTransaction } from "../actions/repeat/request.ts";
 import type { JobKind } from "../jobs/run-jobs.ts";
 import { schedule } from "../jobs/schedule.ts";
 import type { Services } from "../services/slots.ts";
@@ -160,7 +161,7 @@ export async function checkArrived(
     });
     return count === 1;
   }
-  await db.$transaction(async (tx) => {
+  await inTransaction(db, async (tx) => {
     const { count } = await tx.storedFile.deleteMany({ where: { id: fileId, arrivedAt: null } });
     if (count === 1) await deleteSoon(tx, file.storageKey, clock());
   });
@@ -214,7 +215,7 @@ export function fileJobs({ db, store, clock }: FileSetup) {
       every: hour,
       run: async () => {
         const before = new Date(clock().getTime() - keepUnusedMs);
-        await db.$transaction(async (tx) => {
+        await inTransaction(db, async (tx) => {
           const unused = await tx.$queryRaw<Pick<StoredFile, "storageKey">[]>`
             DELETE FROM "StoredFile"
             WHERE "id" IN (
