@@ -112,13 +112,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/phone-app
           key: phone-app-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('package-lock.json', '.github/workflows/phone-journeys.yml', 'tests/journeys/refresh-iphone-app.sh') }}
-      # With no build to share the machine with, the phone can start while the rest gets ready.
-      - name: Turn on the phone early
-        if: steps.built.outputs.cache-hit == 'true'
-        run: |
-          id=$(xcrun simctl create Journey "$PHONE_MODEL" "$PHONE_SYSTEM")
-          xcrun simctl boot "$id"
-          echo "PHONE=$id" >> "$GITHUB_ENV"
       - name: Install Postgres 16
         run: brew install --quiet postgresql@16
         env:
@@ -177,11 +170,8 @@ jobs:
           echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
       - name: Start the phone
         run: |
-          id=${PHONE:-}
-          if [ -z "$id" ]; then
-            id=$(xcrun simctl create Journey "$PHONE_MODEL" "$PHONE_SYSTEM")
-            xcrun simctl boot "$id"
-          fi
+          id=$(xcrun simctl create Journey "$PHONE_MODEL" "$PHONE_SYSTEM")
+          xcrun simctl boot "$id"
           timeout_at=$((SECONDS + 420))
           xcrun simctl bootstatus "$id" & boot=$!
           while kill -0 $boot 2>/dev/null; do
