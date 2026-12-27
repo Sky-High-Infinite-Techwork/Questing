@@ -23,6 +23,9 @@ interface Ran {
 
 export async function startOutboxServer(databaseUrl: string) {
   const db = connectDatabase(databaseUrl);
+  /** The opening of the app that spoke last, and the one the run closed. */
+  let launch = "";
+  let closedLaunch = "";
   const asks: object[] = [];
   /** Quests the server refuses to save. */
   const refused = new Set<string>();
@@ -42,6 +45,11 @@ export async function startOutboxServer(databaseUrl: string) {
     refused,
     signIn: (name: Name) => {
       asks.push({ signIn: { accountId: people[name].id, token: name } });
+      server.said = "";
+    },
+    /** Call it after closing the app. Its last words can still be on their way, and don't count. */
+    appClosed: () => {
+      closedLaunch = launch;
       server.said = "";
     },
     save: (...saves: string[]) => {
@@ -87,9 +95,12 @@ export async function startOutboxServer(databaseUrl: string) {
     const [, kind = "", name = "", ...rest] = (incoming.url ?? "").split("/");
     const body = await text(incoming);
     if (kind === "journey" && name === "outbox") {
+      const [from = "", ...said] = rest;
+      if (from === closedLaunch) return null;
+      launch = from;
       const ask = asks.shift();
       // Said before it did what was asked, so it doesn't count yet.
-      if (!ask) server.said = decodeURIComponent(rest.join("/"));
+      if (!ask) server.said = decodeURIComponent(said.join("/"));
       return Response.json(ask ?? {});
     }
     if (kind === "journey") return new Response(null, { status: 404 });

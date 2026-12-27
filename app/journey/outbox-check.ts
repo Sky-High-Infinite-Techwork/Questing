@@ -18,6 +18,8 @@ interface Ask {
   readonly saves?: readonly string[];
 }
 
+/** Tells the run which opening of the app is speaking, so it can ignore one it closed. */
+const launch = String(Date.now());
 const people = createPeopleStore(() => Promise.resolve(0));
 let person = "nobody";
 let outbox: Outbox | null = null;
@@ -59,7 +61,7 @@ async function askTheRun(): Promise<Ask | "stop"> {
   const waits = outbox?.list().map(({ state }) => state.at) ?? [];
   const said = `${encodeURIComponent(person)}/${waits.join() || "nothing"}`;
   try {
-    const response = await fetch(`${serverUrl}/journey/outbox/${said}`);
+    const response = await fetch(`${serverUrl}/journey/outbox/${launch}/${said}`);
     return response.ok ? ((await response.json()) as Ask) : "stop";
   } catch {
     return {}; // No signal, so it asks again.

@@ -32,6 +32,7 @@ export const journey: PhoneJourney = async ({ world, relay, openApp, closeApp, .
     server.save(fence, fence, lawn);
     await appSays("lee/waiting,held,waiting");
     closeApp();
+    server.appClosed();
     openApp();
     server.signIn("lee");
     await appSays("lee/waiting,held,waiting");
@@ -45,6 +46,7 @@ export const journey: PhoneJourney = async ({ world, relay, openApp, closeApp, .
 
     // The app closes before it knows. Afterwards each one was done once, in order.
     closeApp();
+    server.appClosed();
     server.mode = "answers";
     openApp();
     server.signIn("lee");
