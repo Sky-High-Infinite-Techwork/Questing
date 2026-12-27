@@ -1,0 +1,232 @@
+// Photos people send: a private link to send one, the check it must pass, and who may open it.
+// Another section uses a file only through checkArrived and then takeFile.
+import { randomUUID } from "node:crypto";
+
+import type { ActionResult } from "@questing/shared/action";
+import * as contracts from "@questing/shared/actions/files";
+import { withoutHiddenDetails } from "@questing/shared/photo";
+
+import type { Prisma, PrismaClient, StoredFile } from "../../prisma/generated/client.ts";
+import { describeSafely } from "../actions/describe-safely.ts";
+import { registerActions } from "../actions/handlers.ts";
+import { refuse } from "../actions/refuse.ts";
+import type { JobKind } from "../jobs/run-jobs.ts";
+import { schedule } from "../jobs/schedule.ts";
+import type { Services } from "../services/slots.ts";
+
+const hour = 60 * 60_000;
+const linkMs = hour;
+const keepUnusedMs = 7 * 24 * hour;
+
+/**
+ * Says whether someone may open a file. The section that a file belongs to has one, and it says no
+ * to every file that isn't the section's own. A file that no rule allows opens only for its owner.
+ */
+export type OpenRule = (file: StoredFile, accountId: string) => Promise<boolean>;
+
+export interface FileSetup {
+  readonly db: PrismaClient;
+  /** Undefined where no store is set up. Nothing can be sent or opened there. */
+  readonly store: Services["files"] | undefined;
+  readonly clock: () => Date;
+}
+
+export function fileActions({
+  db,
+  store,
+  clock,
+  openRules,
+}: FileSetup & { readonly openRules: readonly OpenRule[] }) {
+  return registerActions(contracts, {
+    startUpload: {
+      who: "signed_in",
+      kind: "safe",
+      run: async ({ questId, file }, { accountId }) => {
+        // Nothing here can prove a video is clean yet, so none is taken.
+        const contentType = contracts.photoType.safeParse(file.contentType).data;
+        if (!contentType) return refuse("bad_input");
+        if (questId !== null && !(await isOnQuest(db, questId, accountId))) {
+          return refuse("not_found");
+        }
+        const storageKey = randomUUID();
+        const expiresAt = new Date(clock().getTime() + linkMs);
+        const link = await askStore(store, (each) =>
+          each.linkToSend(storageKey, contentType, expiresAt),
+        );
+        if (!link) return cannotSend;
+        const { id } = await db.storedFile.create({
+          data: {
+            ownerId: accountId,
+            questId,
+            storageKey,
+            contentType,
+            sizeBytes: file.sizeBytes,
+            createdAt: clock(),
+          },
+          select: { id: true },
+        });
+        const data = { fileId: id, uploadUrl: link.url, uploadHeaders: { ...link.headers } };
+        return { ok: true, data: { ...data, expiresAt: expiresAt.toISOString() } };
+      },
+    },
+    openFile: {
+      who: "signed_in",
+      kind: "read",
+      run: async ({ fileId }, { accountId }) => {
+        const file = await db.storedFile.findUnique({
+          where: { id: fileId, arrivedAt: { not: null } },
+        });
+        if (!file || !(await mayOpen(file, accountId, openRules))) return refuse("not_found");
+        const expiresAt = new Date(clock().getTime() + linkMs);
+        const openUrl = await askStore(store, (each) =>
+          each.linkToOpen(file.storageKey, expiresAt),
+        );
+        if (!openUrl) return cannotOpen;
+        const contentType = contracts.photoType.parse(file.contentType);
+        return { ok: true, data: { contentType, openUrl, expiresAt: expiresAt.toISOString() } };
+      },
+    },
+  });
+}
+
+const cannotSend = {
+  ok: false,
+  code: "provider_unavailable",
+  message: "Photos can't be sent right now. Try again in a few minutes.",
+} satisfies ActionResult<typeof contracts.startUpload>;
+
+const cannotOpen = {
+  ...cannotSend,
+  message: "This photo can't be opened right now. Try again in a few minutes.",
+} satisfies ActionResult<typeof contracts.openFile>;
+
+/** What a section answers when checkArrived or takeFile says no. The phone then sends it again. */
+export const fileMissing = {
+  ok: false,
+  code: "file_missing",
+  message: "That photo didn't get here. Try sending it again.",
+} as const;
+
+async function isOnQuest(db: PrismaClient, questId: string, accountId: string): Promise<boolean> {
+  const count = await db.quest.count({
+    where: { id: questId, OR: [{ posterId: accountId }, { hiredWorkerId: accountId }] },
+  });
+  return count === 1;
+}
+
+async function mayOpen(
+  file: StoredFile,
+  accountId: string,
+  openRules: readonly OpenRule[],
+): Promise<boolean> {
+  if (file.ownerId === accountId) return true;
+  for (const allows of openRules) if (await allows(file, accountId)) return true;
+  return false;
+}
+
+/** Null when the store is missing or doesn't answer. */
+async function askStore<Answer>(
+  store: FileSetup["store"],
+  ask: (store: Services["files"]) => Promise<Answer>,
+): Promise<Answer | null> {
+  if (!store) return null;
+  try {
+    return await ask(store);
+  } catch (error) {
+    console.error(`The file store failed: ${describeSafely(error)}`);
+    return null;
+  }
+}
+
+/**
+ * Looks at the stored file itself. A section calls it in its `before` step, and refuses with
+ * fileMissing when it says false. A file that isn't what the phone said, or that still has hidden
+ * details, is deleted, so nobody can ever open it. It throws when the store doesn't answer.
+ */
+export async function checkArrived(
+  { db, store, clock }: FileSetup,
+  { fileId, ownerId }: { readonly fileId: string; readonly ownerId: string },
+): Promise<boolean> {
+  const file = await db.storedFile.findUnique({ where: { id: fileId, ownerId } });
+  if (!file) return false;
+  if (file.arrivedAt) return true;
+  if (!store) throw new Error("There is no file store");
+  const content = await store.read(file.storageKey);
+  if (!content) return false;
+  if (content.length === file.sizeBytes && isCleanPhoto(content)) {
+    const { count } = await db.storedFile.updateMany({
+      where: { id: fileId },
+      data: { arrivedAt: clock() },
+    });
+    return count === 1;
+  }
+  await db.$transaction(async (tx) => {
+    const { count } = await tx.storedFile.deleteMany({ where: { id: fileId, arrivedAt: null } });
+    if (count === 1) await deleteSoon(tx, file.storageKey, clock());
+  });
+  return false;
+}
+
+function isCleanPhoto(content: Uint8Array): boolean {
+  return withoutHiddenDetails(content)?.length === content.length;
+}
+
+/**
+ * The one way to use a file, in the transaction that saves what uses it. False when it isn't this
+ * person's, isn't for this quest, isn't a kind the section takes, or hasn't passed checkArrived.
+ * Using it again is fine, like when someone edits a post and keeps its photo.
+ */
+export async function takeFile(
+  tx: Prisma.TransactionClient,
+  {
+    now,
+    contentTypes,
+    ...file
+  }: {
+    readonly id: string;
+    readonly ownerId: string;
+    readonly questId: string | null;
+    readonly contentTypes: readonly string[];
+    readonly now: Date;
+  },
+): Promise<boolean> {
+  const { count } = await tx.storedFile.updateMany({
+    where: { ...file, contentType: { in: [...contentTypes] }, arrivedAt: { not: null } },
+    data: { usedAt: now },
+  });
+  return count === 1;
+}
+
+/** The file goes only after its row is gone for good, so a used one can never lose its file. */
+function deleteSoon(tx: Prisma.TransactionClient, storageKey: string, now: Date): Promise<void> {
+  return schedule(tx, { kind: "delete_file", key: storageKey, runAt: now });
+}
+
+export function fileJobs({ db, store, clock }: FileSetup) {
+  return {
+    delete_file: {
+      run: async (storageKey) => {
+        if (!store) throw new Error("There is no file store");
+        await store.delete(storageKey);
+      },
+    },
+    delete_unused_files: {
+      every: hour,
+      run: async () => {
+        const before = new Date(clock().getTime() - keepUnusedMs);
+        await db.$transaction(async (tx) => {
+          const unused = await tx.$queryRaw<Pick<StoredFile, "storageKey">[]>`
+            DELETE FROM "StoredFile"
+            WHERE "id" IN (
+              SELECT "id" FROM "StoredFile"
+              WHERE "usedAt" IS NULL AND "createdAt" < ${before}::timestamptz
+              LIMIT 200
+              FOR UPDATE SKIP LOCKED
+            )
+            RETURNING "storageKey"`;
+          for (const { storageKey } of unused) await deleteSoon(tx, storageKey, clock());
+        });
+      },
+    },
+  } satisfies Record<string, JobKind>;
+}
