@@ -1,6 +1,7 @@
 // The one address the app sends actions to: POST /actions/<name>.
 import { connectDatabase } from "../../../prisma/client.ts";
 import { createAccountActions } from "../../../src/accounts/actions.ts";
+import { createSignOutActions } from "../../../src/accounts/end-key/sign-out.ts";
 import { createIdActions } from "../../../src/accounts/id/actions.ts";
 import { createOnboardingActions } from "../../../src/accounts/onboarding.ts";
 import { createFindPerson } from "../../../src/accounts/sessions.ts";
@@ -23,6 +24,7 @@ const setup: ActionSetup = {
   actions: {
     ...repeatActions(db),
     ...createAccountActions({ db, sms, clock }),
+    ...createSignOutActions(db),
     ...createOnboardingActions(db),
     ...createIdActions({ db, identity, clock }),
   },
