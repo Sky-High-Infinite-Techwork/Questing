@@ -13,8 +13,17 @@ interface Seen {
   readonly appCommit: string | undefined;
 }
 
+/** A whole, good answer to the app's question about which commit the server is. */
+interface BuildAnswer {
+  readonly appCommit: string | undefined;
+  readonly serverCommit: string | undefined;
+}
+
 export interface Relay {
+  /** What the app tried to send. The server may never have answered. */
   readonly seen: readonly Seen[];
+  /** What the server really answered to GET /build, with the answer passed on in full. */
+  readonly buildAnswers: readonly BuildAnswer[];
   /** Lets the phone reach the server. */
   readonly open: () => Promise<void>;
   /** Refuses every connection, like no signal. */
@@ -23,29 +32,45 @@ export interface Relay {
   readonly loseNextReply: () => void;
 }
 
+function commitIn(text: string): string | undefined {
+  try {
+    const { commit } = JSON.parse(text) as { commit?: unknown };
+    return typeof commit === "string" ? commit : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function createRelay(serverUrl: string, port = relayPort): Relay {
   const seen: Seen[] = [];
+  const buildAnswers: BuildAnswer[] = [];
   let losesNextReply = false;
   let servers: Server[] = [];
 
   const pass: RequestListener = (incoming, reply) => {
-    const { method = "", url = "/", headers } = incoming;
-    const appCommit = headers["x-questing-app-commit"];
-    seen.push({
-      method,
-      path: url.split("?")[0] ?? url,
-      appCommit: typeof appCommit === "string" ? appCommit : undefined,
-    });
+    const { method = "", url = "/" } = incoming;
+    // The server must not squeeze its answers, so the relay can read them.
+    const headers = { ...incoming.headers, "accept-encoding": "identity" };
+    const path = url.split("?")[0] ?? url;
+    const header = incoming.headers["x-questing-app-commit"];
+    const appCommit = typeof header === "string" ? header : undefined;
+    seen.push({ method, path, appCommit });
     const losesReply = losesNextReply;
     losesNextReply = false;
 
     const outgoing = request(new URL(url, serverUrl), { method, headers }, (answer) => {
+      answer.on("error", () => incoming.socket.destroy());
       if (losesReply) {
         // Waits for the whole answer, so the server has surely finished.
         answer.resume().on("end", () => incoming.socket.destroy());
         return;
       }
       reply.writeHead(answer.statusCode ?? 502, answer.headers);
+      if (method === "GET" && path === "/build" && answer.statusCode === 200) {
+        let text = "";
+        answer.on("data", (piece: Buffer) => (text += piece.toString()));
+        reply.on("finish", () => buildAnswers.push({ appCommit, serverCommit: commitIn(text) }));
+      }
       answer.pipe(reply);
     });
     outgoing.on("error", () => incoming.socket.destroy());
@@ -66,6 +91,7 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
 
   return {
     seen,
+    buildAnswers,
     close,
     loseNextReply: () => (losesNextReply = true),
     open: async () => {
