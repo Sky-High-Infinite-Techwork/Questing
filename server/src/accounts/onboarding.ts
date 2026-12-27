@@ -5,6 +5,7 @@ import { isServiceTown } from "@questing/shared/service-area";
 
 import type { PrismaClient } from "../../prisma/generated/client.ts";
 import { registerActions, type RegisteredActions } from "../actions/handlers.ts";
+import { inTransaction } from "../actions/repeat/request.ts";
 
 export function createOnboardingActions(db: PrismaClient): RegisteredActions {
   return registerActions(contracts, {
@@ -41,7 +42,7 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
           };
         }
         const contact = answers.emergencyContact;
-        await db.$transaction(async (tx) => {
+        await inTransaction(db, async (tx) => {
           const { phone } = await tx.profile.update({
             where: { accountId },
             data: {

@@ -63,6 +63,8 @@ for (const file of files) {
         : `::error::The simulated ${kind} stopped by itself during ${file}. That is most likely the machine, not the app.`,
     );
     console.error(hide(inspect(error)));
+    // The server logs no names, numbers or messages. This says why the app got "Something went wrong".
+    console.error(hide(`What the server printed:\n${world.serverLog()}`));
   } finally {
     // Stopping the world takes its texts away.
     const codes = codesIn(world.textsFile);
