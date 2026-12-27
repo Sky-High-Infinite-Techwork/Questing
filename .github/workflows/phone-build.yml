@@ -209,10 +209,62 @@ jobs:
           path: ${{ runner.temp }}/questing-test.apk
           retention-days: 7
 
+  # Builds for a real iPhone with a placeholder in place of Apple's signature, which needs an Apple
+  # account. No phone can install it, so it is not published. It proves that every part compiles.
+  iphone:
+    name: phone-build-iphone
+    needs: commit
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      QUESTING_COMMIT: ${{ needs.commit.outputs.commit }}
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Check the pinned Xcode is on this machine
+        run: |
+          [ -d "$DEVELOPER_DIR" ] || { echo '::error::Xcode 26.6 is not on this machine any more. Pick a new version in this file.'; exit 1; }
+          xcodebuild -version
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.QUESTING_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Refuse to build without a site and a commit
+        run: node tests/phone-build/run-check.ts settings
+      - name: Save the CocoaPods downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: phone-pods-${{ hashFiles('package-lock.json') }}
+          restore-keys: phone-pods-
+      - name: Install packages
+        run: npm ci --no-audit --no-fund
+      - name: Make the iPhone project
+        working-directory: app
+        run: |
+          npx expo prebuild --platform ios --no-install
+          cd ios && pod install
+      # "-" is the placeholder. It keeps the app's permissions inside, which no signature at all drops.
+      - name: Build the iPhone app
+        working-directory: app/ios
+        run: |
+          workspace=$(ls -d ./*.xcworkspace)
+          log="$RUNNER_TEMP/xcodebuild.log"
+          xcodebuild archive -workspace "$workspace" -scheme "$(basename "$workspace" .xcworkspace)" \
+            -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/questing-test.xcarchive" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO > "$log" 2>&1 || { grep -E 'error:|\*\* ARCHIVE' "$log" | head -50; tail -60 "$log"; exit 1; }
+      - name: Check the finished app
+        run: node tests/phone-build/run-check.ts iphone "$RUNNER_TEMP/questing-test.xcarchive" app/ios
+
+  # Waits for both phones, so the two never differ.
   # The only job that may write to the repo. It installs no packages and runs nothing from the app.
   publish:
     name: phone-build-publish
-    needs: [commit, android]
+    needs: [commit, android, iphone]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15

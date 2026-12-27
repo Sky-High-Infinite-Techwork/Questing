@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { type AndroidFile, androidProblems } from "./android-file.ts";
+import { type IPhoneFile, iPhoneProblems } from "./iphone-file.ts";
 import { readSettings } from "./settings.ts";
 
 const id = "com.skyhighinfinitetechwork.questing.test";
@@ -118,5 +119,72 @@ for (const [what, file, message] of wrongApps) {
     const problems = androidProblems(file, expected);
     assert.match(problems.join("\n"), message);
     assert.ok(problems.length === 1 || what === "no config", problems.join("\n"));
+  });
+}
+
+const goodIPhone: IPhoneFile = {
+  info: {
+    CFBundleIdentifier: id,
+    CFBundleVersion: "1203",
+    CFBundleDisplayName: "Questing Test",
+    CFBundleIcons: { CFBundlePrimaryIcon: { CFBundleIconName: "AppIcon" } },
+    DTPlatformName: "iphoneos",
+    NSAppTransportSecurity: { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: true },
+  },
+  config: { extra: { site: "test", commit } },
+  chips: "arm64",
+  pictures: ["AppIcon"],
+  signedFor: { "aps-environment": "development" },
+  askedFor: { "aps-environment": "development" },
+};
+
+await test("a right iPhone app passes", () => {
+  assert.deepEqual(iPhoneProblems(goodIPhone, expected), []);
+});
+
+const withInfo = (info: Record<string, unknown>): IPhoneFile => ({
+  ...goodIPhone,
+  info: { ...goodIPhone.info, ...info },
+});
+const wrongIPhones: [what: string, file: IPhoneFile, message: RegExp][] = [
+  ["another id", withInfo({ CFBundleIdentifier: "com.other" }), /app id is com\.other/],
+  ["another build number", withInfo({ CFBundleVersion: "1" }), /build number is 1,/],
+  ["another name", withInfo({ CFBundleDisplayName: "Questing" }), /name is Questing,/],
+  ["code for a simulator", withInfo({ DTPlatformName: "iphonesimulator" }), /iphonesimulator/],
+  ["another chip", { ...goodIPhone, chips: "x86_64" }, /chip is x86_64/],
+  [
+    "another commit",
+    { ...goodIPhone, config: { extra: { site: "test", commit: "local" } } },
+    /commit is local/,
+  ],
+  [
+    "plain http on",
+    withInfo({ NSAppTransportSecurity: { NSAllowsArbitraryLoads: true } }),
+    /Plain http is true/,
+  ],
+  [
+    "network exceptions",
+    withInfo({ NSAppTransportSecurity: { NSExceptionDomains: {} } }),
+    /network exceptions/,
+  ],
+  [
+    "a new question",
+    withInfo({ NSCameraUsageDescription: "To take a photo" }),
+    /ask for NSCameraUsageDescription/,
+  ],
+  ["no icon name", withInfo({ CFBundleIcons: undefined }), /no icon/],
+  ["no icon picture", { ...goodIPhone, pictures: ["Logo"] }, /no icon/],
+  ["a lost permission", { ...goodIPhone, signedFor: {} }, /lost aps-environment/],
+  [
+    "a changed permission",
+    { ...goodIPhone, signedFor: { "aps-environment": "production" } },
+    /lost aps-environment/,
+  ],
+];
+for (const [what, file, message] of wrongIPhones) {
+  await test(`an iPhone app with ${what} fails, and only for that`, () => {
+    const problems = iPhoneProblems(file, expected);
+    assert.match(problems.join("\n"), message);
+    assert.equal(problems.length, 1);
   });
 }
