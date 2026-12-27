@@ -1,7 +1,6 @@
 // Runs every phone journey on one simulated phone that is already on:
 // `node run-phone-journeys.ts <iphone|android> <device id> <app file> <folder for proof>`.
 // Journeys are tests/journeys/<section>/<number>-<name>.phone.ts. Build the server first.
-import { execFileSync } from "node:child_process";
 import { globSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -53,20 +52,6 @@ for (const file of files) {
       console.error("The phone didn't say why the app stopped.");
     }
   } finally {
-    if (kind === "iphone" && file.includes("5-saved-answers")) {
-      // TEMPORARY, taken out before this merges: what the screen says about signal while the app doesn't.
-      try {
-        const words = ["--device", device, "hierarchy"];
-        const screen = execFileSync("maestro", words, { timeout: 240_000, maxBuffer: 100_000_000 });
-        const lines = screen.toString().split("\n");
-        console.info(`On screen: ${String(lines.length)} lines`);
-        for (const line of lines) {
-          if (/signal|Sam in|bars/i.test(line)) console.info(`On screen: ${line.trim()}`);
-        }
-      } catch (error) {
-        console.info("The screen couldn't be read.", error);
-      }
-    }
     writeFileSync(join(folder, "server.log"), world.serverLog());
     writeFileSync(
       join(folder, "relay.json"),
