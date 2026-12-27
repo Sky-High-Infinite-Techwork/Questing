@@ -15,3 +15,6 @@ const flags = readFlags(process.env.QUESTING_FLAGS);
 export const actions: RegisteredActions = { ...repeatActions(db), ...flagActions(flags) };
 
 export const clock = () => new Date();
+
+/** The test site uses stand-ins for outside services. */
+export const isTestSite = process.env.QUESTING_SITE === "test";

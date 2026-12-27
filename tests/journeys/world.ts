@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { connectDatabase } from "../../server/prisma/client.ts";
 import { startPostgres } from "./postgres.ts";
+import { relayPort } from "./relay.ts";
 import { seedWorld } from "./seed/world.ts";
 import { freePort, waitUntil } from "./wait.ts";
 
@@ -87,6 +88,8 @@ export async function startWorld(commit = commitUnderTest()): Promise<World> {
           QUESTING_COMMIT: commit,
           QUESTING_JOBS_KEY: jobsKey,
           QUESTING_SITE: "test",
+          // File links lead back through the relay, so losing the signal stops them too.
+          QUESTING_PUBLIC_URL: `http://localhost:${String(relayPort)}`,
         }),
       },
     );

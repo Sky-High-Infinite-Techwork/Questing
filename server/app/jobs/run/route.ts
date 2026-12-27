@@ -3,13 +3,18 @@ import { requestJobs } from "../../../src/actions/repeat/request-jobs.ts";
 import { answerHost } from "../../../src/jobs/answer-host.ts";
 import type { JobSetup } from "../../../src/jobs/run-jobs.ts";
 import { notifyJobs } from "../../../src/notify/notify.ts";
-import { actions, clock, db } from "../../setup.ts";
+import { standInJobs } from "../../../src/services/files/stand-in.ts";
+import { actions, clock, db, isTestSite } from "../../setup.ts";
 
 const setup: JobSetup = {
   db,
   // Each section adds its jobs here, like `...postingJobs(db)`.
   // Payments and messages plug the push service in here. Until then, no push is sent.
-  kinds: { ...notifyJobs(db), ...requestJobs({ db, actions, clock }) },
+  kinds: {
+    ...notifyJobs(db),
+    ...requestJobs({ db, actions, clock }),
+    ...(isTestSite && standInJobs({ db, clock })),
+  },
   clock,
 };
 

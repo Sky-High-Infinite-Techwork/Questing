@@ -26,6 +26,8 @@ export function fakeServices() {
   const notifications: { person: string; message: string }[] = [];
   const payouts: { id: string; worker: string; cents: number }[] = [];
   const holds = new Map<string, Hold>();
+  // What the store holds, by key. A test puts a file here to stand for a phone sending it.
+  const stored = new Map<string, Uint8Array>();
 
   // Reject like a network call, but apply each operation atomically in memory.
   function call<T>(slot: keyof Services, run: () => T | Promise<T>): Promise<T> {
@@ -122,6 +124,19 @@ export function fakeServices() {
           for (const [id, check] of idChecks) if (check.person === person) idChecks.delete(id);
         }),
     },
+    files: {
+      linkToSend: (key, contentType) =>
+        call("files", () => ({
+          url: `https://files.example/send/${key}`,
+          headers: { "Content-Type": contentType },
+        })),
+      linkToOpen: (key) => call("files", () => `https://files.example/open/${key}`),
+      read: (key) => call("files", () => stored.get(key) ?? null),
+      delete: (key) =>
+        call("files", () => {
+          stored.delete(key);
+        }),
+    },
   };
-  return { services, offline, idChecks, texts, notifications, payouts };
+  return { services, offline, idChecks, stored, texts, notifications, payouts };
 }
