@@ -246,6 +246,8 @@ await test("outages reject without effects and recovery allows a retry", async (
   await services.payments.capture(id);
   offline.add("payments").add("sms").add("push").add("identity");
   await assert.rejects(services.payments.payout(id, "worker"), (error) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /offline/);
     assert.ok(!(error instanceof ServiceRefusal), "an outage is unclear, not a clear no");
     return true;
   });
