@@ -30,6 +30,8 @@ export interface Phone {
   readonly isOn: () => boolean;
   /** What the phone itself logged. Empty where Maestro already saves it. */
   readonly log: () => string;
+  /** Every time the app stopped since it was put on, and why. Empty where the phone doesn't say. */
+  readonly whyAppStopped: () => string;
 }
 
 /** Runs one command. The first word is the program. */
@@ -72,6 +74,7 @@ export const phones = {
       },
       isOn: () => run("xcrun", "simctl", "list", "devices", "booted").includes(device),
       log: () => "",
+      whyAppStopped: () => "",
     };
   },
 
@@ -109,6 +112,13 @@ export const phones = {
       },
       isOn: () => run("adb", "devices").includes(`${device}\tdevice`),
       log: () => adb("logcat", "-d").toString(),
+      whyAppStopped: () => {
+        const stops = adb("shell", "dumpsys", "activity", "exit-info", appId).toString();
+        const tags = /\b(AndroidRuntime|DEBUG|ReactNativeJS|WM-\w+|lowmemorykiller|lmkd)\b/;
+        const lines = adb("logcat", "-d").toString().split("\n");
+        const about = lines.filter((line) => tags.test(line) || line.includes(appId));
+        return `${stops}\n${about.slice(-200).join("\n")}`;
+      },
     };
   },
 } as const;

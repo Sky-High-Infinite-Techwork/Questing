@@ -42,6 +42,10 @@ export async function startOutboxServer(databaseUrl: string) {
   /** The opening of the app that spoke last, and the one the run closed. */
   let launch = "";
   let closedLaunch = "";
+  /** The last words of the opening that spoke last, even while it still had something to do. */
+  let lastWords = "";
+  /** Set for good once the app opens without the run opening it. */
+  let startedAgain = "";
   /** Each stays until the app says it did it, because an answer can get lost on the way. */
   let asks: { readonly number: number }[] = [];
   let lastNumber = 0;
@@ -182,10 +186,16 @@ export async function startOutboxServer(databaseUrl: string) {
     if (kind === "journey" && name === "outbox") {
       const [from = "", done = "", ...said] = rest;
       if (from === closedLaunch) return null;
+      const words = decodeURIComponent(said.join("/"));
+      if (from !== launch && launch !== closedLaunch) {
+        startedAgain = `failed: the app started again by itself, after it said "${lastWords}"`;
+      }
       launch = from;
+      lastWords = words;
       asks = asks.filter(({ number }) => number > Number(done));
       // Said before it did what was asked, so it doesn't count yet.
-      if (!asks[0]) server.said = decodeURIComponent(said.join("/"));
+      if (!asks[0]) server.said = words;
+      if (startedAgain) server.said = startedAgain;
       return Response.json(asks[0] ?? {});
     }
     if (kind === "journey" && name === "photo") {

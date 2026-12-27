@@ -44,6 +44,12 @@ for (const file of files) {
         : `::error::The simulated ${kind} stopped by itself during ${file}. That is most likely the machine, not the app.`,
     );
     console.error(error);
+    try {
+      // Printed too, because the job's log is the only proof a cloud session can read.
+      console.error(phone.whyAppStopped());
+    } catch {
+      console.error("The phone didn't say why the app stopped.");
+    }
   } finally {
     writeFileSync(join(folder, "server.log"), world.serverLog());
     writeFileSync(
