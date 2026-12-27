@@ -17,6 +17,10 @@ export const words = {
   /** The person tried to take it back, and it was too late. */
   alreadySent: "This already went through.",
   phoneFull: "Your phone is full, so we couldn’t save this. Free up some space and try again.",
+  photoUnreadable: "We couldn’t use that photo. Try again, or choose another one.",
+  cameraFailed: "The camera didn’t work. Try again, or choose a photo.",
+  /** With a button to the phone's settings. */
+  cameraOff: "Turn on the camera for Questing to take a photo here.",
   mayHaveSent: "This may have gone through. We’ll check when you’re back online.",
 } as const;
 
