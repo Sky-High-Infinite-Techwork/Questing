@@ -193,16 +193,22 @@ jobs:
         with:
           path: /usr/local/lib/android/sdk/system-images
           key: phone-image-${{ env.PHONE_SYSTEM }}
-      - name: Install the phone's system and the pinned emulator
+      - name: Make the phone, with the pinned emulator
         run: |
           (yes 2> /dev/null || true) | sdkmanager --licenses > /dev/null
-          sdkmanager --install "$PHONE_SYSTEM" > /dev/null
+          sdkmanager --install emulator "$PHONE_SYSTEM" > /dev/null
           zip="$RUNNER_TEMP/emulator.zip"
           curl -sSfL --retry 3 -o "$zip" "https://dl.google.com/android/repository/emulator-linux_x64-$EMULATOR_BUILD.zip"
           echo "$EMULATOR_SHA256  $zip" | sha256sum -c -
+          # The Android tools only see an emulator that has their own package.xml.
+          mv "$ANDROID_HOME/emulator/package.xml" "$RUNNER_TEMP"
           rm -rf "$ANDROID_HOME/emulator"
           unzip -q "$zip" -d "$ANDROID_HOME"
+          mv "$RUNNER_TEMP/package.xml" "$ANDROID_HOME/emulator"
           rm "$zip"
+          emulator -version | head -1
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --name journey --package "$PHONE_SYSTEM" --device "$PHONE_MODEL" > /dev/null
       - name: Install packages
         run: npm ci --no-audit --no-fund
       - name: Build the server, and check it on its own
@@ -224,10 +230,8 @@ jobs:
         run: |
           # The phone won't start without this sound library, even with the sound off.
           sudo apt-get update -qq && sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq libpulse0 > /dev/null
-          mkdir -p "$ANDROID_AVD_HOME" "$RUNNER_TEMP/proof"
-          echo no | avdmanager create avd --name journey --package "$PHONE_SYSTEM" --device "$PHONE_MODEL" > /dev/null
+          mkdir -p "$RUNNER_TEMP/proof"
           df -h / | tail -1
-          emulator -version | head -1
           # The older "swiftshader_indirect" way of drawing crashes the whole phone now and then:
           # https://github.com/expo/eas-cli/issues/4928
           log="$RUNNER_TEMP/proof/emulator.log"
