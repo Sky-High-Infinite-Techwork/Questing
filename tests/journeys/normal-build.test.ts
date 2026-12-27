@@ -1,4 +1,5 @@
-// The probe and plain http are only for the simulated phone run. A normal build must have neither.
+// The probe and plain http are only for the simulated phone run, and the gallery is only for looking
+// at the shared parts. A normal build must have none of them.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
@@ -52,6 +53,12 @@ async function appCode(settings: Record<string, string>): Promise<string> {
 await test("only the phone run's app holds the probe", async () => {
   assert.match(await appCode(phoneRun), /x-questing-app-commit/);
   assert.doesNotMatch(await appCode(normal), /x-questing-app-commit/);
+});
+
+await test("only a gallery build holds the gallery of shared parts", async () => {
+  const words = /Waiting to go out/;
+  assert.match(await appCode({ ...normal, EXPO_PUBLIC_QUESTING_GALLERY: "1" }), words);
+  assert.doesNotMatch(await appCode({ ...normal, EXPO_PUBLIC_QUESTING_GALLERY: "" }), words);
 });
 
 await test("only the phone run's Android app allows plain http", async () => {

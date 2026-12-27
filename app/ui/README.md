@@ -17,6 +17,8 @@ For every screen in the app. The parts are in this folder. Use them before you m
 | `useToast` | What just happened. Never for something a person must act on. The screen needs a `ToastProvider` above it |
 | `words` | The lines every section says the same way. A screen with its own line in the design uses its own |
 
+To see them all, start the app with `EXPO_PUBLIC_QUESTING_GALLERY=1 npm run app`. The gallery opens in place of the app. A normal build leaves it out. When you add a part or a state, add it there too.
+
 ## Colors
 
 - Take them from `useTheme().colors`. The lint refuses a raw color in `app/screens/`.
