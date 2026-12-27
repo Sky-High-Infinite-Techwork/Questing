@@ -66,6 +66,8 @@ def targets(name, event, repo, token):
         if not match:
             raise pr.Refused("the queue branch %s does not name its PR in the usual way" % run["head_branch"])
         return [int(match.group(1))], Queued(run["head_sha"], event["action"] == "completed")
+    elif name not in ("issues", "push"):
+        raise pr.Refused("the gate does not know the event %s" % name)
     # pause-all went on or off, or the gate itself changed on main: every open PR may have a new answer.
     return open_pulls(repo, token), None
 

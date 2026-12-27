@@ -274,6 +274,12 @@ class OtherEvents(unittest.TestCase):
             fire(repo, name, event)
             self.assertEqual(repo.on(HEAD)[0], "success")
 
+    def test_an_unknown_event_does_not_touch_every_pull_request(self):
+        repo = Repo()
+        with self.assertRaises(pr.Refused):
+            fire(repo, "pull_request", {"pull_request": {"number": 24}})
+        self.assertEqual(repo.calls, 0)
+
     def test_a_finished_check_on_a_pull_request_reads_the_gate_again(self):
         repo = Repo(comments=reviews())
         fire(repo, "workflow_run", {"action": "completed", "workflow_run": {
