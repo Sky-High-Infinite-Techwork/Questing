@@ -176,6 +176,7 @@ A part is done only when all of these are true:
 - Input and permission checks are on the server where the part has a server action.
 - No secrets, debug leftovers or dead code.
 - Anything people will see that the design doesn't show has a design note, and the PR body has the `Design note:` line with its link, not `pending`.
+- Words people agree to, and the major details of whole new pages or steps, match what Skyy signed off, or show the "Waiting for sign-off" placeholder. See "Skyy signs off on major things first" in START-HERE.md.
 - Only files the part owns were changed.
 - The PR description has the plan, the check results and the proof of the user path on the full head SHA.
 - Your self-review found nothing left to fix.

@@ -12,6 +12,7 @@ Skyy, Dec 26, 2026. This is for every AI. The steps are in START-HERE.md, under 
 2. "Branches": small PRs into a section branch need only green soft checks. No review by another AI, and no asking Skyy.
 3. "Section into main", in this order: finished plan and update from main, open the PR into main, review and full test by an AI that did not build it, a run-through on a simulated iPhone and a simulated Android, then the merge queue. Skyy's test on a real phone comes once per batch of sections and before each release. It does not hold up a section.
 4. "Changes the design doesn't show": when you add anything people will see that the design doesn't show, write a design note in Questing-Ops. It is part of finishing the job, for plans and for builds.
+5. "Skyy signs off on major things first": words people agree to, and the major details of whole new pages or steps, need Skyy's sign-off in the design before the exact version is built. Until then, build the groundwork with a "Waiting for sign-off" placeholder.
 
 ## Cheap helper
 

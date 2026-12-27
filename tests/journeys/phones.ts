@@ -1,0 +1,114 @@
+// What a run can do to each simulated phone. The rest of the run is the same for both.
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { relayPort } from "./relay.ts";
+
+/** The test app's id on both phones, from app/app.config.ts. */
+export const appId = "com.skyhighinfinitetechwork.questing.test";
+
+export interface Phone {
+  /** The commit written inside the built app file. */
+  readonly commitInApp: () => string | undefined;
+  /**
+   * Turns the phone's Reduce Motion on or off. The app reads it when it opens. The taps wait for the
+   * screen to stop moving, and Home's sky never does, so with it off every tap takes about 20 seconds.
+   */
+  readonly setReduceMotion: (isOn: boolean) => void;
+  /** Puts the app on with nothing saved from before. */
+  readonly installFresh: () => void;
+  /** Opens the app the way a tap on its icon does. */
+  readonly openApp: () => void;
+  /** Closes the app fully, not just out of sight. */
+  readonly closeApp: () => void;
+  /** Turns the phone's own network off or on, where a simulated phone can do that. */
+  readonly setNetwork: (isOn: boolean) => void;
+  readonly setLook: (look: "light" | "dark") => void;
+  readonly screenshot: (file: string) => void;
+  /** False when the simulated phone itself stopped, which is never the app's fault. */
+  readonly isOn: () => boolean;
+  /** What the phone itself logged. Empty where Maestro already saves it. */
+  readonly log: () => string;
+}
+
+/** Runs one command. The first word is the program. */
+function run(...[program = "", ...words]: string[]): Buffer {
+  return execFileSync(program, words, { maxBuffer: 100_000_000, timeout: 180_000 });
+}
+
+function commitOf(config: string): string | undefined {
+  const { extra } = JSON.parse(config) as { extra?: { commit?: string } };
+  return extra?.commit;
+}
+
+export const phones = {
+  iphone(device: string, app: string): Phone {
+    const simctl = (command: string, ...words: string[]) =>
+      run("xcrun", "simctl", command, device, ...words);
+    return {
+      commitInApp: () => commitOf(readFileSync(join(app, "EXConstants.bundle/app.config"), "utf8")),
+      setReduceMotion: (isOn) => {
+        const setting = ["com.apple.Accessibility", "ReduceMotionEnabled", "-bool", String(isOn)];
+        simctl("spawn", "defaults", "write", ...setting);
+      },
+      installFresh: () => {
+        simctl("uninstall", appId);
+        simctl("install", app);
+      },
+      openApp: () => {
+        simctl("launch", appId);
+      },
+      closeApp: () => {
+        simctl("terminate", appId);
+      },
+      // The simulator shares the Mac's network and has no airplane mode. The relay cuts the signal.
+      setNetwork: () => undefined,
+      setLook: (look) => {
+        simctl("ui", "appearance", look);
+      },
+      screenshot: (file) => {
+        simctl("io", "screenshot", file);
+      },
+      isOn: () => run("xcrun", "simctl", "list", "devices", "booted").includes(device),
+      log: () => "",
+    };
+  },
+
+  android(device: string, app: string): Phone {
+    const adb = (...words: string[]) => run("adb", "-s", device, ...words);
+    return {
+      commitInApp: () => commitOf(run("unzip", "-p", app, "assets/app.config").toString()),
+      setReduceMotion: (isOn) => {
+        for (const kind of ["window", "transition", "animator"]) {
+          const name = kind === "animator" ? "animator_duration_scale" : `${kind}_animation_scale`;
+          adb("shell", "settings", "put", "global", name, isOn ? "0" : "1");
+        }
+      },
+      installFresh: () => {
+        const isInstalled = adb("shell", "pm", "list", "packages", appId).toString().trim() !== "";
+        if (isInstalled) adb("uninstall", appId);
+        adb("install", app);
+        // Makes "localhost" on the phone mean this machine.
+        adb("reverse", `tcp:${String(relayPort)}`, `tcp:${String(relayPort)}`);
+      },
+      openApp: () => {
+        adb("shell", "monkey", "-p", appId, "-c", "android.intent.category.LAUNCHER", "1");
+      },
+      closeApp: () => {
+        adb("shell", "am", "force-stop", appId);
+      },
+      setNetwork: (isOn) => {
+        adb("shell", "cmd", "connectivity", "airplane-mode", isOn ? "disable" : "enable");
+      },
+      setLook: (look) => {
+        adb("shell", "cmd", "uimode", "night", look === "dark" ? "yes" : "no");
+      },
+      screenshot: (file) => {
+        writeFileSync(file, adb("exec-out", "screencap", "-p"));
+      },
+      isOn: () => run("adb", "devices").includes(`${device}\tdevice`),
+      log: () => adb("logcat", "-d").toString(),
+    };
+  },
+} as const;

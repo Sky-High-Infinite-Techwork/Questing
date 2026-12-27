@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 
-import type { ActionInput, ActionResult } from "@questing/shared/action";
+import { actionHeaders, type ActionInput, type ActionResult } from "@questing/shared/action";
 import type * as contracts from "@questing/shared/actions/posting";
 import { jobTypes } from "@questing/shared/job-types";
 
@@ -75,16 +75,28 @@ async function makeWorld({ db, poster, worker }: Fixture) {
   const verify = (accountId: string) =>
     db.profile.update({ where: { accountId }, data: { idVerifiedAt: new Date(now) } });
   await verify(pat);
-  const actions = createPostingActions({ db, clock: () => new Date(now) });
+  const clock = () => new Date(now);
+  const actions = createPostingActions({ db, clock });
+  const newRequest = () => ({
+    [actionHeaders.requestId]: randomUUID(),
+    [actionHeaders.happenedAt]: clock().toISOString(),
+  });
 
-  async function send(name: string, input: object, as = pat): Promise<Answer> {
+  async function send(
+    name: string,
+    input: object,
+    as = pat,
+    headers = newRequest(),
+  ): Promise<Answer> {
     const request = new Request(`https://questing.test/actions/${name}`, {
       method: "POST",
       body: JSON.stringify(input),
-      headers: { "content-type": "application/json", authorization: `Bearer ${as}` },
+      headers: { ...headers, "content-type": "application/json", authorization: `Bearer ${as}` },
     });
     const findPerson = (accountId: string) => Promise.resolve({ accountId, sessionId: "unused" });
-    return (await (await answerAction(request, name, { actions, findPerson })).json()) as Answer;
+    return (await (
+      await answerAction(request, name, { actions, findPerson, db, clock })
+    ).json()) as Answer;
   }
 
   return {
@@ -92,6 +104,7 @@ async function makeWorld({ db, poster, worker }: Fixture) {
     pat,
     sam,
     send,
+    newRequest,
     verify,
     pass: (time: number) => {
       now += time;

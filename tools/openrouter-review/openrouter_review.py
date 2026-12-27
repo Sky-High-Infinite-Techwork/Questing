@@ -25,6 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path[:0] = [os.path.join(ROOT, "tools", name) for name in ("post-result", "cheap-ask")]
 
 import cheap_ask_mcp as openrouter  # noqa: E402
+import limits  # noqa: E402
 import post_result as board  # noqa: E402
 from sandbox import Sandbox, SandboxError  # noqa: E402
 
@@ -61,9 +62,10 @@ How to work:
 - Finish each role by calling submit on its own, after you have read every answer. The next role's checklist follows."""
 
 
-def tool(name, description, **fields):
+def tool(name, description, optional=(), **fields):
     return {"type": "function", "function": {"name": name, "description": description, "parameters": {
-        "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}}}
+        "type": "object", "properties": fields, "required": [f for f in fields if f not in optional],
+        "additionalProperties": False}}}
 
 
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
@@ -72,9 +74,16 @@ TOOLS = [
     tool("read_file", "Numbered lines of a file as it is after the change.", path=TEXT, first=NUMBER, last=NUMBER),
     tool("run", "Run a bash command from the top of the repo. Stops after 5 minutes.", command=TEXT),
     tool("submit", "Your result for one role. problems must be empty for a pass.",
+         optional=("full_checks", "path", "errors_tried"),  # so a fail is never lost for leaving them out
          role={"type": "string", "enum": list(ROLE_SKILLS)}, verdict={"type": "string", "enum": ["pass", "fail"]},
          summary={"type": "string", "description": "What you checked and found, in a few plain sentences."},
          not_checked={"type": "string", "description": "What you could not check, or 'nothing'."},
+         full_checks={"type": "string", "description": "Needed for a probe pass. The full checks you ran and how each "
+                                                       "ended, or why one could not run."},
+         path={"type": "string", "description": "Needed for a probe pass. The path through the running change you used, "
+                                                "or why there is none."},
+         errors_tried={"type": "string", "description": "Needed for a probe pass. The bad input and failures you tried, "
+                                                        "or why none apply."},
          problems={"type": "array", "items": {
              "type": "object", "required": ["file", "line", "problem", "to_pass"], "additionalProperties": False,
              "properties": {"file": TEXT, "line": NUMBER, "problem": TEXT, "to_pass": TEXT}}}),
@@ -87,8 +96,8 @@ FIELDS = {t["function"]["name"]: t["function"]["parameters"] for t in TOOLS}
 def fits(value, schema):
     """True when a model's value has exactly the shape the tool asks for. JSON's 1.0 and true are not the number 1."""
     if schema["type"] == "object":
-        return (type(value) is dict and value.keys() == schema["properties"].keys()
-                and all(fits(value[k], part) for k, part in schema["properties"].items()))
+        return (type(value) is dict and set(schema["required"]) <= value.keys() <= schema["properties"].keys()
+                and all(fits(part, schema["properties"][k]) for k, part in value.items()))
     if schema["type"] == "array":
         return type(value) is list and all(fits(v, schema["items"]) for v in value)
     return type(value) is {"string": str, "integer": int}[schema["type"]]
@@ -211,7 +220,7 @@ class Review:
         self.commands.append((command, code))
         return "exit code %d\n%s" % (code, output)
 
-    def submit(self, role, verdict, summary, not_checked, problems):
+    def submit(self, role, verdict, summary, not_checked, problems, full_checks="", path="", errors_tried=""):
         """Take a result only when the proof behind it is there."""
         if role != self.open_roles()[0]:  # only the role whose checklist was shown can be decided
             return "Not taken: you are doing the %s role now. The others come after it." % self.open_roles()[0]
@@ -228,7 +237,16 @@ class Review:
             return "Not taken: a pass needs at least one command that ran and worked, such as the tests."
         if not summary.strip():
             return "Not taken: say what you checked."
-        result = {"verdict": verdict, "notes": self.notes(summary, not_checked, problems)}
+        said = "Not checked: %s" % (not_checked.strip() or "nothing named")
+        if role == "probe":  # one line each, in the words the posting tool and the gate look for
+            answers = (full_checks, path, errors_tried, not_checked)
+            said = "\n".join("%s: %s" % (name, " ".join(a.split())) for name, a in zip(board.PROBE_LINES, answers))
+        # The same test the posting tool makes, now, while the model can still answer it. Only its answers are read, so
+        # the same words in the summary do not stand in for them.
+        missing = board.left_out(role, board.build_result(role, "", "", "", verdict, said, 0, final=True))
+        if missing:
+            return "Not taken: a probe pass must say these, or why they do not apply: %s." % ", ".join(missing)
+        result = {"verdict": verdict, "notes": self.notes(summary, said, problems)}
         left = self.open_roles()[1:]
         reply = "Taken. " + ("Now do the %s role: %s" % (left[0], role_brief(left[0])) if left else "All done.")
         self.results[role] = result  # last, so a verdict counts only when everything around it worked
@@ -237,12 +255,11 @@ class Review:
     def open_roles(self):
         return [r for r in self.roles if r not in self.results]
 
-    def notes(self, summary, not_checked, problems):
+    def notes(self, summary, said, problems):
         lines = [summary.strip(), ""]
         lines += ["- %s line %d: %s To pass: %s" % (p["file"], p["line"], p["problem"], p["to_pass"]) for p in problems]
         ran = ["- `%s` (exit %d)" % (" ".join(c.replace("`", "'").split())[:160], code) for c, code in self.commands]
-        lines += ["", "Not checked: %s" % (not_checked.strip() or "nothing named"),
-                  "", "Commands run in the locked box, recorded by the script:"] + (ran[-15:] or ["- none"])
+        lines += ["", said, "", "Commands run in the locked box, recorded by the script:"] + (ran[-15:] or ["- none"])
         if len(ran) > 15:
             lines.append("- and %d earlier ones" % (len(ran) - 15))
         return redact("\n".join(lines)).replace("@", "@\u200b")  # a quoted name must not notify anyone
@@ -378,30 +395,95 @@ def outside_check_exists(comments, sha, roles):
                for r in board.results_for(comments, role, sha) + board.live_leases(comments, role, sha))
 
 
+def check_allowed(paths, names, texts, diffs=None):
+    """Sign-in, payments, the ID check and safety features never go to an outside model."""
+    why = limits.refusal(paths, names) or limits.text_refusal(texts) or limits.code_refusal(diffs or {})
+    if why:
+        raise Stopped(why)
+
+
+def linked_jobs(pull, pr, token):
+    """(the jobs this pull request finishes, their sections, the titles of every job and section it may belong to).
+
+    A job is confirmed only by a "Fixes #12" line or GitHub's own link. A mention proves nothing, but its title is still
+    looked at, however it is written, unless its handoff note names another pull request. A list that can't be read ends the review.
+    """
+    strict, loose = board.linked_job_issues(REPO, pr, token)
+    sure = set(board.strict_body_refs(REPO, pull.get("body"))) | set(strict or [])
+    issues, sections, titles = [], [], []
+    for number in sorted(sure | set(loose) | set(board.body_issue_refs(pull.get("body")))):
+        try:
+            issue = board.api("GET", "/repos/%s/issues/%d" % (REPO, number), token)
+        except board.Refused as err:
+            if number not in sure and (err.status == 404 or str(err) == "404"):
+                continue  # a number in the text that is no job
+            raise
+        if "pull_request" in issue or (
+                number not in sure and board.builds_other_pr(board.claim_history(REPO, number, token), pull, pr)):
+            continue
+        if number in sure:
+            issues.append(issue)
+        titles.append(issue["title"])
+        # Only a section in this repo. Another repo's issue with the same number would be the wrong text to check.
+        parent = re.fullmatch(r"https://api\.github\.com/repos/%s/issues/(\d+)" % re.escape(REPO),
+                              issue.get("parent_issue_url") or "", re.I)
+        if parent:
+            try:
+                section = board.api("GET", "/repos/%s/issues/%s" % (REPO, parent.group(1)), token)
+            except board.Refused as err:
+                raise Stopped("can't read the section of job #%d (%s), so it can't be cleared for an outside model. "
+                              "%s. %s" % (number, err, limits.RULE, limits.WHO))
+            if "pull_request" in section:
+                raise Stopped("the section of job #%d is a pull request, so it can't be cleared for an outside model. "
+                              "%s. %s" % (number, limits.RULE, limits.WHO))
+            titles.append(section["title"])
+            if number in sure:
+                sections.append(section)
+        elif number in sure:
+            raise Stopped("can't tell which section job #%d belongs to, so it can't be cleared for an outside model. "
+                          "%s. %s" % (number, limits.RULE, limits.WHO))
+    return issues, sections, titles
+
+
 def review(a):
     if a.post:
         check_own_copy()
     token = board.get_token()
     if board.api("GET", "/repos/" + REPO, token).get("private") is not False:
         raise Stopped("%s is not public, so its code must not be sent to an outside model" % REPO)
-    left = money_left()
-    if left < MIN_CREDIT:
-        raise Stopped("the OpenRouter key can spend $%.2f more and a review needs $%.2f. Skyy can add credit at "
-                      "https://openrouter.ai/settings/credits or raise the key's limit" % (left, MIN_CREDIT))
     board.check_pause_all(REPO, token)
     pull = board.get_pull(REPO, a.pr, token)
     sha = pull["head"]["sha"].lower()
     if pull.get("state") != "open" or ((pull["head"].get("repo") or {}).get("full_name") or "").lower() != REPO.lower():
         raise Stopped("PR #%d is closed, or comes from a fork" % a.pr)
+    if a.post and not a.final and pull["base"]["ref"] == "main":
+        raise Stopped("a pass on a pull request into main counts only when it is final. Add --final")
+    issues, sections, titles = linked_jobs(pull, a.pr, token)
+    if not issues:
+        raise Stopped("can't tell which job this pull request belongs to, so it can't be cleared for an outside model. "
+                      "%s. %s" % (limits.RULE, limits.WHO))
+    # A section's text is only read here. The model is not given it.
+    texts = dict([("its description", pull.get("body"))] + [("job #%d" % i["number"], i.get("body")) for i in issues] +
+                 [("section #%d" % s["number"], s.get("body")) for s in sections])
+    names = [pull["title"], pull["head"]["ref"], pull["base"]["ref"]] + titles
+    paths = board.list_files(REPO, a.pr, token)
+    if len(paths) != pull.get("changed_files"):  # GitHub lists at most 3,000 files
+        raise Stopped("GitHub did not list every changed file, so this can't be cleared for an outside model. "
+                      "%s. %s" % (limits.RULE, limits.WHO))
+    check_allowed(paths, names, texts)
     if a.post and outside_check_exists(board.list_comments(REPO, a.pr, token), sha, a.roles):
         raise Stopped("an outside model already has this version, so another is not needed")
-    model, cap_in, cap_out = pick_model(openrouter.zdr_list(), a.model)
-    seat = seat_for(model)
-    print("PR #%d at %s, checked by %s as seat %s" % (a.pr, sha, model, seat), flush=True)
-    issues = [board.api("GET", "/repos/%s/issues/%d" % (REPO, n), token)
-              for n in board.strict_body_refs(REPO, pull.get("body"))[:5]]
     box = Sandbox("https://github.com/" + REPO, sha, pull["base"]["sha"])
     try:
+        check_allowed(box.diffs, names, texts, box.diffs)  # the exact version, with both names of a moved file
+        # Nothing above this line asks OpenRouter anything, not even for the price or the credit.
+        left = money_left()
+        if left < MIN_CREDIT:
+            raise Stopped("the OpenRouter key can spend $%.2f more and a review needs $%.2f. Skyy can add credit at "
+                          "https://openrouter.ai/settings/credits or raise the key's limit" % (left, MIN_CREDIT))
+        model, cap_in, cap_out = pick_model(openrouter.zdr_list(), a.model)
+        seat = seat_for(model)
+        print("PR #%d at %s, checked by %s as seat %s" % (a.pr, sha, model, seat), flush=True)
         setup = box.install()
         post = argparse.Namespace(repo=REPO, pr=a.pr, sha=sha, seat=seat, provider="openrouter", model=model,
                                   final=a.final, file=None, dry_run=False, no_settle=False)
@@ -409,7 +491,7 @@ def review(a):
             post.role = role
             board.do_lease(post, token)
         work = Review(box, model, cap_in, cap_out, a.roles, min(a.max_price, left))
-        opening = opening_message(pull, issues, box, setup, a.roles[0])
+        opening = opening_message(pull, issues[:5], box, setup, a.roles[0])
         try:
             work.talk(opening)
         finally:
@@ -437,7 +519,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Review a Questing PR with an outside model on OpenRouter.")
     p.add_argument("--pr", type=int, required=True)
     p.add_argument("--roles", default="critic,shield,probe", help="comma list of critic, shield and probe")
-    p.add_argument("--final", action="store_true", help="this is the big final pass on a section-to-main PR")
+    p.add_argument("--final", action="store_true", help="this is the full check of a PR into main. A pass there needs it")
     p.add_argument("--model", choices=[m[0] for m in MODELS], help="use this model instead of the best one that is up")
     p.add_argument("--max-price", type=dollars, default=2.0, help="most this review may cost, in dollars")
     p.add_argument("--post", action="store_true", help="take leases and post results on the PR")

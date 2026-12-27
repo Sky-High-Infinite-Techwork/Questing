@@ -1,0 +1,6 @@
+# Waits for the first screen.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- runFlow: first-screen.yaml

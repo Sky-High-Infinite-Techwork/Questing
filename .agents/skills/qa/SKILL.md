@@ -20,7 +20,14 @@ One QA result for the exact head SHA, from a seat other than the builder, posted
 7. Click through the user path the PR changes, as a real user would. For the big final pass, cover the whole section, start to finish, including the unhappy paths: empty input, errors, going back, and no signal. This is step 3 of "Section into main" in START-HERE.md. Run the automatic run-through tests too. If the section's main paths have none, that is a fail.
 8. Check that earlier review findings on this PR are really fixed.
 9. Decide pass or fail. A fail gives the steps to reproduce.
-10. Post the result with role probe. Add `--final` if this is the big final pass on the section-to-main PR. Say what ran, and any platform you could not test.
+10. Post the result with role probe. On any PR into main, add `--final`, or a pass is not posted and does not count. Say what ran, and any platform you could not test.
+11. A final pass must fill in these four lines, each with its answer on the same line. Without them the script does not post it, and the gate does not count it:
+    - `Full checks:` the full checks you ran yourself, and how they ended.
+    - `Path:` the path you used in the running app.
+    - `Errors tried:` the bad input and failures you tried.
+    - `Not tested:` what you did not test, or "nothing".
+
+    If a line does not apply, like the path on a change to rules text only, keep it and say why. "None" is not a reason.
 
 ## Example of good work
 
@@ -34,15 +41,19 @@ Provider: gpt
 Model: gpt-top
 Final: yes
 
-What ran: npm test (full checks) green. This head's app on an Android emulator, whole section start to finish, then again with no signal.
-- Post a help request, leave the town empty, tap Post. Expected: a clear error. Got: the page froze. Repro: open Post, choose Help, leave town empty, tap Post.
+Full checks: npm run lint, npm run typecheck, npm test and npm run build, all green.
+Path: this head's app on an Android emulator. Signed in, posted a job, posted a help request, went back to the map.
+Errors tried: empty town, empty price, going back halfway, no signal.
 Not tested: the iPhone app build.
+
+- Post a help request, leave the town empty, tap Post. Expected: a clear error. Got: the page froze. Repro: open Post, choose Help, leave town empty, tap Post.
 ```
 
 ## How to check the result
 
 - The result names the full head SHA that was tested, a seat other than the builder, and the model used.
-- The big final pass on the section-to-main PR says Final: yes.
+- On a PR into main, every critic, shield and probe pass says Final: yes.
+- A final pass fills in Full checks, Path, Errors tried and Not tested. The tool checks only that they are filled in, so read them: do they fit what this PR changes?
 - Every fail has steps to reproduce.
 - Claims say what was actually run.
 
@@ -107,7 +118,7 @@ Write your findings to a markdown file. Then post them:
 python3 tools/post-result/post_result.py result --pr <pr> --role probe --sha <sha> --seat <your seat> --provider <your provider> --model <your model> --verdict <pass|fail> --file findings.md
 ```
 
-Add `--final` when this is the big final pass on the section-to-main PR.
+Add `--final` on every PR into main, once you have done the full check. A pass there does not count without it.
 The result always names the model used, so anyone can check it.
 The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head.
 It refuses a check from the seat that built the PR. On a normal PR, it refuses a check that used the builder's model.

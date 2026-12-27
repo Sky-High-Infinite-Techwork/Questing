@@ -295,6 +295,78 @@ test("nobody can favorite or block themselves", async () => {
   await assert.rejects(block, /BlockedPerson_not_self/);
 });
 
+test("an answered request keeps no input and no lease", async () => {
+  const accountId = await addPerson();
+  const request = () => ({ accountId, requestId: randomUUID(), action: "hire", inputHash: "abc" });
+  const lease = { input: {}, leaseId: randomUUID(), leaseUntil: two };
+  await db.actionRequest.create({ data: { ...request(), ...lease } });
+  await db.actionRequest.create({ data: { ...request(), answer: { ok: true } } });
+  for (const extra of [{ input: {} }, { leaseId: lease.leaseId, leaseUntil: two }]) {
+    const data = { ...request(), answer: { ok: true }, ...extra };
+    await assert.rejects(db.actionRequest.create({ data }), /ActionRequest_answered_is_tidy/);
+  }
+  const half = db.actionRequest.create({ data: { ...request(), leaseUntil: two } });
+  await assert.rejects(half, /ActionRequest_lease_is_whole/);
+});
+
+test("only an answered request may have no action", async () => {
+  const accountId = await addPerson();
+  const answer = { ok: false, code: "taken_back" };
+  await db.actionRequest.create({ data: { accountId, requestId: randomUUID(), answer } });
+  for (const data of [{}, { action: "hire", answer }, { inputHash: "abc", answer }]) {
+    const broken = db.actionRequest.create({
+      data: { accountId, requestId: randomUUID(), ...data },
+    });
+    await assert.rejects(broken, /ActionRequest_names_its_action/);
+  }
+});
+
+test("one event tells each person once, and can tell many people", async () => {
+  const accountId = await addPerson();
+  const news = { eventKey: "hired/1", kind: "hired", newestLine: "You got the job" };
+  await db.notification.create({ data: { ...news, accountId } });
+  await db.notification.create({ data: { ...news, accountId: await addPerson() } });
+  await db.notification.create({ data: { ...news, accountId, eventKey: "hired/2" } });
+  const again = db.notification.create({ data: { ...news, accountId } });
+  await assert.rejects(again, { code: "P2002" });
+});
+
+test("the same kind and key is one job", async () => {
+  const job = { kind: "send_push", key: randomUUID(), runAt: noon };
+  await db.job.create({ data: job });
+  await db.job.create({ data: { ...job, kind: "expire" } });
+  await assert.rejects(db.job.create({ data: job }), { code: "P2002" });
+});
+
+test("a job's lease has an owner and an end, and a stuck job has no lease", async () => {
+  const job = () => ({ kind: "send_push", key: randomUUID(), runAt: noon });
+  const lease = { leaseId: randomUUID(), leaseUntil: two };
+  await db.job.create({ data: { ...job(), ...lease } });
+  await db.job.create({ data: { ...job(), stuckAt: two } });
+  for (const half of [{ leaseId: lease.leaseId }, { leaseUntil: two }]) {
+    await assert.rejects(db.job.create({ data: { ...job(), ...half } }), /Job_lease_is_whole/);
+  }
+  const both = db.job.create({ data: { ...job(), ...lease, stuckAt: two } });
+  await assert.rejects(both, /Job_stuck_has_no_lease/);
+});
+
+test("a file can't be used before the server has checked it", async () => {
+  const file = async (dates: { arrivedAt?: Date; usedAt?: Date }) =>
+    db.storedFile.create({
+      data: {
+        ownerId: await addPerson(),
+        storageKey: randomUUID(),
+        contentType: "image/jpeg",
+        sizeBytes: 1,
+        ...dates,
+      },
+    });
+  await file({});
+  await file({ arrivedAt: noon });
+  await file({ arrivedAt: noon, usedAt: two });
+  await assert.rejects(file({ usedAt: two }), /StoredFile_used_was_checked/);
+});
+
 test("deleting a profile keeps the job record", async () => {
   const quest = await addQuest();
   await db.profile.delete({ where: { accountId: quest.posterId } });

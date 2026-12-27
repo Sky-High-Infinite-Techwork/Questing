@@ -1,0 +1,133 @@
+// Everything one journey needs: an empty database, the real migrations, the made-up people, and the
+// real built server. It always starts its own database, so it can never touch another one.
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+import { connectDatabase } from "../../server/prisma/client.ts";
+import { startPostgres } from "./postgres.ts";
+import { seedWorld } from "./seed/world.ts";
+import { freePort, waitUntil } from "./wait.ts";
+
+const server = fileURLToPath(new URL("../../server/", import.meta.url));
+// The server's own copies of its tools, run directly so stopping them leaves nothing behind.
+const fromServer = createRequire(new URL("../../server/package.json", import.meta.url));
+const next = fromServer.resolve("next/dist/bin/next");
+const prisma = fromServer.resolve("prisma/build/index.js");
+
+const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+export interface World {
+  readonly serverUrl: string;
+  readonly databaseUrl: string;
+  /** What the server has printed so far. */
+  readonly serverLog: () => string;
+  readonly stop: () => void;
+}
+
+/**
+ * The commit every part of a run must share: the one this code really is. The app is stamped with
+ * QUESTING_COMMIT, so a setting that names another commit stops the run.
+ */
+export function commitUnderTest(): string {
+  const git = ["rev-parse", "HEAD"];
+  const commit = execFileSync("git", git, { cwd: server, encoding: "utf8" }).trim();
+  const setting = process.env.QUESTING_COMMIT;
+  if (setting && setting !== commit) {
+    throw new Error(`QUESTING_COMMIT is ${setting}, but this code is ${commit}.`);
+  }
+  return commit;
+}
+
+/** Builds the server once, before any journey starts. */
+export function buildServer(): void {
+  execFileSync(process.execPath, [next, "build"], {
+    cwd: server,
+    env: cleanEnv(),
+    stdio: "inherit",
+  });
+}
+
+export async function startWorld(commit = commitUnderTest()): Promise<World> {
+  const postgres = await startPostgres();
+  let log = "";
+  let running: ReturnType<typeof spawn> | undefined;
+  const stop = () => {
+    process.off("exit", stop);
+    for (const signal of stopSignals) process.off(signal, endProgram);
+    running?.kill("SIGKILL");
+    running = undefined;
+    postgres.stop();
+  };
+  process.on("exit", stop);
+  // Being stopped, like with Ctrl+C, skips "exit" unless we ask for it.
+  for (const signal of stopSignals) process.once(signal, endProgram);
+
+  try {
+    migrate(postgres.url);
+    const db = connectDatabase(postgres.url);
+    try {
+      await seedWorld(db);
+    } finally {
+      await db.$disconnect();
+    }
+
+    const port = await freePort();
+    const child = spawn(
+      process.execPath,
+      [next, "start", "--hostname", "127.0.0.1", "--port", String(port)],
+      {
+        cwd: server,
+        env: cleanEnv({
+          DATABASE_URL: postgres.url,
+          QUESTING_COMMIT: commit,
+          QUESTING_SITE: "test",
+        }),
+      },
+    );
+    running = child;
+    for (const output of [child.stdout, child.stderr]) {
+      output.on("data", (text: Buffer) => (log += text.toString()));
+    }
+    const serverUrl = `http://127.0.0.1:${String(port)}`;
+    await waitUntil("the server to start", 60_000, async () => {
+      if (child.exitCode !== null) throw new Error(`The server stopped.\n${log}`);
+      return fetch(`${serverUrl}/build`).then(
+        ({ ok }) => ok,
+        () => false,
+      );
+    });
+    console.info(`Journey world: server ${serverUrl}, database ${postgres.url}`);
+    return { serverUrl, databaseUrl: postgres.url, serverLog: () => log, stop };
+  } catch (error) {
+    stop();
+    throw error;
+  }
+}
+
+function endProgram(): never {
+  process.exit(1);
+}
+
+/** Runs every migration on the empty database. Prisma's message names the one that failed. */
+function migrate(databaseUrl: string): void {
+  const { status, stdout, stderr } = spawnSync(process.execPath, [prisma, "migrate", "deploy"], {
+    cwd: server,
+    env: cleanEnv({ DATABASE_URL: databaseUrl }),
+    encoding: "utf8",
+  });
+  if (status !== 0) throw new Error(`A migration failed.\n${stdout}\n${stderr}`);
+}
+
+/** Only what a program needs to run, so no key or setting from this machine reaches the server. */
+function cleanEnv(settings: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return {
+    ...(process.env.PATH && { PATH: process.env.PATH }),
+    ...(process.env.HOME && { HOME: process.env.HOME }),
+    ...(process.env.TMPDIR && { TMPDIR: process.env.TMPDIR }),
+    NODE_ENV: "production",
+    NEXT_TELEMETRY_DISABLED: "1",
+    CHECKPOINT_DISABLE: "1",
+    ...settings,
+  };
+}

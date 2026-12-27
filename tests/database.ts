@@ -74,7 +74,8 @@ export async function withTestDatabase(run: (fixture: Fixture) => Promise<void>)
       const url = new URL(`postgresql://postgres@${server.getServerConn()}/postgres`);
       const port = Number(url.port);
       console.info(`Test database ${database} on ${url.host}`);
-      const db = connectDatabase(url.href);
+      // The test database is one session, and mixes up questions from two connections at once.
+      const db = connectDatabase(url.href, 1);
       try {
         await run({ ...(await seed(db)), port });
       } finally {
