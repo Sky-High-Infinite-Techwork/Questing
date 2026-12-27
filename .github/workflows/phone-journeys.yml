@@ -146,16 +146,14 @@ jobs:
             sleep 2
           done
           wait $boot || { echo "::error::The phone didn't start."; exit 1; }
-          # A new phone starts everything it comes with. A busy Mac loses taps, and no journey needs these two:
-          # the push service, which can't reach Apple here and tried again 15 times a second, and the widgets,
-          # about 25 programs that fill the Mac's memory.
-          for name in com.apple.apsd com.apple.chronod; do
-            xcrun simctl spawn "$id" launchctl disable "user/foreground/$name"
-            xcrun simctl spawn "$id" launchctl bootout "user/foreground/$name"
-          done
+          # The phone can't reach Apple's push service here, so it tried again 15 times a second and kept most
+          # of a processor busy. No journey gets a real push message.
+          xcrun simctl spawn "$id" launchctl disable user/foreground/com.apple.apsd
+          xcrun simctl spawn "$id" launchctl bootout user/foreground/com.apple.apsd
           # The Mac doesn't need to index the files it just built.
           sudo mdutil -a -i off
-          # The rest calms down by itself. The journeys start anyway after 5 minutes, because their own checks decide.
+          # A new phone starts everything it comes with, about 25 widgets too, and a busy Mac loses taps. It calms
+          # down by itself. The journeys start anyway after 5 minutes, because their own checks decide.
           for _ in {1..30}; do
             sysctl -n vm.loadavg
             [ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt 12 ] && break
