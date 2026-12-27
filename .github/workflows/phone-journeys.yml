@@ -154,9 +154,18 @@ jobs:
       - name: Check that a refreshed app is the same as a full build
         if: steps.built.outputs.cache-hit != 'true'
         run: |
-          cp -R "$RUNNER_TEMP/phone-app" "$RUNNER_TEMP/refreshed"
-          tests/journeys/refresh-iphone-app.sh "$RUNNER_TEMP/refreshed"
-          diff -r "$RUNNER_TEMP/phone-app" "$RUNNER_TEMP/refreshed"
+          # In the folder Xcode built in, because the compiled code holds that folder's name.
+          built="$RUNNER_TEMP/build/Build/Products/Release-iphonesimulator"
+          cp "$RUNNER_TEMP/phone-app/hermesc" "$built"
+          tests/journeys/refresh-iphone-app.sh "$built"
+          full=$(ls -d "$RUNNER_TEMP"/phone-app/*.app)
+          refreshed="$built/$(basename "$full")"
+          # The build number's file is saved in another layout, so its contents are compared.
+          plutil -convert xml1 -o "$RUNNER_TEMP/full.plist" "$full/Info.plist"
+          plutil -convert xml1 -o "$RUNNER_TEMP/refreshed.plist" "$refreshed/Info.plist"
+          diff "$RUNNER_TEMP/full.plist" "$RUNNER_TEMP/refreshed.plist"
+          cp "$full/Info.plist" "$refreshed/Info.plist"
+          diff -r "$full" "$refreshed" && echo 'The refreshed app is the same as the full build, file for file.'
       - name: Put this commit into the app
         if: steps.built.outputs.cache-hit == 'true'
         run: tests/journeys/refresh-iphone-app.sh "$RUNNER_TEMP/phone-app"
