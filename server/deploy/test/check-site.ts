@@ -1,6 +1,6 @@
 // Decides if a server may start with the settings it was given. A mix-up between the test site and the
 // live one stops it here, before it can touch a database or answer anyone.
-type Settings = Readonly<Record<string, string | undefined>>;
+export type Settings = Readonly<Record<string, string | undefined>>;
 
 /** The services with only a stand-in so far. The part that adds a real one takes it off this list. */
 const withoutRealService = ["payments", "texts", "notifications", "ID checks"];
@@ -38,6 +38,11 @@ export function checkTestSite(settings: Settings): { databaseUrl: string; round:
   if (!settings.TEST_INBOX_PASSWORD) throw new Error("Set TEST_INBOX_PASSWORD.");
   if (!settings.TEST_DATA_ROUND) throw new Error("Set TEST_DATA_ROUND, for example to 1.");
   return { databaseUrl: checkDatabaseUrl(settings.DATABASE_URL), round: settings.TEST_DATA_ROUND };
+}
+
+/** The inbox page's password. There is none, and so no page, on any site but a test one. */
+export function inboxPassword(settings: Settings): string | undefined {
+  return settings.QUESTING_SITE === "test" ? settings.TEST_INBOX_PASSWORD || undefined : undefined;
 }
 
 function checkTestSettings(settings: Settings): void {
