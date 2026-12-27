@@ -103,6 +103,10 @@ It looks again when a result is posted, changed or deleted, after a push or an e
 
 A change on the job issue, such as a claim or the risky label, does not start it, so an old red or an old green can stay until the next look. Run its last run again from the Actions page, or edit the PR's text. The merge queue always looks again.
 
+On the queue's commit, the status link ends in a note such as `#full-checks-123-1-done`: the full checks run, its attempt, and whether it finished. Later looks read these notes, because GitHub's own record can lag behind. Leave them in place.
+
+All of the repo's workflows share about 1,000 calls to GitHub an hour. Each of this job's logs ends with how many are left.
+
 Its own job is called `review-gate-run`. Where the gate reads a PR's checks, on section PRs too, it leaves that job out, because it can't wait for itself.
 
 If you rename the `Full checks` workflow, change the name in `review-gate.yml` too. The queue's commit gets its answer only when that workflow runs.

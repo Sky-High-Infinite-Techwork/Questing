@@ -52,6 +52,8 @@ class Repo(t.FakeGitHub):
         if method == "POST" and "/statuses/" in path:
             self.statuses.insert(0, dict(body, sha=path.rsplit("/", 1)[1]))
             return {}
+        if path == "/rate_limit":
+            return {"resources": {"core": {"remaining": 900, "limit": 1000}}}
         if "/statuses?" in path:
             sha = path.split("/commits/")[1].split("/")[0]
             return [s for s in self.statuses if s["sha"] == sha]
@@ -161,6 +163,10 @@ class OnThePullRequest(unittest.TestCase):
         repo = Repo(body=t.BODY.replace("Risky: no", "Risky: yes"))
         push(repo)
         self.assertLessEqual(len(repo.on(HEAD)[1]), 140)
+
+
+    def test_the_log_says_how_many_calls_are_left(self):
+        self.assertIn("900 of 1000", push(Repo())[1])
 
 
 class WhenGitHubFails(unittest.TestCase):
@@ -315,11 +321,13 @@ class InTheMergeQueue(unittest.TestCase):
         self.assertEqual(repo.on(GROUP)[0], "success")
 
     def test_another_run_of_the_full_checks_does_not_count(self):
-        repo = Repo(comments=reviews())
-        repo.statuses = [{"sha": GROUP, "context": gc.CONTEXT, "state": "success", "description": "x",
-                          "target_url": "https://github.com/x#full-checks-7-1-done"}]
-        full_checks(repo, "requested")
-        self.assertEqual(repo.on(GROUP)[0], "pending")
+        ours = "https://github.com/%s/actions/runs/7#full-checks-" % pr.DEFAULT_REPO
+        for link in (ours + "7-1-done", "https://github.com/x/y/actions/runs/7#full-checks-70-1-done", ours + "70-1-done-", None):
+            repo = Repo(comments=reviews())
+            repo.statuses = [{"sha": GROUP, "context": gc.CONTEXT, "state": "success", "description": "x",
+                              "target_url": link}]
+            full_checks(repo, "requested")
+            self.assertEqual(repo.on(GROUP)[0], "pending", link)
 
     def test_the_end_counts_when_the_run_can_not_be_looked_up(self):
         def before(repo, method, path):
