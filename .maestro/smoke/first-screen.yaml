@@ -1,0 +1,12 @@
+# The first screen a new phone shows. Today that is the four tabs.
+# When the app opens somewhere else, change this one file.
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    visible:
+      text: "Home"
+      selected: true
+    timeout: 60000
+- assertVisible: "Map"
+- assertVisible: "Quests"
+- assertVisible: "Profile"

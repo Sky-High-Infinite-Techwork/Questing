@@ -1,0 +1,23 @@
+# Waits for the first screen, then opens each tab.
+appId: ${APP_ID}
+---
+# The app is already open. This only brings it back in front of Maestro's own helper.
+- launchApp:
+    stopApp: false
+- runFlow: first-screen.yaml
+- tapOn: "Map"
+- assertVisible:
+    text: "Map"
+    selected: true
+- tapOn: "Quests"
+- assertVisible:
+    text: "Quests"
+    selected: true
+- tapOn: "Profile"
+- assertVisible:
+    text: "Profile"
+    selected: true
+- tapOn: "Home"
+- assertVisible:
+    text: "Home"
+    selected: true
