@@ -1,0 +1,10 @@
+# The account comes from the server, with nothing said about the signal.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: "Sam in Afton"
+    timeout: 90000
+- assertNotVisible: ".*No signal.*"
+- assertNotVisible: ".*Updated .*"
