@@ -409,15 +409,20 @@ model Shift {
 
 /// A file in the one private store. The owner and the quest decide who may open it.
 model StoredFile {
-  id          String   @id @default(uuid()) @db.Uuid
-  ownerId     String   @db.Uuid
-  owner       Account  @relation(fields: [ownerId], references: [id])
-  questId     String?  @db.Uuid
-  quest       Quest?   @relation(fields: [questId], references: [id])
-  storageKey  String   @unique
+  id          String    @id @default(uuid()) @db.Uuid
+  ownerId     String    @db.Uuid
+  owner       Account   @relation(fields: [ownerId], references: [id])
+  questId     String?   @db.Uuid
+  quest       Quest?    @relation(fields: [questId], references: [id])
+  storageKey  String    @unique
   contentType String
   sizeBytes   Int
-  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  /// Set once the server checked the stored file itself: its real type, its exact size, and that no
+  /// hidden details are left in it. Until then nobody can open or use it.
+  arrivedAt   DateTime? @db.Timestamptz(3)
+  /// Set when something first uses it. One that nothing used is deleted after 7 days.
+  usedAt      DateTime? @db.Timestamptz(3)
 
   proof             Proof?
   receiptFor        MaterialsItem?   @relation("receiptFile")
@@ -429,6 +434,18 @@ model StoredFile {
 
   @@index([ownerId])
   @@index([questId])
+}
+
+/// The test site's stand-in for the private store. The live site never uses it.
+model StandInFile {
+  /// The same as storageKey.
+  key         String   @id
+  /// Signs this file's links, so nobody can make one or change when it ends.
+  linkSecret  Bytes
+  contentType String
+  /// Null until the whole file is here.
+  content     Bytes?
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
 }
 
 model Proof {

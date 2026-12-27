@@ -7,19 +7,20 @@ appId: ${APP_ID}
 - runFlow: first-screen.yaml
 # The iPhone can lose the first tap after an app comes back in front. This one changes nothing.
 - tapOn: "Home"
-- tapOn: "Map"
-- assertVisible:
-    text: "Map"
-    selected: true
-- tapOn: "Quests"
-- assertVisible:
-    text: "Quests"
-    selected: true
-- tapOn: "Profile"
-- assertVisible:
-    text: "Profile"
-    selected: true
-- tapOn: "Home"
-- assertVisible:
-    text: "Home"
-    selected: true
+# Each one fails unless the tab really opened.
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Map"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Quests"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Profile"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Home"

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { checkSameCommit, type Commits } from "./same-commit.ts";
+import { commitUnderTest } from "./world.ts";
 
 const commit = "a".repeat(40);
 const same: Commits = {
@@ -41,4 +42,19 @@ await test("four equal answers that are not commits fail", () => {
       });
     });
   }
+});
+
+await test("a commit setting that isn't this code stops the run", (t) => {
+  const before = process.env.QUESTING_COMMIT;
+  t.after(() => {
+    if (before === undefined) delete process.env.QUESTING_COMMIT;
+    else process.env.QUESTING_COMMIT = before;
+  });
+  delete process.env.QUESTING_COMMIT;
+  const real = commitUnderTest();
+  assert.match(real, /^[0-9a-f]{40}$/);
+  process.env.QUESTING_COMMIT = real;
+  assert.equal(commitUnderTest(), real);
+  process.env.QUESTING_COMMIT = commit;
+  assert.throws(() => commitUnderTest(), /but this code is/);
 });

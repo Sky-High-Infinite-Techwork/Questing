@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { defineAction } from "../action.ts";
 import { offerStatus, questStatus } from "../choices.ts";
-import { cents, id, moment, position, words } from "../fields.ts";
+import { cents, id, moment, position, reading, words } from "../fields.ts";
 
 const oneQuest = z.object({ questId: id });
 const oneOffer = z.object({ offerId: id });
@@ -93,12 +93,19 @@ export const markOnMyWay = defineAction({
 
 /** Checks the worker is there and starts the job. On a first-come quest this is the claim. */
 export const startQuest = defineAction({
-  input: oneQuest.extend({ at: position }),
+  input: oneQuest.extend({
+    /** Proves nothing by itself, because it doesn't say how exact or how old it is. */
+    at: position,
+    /** What the on-site check uses. Without it the answer is "location_unclear". */
+    reading: reading.optional(),
+  }),
   output: questNow,
   failures: [
     ...cannotTake,
     "not_hired",
     "not_on_site",
+    /** There is no reading, or it is too rough or too old. The person can try again. */
+    "location_unclear",
     "claiming_off",
     "out_of_range",
     "already_claimed",

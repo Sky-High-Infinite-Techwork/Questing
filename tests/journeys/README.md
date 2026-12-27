@@ -8,13 +8,15 @@ A journey is one thing a person does from start to end, like posting a job and h
 | --- | --- | --- |
 | Files | `tests/journeys/<section>/<number>-<name>.journey.ts` | `tests/journeys/<section>/<number>-<name>.phone.ts`, with its taps in `.maestro/<section>/` |
 | On your machine | `npm run test:full` | Only on GitHub, because it needs the phones |
-| On GitHub | In the full checks | `phone-journeys-iphone` and `phone-journeys-android`, on a section's pull request into main, and on any change to this run itself |
+| On GitHub | In the full checks | `phone-journeys-iphone` and `phone-journeys-android`, on a section's pull request into main, on any other pull request into main that changes the app or the server, and on any change to this run itself |
 
 **A skipped phone check is not a pass.** Whoever merges a section looks for both checks in green on the exact head.
 
 Every journey starts with an empty Postgres 16, the real migrations, the made-up people, the real built server and a clean app. So their order never matters. The runner finds the files by itself, and finding none is a failure.
 
-You need Postgres 16. On Ubuntu: `sudo apt install postgresql-16`. On a Mac: `brew install postgresql@16`.
+It uses the Postgres 16 on your machine. On a Mac you must install it: `brew install postgresql@16`. On Linux, a machine without one uses a pinned copy that `npm ci` brings, so there is nothing to install. The run says so when it does. To use your own: `sudo apt install postgresql-16`.
+
+The copy is `@embedded-postgres/linux-x64` or `linux-arm64`, a community package with the PostgreSQL programs. It is only for these tests. When you raise its version, stay on 16 and check its files against [the builds it packs](https://github.com/zonkyio/embedded-postgres-binaries).
 
 ## Add a server journey
 
@@ -22,16 +24,18 @@ You need Postgres 16. On Ubuntu: `sudo apt install postgresql-16`. On a Mac: `br
 
 ```ts
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 
 import { serverJourney } from "../server-journey.ts";
 
 await serverJourney("Pat posts a job", async ({ send }) => {
-  const refused = await send("postQuest", {});
+  const tap = { requestId: randomUUID(), happenedAt: new Date().toISOString() };
+  const refused = await send("postQuest", {}, { tap });
   assert.equal(refused.ok, false);
 });
 ```
 
-`send(name, input, token)` sends a real action over HTTP, signed in when you give it a session token. `serverUrl` and `databaseUrl` are there for anything else. When a journey fails, it prints what the server printed.
+`send(name, input, { token, tap })` sends a real action over HTTP, with the headers the app sends. Give it a session `token` to be signed in. Give it a `tap` when the action changes something, because the server refuses it without one. Send the same `tap` again to try a repeat. `serverUrl` and `databaseUrl` are there for anything else. When a journey fails, it prints what the server printed.
 
 ## Add a phone journey
 
@@ -68,11 +72,15 @@ appId: ${APP_ID}
 | `relay.loseNextReply()` | The server does the work, but the phone never hears back |
 | `relay.seen` | What the app tried to send so far: the method, the path and the app's commit. No bodies and no sign-in tokens. It doesn't prove the server answered |
 | `relay.buildAnswers` | Each good answer the server gave the app about its commit. Use it to prove the app really reached the server |
+| `setReduceMotion(isOn)` | For the next time the app opens. Every journey starts with it on |
+| `await watchForMovement(name)` | Takes three pictures and says if the screen moved between them |
 | `await pictures(name)` | Saves the screen in light and in dark |
 
 - Start each file of taps with `launchApp` and `stopApp: false`, as above. It brings the app back in front of Maestro's own helper without starting it again.
 - The iPhone can lose the first tap after that. So make the first tap one that changes nothing, like the tab that is already open.
-- The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey never shows that an animation works.
+- To open a tab, run `open-tab.yaml` with the tab's name in `TAB`, like `smoke/tabs.yaml` does. It taps again until the tab is open, and fails if it never opens.
+- `retryTapIfNoChange: true` taps again when the screen stays the same. It misses a lost tap if anything else on the screen changed. Use it only where a second tap is harmless. Never use it on something that sends, because it could hide a button that sends twice.
+- The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey only shows that something moves if it turns that off, like `smoke/1-moves.phone.ts`. Then only look at the screen and don't tap: on Android each check of a moving screen takes about 20 seconds, and one tap took over 7 minutes.
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
 - If your section changes the first screen a new phone shows, change `.maestro/smoke/first-screen.yaml`.
@@ -96,6 +104,6 @@ export async function seed(db: Database): Promise<void> {
 
 ## When a phone check is red
 
-1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" are GitHub's machine, not the app.
+1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" are most likely GitHub's machine, not the app.
 2. The pictures, the taps' report, and the server, relay and phone logs are at the bottom of the run's page for 14 days.
 3. You may run it again once by hand. If it then passes, open an issue and mark the journey flaky. Never run it again until it is green.

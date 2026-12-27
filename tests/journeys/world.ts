@@ -29,12 +29,18 @@ export interface World {
   readonly stop: () => void;
 }
 
-/** The commit every part of a run must share. GitHub sets it. On your own machine it is the current one. */
+/**
+ * The commit every part of a run must share: the one this code really is. The app is stamped with
+ * QUESTING_COMMIT, so a setting that names another commit stops the run.
+ */
 export function commitUnderTest(): string {
-  return (
-    process.env.QUESTING_COMMIT ??
-    execFileSync("git", ["rev-parse", "HEAD"], { cwd: server, encoding: "utf8" }).trim()
-  );
+  const git = ["rev-parse", "HEAD"];
+  const commit = execFileSync("git", git, { cwd: server, encoding: "utf8" }).trim();
+  const setting = process.env.QUESTING_COMMIT;
+  if (setting && setting !== commit) {
+    throw new Error(`QUESTING_COMMIT is ${setting}, but this code is ${commit}.`);
+  }
+  return commit;
 }
 
 /** Builds the server once, before any journey starts. */

@@ -62,9 +62,10 @@ How to work:
 - Finish each role by calling submit on its own, after you have read every answer. The next role's checklist follows."""
 
 
-def tool(name, description, **fields):
+def tool(name, description, optional=(), **fields):
     return {"type": "function", "function": {"name": name, "description": description, "parameters": {
-        "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}}}
+        "type": "object", "properties": fields, "required": [f for f in fields if f not in optional],
+        "additionalProperties": False}}}
 
 
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
@@ -73,9 +74,16 @@ TOOLS = [
     tool("read_file", "Numbered lines of a file as it is after the change.", path=TEXT, first=NUMBER, last=NUMBER),
     tool("run", "Run a bash command from the top of the repo. Stops after 5 minutes.", command=TEXT),
     tool("submit", "Your result for one role. problems must be empty for a pass.",
+         optional=("full_checks", "path", "errors_tried"),  # so a fail is never lost for leaving them out
          role={"type": "string", "enum": list(ROLE_SKILLS)}, verdict={"type": "string", "enum": ["pass", "fail"]},
          summary={"type": "string", "description": "What you checked and found, in a few plain sentences."},
          not_checked={"type": "string", "description": "What you could not check, or 'nothing'."},
+         full_checks={"type": "string", "description": "Needed for a probe pass. The full checks you ran and how each "
+                                                       "ended, or why one could not run."},
+         path={"type": "string", "description": "Needed for a probe pass. The path through the running change you used, "
+                                                "or why there is none."},
+         errors_tried={"type": "string", "description": "Needed for a probe pass. The bad input and failures you tried, "
+                                                        "or why none apply."},
          problems={"type": "array", "items": {
              "type": "object", "required": ["file", "line", "problem", "to_pass"], "additionalProperties": False,
              "properties": {"file": TEXT, "line": NUMBER, "problem": TEXT, "to_pass": TEXT}}}),
@@ -88,8 +96,8 @@ FIELDS = {t["function"]["name"]: t["function"]["parameters"] for t in TOOLS}
 def fits(value, schema):
     """True when a model's value has exactly the shape the tool asks for. JSON's 1.0 and true are not the number 1."""
     if schema["type"] == "object":
-        return (type(value) is dict and value.keys() == schema["properties"].keys()
-                and all(fits(value[k], part) for k, part in schema["properties"].items()))
+        return (type(value) is dict and set(schema["required"]) <= value.keys() <= schema["properties"].keys()
+                and all(fits(part, schema["properties"][k]) for k, part in value.items()))
     if schema["type"] == "array":
         return type(value) is list and all(fits(v, schema["items"]) for v in value)
     return type(value) is {"string": str, "integer": int}[schema["type"]]
@@ -212,7 +220,7 @@ class Review:
         self.commands.append((command, code))
         return "exit code %d\n%s" % (code, output)
 
-    def submit(self, role, verdict, summary, not_checked, problems):
+    def submit(self, role, verdict, summary, not_checked, problems, full_checks="", path="", errors_tried=""):
         """Take a result only when the proof behind it is there."""
         if role != self.open_roles()[0]:  # only the role whose checklist was shown can be decided
             return "Not taken: you are doing the %s role now. The others come after it." % self.open_roles()[0]
@@ -229,7 +237,16 @@ class Review:
             return "Not taken: a pass needs at least one command that ran and worked, such as the tests."
         if not summary.strip():
             return "Not taken: say what you checked."
-        result = {"verdict": verdict, "notes": self.notes(summary, not_checked, problems)}
+        said = "Not checked: %s" % (not_checked.strip() or "nothing named")
+        if role == "probe":  # one line each, in the words the posting tool and the gate look for
+            answers = (full_checks, path, errors_tried, not_checked)
+            said = "\n".join("%s: %s" % (name, " ".join(a.split())) for name, a in zip(board.PROBE_LINES, answers))
+        # The same test the posting tool makes, now, while the model can still answer it. Only its answers are read, so
+        # the same words in the summary do not stand in for them.
+        missing = board.left_out(role, board.build_result(role, "", "", "", verdict, said, 0, final=True))
+        if missing:
+            return "Not taken: a probe pass must say these, or why they do not apply: %s." % ", ".join(missing)
+        result = {"verdict": verdict, "notes": self.notes(summary, said, problems)}
         left = self.open_roles()[1:]
         reply = "Taken. " + ("Now do the %s role: %s" % (left[0], role_brief(left[0])) if left else "All done.")
         self.results[role] = result  # last, so a verdict counts only when everything around it worked
@@ -238,12 +255,11 @@ class Review:
     def open_roles(self):
         return [r for r in self.roles if r not in self.results]
 
-    def notes(self, summary, not_checked, problems):
+    def notes(self, summary, said, problems):
         lines = [summary.strip(), ""]
         lines += ["- %s line %d: %s To pass: %s" % (p["file"], p["line"], p["problem"], p["to_pass"]) for p in problems]
         ran = ["- `%s` (exit %d)" % (" ".join(c.replace("`", "'").split())[:160], code) for c, code in self.commands]
-        lines += ["", "Not checked: %s" % (not_checked.strip() or "nothing named"),
-                  "", "Commands run in the locked box, recorded by the script:"] + (ran[-15:] or ["- none"])
+        lines += ["", said, "", "Commands run in the locked box, recorded by the script:"] + (ran[-15:] or ["- none"])
         if len(ran) > 15:
             lines.append("- and %d earlier ones" % (len(ran) - 15))
         return redact("\n".join(lines)).replace("@", "@\u200b")  # a quoted name must not notify anyone

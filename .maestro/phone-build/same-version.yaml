@@ -1,0 +1,19 @@
+# Opens Profile and waits until the app and the server say the same version.
+appId: ${APP_ID}
+---
+# The app is already open. This only brings it back in front of Maestro's own helper.
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: "Profile"
+    timeout: 60000
+# The iPhone can lose the first tap after an app comes back in front. This one doesn't matter.
+- tapOn: "Home"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Profile"
+# "\1" is the app's own version again. "(different versions)" after it would not match.
+- extendedWaitUntil:
+    visible: 'App (.+)( · |, )Server \1'
+    timeout: 60000
