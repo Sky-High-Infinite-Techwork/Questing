@@ -68,9 +68,11 @@ await test("only the phone run's app holds the probe", async () => {
 });
 
 await test("only a gallery build holds the gallery of shared parts", async () => {
-  const words = /Waiting to go out/;
-  assert.match(await appCode({ ...normal, EXPO_PUBLIC_QUESTING_GALLERY: "1" }), words);
-  assert.doesNotMatch(await appCode({ ...normal, EXPO_PUBLIC_QUESTING_GALLERY: "" }), words);
+  const isGallery = (file: string) => file.startsWith("/app/ui/gallery/");
+  const files = (setting: string) =>
+    filesInApp({ ...normal, EXPO_PUBLIC_QUESTING_GALLERY: setting });
+  assert.ok((await files("1")).some(isGallery));
+  assert.deepEqual((await files("")).filter(isGallery), []);
 });
 
 await test("only the phone run's Android app allows plain http", async () => {
