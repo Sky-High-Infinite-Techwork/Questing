@@ -379,24 +379,23 @@ def outside_check_exists(comments, sha, roles):
                for r in board.results_for(comments, role, sha) + board.live_leases(comments, role, sha))
 
 
-def check_allowed(paths, names, diffs=None):
+def check_allowed(paths, names, texts, diffs=None):
     """Sign-in, payments, the ID check and safety features never go to an outside model."""
-    why = limits.refusal(paths, names) or limits.code_refusal(diffs or {})
+    why = limits.refusal(paths, names) or limits.text_refusal(texts) or limits.code_refusal(diffs or {})
     if why:
         raise Stopped(why)
 
 
 def linked_jobs(pull, pr, token):
-    """(the jobs this pull request says it finishes, the titles of every job and section it may belong to).
+    """(the jobs this pull request finishes, the titles of every job and section it may belong to).
 
-    Jobs come from the text and from GitHub's own links. A job that only mentions this pull request is left out when its
-    handoff note names another one. A list that can't be read ends the review, because the work can't be placed.
+    A job is confirmed only by a "Fixes #12" line or GitHub's own link. A mention proves nothing, but its title is still
+    looked at, unless its handoff note names another pull request. A list that can't be read ends the review.
     """
     strict, loose = board.linked_job_issues(REPO, pr, token)
-    named = board.strict_body_refs(REPO, pull.get("body"))
-    sure = set(named) | set(strict or [])
+    sure = set(board.strict_body_refs(REPO, pull.get("body"))) | set(strict or [])
     issues, titles = [], []
-    for number in sorted(sure | set(loose) | set(board.body_issue_refs(pull.get("body")))):
+    for number in sorted(sure | set(loose) | set(board.local_issue_refs(REPO, pull.get("body")))):
         try:
             issue = board.api("GET", "/repos/%s/issues/%d" % (REPO, number), token)
         except board.Refused as err:
@@ -406,7 +405,7 @@ def linked_jobs(pull, pr, token):
         if "pull_request" in issue or (
                 number not in sure and board.builds_other_pr(board.claim_history(REPO, number, token), pull, pr)):
             continue
-        if number in named:
+        if number in sure:
             issues.append(issue)
         titles.append(issue["title"])
         section = re.search(r"/issues/(\d+)$", issue.get("parent_issue_url") or "")
@@ -427,20 +426,21 @@ def review(a):
     if pull.get("state") != "open" or ((pull["head"].get("repo") or {}).get("full_name") or "").lower() != REPO.lower():
         raise Stopped("PR #%d is closed, or comes from a fork" % a.pr)
     issues, jobs = linked_jobs(pull, a.pr, token)
-    if not jobs:
+    if not issues:
         raise Stopped("can't tell which job this pull request belongs to, so it can't be cleared for an outside model. "
                       "%s. %s" % (limits.RULE, limits.WHO))
+    texts = dict([("its description", pull.get("body"))] + [("job #%d" % i["number"], i.get("body")) for i in issues])
     names = [pull["title"], pull["head"]["ref"], pull["base"]["ref"]] + jobs
     paths = board.list_files(REPO, a.pr, token)
     if len(paths) != pull.get("changed_files"):  # GitHub lists at most 3,000 files
         raise Stopped("GitHub did not list every changed file, so this can't be cleared for an outside model. "
                       "%s. %s" % (limits.RULE, limits.WHO))
-    check_allowed(paths, names)
+    check_allowed(paths, names, texts)
     if a.post and outside_check_exists(board.list_comments(REPO, a.pr, token), sha, a.roles):
         raise Stopped("an outside model already has this version, so another is not needed")
     box = Sandbox("https://github.com/" + REPO, sha, pull["base"]["sha"])
     try:
-        check_allowed(box.diffs, names, box.diffs)  # the exact version, with both names of a moved file
+        check_allowed(box.diffs, names, texts, box.diffs)  # the exact version, with both names of a moved file
         # Nothing above this line asks OpenRouter anything, not even for the price or the credit.
         left = money_left()
         if left < MIN_CREDIT:

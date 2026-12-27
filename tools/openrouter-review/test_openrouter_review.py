@@ -398,6 +398,10 @@ class WholeRunTests(unittest.TestCase):
             "only a job that is another's": dict(
                 links=[], body="See #13", issues={13: {"title": "Look", "labels": []}},
                 issue_comments={13: [{"id": 2, "body": "Branch or PR: PR #99", "author_association": "OWNER"}]}),
+            "only a mention": dict(links=[], body="See #13", issues={13: {"title": "Look", "labels": []}}),
+            "only another repo's job": dict(links=[], body="See docs/example#12"),
+            "the description": dict(body="Fixes #12\nBuilder seat: builder-1\nAlso changes how people sign in."),
+            "the job's text": dict(issues={12: {"title": "Job", "body": "Release the card hold.", "labels": []}}),
             "a file nobody listed": dict(files=["server/src/new-thing/a.ts"]),
             "files GitHub left out": dict(unlisted=1),
             "no files": dict(files=[]),
@@ -511,6 +515,13 @@ class LimitTests(unittest.TestCase):
         self.assertIsNone(limits.refusal(files, names))
         ordinary = '+  who: "signed_in", pay: pay.nullable(), // a double tap is safe\n+ idVerifiedOnly: false, status: "dispute"\n+Blocked by: Foundation.'
         self.assertIsNone(limits.code_refusal({"server/src/posting/post.ts": ordinary + "\n isIdVerified is not a changed line"}))
+
+    def test_descriptions_name_their_area(self):
+        for area, line in {"sign-in": "Changes the login page", "payments": "- Moves a payment", "the ID check": "After the ID check",
+                           "safety features": "Opens a dispute"}.items():
+            self.assertIn("touches %s (a line in job #7)" % area, limits.text_refusal({"job #7": "Fine.\n" + line}))
+        plain = '<!-- {"github_login":"SkyyPlayz"} -->\nA signed-in poster can ask the hired worker for more work and pay more.'
+        self.assertIsNone(limits.text_refusal({"its description": plain, "job #7": None}))
 
     def test_changed_lines_name_their_area(self):
         for area, lines in {"the ID check": ['"id_not_verified",', "await isIdVerified(person)", "services.identity.openPage()", "needsBackgroundCheck(kind)"],

@@ -36,6 +36,12 @@ CODE = (
     ("sign-in", r"session[-_ ]token|password|sign[-_ ](in|out)[-_ ](code|token)|log[-_ ]?in[-_ ]code|who: ?[\"']anyone"),
 )
 
+# The same for a description, which says in plain words what the work is. Pay, hired and signed in are left out here too.
+PLAIN = (
+    ("payments", r"(?<![a-z])payments?(?![a-z])"),
+    ("sign-in", r"(?<![a-z])(sign|log)(ing|ging)?[- ](in|up|out)(?![a-z])|(?<![a-z_])(login|logout|signup)(?![a-z])"),
+)
+
 # The files of sections that have nothing to do with the four areas. See PARTS.md for who owns what.
 # Places that mix areas are left out on purpose: the database schema, the service slots, app/shell, packages, live work
 # past its shifts and proof (refusing a fix opens a dispute and pauses pay), and the contracts that hold ID or block rules.
@@ -63,6 +69,16 @@ def code_refusal(diffs):
             area = area_of(line, CODE) if line[:1] in ("+", "-") else None
             if area:
                 return "this pull request touches %s (a changed line in %s). %s. %s" % (area, path, RULE, WHO)
+    return None
+
+
+def text_refusal(texts):
+    """Why these descriptions may not go to an outside model, or None. texts is {what it is: its text}."""
+    for what, text in texts.items():
+        for line in (text or "").splitlines():
+            area = area_of(line, CODE + PLAIN)
+            if area:
+                return "this pull request touches %s (a line in %s). %s. %s" % (area, what, RULE, WHO)
     return None
 
 
