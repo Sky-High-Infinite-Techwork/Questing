@@ -342,7 +342,7 @@ class PullRequest(github.FakeGitHub):
         if method == "GET" and "/pulls/" in path and "/files" not in path:
             answer["title"], answer["changed_files"] = self.title, len(self.files) + self.unlisted
             answer["head"]["ref"] = self.branch
-            answer["head"]["repo"] = {"full_name": self.source}
+            answer["head"]["repo"] = {"id": 1, "full_name": self.source}
         return answer
 
 

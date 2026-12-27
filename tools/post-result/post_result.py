@@ -28,8 +28,9 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
@@ -995,13 +996,71 @@ def changed_files(repo, pull, number, token):
     return [f["filename"] for f in files] + [f["previous_filename"] for f in files if f.get("previous_filename")]
 
 
-def phone_problems(repo, sha, token, needed):
-    """What is wrong with the simulated phones on this exact head. Only a finished pass of the phone workflow counts.
+def plain_list(path, what, token):
+    """Every item of one of GitHub's plain lists."""
+    items, page = [], 1
+    while True:
+        batch = api("GET", "%sper_page=100&page=%d" % (path, page), token)
+        if not isinstance(batch, list):
+            raise Refused("GitHub did not give the list of %s. Try again." % what)
+        items.extend(batch)
+        if len(batch) < 100:
+            return items
+        page += 1
+
+
+# GitHub starts a run a few seconds after the event it is for.
+RUN_STARTS_WITHIN = timedelta(minutes=1)
+
+
+def runs_for_this_pr(repo, pull, number, runs, token):
+    """The runs that GitHub started for this PR, on the base it has now.
+
+    A run does not say which PR it was for: its pull_requests list shows what is open today, on today's base. So a run
+    counts only if it could not have been for anything else: it started after this PR opened and last changed its base,
+    from this PR's branch, while no other PR from that branch was open.
+    """
+    head, sha = pull["head"], pull["head"]["sha"]
+    mine = [r for r in runs if r.get("head_branch") == head["ref"]
+            and (r.get("head_repository") or {}).get("id") == (head.get("repo") or {}).get("id")]
+    if not mine:
+        return []
+
+    def when(value):
+        moment = parse_time(value)
+        if moment is None:
+            raise Refused("GitHub gave a time that could not be read. Try again.")
+        return moment
+
+    since = when(pull.get("created_at"))
+    for event in plain_list("/repos/%s/issues/%d/events?" % (repo, number), "the PR's events", token):
+        if event.get("event") in ("base_ref_changed", "automatic_base_change_succeeded"):
+            since = max(since, when(event.get("created_at")) + RUN_STARTS_WITHIN)
+    pulls = plain_list("/repos/%s/pulls?state=all&head=%s&" % (repo, urllib.parse.quote(head["label"], safe="")),
+                       "PRs from this branch", token)
+    if number not in [p["number"] for p in pulls]:
+        raise Refused("GitHub did not give every PR from this branch. Try again.")
+    others = []
+    for p in pulls:
+        if p["number"] != number:
+            end = when(p["closed_at"]) if p.get("closed_at") else None
+            if end and p["head"]["sha"] == sha:
+                end += RUN_STARTS_WITHIN
+            others.append((when(p["created_at"]), end))
+    return [r for r in mine for t in [when(r.get("created_at"))]
+            if t >= since and not any(start <= t and (end is None or t <= end) for start, end in others)]
+
+
+def phone_problems(repo, pull, number, token, needed):
+    """What is wrong with the simulated phones on this exact head. Only a finished pass of the phone workflow, started
+    for this PR on the base it has now, counts.
 
     A phone that was not needed but started anyway must pass too.
     """
-    started = whole_list("/repos/%s/actions/workflows/%s/runs?head_sha=%s&event=pull_request" % (repo, PHONE_WORKFLOW, sha),
-                         "workflow_runs", token)
+    sha = pull["head"]["sha"].lower()
+    listed = whole_list("/repos/%s/actions/workflows/%s/runs?head_sha=%s&event=pull_request" % (repo, PHONE_WORKFLOW, sha),
+                        "workflow_runs", token)
+    started = runs_for_this_pr(repo, pull, number, listed, token)
     suites = {r["check_suite_id"] for r in started}
     # filter=all: a phone that is run again must not be hidden behind its older answer.
     checks = whole_list("/repos/%s/commits/%s/check-runs?filter=all" % (repo, sha), "check_runs", token)
@@ -1013,7 +1072,7 @@ def phone_problems(repo, sha, token, needed):
         newest = max(ran, key=lambda r: r["id"], default=None)
         if newest is None:
             if needed:
-                problems.append("%s did not run on this head" % name)
+                problems.append("%s did not run on this head for this PR" % name)
         elif newest.get("status") != "completed":
             problems.append("%s is not finished" % name)
         elif newest.get("conclusion") != "success":
@@ -1152,7 +1211,7 @@ def read_gate(a, token):
     if into_main:
         files = changed_files(a.repo, pull, a.pr, token)
         needed = phones_needed(files, from_section)
-        phones = phone_problems(a.repo, sha, token, needed)
+        phones = phone_problems(a.repo, pull, a.pr, token, needed)
         print("phones: %s" % ("; ".join(phones) or ("both passed" if needed else "not needed for this change")))
         problems.extend("phones: " + p for p in phones)
         if any(f.startswith(".github/workflows/") for f in files):

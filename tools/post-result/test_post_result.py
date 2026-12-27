@@ -27,6 +27,18 @@ def now_iso(minutes_ago=0):
 SUITE = 7  # the group GitHub puts one run's checks in
 
 
+def phone_run(at="10:00:03", suite=SUITE, status="completed", branch="work", home=1):
+    """One run of phone-journeys.yml. The PR in these tests opened at 10:00:00."""
+    return {"id": suite, "check_suite_id": suite, "status": status, "created_at": "2026-12-27T%sZ" % at,
+            "head_branch": branch, "head_repository": {"id": home}}
+
+
+def other_pr(opened, closed=None, head=None, number=20):
+    """Another PR from the same branch."""
+    return {"number": number, "head": {"sha": head or HEAD}, "created_at": "2026-12-27T%sZ" % opened,
+            "closed_at": closed and "2026-12-27T%sZ" % closed}
+
+
 class FakeGitHub:
     def __init__(self, head=HEAD, state="open", merged=False, comments=None, race=None,
                  body=BODY, issues=None, issue_comments=None,
@@ -34,7 +46,8 @@ class FakeGitHub:
         self.branch = branch
         self.labels = labels or []
         self.checks = checks
-        self.phone_runs = [{"id": 1, "check_suite_id": SUITE, "status": "completed"}]
+        self.phone_runs = [phone_run()]
+        self.events, self.other_prs = [], []
         self.base = base
         self.files = files or []
         self.paused_issues = paused_issues or []
@@ -74,14 +87,20 @@ class FakeGitHub:
         if method == "GET" and "/compare/" in path:
             return {"merge_base_commit": {"sha": getattr(self, "merge_base", "b" * 40)}}
         if method == "GET" and "/pulls/" in path:
-            return {"head": {"sha": self.head, "ref": self.branch}, "state": self.state, "merged": self.merged,
+            return {"head": {"sha": self.head, "ref": self.branch, "label": "a:" + self.branch, "repo": {"id": 1}},
+                    "created_at": "2026-12-27T10:00:00Z", "state": self.state, "merged": self.merged,
                     "body": self.body,
                     "base": {"ref": self.base, "sha": getattr(self, "base_sha", "b" * 40)},
                     "changed_files": len(self.files), "labels": [{"name": n} for n in self.labels]}
         if method == "GET" and "/check-runs" in path:
             return {"total_count": len(self.checks or []), "check_runs": list(self.checks or [])}
         if method == "GET" and "/actions/workflows/phone-journeys.yml/runs?head_sha=%s&event=pull_request&" % self.head in path:
-            return {"total_count": len(self.phone_runs), "workflow_runs": list(self.phone_runs)}
+            return {"total_count": len(self.phone_runs), "workflow_runs": [dict(r, head_branch=self.branch) if r["head_branch"] == "work" else r
+                                                                               for r in self.phone_runs]}
+        if method == "GET" and "/pulls?state=all&head=a%%3A%s&" % self.branch.replace("/", "%2F") in path:
+            return [other_pr("10:00:00", number=24)] + self.other_prs
+        if method == "GET" and re.search(r"/issues/24/events\?per_page=100&page=1$", path):
+            return list(self.events)
         if method == "GET" and "/issues/" in path and "/comments" not in path:
             num = int(path.rsplit("/", 1)[1])
             if num in self.issues:
@@ -1704,7 +1723,7 @@ class SectionIntoMain(unittest.TestCase):
             self.assertIn("/commits/%s/check-runs?filter=all" % HEAD, path)
         fake = Pages(files=["app/x.ts"])
         pr.api = fake
-        self.assertEqual(pr.phone_problems("a/b", HEAD, "t", True), [IPHONE + " ended with failure"])
+        self.assertEqual(pr.phone_problems("a/b", fake("GET", "/pulls/24", "t"), 24, "t", True), [IPHONE + " ended with failure"])
 
     def test_only_the_phone_workflow_counts(self):
         for own in ("failure", "cancelled", None):
@@ -1713,19 +1732,56 @@ class SectionIntoMain(unittest.TestCase):
         # Another workflow's check of the same name says nothing bad either.
         self.ready(checks=PHONES + [phone(IPHONE, "failure", 5, suite=8)])
 
+    def phones(self, runs, events=(), others=(), needed=True):
+        fake = FakeGitHub(checks=PHONES)
+        fake.phone_runs, fake.events, fake.other_prs = list(runs), list(events), list(others)
+        pr.api = fake
+        return pr.phone_problems("a/b", fake("GET", "/pulls/24", "t"), 24, "t", needed)
+
+    def test_only_a_run_started_for_this_pr_counts(self):
+        run_ = phone_run()
+        good = ([run_], [run_, phone_run("09:00:00", 8, "queued")])
+        for runs in good:
+            self.assertEqual(self.phones(runs), [])
+        for bad in (phone_run("09:59:59"), phone_run(branch="elsewhere"), phone_run(home=2)):
+            self.assertEqual(self.phones([bad]), ["%s did not run on this head for this PR" % n for n in pr.PHONE_CHECKS])
+            self.assertEqual(self.phones([bad], needed=False), [])
+
+    def test_a_run_from_before_the_base_changed_does_not_count(self):
+        for name in ("base_ref_changed", "automatic_base_change_succeeded"):
+            def changed(at):
+                return [{"event": "labeled"}, {"event": name, "created_at": "2026-12-27T%sZ" % at}]
+            self.assertEqual(len(self.phones([phone_run()], changed("10:30:00"))), 2)
+            self.assertEqual(len(self.phones([phone_run("10:30:05")], changed("10:30:00"))), 2)
+            self.assertEqual(self.phones([phone_run("10:31:00")], changed("10:30:00")), [])
+
+    def test_a_run_that_may_be_for_another_pr_from_the_branch_does_not_count(self):
+        for other, counts in ((other_pr("09:00:00"), False), (other_pr("09:00:00", "11:00:00", head=OLD), False),
+                              (other_pr("09:00:00", "09:59:50"), False), (other_pr("09:00:00", "09:59:50", head=OLD), True),
+                              (other_pr("09:00:00", "09:50:00"), True), (other_pr("10:05:00"), True)):
+            self.assertEqual(self.phones([phone_run()], others=[other]) == [], counts, other)
+
+    def test_a_time_that_can_not_be_read_is_refused(self):
+        for kw in ({"runs": [dict(phone_run(), created_at=None)]}, {"runs": [phone_run()], "others": [other_pr("x")]},
+                   {"runs": [phone_run()], "events": [{"event": "base_ref_changed"}]}):
+            with self.assertRaises(pr.Refused):
+                self.phones(**kw)
+
     def test_a_phone_run_that_started_again_blocks_before_its_phones_are_listed(self):
         fake = FakeGitHub(checks=PHONES)
-        fake.phone_runs.append({"id": 2, "check_suite_id": 9, "status": "queued"})
+        fake.phone_runs.append(phone_run("10:20:00", 9, "queued"))
         pr.api = fake
-        self.assertEqual(pr.phone_problems("a/b", HEAD, "t", True), ["a phone run on this head is not finished"])
+        self.assertEqual(pr.phone_problems("a/b", fake("GET", "/pulls/24", "t"), 24, "t", True), ["a phone run on this head is not finished"])
 
     def test_a_list_that_is_missing_or_cut_short_is_never_ready(self):
         whole = {"/files": [{"filename": "docs/x.txt"}], "/check-runs": {"total_count": 2, "check_runs": PHONES},
-                 "/workflows/": {"total_count": 1, "workflow_runs": [{"id": 1, "check_suite_id": SUITE, "status": "completed"}]}}
+                 "/workflows/": {"total_count": 1, "workflow_runs": [phone_run(branch="section/x")]},
+                 "/pulls?": [other_pr("10:00:00", number=24)], "/issues/24/events": []}
         bad = {"/files": (None, [], {}, [{}], [{"filename": ""}]),
                "/check-runs": (None, {}, {"check_runs": PHONES}, {"total_count": 2}, {"total_count": 3, "check_runs": PHONES}),
-               "/workflows/": (None, {}, {"total_count": 1, "workflow_runs": []}, {"total_count": 0, "workflow_runs": None})}
-        for branch in ("section/x", "work"):
+               "/workflows/": (None, {}, {"total_count": 1, "workflow_runs": []}, {"total_count": 0, "workflow_runs": None}),
+               "/pulls?": (None, {}, [], [other_pr("09:00:00", "09:10:00")]), "/issues/24/events": (None, {})}
+        for branch in ("section/x",):
             for part, answers in bad.items():
                 for answer in answers + (whole[part],):
                     class Odd(FakeGitHub):
