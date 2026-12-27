@@ -47,7 +47,13 @@ await test("a journey can send an action that changes something, and repeat it",
       received.push(incoming.headers);
       void text(incoming)
         .then((body) => answer(incoming.url ?? "", incoming.headers, body))
-        .then(async (response) => reply.end(await response.text()));
+        .then(async (response) => {
+          const body = await response.text();
+          reply.writeHead(response.status).end(body);
+        })
+        .catch((error: unknown) => {
+          reply.writeHead(500).end(String(error));
+        });
     }).listen(0, "127.0.0.1");
     await once(server, "listening");
     const { port } = server.address() as AddressInfo;

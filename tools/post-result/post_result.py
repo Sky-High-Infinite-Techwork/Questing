@@ -677,6 +677,8 @@ SPEED_BEFORE_SHA_RE = re.compile(r"Before: median [0-9.]+ s over \d+ runs \(comm
 SPEED_AFTER_SHA_RE = re.compile(r"After: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{7,40})\)")
 SPEED_MIN_RUNS = 3
 OK_CHECK_CONCLUSIONS = ("success", "skipped", "neutral")
+# The job in review-gate.yml that runs this gate. It can't wait for itself. Its answer is the review-gate status.
+GATE_JOB = "review-gate-run"
 
 
 def label_names(item):
@@ -938,7 +940,7 @@ def ci_problems(repo, sha, token, base="", label="speed-fix"):
         except Refused:
             return [label + ": could not read CI checks on this head"]
         batch = data.get("check_runs") or []
-        runs.extend(batch)
+        runs.extend(r for r in batch if r.get("name") != GATE_JOB)
         if len(batch) < 100:
             break
         page += 1
@@ -964,8 +966,8 @@ def ci_problems(repo, sha, token, base="", label="speed-fix"):
 GATE_ROLES = ("critic", "shield", "probe")
 
 
-def do_gate(a, token):
-    """Read-only. Says whether the current head has the role results a merge needs."""
+def read_gate(a, token):
+    """Read-only. Print what the gate sees. Return the head it looked at, whether the PR goes into main, and the problems."""
     pull = get_pull(a.repo, a.pr, token)
     sha = pull["head"]["sha"].lower()
     base = (pull.get("base") or {}).get("ref") or ""
@@ -1055,6 +1057,12 @@ def do_gate(a, token):
         speed = speed_proof_problems(comments, sha, base_commits(a.repo, pull, token)) + ci_problems(a.repo, sha, token, base)
         print("speed-fix: %s" % ("benchmark proof and CI ok" if not speed else "; ".join(speed)))
         problems.extend(speed)
+    return sha, into_main, problems
+
+
+def do_gate(a, token):
+    """Read-only. Says whether the current head has the role results a merge needs."""
+    _, into_main, problems = read_gate(a, token)
     if problems:
         print("Gate: not ready")
         for p in problems:
