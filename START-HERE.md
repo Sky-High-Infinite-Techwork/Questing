@@ -414,6 +414,7 @@ Rules for bots and people:
 ## Wake-ups
 
 - Use events where you can: a new issue, a new PR, a PR comment, or a new Discussion post or reply.
+- To ask another seat for a review, use `tools/post-result/wake.py`, after the checks are green. It refuses an ask that would not start a review. See [tools/post-result/README.md](tools/post-result/README.md).
 - Fallback: each orchestrator that is running does a light sweep of open issues about every 2 hours. Look for ready jobs, stale claims, and needs-skyy answers.
 
 ## Running low on credit
