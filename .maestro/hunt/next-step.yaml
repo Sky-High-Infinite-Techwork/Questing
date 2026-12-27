@@ -1,0 +1,37 @@
+# For now only: repeats the two steps that sometimes don't show on the iPhone, to see why.
+appId: ${APP_ID}
+---
+- evalScript: ${output.next = Number(START)}
+- repeat:
+    times: 8
+    commands:
+      - evalScript: ${output.next = output.next + 1}
+      - launchApp:
+          stopApp: true
+      - extendedWaitUntil:
+          visible: "Find paid jobs and help requests near you.*"
+          timeout: 60000
+      - tapOn: "Find paid jobs and help requests near you.*"
+      - tapOn: "I already have an account"
+      - extendedWaitUntil:
+          visible: "Welcome back"
+          timeout: 20000
+      - tapOn: "Back"
+      - tapOn: "Get started"
+      - extendedWaitUntil:
+          visible: "Let.s get you set up"
+          timeout: 20000
+      - tapOn: "First name"
+      - inputText: "Robin"
+      - tapOn: "Last name"
+      - inputText: "Test"
+      - tapOn: "Mobile number"
+      - inputText: ${"3075550" + output.next}
+      - tapOn: "Step . of ."
+      - extendedWaitUntil:
+          visible: ".307. 555-0${output.next}"
+          timeout: 20000
+      - tapOn: "Continue"
+      - extendedWaitUntil:
+          visible: "Enter your code"
+          timeout: 40000
