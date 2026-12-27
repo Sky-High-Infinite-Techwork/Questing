@@ -350,6 +350,23 @@ test("a job's lease has an owner and an end, and a stuck job has no lease", asyn
   await assert.rejects(both, /Job_stuck_has_no_lease/);
 });
 
+test("a file can't be used before the server has checked it", async () => {
+  const file = async (dates: { arrivedAt?: Date; usedAt?: Date }) =>
+    db.storedFile.create({
+      data: {
+        ownerId: await addPerson(),
+        storageKey: randomUUID(),
+        contentType: "image/jpeg",
+        sizeBytes: 1,
+        ...dates,
+      },
+    });
+  await file({});
+  await file({ arrivedAt: noon });
+  await file({ arrivedAt: noon, usedAt: two });
+  await assert.rejects(file({ usedAt: two }), /StoredFile_used_was_checked/);
+});
+
 test("deleting a profile keeps the job record", async () => {
   const quest = await addQuest();
   await db.profile.delete({ where: { accountId: quest.posterId } });

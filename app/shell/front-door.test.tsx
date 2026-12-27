@@ -1,10 +1,15 @@
 // The whole way in, from the first open to Home, against a small stand-in for the server.
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import Constants from "expo-constants";
 import { AccessibilityInfo } from "react-native";
 
 import App from "../App";
 
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
+jest.mock("expo-constants", () => ({
+  __esModule: true,
+  default: { expoConfig: { extra: {} } },
+}));
 jest.mock(
   "react-native-safe-area-context",
   () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
@@ -226,4 +231,18 @@ test("a phone whose store stays shut can still log in again", async () => {
   await tap("Log in again");
   expect(screen.getByRole("button", { name: "Get started" })).toBeVisible();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test.each([
+  ["test", 1],
+  ["live", 0],
+])("on the welcome, the %s app shows %i lines about its build", async (site, lines) => {
+  jest.replaceProperty(Constants, "expoConfig", {
+    name: "Questing",
+    slug: "questing",
+    extra: { site, commit: "local" },
+  });
+  await openApp();
+  expect(screen.getByRole("button", { name: "Get started" })).toBeVisible();
+  expect(screen.queryAllByText("App local · No test site yet")).toHaveLength(lines);
 });

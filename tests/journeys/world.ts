@@ -53,8 +53,11 @@ export function buildServer(): void {
   });
 }
 
-/** Only a site called "test" gets stand-ins for the outside services. */
-export async function startWorld(commit = commitUnderTest(), site = "test"): Promise<World> {
+/** A test site, so it gets stand-ins for the outside services. The settings change how it starts. */
+export async function startWorld(
+  commit = commitUnderTest(),
+  settings: Record<string, string> = {},
+): Promise<World> {
   const postgres = await startPostgres();
   // Outside the folders a run keeps as proof, so no code is ever uploaded.
   const texts = mkdtempSync(join(tmpdir(), "texts-"));
@@ -91,8 +94,9 @@ export async function startWorld(commit = commitUnderTest(), site = "test"): Pro
         env: cleanEnv({
           DATABASE_URL: postgres.url,
           QUESTING_COMMIT: commit,
-          QUESTING_SITE: site,
+          QUESTING_SITE: "test",
           QUESTING_TEXTS_FILE: textsFile,
+          ...settings,
         }),
       },
     );

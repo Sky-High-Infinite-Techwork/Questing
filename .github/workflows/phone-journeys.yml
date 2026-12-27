@@ -1,6 +1,8 @@
 # Opens the real app on a simulated iPhone and a simulated Android phone.
 # A section goes into main only when both phones are green on its exact head. A skipped phone is not a pass.
 name: Phone journeys
+# The review gate reads this title to tell which pull request, and which base, a run was for. GitHub doesn't record it.
+run-name: "Phone journeys for #${{ github.event.pull_request.number }} into ${{ github.event.pull_request.base.ref }}"
 
 on:
   pull_request:
@@ -52,7 +54,8 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
-          files=$(git diff --no-renames --name-only "$BASE"...HEAD)
+          # quotePath: without it a name like café.ts comes out in quotes, and no rule below matches it.
+          files=$(git -c core.quotePath=false diff --no-renames --name-only "$BASE"...HEAD)
           printf 'Changed files:\n%s\n' "$files"
           code=$(grep -vE '\.(md|mdx|markdown)$' <<< "$files" || true)
           phones=false

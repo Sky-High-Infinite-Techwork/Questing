@@ -5,8 +5,9 @@
   python3 tools/post-result/wake.py status --pr 28 --to dot
 
 `send` refuses when the ask would not start a review: a missing field, an old head, checks that are not green, a
-draft, or an ask from this tool that is still waiting. `status` says whether the seat really took the job. Needs only
-Python 3 and a GitHub login, like post_result.py.
+draft, or an ask from this tool that is still waiting. The two simulated phones may still be running, because they take
+about half an hour and most of a review doesn't need them. The merge still waits for them. `status` says whether the
+seat really took the job. Needs only Python 3 and a GitHub login, like post_result.py.
 """
 import argparse
 import http.client
@@ -58,7 +59,8 @@ def ask_marker(seat, sha):
     return "<!-- questing-wake seat=%s sha=%s -->" % (seat, sha)
 
 
-def build_ask(a):
+def build_ask(a, phones=()):
+    """phones: the simulated phones that are still running."""
     roles = a.roles[0] if len(a.roles) == 1 else ", ".join(a.roles[:-1]) + " and " + a.roles[-1]
     lines = [
         "[wake %s] Please review PR #%d as seat %s, provider %s, for the %s role%s, marked final. "
@@ -67,6 +69,13 @@ def build_ask(a):
     ]
     lines += ["", "Take the leases, review this head, post each result with `tools/post-result/post_result.py`, "
               "and stop. Do not merge. Asked by seat %s." % a.sender]
+    if phones:
+        lines += ["", "Still running: %s. This PR can't merge until both simulated phones pass on this head. "
+                  "Start now, don't wait for them." % " and ".join(phones)]
+        if "probe" in a.roles:
+            lines[-1] += (" Hold only the probe result until both have passed, and take its lease again first if it "
+                          "ran out. Never fail the probe only because a phone is still running or has failed. Post no "
+                          "probe result then: the builder runs the phone again or pushes a fix.")
     if a.details:
         # A result, lease or ask marker in here would count as a real one, so it is escaped like post_result.py's notes.
         lines += ["", a.details.replace("<!--", "&lt;!--")]
@@ -166,14 +175,17 @@ def time_left(deadline):
     return left
 
 
-def checks_ready(a, token, deadline):
-    """A missing job can still appear. A failed job ends the wait, even when other jobs are pending."""
+def unfinished_checks(a, token, deadline=None):
+    """What the ask must still wait for, and the simulated phones that are running but don't hold it up.
+
+    A missing job can still appear. A failed job, a phone too, stops the ask even when other jobs are pending."""
     required = {"soft-checks", "full-checks"}
     missing = required.copy()
-    pending = False
+    pending, phones = set(), set()
     page = 1
     while True:
-        time_left(deadline)
+        if deadline is not None:
+            time_left(deadline)
         path = "/repos/%s/commits/%s/check-runs?per_page=100&page=%d" % (a.repo, a.sha, page)
         runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
         for run in runs:
@@ -181,13 +193,15 @@ def checks_ready(a, token, deadline):
             if name == pr.GATE_JOB:  # it waits for the reviews this ask starts
                 continue
             if run.get("status") != "completed":
-                pending = True
+                # An ask for the probe alone has nothing to start on yet, because its result needs both phones.
+                early = name in pr.PHONE_CHECKS and a.roles != ["probe"]
+                (phones if early else pending).add(str(name))
             elif result not in pr.OK_CHECK_CONCLUSIONS or (name in required and result != "success"):
                 raise pr.Refused("Check %s ended with %s. Nothing was posted." % (name, result))
             else:
                 missing.discard(name)
         if len(runs) < 100:
-            return not missing and not pending
+            return sorted(missing | pending), sorted(phones, reverse=True)  # iPhone first
         page += 1
 
 
@@ -209,7 +223,7 @@ def wait_for_checks(a, token):
         time_left(deadline)
         try:
             reviewable_pull(a, token)
-            if checks_ready(a, token, deadline):
+            if not unfinished_checks(a, token, deadline)[0]:
                 time_left(deadline)
                 return deadline
         except (pr.Refused,) + LOST as err:
@@ -232,6 +246,12 @@ def do_send(a, token):
     problems = pr.ci_problems(a.repo, a.sha, token, base="main", label="checks")
     if not problems and not passed(a, "soft-checks", token):  # ci_problems needs only full-checks, the ask names both
         problems = ["checks: soft-checks did not run and pass on this head"]
+    phones = []
+    if problems:
+        # Running phones are the only problem that doesn't stop the ask.
+        waits, phones = unfinished_checks(a, token)
+        if not waits:
+            problems = []
     if problems:
         raise pr.Refused("%s. Send the ask once the checks are green." % "; ".join(problems))
     comments = pr.list_comments(a.repo, a.pr, token)
@@ -255,7 +275,7 @@ def do_send(a, token):
             raise pr.Refused("every %s place on this head is taken (%s)." % (seat.role, ", ".join(
                 str(l["seat"]) for l in held)))
 
-    label, on, body = SEATS[a.to]["label"], label_is_on(pull, a.to), build_ask(a)
+    label, on, body = SEATS[a.to]["label"], label_is_on(pull, a.to), build_ask(a, phones)
     if deadline is not None:
         time_left(deadline)
     if a.dry_run:
@@ -322,7 +342,8 @@ def main(argv=None):
                       help="1 for the first ask on this PR, then 2, up to %d" % MAX_ROUND)
     send.add_argument("--roles", type=roles_list, default=["critic", "shield", "probe"])
     send.add_argument("--details", help="what changed since the last round, or what to look at")
-    send.add_argument("--wait", action="store_true", help="wait up to 60 minutes for green checks on this head")
+    send.add_argument("--wait", action="store_true",
+                      help="wait up to 60 minutes for soft-checks and full-checks to pass on this head")
     send.add_argument("--dry-run", action="store_true", help="run every check and print the ask, post nothing")
     status = sub.add_parser("status", help="did the seat really take the job?")
     status.add_argument("--pr", type=int, required=True)

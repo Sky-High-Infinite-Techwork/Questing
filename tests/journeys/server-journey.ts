@@ -49,10 +49,10 @@ export function createSend(serverUrl: string, commit = commitUnderTest()): Send 
 export async function serverJourney(
   name: string,
   steps: (tools: Tools) => Promise<void>,
-  site?: string,
+  settings?: Record<string, string>,
 ): Promise<void> {
   await test(name, async () => {
-    const world = await startWorld(commitUnderTest(), site);
+    const world = await startWorld(commitUnderTest(), settings);
     try {
       await steps({ ...world, send: createSend(world.serverUrl) });
     } catch (error) {
