@@ -30,6 +30,8 @@ export interface Relay {
   readonly close: () => Promise<void>;
   /** The server does the work, but the phone never hears back. */
   readonly loseNextReply: () => void;
+  /** Puts another server behind it, for a journey whose actions ours doesn't have yet. */
+  readonly passTo: (serverUrl: string) => void;
 }
 
 function commitIn(text: string): string | undefined {
@@ -41,7 +43,8 @@ function commitIn(text: string): string | undefined {
   }
 }
 
-export function createRelay(serverUrl: string, port = relayPort): Relay {
+export function createRelay(firstServer: string, port = relayPort): Relay {
+  let serverUrl = firstServer;
   const seen: Seen[] = [];
   const buildAnswers: BuildAnswer[] = [];
   let losesNextReply = false;
@@ -94,6 +97,7 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
     buildAnswers,
     close,
     loseNextReply: () => (losesNextReply = true),
+    passTo: (url) => (serverUrl = url),
     open: async () => {
       if (servers.length > 0) return;
       // "localhost" on a phone can mean either address.

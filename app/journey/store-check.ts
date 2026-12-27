@@ -96,7 +96,8 @@ async function checkStore(): Promise<"new" | "kept"> {
   return isNew ? "new" : "kept";
 }
 
-void checkStore()
+/** Done once the run was told, or could not be. */
+export const storeWasChecked = checkStore()
   .catch((error: unknown) => `failed: ${String(error)}`)
   .then((found) =>
     fetch(`${serverUrl}/journey/store/${encodeURIComponent(found)}`, {

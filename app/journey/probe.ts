@@ -3,7 +3,7 @@
 import Constants from "expo-constants";
 import { AppState } from "react-native";
 
-import "./store-check";
+import "./outbox-check";
 
 const { commit, serverUrl } = Constants.expoConfig?.extra as { commit: string; serverUrl: string };
 
