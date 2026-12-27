@@ -113,6 +113,26 @@ await test("a lookup by key or id follows a hold to its end and changes nothing"
   assert.equal(await payments.findHold("third"), null);
 });
 
+await test("changing what a lookup gave back can't pay a second worker", async () => {
+  const {
+    services: { payments },
+    payouts,
+  } = fakeServices();
+  const id = await payments.hold("job", 1200);
+  await payments.capture(id);
+  await payments.payout(id, "worker");
+  const paid = { id, cents: 1200, state: "captured", paidTo: "worker" };
+
+  for (const look of [() => payments.findHold("job"), () => payments.readHold(id)]) {
+    const hold = await look();
+    assert.ok(hold);
+    Object.assign(hold, { cents: 1, paidTo: null });
+    assert.deepEqual(await look(), paid);
+    await assert.rejects(payments.payout(id, "other"), refusal("invalid"));
+  }
+  assert.deepEqual(payouts, [{ id, worker: "worker", cents: 1200 }]);
+});
+
 await test("a clear no gives its reason and changes nothing", async () => {
   const {
     services: { payments },

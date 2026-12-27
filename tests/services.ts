@@ -44,6 +44,12 @@ export function fakeServices() {
     return hold;
   }
 
+  /** Gives a copy, so a caller can't change the saved hold. */
+  function snapshot(id: string) {
+    const hold = holds.get(id);
+    return hold ? { ...hold } : null;
+  }
+
   function newestIdCheck(person: string) {
     if (!person.trim()) throw new Error("missing person");
     const newest = [...idChecks].reverse().find(([, check]) => check.person === person);
@@ -88,8 +94,8 @@ export function fakeServices() {
           holds.set(id, { ...hold, paidTo: worker });
           payouts.push({ id, worker, cents: hold.cents });
         }),
-      findHold: (key) => call("payments", () => holds.get("hold:" + key) ?? null),
-      readHold: (id) => call("payments", () => holds.get(id) ?? null),
+      findHold: (key) => call("payments", () => snapshot("hold:" + key)),
+      readHold: (id) => call("payments", () => snapshot(id)),
     },
     sms: {
       sendCode: (phone, code) => call("sms", () => sms.sendCode(phone, code)),
