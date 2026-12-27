@@ -1,47 +1,74 @@
-// Only for the simulated phone run. It saves with the real encrypted database, reads the raw files,
-// and tells the run what it found through the address it asks for. The server has no such address.
+// Only for the simulated phone run. It saves with the phone's real secure store and encrypted
+// database, reads the raw files, and tells the run what it found through the address it asks for.
+// The server has no such address.
 import Constants from "expo-constants";
-import { Directory, File, Paths } from "expo-file-system";
+import { File } from "expo-file-system";
 
-import { type Database, openDatabase } from "../store/database";
+import { openDatabase } from "../store/database";
+import { endLater, keepEndKey, readKeysToEnd, removeKeyToEnd } from "../store/end-keys";
+import { createPeopleStore, type Store } from "../store/people-store";
+import { steps } from "../store/tables";
 
 const { commit, serverUrl } = Constants.expoConfig?.extra as { commit: string; serverUrl: string };
 
-const key = "ab".repeat(32);
-const wrongKey = "cd".repeat(32);
-const steps = ["CREATE TABLE notes (words TEXT NOT NULL)"];
+const pat = "00000000-0000-4000-8000-000000000001";
+const sam = "00000000-0000-4000-8000-000000000002";
+const add = "INSERT INTO kept VALUES ('fence', ?, 9999999999999)";
+const all = "SELECT value FROM kept";
 /** Easy to find in a file that is not encrypted. */
 const words = "Mend the north fence before snow";
-const folder = new Directory(Paths.document, "store-check");
+
+function check(isRight: boolean, problem: string): void {
+  if (!isRight) throw new Error(problem);
+}
 
 /** Every file the database keeps, the one for unfinished saves too. */
-async function checkNothingIsReadable(): Promise<void> {
+async function checkNothingIsReadable({ folder }: Store): Promise<void> {
   const files = folder.list().filter((entry) => entry instanceof File);
-  if (files.length === 0) throw new Error("no file");
+  check(files.length > 0, "no file");
   for (const file of files) {
     const text = String.fromCharCode(...(await file.bytes()).slice(0, 60_000));
-    if (text.includes("SQLite format") || text.includes("north fence")) {
-      throw new Error(`${file.name} is readable`);
-    }
+    const isReadable = text.includes("SQLite format") || text.includes("north fence");
+    check(!isReadable, `${file.name} is readable`);
   }
 }
 
-async function check(): Promise<"new" | "kept"> {
-  const isNew = !folder.exists;
-  const database: Database = await openDatabase(folder.uri, key, steps);
-  if (isNew) await database.write(({ run }) => run("INSERT INTO notes VALUES (?)", words));
-  await checkNothingIsReadable();
-  const rows = await database.read("SELECT words FROM notes");
-  await database.close();
-  if (rows.length !== 1 || rows[0]?.words !== words) throw new Error("not what was saved");
-  await checkNothingIsReadable();
+/** The first time the app opens it saves. The next time it looks for what it saved. */
+async function checkStore(): Promise<"new" | "kept"> {
+  const people = createPeopleStore(async ({ read }) => (await read(all)).length);
+  const openFor = async (accountId: string) => {
+    const opened = await people.open(accountId);
+    if (!opened.ok) throw new Error(`could not open, ${opened.why}: ${String(opened.cause)}`);
+    return opened.store;
+  };
 
-  const opened = await openDatabase(folder.uri, wrongKey, steps).catch(() => null);
-  if (opened !== null) throw new Error("the wrong key opened it");
+  await people.tidy(pat);
+  const first = await openFor(pat);
+  const isNew = (await first.read(all)).length === 0;
+  if (isNew) await first.write(({ run }) => run(add, words));
+  await checkNothingIsReadable(first);
+
+  const other = await openFor(sam);
+  check((await other.read(all)).length === 0, "Sam sees Pat's things");
+  await people.wipe(sam);
+  check(!other.folder.exists, "signing out left the folder");
+
+  const again = await openFor(pat);
+  check((await again.read(all))[0]?.value === words, "not what was saved");
+  await people.lock();
+  await checkNothingIsReadable(again);
+  const forced = await openDatabase(again.folder.uri, "ab".repeat(32), steps).catch(() => null);
+  check(forced === null, "the wrong key opened it");
+
+  await keepEndKey("made up");
+  await endLater();
+  check((await readKeysToEnd()).includes("made up"), "the end key was lost");
+  await removeKeyToEnd("made up");
+  check((await readKeysToEnd()).length === 0, "the end key stayed");
   return isNew ? "new" : "kept";
 }
 
-void check()
+void checkStore()
   .catch((error: unknown) => `failed: ${String(error)}`)
   .then((found) =>
     fetch(`${serverUrl}/journey/store/${encodeURIComponent(found)}`, {
