@@ -143,6 +143,12 @@ jobs:
             sleep 2
           done
           wait $boot || { echo "::error::The phone didn't start."; exit 1; }
+          # The phone can't reach Apple's push service here, so it tried again 15 times a second and kept most
+          # of a processor busy. That made taps get lost. No journey gets a real push message.
+          xcrun simctl spawn "$id" launchctl disable user/foreground/com.apple.apsd
+          xcrun simctl spawn "$id" launchctl bootout user/foreground/com.apple.apsd
+          # The Mac doesn't need to index the files it just built.
+          sudo mdutil -a -i off
           echo "PHONE=$id" >> "$GITHUB_ENV"
       - name: Run the journeys
         run: npm run journeys:phone --workspace tests -- iphone "$PHONE" "$APP_FILE" "$RUNNER_TEMP/proof"
