@@ -14,6 +14,7 @@ const usual: Limits = { days: 30 };
 
 const savedReads = {
   listMyPosts: usual,
+  loadFlags: usual,
   loadMyAccount: usual,
   loadMyPost: usual,
   loadQuest: usual,
