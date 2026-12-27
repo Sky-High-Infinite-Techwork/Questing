@@ -12,7 +12,7 @@ A journey is one thing a person does from start to end, like posting a job and h
 
 **A skipped phone check is not a pass.** Whoever merges a section looks for both checks in green on the exact head.
 
-The first iPhone run on a branch builds the whole app. Later runs reuse its native parts, but only when nothing they are made from has changed and that run passed. The code, pictures and settings are always made fresh from the exact commit, by `refresh-iphone-app.sh`. Each full build also checks that a refreshed app matches it, file for file.
+The first iPhone run on a branch builds the whole app. Later runs reuse its native parts, but only when nothing they are made from has changed and that iPhone job passed. The code, pictures and settings are always made fresh from the exact commit, by `refresh-iphone-app.sh`. Each full build also checks that a refreshed app matches it, file for file.
 
 To see which kind a run was, open its `phone-journeys-iphone` job. If "Build the iPhone app" says "Not needed", it reused the parts, and the run's summary names the run and the commit they were built from. If that can't be proven, the run does a full build. To force a full build, delete the run's `phone-app-` artifact, or change `refresh-iphone-app.sh`.
 

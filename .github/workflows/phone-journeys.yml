@@ -130,13 +130,16 @@ jobs:
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           # Any trouble or doubt here means a full build, never a failed run.
           kept=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=100" | jq --raw-output --arg branch "$BRANCH" --argjson repo "$BRANCH_REPO" \
-            '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == $branch and .workflow_run.head_repository_id == $repo)] | max_by(.created_at) // empty | "\(.id) \(.digest) \(.workflow_run.id) \(.workflow_run.head_sha)"') || kept=''
+            '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == $branch and .workflow_run.head_repository_id == $repo)] | max_by(.created_at) // empty | "\(.id) \(.digest) \(.workflow_run.id) \(.workflow_run.head_sha) \(.created_at)"') || kept=''
           if [ -z "$kept" ]; then echo 'None yet, so this is a full build.'; exit 0; fi
-          read -r id digest run commit <<< "$kept"
+          read -r id digest run commit made <<< "$kept"
           # GitHub, not the parts, says which run and commit they came from.
           proven() {
             local file
             [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .path)" = .github/workflows/phone-journeys.yml ] || return 1
+            # The very iPhone job that kept these parts must have finished and passed. One stopped just after keeping them doesn't count.
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100" | jq --exit-status --arg made "$made" \
+              'any(.jobs[]; .name == "phone-journeys-iphone" and .conclusion == "success" and .started_at <= $made and $made <= .completed_at)' > /dev/null || return 1
             for file in package-lock.json .github/workflows/phone-journeys.yml tests/journeys/refresh-iphone-app.sh; do
               [ "$(gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=$commit" --jq .sha)" = "$(git rev-parse "HEAD:$file")" ] || return 1
             done
