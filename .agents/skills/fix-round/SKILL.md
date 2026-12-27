@@ -19,6 +19,14 @@ Every must-fix finding is fixed in one push, or the PR is stopped after two roun
    For each finding, add one lesson line to [LESSONS.md](../../../LESSONS.md) in the same PR: date, what, why it happened, root cause. See that file for the format.
 6. Before you push, run the pre-flight check in QUALITY.md again on the new commit.
 7. Push, then update the handoff note with what changed. Keep the builder lines in the PR body.
+   For a PR into main, run this immediately after pushing to ask an eligible checker as soon as checks pass.
+   Use the full new head SHA and the next review round (1 to 6). For example, after the first review:
+
+   ```
+   python3 tools/post-result/wake.py send --wait --pr 28 --sha <new 40-char head> --to dot --from duet --round 2
+   ```
+
+   If checks fail, the head changes or the wait times out, check the PR before trying again. A part PR into a section branch needs no ask.
 8. The cap is three fix rounds per part (aligned with PRE-BUILD.md on Dec 25, 2026; replaces the earlier 2-round cap). If it still fails after round 3, stop and move the part to evaluation immediately (do not wait for the 2-day limit). Post a short note on the PR: the findings, all attempts, why they failed, and a recommended next step. Label the issue needs-skyy only if Skyy must decide.
 9. Post a fix-round result with pass when every finding is fixed, or fail when the round did not fix them.
 
