@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
-import { AppState, type AppStateStatus } from "react-native";
+import { AppState, type AppStateStatus, StyleSheet, useColorScheme } from "react-native";
 
+import { themeColors } from "../theme/colors";
 import { ThemeProvider } from "../theme/theme";
 import { BuildInfoProvider } from "./build-info";
 import { BuildLine } from "./build-line";
@@ -10,6 +11,10 @@ import { BuildLine } from "./build-line";
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
 jest.mock("expo-constants", () => ({ __esModule: true, default: { expoConfig: null } }));
 jest.mock("expo-clipboard", () => ({ setStringAsync: jest.fn() }));
+jest.mock("react-native/Libraries/Utilities/useColorScheme", () => ({
+  __esModule: true,
+  default: jest.fn(),
+}));
 
 const ours = "a1b2c3d".padEnd(40, "0");
 const other = "9f8e7d6".padEnd(40, "0");
@@ -32,6 +37,7 @@ const holds = (signal?: AbortSignal | null) =>
 
 beforeEach(() => {
   jest.useFakeTimers();
+  jest.mocked(useColorScheme).mockReturnValue("light");
   site.mockReset();
   copy.mockReset().mockResolvedValue(true);
   jest.spyOn(globalThis, "fetch").mockImplementation(async (_url, options) => {
@@ -207,4 +213,39 @@ test("the real app shows nothing and asks no one", async () => {
   await open({ site: "live" });
   expect(screen.queryByRole("button")).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+const everyState = [
+  { words: "App a1b2c3d · Server …", answer: holds, after: 0 },
+  { words: wakingWords, answer: holds, after: 5 },
+  { words: noAnswerWords, answer: holds, after: 125 },
+  { words: "App a1b2c3d · Server: no signal", answer: noSignal, after: 0 },
+  { words: "App a1b2c3d · Server a1b2c3d", answer: answers(ours), after: 0 },
+  {
+    words: "App a1b2c3d · Server 9f8e7d6 (different versions)",
+    answer: answers(other),
+    after: 0,
+  },
+];
+
+describe.each(["light", "dark"] as const)("on a phone set to %s", (mode) => {
+  test.each(everyState)('"$words" can be read, and grows', async ({ words, answer, after }) => {
+    jest.mocked(useColorScheme).mockReturnValue(mode);
+    site.mockImplementation(answer);
+    await open();
+    await pass(after);
+
+    const line = screen.getByText(words);
+    expect(StyleSheet.flatten(line.props.style as object)).toMatchObject({
+      color: themeColors.harbor[mode].muted,
+    });
+    // With large text the words wrap, so nothing may cut them off or hold the line at one height.
+    expect(line.props).not.toHaveProperty("numberOfLines");
+    expect(line.props).not.toHaveProperty("maxFontSizeMultiplier");
+    expect(line.props.allowFontScaling).not.toBe(false);
+    const box = StyleSheet.flatten(screen.getByRole("button").props.style as object);
+    expect(box).toMatchObject({ minHeight: 44 });
+    expect(box).not.toHaveProperty("height");
+    expect(box).not.toHaveProperty("maxHeight");
+  });
 });
