@@ -13,7 +13,8 @@ import { steps } from "../store/tables";
 const { commit, serverUrl } = Constants.expoConfig?.extra as { commit: string; serverUrl: string };
 
 const pat = "00000000-0000-4000-8000-000000000001";
-const sam = "00000000-0000-4000-8000-000000000002";
+/** Nobody in the made-up world, because this wipes them at every start and other journeys go on after one. */
+const visitor = "00000000-0000-4000-8000-0000000000ff";
 const add = "INSERT INTO kept VALUES ('fence', ?, 9999999999999)";
 const all = "SELECT value FROM kept";
 /** Easy to find in a file that is not encrypted. */
@@ -75,10 +76,10 @@ async function checkStore(): Promise<"new" | "kept"> {
   await checkAnswers(first, isNew);
   await checkNothingIsReadable(first);
 
-  const other = await openFor(sam);
-  check((await other.read(all)).length === 0, "Sam sees Pat's things");
-  check((await readAnswer(other, question)) === null, "Sam sees Pat's answer");
-  await people.wipe(sam);
+  const other = await openFor(visitor);
+  check((await other.read(all)).length === 0, "someone else sees Pat's things");
+  check((await readAnswer(other, question)) === null, "someone else sees Pat's answer");
+  await people.wipe(visitor);
   check(!other.folder.exists, "signing out left the folder");
 
   const again = await openFor(pat);
