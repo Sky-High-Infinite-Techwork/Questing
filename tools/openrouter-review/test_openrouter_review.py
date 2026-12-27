@@ -288,7 +288,7 @@ class PullRequest(github.FakeGitHub):
         super().__init__(body=body, comments=passes if native_pass else [], issues={12: {"title": "Job", "labels": []}},
                          issue_comments={12: [{"id": 1, "body": body, "author_association": "OWNER"}]})
         self.source, self.private = tool.board.DEFAULT_REPO, False
-        self.title, self.branch, self.files, self.unlisted = "Change", "section/posting", ["server/src/posting/post.ts"], 0
+        self.title, self.branch, self.files, self.unlisted = "Change", "section/offline-maps", ["app/look/sun.ts"], 0
 
     def __call__(self, method, path, token, body=None):
         if path == "/repos/" + tool.board.DEFAULT_REPO:
@@ -385,13 +385,17 @@ class WholeRunTests(unittest.TestCase):
 
     def test_sensitive_changes_are_refused_before_anything_is_sent(self):
         cases = {
-            "a file": dict(files=["server/src/posting/post.ts", "server/src/accounts/codes.ts"]),
+            "a file": dict(files=["app/look/sun.ts", "server/src/accounts/codes.ts"]),
             "the section": dict(branch="section/payments-a"),
             "the title": dict(title="Contract change: the ID check opens a page"),
             "the job": dict(issues={12: {"title": "safety-sos Y1: alerts", "labels": []}}),
             "a job only GitHub links": dict(links=[13], issues={12: {"title": "Job", "labels": []}, 13: {"title": "accounts A3", "labels": []}}),
             "a job that mentions it": dict(issues={12: {"title": "Job", "labels": []}, 13: {"title": "Card hold", "labels": []}},
                                            body="Fixes #12\nPart of #13"),
+            "a job named the GitHub way": dict(issues={12: {"title": "Job", "labels": []}, 13: {"title": "Card hold", "labels": []}},
+                                               body="Fixes #12\nPart of GH-13"),
+            "a job named by its path": dict(issues={12: {"title": "Job", "labels": []}, 13: {"title": "Card hold", "labels": []}},
+                                            body="Fixes #12\nPart of /issues/13"),
             "the job's section": dict(issues={12: {"title": "Part 1", "parent_issue_url": "x/issues/14", "labels": []},
                                               14: {"title": "payments-services part A", "labels": []}}),
             "no job at all": dict(links=[], body="A change with no job."),
@@ -425,9 +429,9 @@ class WholeRunTests(unittest.TestCase):
 
     def test_a_sensitive_rule_inside_an_ordinary_file_is_refused(self):
         fake, model = PullRequest("claude"), Model(*full_review())
-        code, _, out = self.run_tool(fake, model, moved=["server/src/posting/post.ts"], line='-  if (!isIdVerified) return refuse("x");')
+        code, _, out = self.run_tool(fake, model, moved=["app/screens/map/list.ts"], line='-  if (!isIdVerified) return refuse("x");')
         self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []))
-        self.assertIn("touches the ID check (a changed line in server/src/posting/post.ts)", out)
+        self.assertIn("touches the ID check (a changed line in app/screens/map/list.ts)", out)
         self.assertTrue(self.box.closed)
 
     def test_a_job_of_another_pull_request_does_not_block_this_one(self):
@@ -500,7 +504,10 @@ class LimitTests(unittest.TestCase):
         for path in ("server/prisma/schema.prisma", "server/prisma/migrations/1_x/migration.sql", "package-lock.json",
                      "server/app/actions/[name]/route.ts", "server/src/actions/handlers.ts", "app/App.tsx",
                      "app/shell/front-door.tsx", "app/store/open.ts", "server/src/live/cancel/cancel.ts",
-                     "shared/actions/live.ts", "server/src/live/done/refuse.ts", "shared/actions/posting.ts", "tools/cheap-ask/x.py", "shared/fields.ts",
+                     "shared/actions/live.ts", "server/src/live/done/refuse.ts", "shared/actions/posting.ts", "tools/cheap-ask/x.py",
+                     "server/src/posting/post.ts", "server/src/search/query.ts", "server/src/chat/send.ts", "app/ui/field.tsx",
+                     "app/screens/profile/me.tsx", "app/screens/posting/form.tsx", "tests/database.ts", "PARTS.md", "START-HERE.md", "shared/job-types.ts",
+                     "shared/fields.ts",
                      ".github/workflows/full-checks.yml", "tools/openrouter-review/limits.py",
                      "tools/post-result/post_result.py", "x/app/look/sun.ts", "app/look", ""):
             with self.subTest(path):
@@ -508,20 +515,28 @@ class LimitTests(unittest.TestCase):
         self.assertIn("no changed files", limits.refusal([], ["Change"]))
 
     def test_ordinary_work_still_gets_its_backup_check(self):
-        files = ["server/src/posting/%s.ts" % n for n in ("actions", "checks", "extra-work", "visibility.test", "repeats")]
-        files += ["tests/database.ts", "tests/race-database.test.ts", "tests/journeys/posting/post.phone.ts", "LESSONS.md",
-                  "app/look/sun.ts", "app/screens/map/list/list.tsx", "server/src/search/query.ts", "shared/actions/search.test.ts"]
-        names = ["Section posting: the posting server", "section/posting", "main", "posting P1: Server: post, edit and add extra work"]
+        files = ["app/look/sun.ts", "app/theme/colors.test.ts", "app/screens/map/list/list.tsx", "app/offline/refresh.ts",
+                 "server/maps/build.ts", "shared/actions/maps.ts", "shared/job-suggestions.ts", "tools/stage-metrics/bench.py",
+                 "tests/journeys/offline-maps/roads.phone.ts", "LESSONS.md"]
+        names = ["Section offline-maps: saved roads", "section/offline-maps", "main", "offline-maps O1: Download this area"]
         self.assertIsNone(limits.refusal(files, names))
         ordinary = '+  who: "signed_in", pay: pay.nullable(), // a double tap is safe\n+ idVerifiedOnly: false, status: "dispute"\n+Blocked by: Foundation.'
         self.assertIsNone(limits.code_refusal({"server/src/posting/post.ts": ordinary + "\n isIdVerified is not a changed line"}))
 
-    def test_descriptions_name_their_area(self):
-        for area, line in {"sign-in": "Changes the login page", "payments": "- Moves a payment", "the ID check": "After the ID check",
-                           "safety features": "Opens a dispute"}.items():
-            self.assertIn("touches %s (a line in job #7)" % area, limits.text_refusal({"job #7": "Fine.\n" + line}))
-        plain = '<!-- {"github_login":"SkyyPlayz"} -->\nA signed-in poster can ask the hired worker for more work and pay more.'
+    def test_descriptions_get_every_word_that_titles_and_lines_get(self):
+        for area, lines in {"sign-in": ["Keep people logged in", "How people sign in", "An OTP by text", "the login page"],
+                            "payments": ["Tipping", "Moves a payment", "The wallet", "Billing"],
+                            "the ID check": ["After the ID check", "KYC", "needsBackgroundCheck"],
+                            "safety features": ["Opens a dispute", "isBlocked", "Report this job"]}.items():
+            for line in lines:
+                with self.subTest(line):
+                    self.assertIn("touches %s (a line in job #7)" % area, limits.text_refusal({"job #7": "Fine.\n- %s." % line}))
+
+    def test_our_own_footer_is_not_a_description(self):
+        plain = '<!-- claude-projects-attribution: {"github_login":"SkyyPlayz"} -->\n[thread](https://claude.ai/code/project/chan_1?thread=c)' \
+                "\nA poster can add photos.\nhttps://claude.ai/code/session_01ab"
         self.assertIsNone(limits.text_refusal({"its description": plain, "job #7": None}))
+        self.assertIn("sign-in", limits.text_refusal({"its description": "<!-- changes the login page -->"}))
 
     def test_changed_lines_name_their_area(self):
         for area, lines in {"the ID check": ['"id_not_verified",', "await isIdVerified(person)", "services.identity.openPage()", "needsBackgroundCheck(kind)"],

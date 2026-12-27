@@ -11,9 +11,9 @@ Options: `--roles critic,shield,probe`, `--model`, `--max-price` (dollars, defau
 
 ## What it refuses to check
 
-Sign-in, payments, the ID check and safety features. GPT, Grok or Claude checks those, whichever is from another company than the builder, or a human. The script stops before it asks OpenRouter anything, even for the price, and before it takes a lease. It looks at every changed file, the branches, the title, the linked jobs and their sections, and the descriptions it would send. Then it looks at the changed lines, for a rule kept in an ordinary file. The lists are in `limits.py`.
+Sign-in, payments, the ID check and safety features. GPT, Grok or Claude checks those, whichever is from another company than the builder, or a human. The script stops before it asks OpenRouter anything, even for the price, and before it takes a lease. It refuses everything except a change where every file is on the short `ORDINARY` list in `limits.py`: how the app looks, the map and its tiles, plain lists, and the lessons. Posting, chat, profiles and most other sections are not on it, because they hold ID, block, dispute or pay rules. So this backup is for a small part of the work, on purpose.
 
-If it can't tell, it refuses. A pull request with no confirmed job (a "Fixes #12" line or GitHub's own link), the database schema, the service slots, packages and any folder that is not on the list count as "can't tell". When a new section has nothing to do with those four areas, add its folder to `ORDINARY` in `limits.py`, in a PR that another seat checks. There is no option to skip the refusal.
+As a second net, it also refuses when a branch, title, job, section, description or changed line names one of the four areas, or when the pull request has no confirmed job (a "Fixes #12" line or GitHub's own link). These can only add a refusal. There is no option to skip it. To add a place to the list, open a PR that another seat checks.
 
 The rule is about what gets checked, not what gets read. While it checks an ordinary change, the model may open other files in this public repo for context.
 

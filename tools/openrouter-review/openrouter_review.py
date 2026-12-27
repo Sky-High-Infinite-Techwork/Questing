@@ -390,12 +390,12 @@ def linked_jobs(pull, pr, token):
     """(the jobs this pull request finishes, the titles of every job and section it may belong to).
 
     A job is confirmed only by a "Fixes #12" line or GitHub's own link. A mention proves nothing, but its title is still
-    looked at, unless its handoff note names another pull request. A list that can't be read ends the review.
+    looked at, however it is written, unless its handoff note names another pull request. A list that can't be read ends the review.
     """
     strict, loose = board.linked_job_issues(REPO, pr, token)
     sure = set(board.strict_body_refs(REPO, pull.get("body"))) | set(strict or [])
     issues, titles = [], []
-    for number in sorted(sure | set(loose) | set(board.local_issue_refs(REPO, pull.get("body")))):
+    for number in sorted(sure | set(loose) | set(board.body_issue_refs(pull.get("body")))):
         try:
             issue = board.api("GET", "/repos/%s/issues/%d" % (REPO, number), token)
         except board.Refused as err:
