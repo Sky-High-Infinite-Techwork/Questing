@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
 ROLES = ("orchestrator", "builder", "critic", "shield", "probe", "compliance",
-         "fix-round", "incident-note", "feature-video")
+         "plan-check", "fix-round", "incident-note", "feature-video")
 PROVIDERS = ("claude", "gpt", "grok", "human", "openrouter")
 # OpenRouter is only the road to a model, so it proves nothing by itself. Only these makers count as an outside
 # company there. A new one must be added by hand, and never Anthropic, OpenAI, xAI, Google, or a router like
@@ -55,7 +55,7 @@ RISKY_PATHS = re.compile(
     r"(^|/)shared/|(^|/)tools/(post-result|openrouter-review)/|(^|/)\.claude/settings\.json$",
     re.I)
 # Roles that check someone else's work. The team that built the PR may never post these.
-CHECK_ROLES = ("critic", "shield", "probe", "compliance")
+CHECK_ROLES = ("critic", "shield", "probe", "compliance", "plan-check")
 LABEL_SEATS = {"orch:grok": ("grok", "grok"), "orch:duet": ("duet", "claude"), "orch:dot": ("dot", "gpt")}
 SEAT_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -](?:seat|team)\s*:\s*\**\s*([A-Za-z0-9][A-Za-z0-9-]*)", re.I | re.M)
 PROVIDER_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]provider\s*:\s*\**\s*([A-Za-z]+)", re.I | re.M)
@@ -67,6 +67,8 @@ NOTE_PR_NAME = re.compile(r"/pull/\d+|\bPRs?\s*#?\d+", re.I)
 FINAL_ROLES = ("critic", "shield", "probe")
 # What a final probe pass must fill in, one line each. This proves the lines are there, not that the work was done.
 PROBE_LINES = ("Full checks", "Path", "Errors tried", "Not tested")
+# What a plan-check pass must fill in: the link to the section plan's passed check.
+PLAN_LINES = ("Plan check",)
 # Answers that say nothing, once punctuation is gone. "Nothing" is a real answer for "Not tested" only.
 UNFILLED = ("", "tbd", "todo", "none", "nothing", "no", "n a", "na", "not applicable", "not run", "not tested",
             "skipped")
@@ -320,11 +322,14 @@ def builds_other_pr(comments, pull, pr):
     return names_other
 
 
-def list_files(repo, pr, token):
+def list_files(repo, pr, token, moved_from=False):
+    """The files a PR changes. moved_from: also name the place each moved file came from."""
     files, page = [], 1
     while True:
         batch = api("GET", "/repos/%s/pulls/%d/files?per_page=100&page=%d" % (repo, pr, page), token)
         files.extend(f.get("filename") or "" for f in (batch or []))
+        if moved_from:
+            files.extend(f["previous_filename"] for f in (batch or []) if f.get("previous_filename"))
         if not batch or len(batch) < 100:
             return files
         page += 1
@@ -407,17 +412,23 @@ def outside_model(seat, model):
 
 
 def left_out(role, body):
-    """The lines a final probe pass did not fill in. Empty for every other result: a fail blocks whatever it says."""
-    if role != "probe" or field(body, "Verdict") != "pass" or field(body, "Final") != "yes":
+    """The lines a final probe pass or a plan-check pass did not fill in. Empty for every other result: a fail blocks
+    whatever it says."""
+    lines = PLAN_LINES if role == "plan-check" else PROBE_LINES if role == "probe" and field(body, "Final") == "yes" else ()
+    if field(body, "Verdict") != "pass":
         return []
     missing = []
-    for name in PROBE_LINES:
+    for name in lines:
         # A bullet, a number, a heading, bold or code marks are fine. The answer must be on the same line, or an empty
         # line would borrow the next one.
         label = r"[ \t>*_`#+-]*(?:\d+[.)])?[ \t*_`]*%s[ \t*_`]*:(.*)" % name
         answers = [m.group(1) for m in (re.match(label, line, re.I) for line in body.splitlines()) if m]
         # Hidden comments, and an example like <what you ran> on its own, are not answers.
         seen = [re.sub(r"<!--.*?(-->|$)", "", answer) for answer in answers]
+        if name in PLAN_LINES:
+            if not any(re.search(r"https://[^\s<>]+/[^\s<>]+", answer) for answer in seen):
+                missing.append(name)
+            continue
         said = ["" if re.fullmatch(r"[\W_]*<[^<>]*>[\W_]*", answer) else re.sub(r"[\W_]+", " ", answer).strip().lower()
                 for answer in seen]
         if all(answer in UNFILLED and (name, answer) != ("Not tested", "nothing") for answer in said):
@@ -429,11 +440,11 @@ def result_prefix(role, sha):
     return "<!-- questing-result role=%s sha=%s seat=" % (role, sha)
 
 
-def thin_probes(comments, sha):
-    """(seat, the lines left out) for each final probe pass on this head that does not count."""
+def thin_passes(comments, role, sha):
+    """(seat, the lines left out) for each pass on this head that does not count, because it leaves lines out."""
     bodies = [c.get("body") or "" for c in comments]
-    return [(field(body, "Seat"), left_out("probe", body)) for body in bodies
-            if result_prefix("probe", sha) in body and left_out("probe", body)]
+    return [(field(body, "Seat"), left_out(role, body)) for body in bodies
+            if result_prefix(role, sha) in body and left_out(role, body)]
 
 
 def results_for(comments, role, sha):
@@ -446,7 +457,7 @@ def results_for(comments, role, sha):
                     and not outside_model(field(body, "Seat"), field(body, "Model"))):
                 continue  # a pass that does not prove who made the model counts for nothing
             if left_out(role, body):
-                continue  # nor does a final probe that leaves out what it ran. Its seat may post again
+                continue  # nor does a pass that leaves out a line it must fill in. Its seat may post again
             found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
                           "verdict": field(body, "Verdict"), "model": field(body, "Model"),
                           "final": (field(body, "Final") or "no") == "yes"})
@@ -468,7 +479,7 @@ def build_lease(role, sha, seat, provider, pr, risky, model=None):
         "Taken: %s" % utc_now(),
         "",
     ]
-    if risky and role in CHECK_ROLES:
+    if risky and role in CHECK_ROLES and role != "plan-check":
         lines.append("This seat is one of the two checkers for this risky PR on this exact head. "
                      "A third seat skips this role.")
     else:
@@ -500,7 +511,7 @@ def post_comment(repo, pr, token, body):
 
 
 def slots(a, risky):
-    return 2 if (risky and a.role in CHECK_ROLES) else 1
+    return 2 if (risky and a.role in CHECK_ROLES and a.role != "plan-check") else 1
 
 
 def pause_all_issues(repo, token):
@@ -656,6 +667,9 @@ def do_result(a, token):
         notes = a.notes
     body = build_result(a.role, a.sha, a.seat, a.provider, a.verdict, notes, a.pr, a.model, a.final)
     missing = left_out(a.role, body)
+    if missing and a.role == "plan-check":
+        raise Refused("A plan-check pass must link the plan's passed check, on one line: 'Plan check: https://...'. "
+                      "Nothing was posted.")
     if missing:
         raise Refused("A final probe pass must fill in these lines, each with its answer on the same line: %s. "
                       "If one does not apply, say why there. Nothing was posted." % ", ".join(m + ":" for m in missing))
@@ -931,6 +945,54 @@ def base_commits(repo, pull, token):
     return found
 
 
+# The two jobs in phone-journeys.yml that open the app on a simulated phone.
+PHONE_CHECKS = ("phone-journeys-iphone", "phone-journeys-android")
+# When that workflow starts them for a PR into main. A test keeps these the same as the workflow. The gate works it out
+# itself, so a phone run that should have started and didn't is never taken for one that wasn't needed.
+MARKDOWN_FILE = r"\.(md|mdx|markdown)$"
+APP_FILE = r"^(app/|server/|shared/|package\.json$|package-lock\.json$)"
+PHONE_RUN_FILE = (r"^(\.github/workflows/phone-journeys\.yml$|\.maestro/|tests/journeys/|app/journey/|"
+                  r"app/app\.config\.ts$|app/package\.json$)")
+MOST_FILES = 3000  # GitHub never lists more of a PR's files than this
+
+
+def phones_needed(files, from_section):
+    """Whether a PR into main with these files needs the simulated phones."""
+    code = [f for f in files if not re.search(MARKDOWN_FILE, f)]
+    return (len(files) >= MOST_FILES or (from_section and bool(code)) or any(re.search(APP_FILE, f) for f in code)
+            or any(re.search(PHONE_RUN_FILE, f) for f in files))
+
+
+def phone_problems(repo, sha, token, needed):
+    """What is wrong with the simulated phones on this exact head. Only a finished pass counts.
+
+    A phone that was not needed but started anyway must pass too.
+    """
+    runs, page = [], 1
+    while True:
+        # filter=all: a phone that is run again must not be hidden behind its older answer.
+        batch = (api("GET", "/repos/%s/commits/%s/check-runs?filter=all&per_page=100&page=%d" % (repo, sha, page), token)
+                 or {}).get("check_runs") or []
+        runs.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    problems = []
+    for name in PHONE_CHECKS:
+        # A skipped run never opened the app, so it says nothing, good or bad.
+        ran = [r for r in runs if r.get("name") == name and (r.get("app") or {}).get("slug") == "github-actions"
+               and r.get("conclusion") != "skipped"]
+        newest = max(ran, key=lambda r: r["id"], default=None)
+        if newest is None:
+            if needed:
+                problems.append("%s did not run on this head" % name)
+        elif newest.get("status") != "completed":
+            problems.append("%s is not finished" % name)
+        elif newest.get("conclusion") != "success":
+            problems.append("%s ended with %s" % (name, newest.get("conclusion")))
+    return problems
+
+
 def ci_problems(repo, sha, token, base="", label="speed-fix"):
     """Every check run on the head must be finished and pass. No checks means not proven."""
     runs, page = [], 1
@@ -972,6 +1034,7 @@ def read_gate(a, token):
     sha = pull["head"]["sha"].lower()
     base = (pull.get("base") or {}).get("ref") or ""
     into_main = base == "main"
+    from_section = into_main and ((pull.get("head") or {}).get("ref") or "").startswith("section/")
     problems_base = []
     if not into_main and not base.startswith("section/"):
         problems_base.append("unsupported base %s: only PRs into main or section/** are gated here" % (base or "unknown"))
@@ -992,10 +1055,12 @@ def read_gate(a, token):
     if paused:
         problems.append("pause-all kill switch active on %s: no merges until Skyy removes it" % ", ".join("#%s" % n for n in paused))
     risky_final = bool(risky) and into_main
-    need = 2 if risky_final else 1
     required_roles = GATE_ROLES if into_main else ()  # a part PR needs only its checks, no review
+    if from_section:
+        required_roles += ("plan-check",)
     role_passes = {}
     for role in required_roles + ("compliance",):
+        need = 2 if risky_final and role in GATE_ROLES else 1
         res = [r for r in results_for(comments, role, sha)
                if r["seat"] not in seats or r["verdict"] == "fail"]
         if where == "human claim":
@@ -1019,10 +1084,11 @@ def read_gate(a, token):
                 state += " (a pass used the builder's model, which does not count on a normal PR)"
         elif into_main and needs_final(role, passes):
             state = "needs a final big pass (Final: yes)"
-        if role == "probe" and role in required_roles:
-            for seat, missing in thin_probes(comments, sha):
-                thin = "the final pass by %s does not count, because it leaves out: %s" % (seat, ", ".join(missing))
-                print("probe: " + thin)
+        if role in required_roles:
+            for seat, missing in thin_passes(comments, role, sha):
+                thin = "the %s by %s does not count, because it leaves out: %s" % (
+                    "final pass" if role in FINAL_ROLES else "pass", seat, ", ".join(missing))
+                print("%s: %s" % (role, thin))
                 if state != "ok":
                     state += "; " + thin
         if role in required_roles and state != "ok":
@@ -1048,11 +1114,16 @@ def read_gate(a, token):
         if not provs:
             problems.append("builder provider unknown: add 'Builder provider:' to the PR body")
         else:
-            for role in required_roles:
+            for role in GATE_ROLES:
                 passes = role_passes.get(role, [])
                 ok_provider = any(independent_provider(r["provider"], provs) for r in passes)
                 if passes and not ok_provider:
                     problems.append("risky (%s): at least one passing reviewer must be from a different company than the builder, or a human" % role)
+    if into_main:
+        needed = phones_needed(list_files(a.repo, a.pr, token, moved_from=True), from_section)
+        phones = phone_problems(a.repo, sha, token, needed)
+        print("phones: %s" % ("; ".join(phones) or ("both passed" if needed else "not needed for this change")))
+        problems.extend("phones: " + p for p in phones)
     if is_speed_fix(a.repo, pull, token):
         speed = speed_proof_problems(comments, sha, base_commits(a.repo, pull, token)) + ci_problems(a.repo, sha, token, base)
         print("speed-fix: %s" % ("benchmark proof and CI ok" if not speed else "; ".join(speed)))
@@ -1061,7 +1132,7 @@ def read_gate(a, token):
 
 
 def do_gate(a, token):
-    """Read-only. Says whether the current head has the role results a merge needs."""
+    """Read-only. Says whether the current head has what a merge needs, and what the gate can't see."""
     _, into_main, problems = read_gate(a, token)
     if problems:
         print("Gate: not ready")
@@ -1069,7 +1140,13 @@ def do_gate(a, token):
             print("- " + p)
         return 1
     if into_main:
-        print("Gate: role results are ready on this head. Also check that every required CI check is green on it.")
+        print("Gate: role results are ready on this head, and the simulated phones passed if it needs them.")
+        print("Check these by hand before you merge:")
+        print("- Every required CI check is green on this head. The gate reads only the phone checks.")
+        print("- The files changed are the ones expected, and the diff does what the PR says.")
+        print("- For a section: open the plan-check link. The plan passed its check, and it matches what was built. "
+              "The gate sees only that a seat recorded it.")
+        print("- For a section: the phone run covers its main paths, with a signal and with none.")
     else:
         print("Gate: ready. The checks are green on this head, and a PR into a section branch needs no review.")
     return 0

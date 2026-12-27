@@ -24,7 +24,8 @@ def now_iso(minutes_ago=0):
 class FakeGitHub:
     def __init__(self, head=HEAD, state="open", merged=False, comments=None, race=None,
                  body=BODY, issues=None, issue_comments=None,
-                 base="main", files=None, paused_issues=None, labels=None, checks=None):
+                 base="main", files=None, paused_issues=None, labels=None, checks=None, branch="work"):
+        self.branch = branch
         self.labels = labels or []
         self.checks = checks
         self.base = base
@@ -60,11 +61,13 @@ class FakeGitHub:
         if method == "GET" and "labels=pause-all" in path:
             return [{"number": n} for n in self.paused_issues]
         if method == "GET" and "/files" in path:
-            return [{"filename": f} for f in self.files] if "page=1" in path else []
+            # A moved file is written as (new place, old place).
+            files = [{"filename": f} if isinstance(f, str) else {"filename": f[0], "previous_filename": f[1]} for f in self.files]
+            return files if "page=1" in path else []
         if method == "GET" and "/compare/" in path:
             return {"merge_base_commit": {"sha": getattr(self, "merge_base", "b" * 40)}}
         if method == "GET" and "/pulls/" in path:
-            return {"head": {"sha": self.head, "ref": "section/x"}, "state": self.state, "merged": self.merged,
+            return {"head": {"sha": self.head, "ref": self.branch}, "state": self.state, "merged": self.merged,
                     "body": self.body,
                     "base": {"ref": self.base, "sha": getattr(self, "base_sha", "b" * 40)},
                     "labels": [{"name": n} for n in self.labels]}
@@ -1115,14 +1118,14 @@ class Tests(unittest.TestCase):
 
     def test_job_whose_note_names_another_pr_is_not_the_builder(self):
         for note in ("Branch or PR: section/y, PR #25.\nNext step: merge #24 first.", "- **Branch or PR:** PR 25",
-                     "Branch or PR: PR #25, depends on #24.", "Branch or PR: PR #240.", "Branch or PR: section/x-2, PR 25.",
+                     "Branch or PR: PR #25, depends on #24.", "Branch or PR: PR #240.", "Branch or PR: work-2, PR 25.",
                      "Branch or PR: https://github.com/%s/pull/240" % pr.DEFAULT_REPO):
             self.check_mention(note, 0)
 
     def test_job_whose_note_names_the_pr_or_is_unclear_still_counts(self):
         for note in ("Branch or PR: section/y, PR #24, commit abc.", "Branch or PR: section/y, PR 24.\nNow: #24 in review.",
                      "- **Branch or PR:** #24", "> Branch or PR: PR 24", "### Branch or PR: #24", "Branch: y, PR #24",
-                     "Branch or PR: PRs #20 and #24", "Branch or PR: section/x. Worktree ../x, PR #20.",
+                     "Branch or PR: PRs #20 and #24", "Branch or PR: work. Worktree ../x, PR #20.",
                      "Branch or PR: https://github.com/%s/pull/24" % pr.DEFAULT_REPO,
                      "Next step: merge #24 first.", "Branch or PR:\n#24", "Branch or PR: y, not open yet. See #24."):
             self.check_mention(note, 1)
@@ -1602,6 +1605,207 @@ class Tests(unittest.TestCase):
         code, out, _ = run(FakeGitHub(comments=cs, base="section/posting"), "gate", "--pr", "24")
         self.assertEqual(code, 1, out)
         self.assertIn("shield: fail by", out)
+
+
+
+IPHONE, ANDROID = pr.PHONE_CHECKS
+
+
+def phone(name, conclusion="success", cid=1, app="github-actions"):
+    """A check run. conclusion None: still running."""
+    return {"id": cid, "name": name, "conclusion": conclusion, "app": {"slug": app},
+            "status": "completed" if conclusion else "in_progress"}
+
+
+PHONES = [phone(IPHONE), phone(ANDROID)]
+PLAN = "Plan check: https://github.com/a/b/pull/7#issuecomment-1"
+
+
+class SectionIntoMain(unittest.TestCase):
+    """The plan check and the simulated phones, on top of the reviews."""
+
+    def gate(self, checks=PHONES, plan=PLAN, plan_kw=None, risky=False, **kw):
+        fields = dict({"cid": 9, "role": "plan-check", "sha": HEAD, "seat": "dot", "provider": "gpt", "verdict": "pass",
+                       "final": False}, **(plan_kw or {}))
+        seats = (("dot", "gpt"), ("claude-3", "claude"))[:2 if risky else 1]
+        comments = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
+                    for n, (seat, provider) in enumerate(seats) for i, role in enumerate(pr.GATE_ROLES)]
+        if plan is not None:
+            comments.append(result_comment(notes=plan, **fields))
+        fake = FakeGitHub(**dict({"comments": comments, "checks": checks, "files": ["docs/x.txt"], "branch": "section/x",
+                                  "body": BODY.replace("Risky: no", "Risky: yes") if risky else BODY}, **kw))
+        code, out, err = run(fake, "gate", "--pr", "24")
+        return code, out + err
+
+    def ready(self, **kw):
+        code, out = self.gate(**kw)
+        self.assertEqual(code, 0, out)
+        return out
+
+    def blocked(self, *says, **kw):
+        code, out = self.gate(**kw)
+        self.assertEqual(code, 1, out)
+        for text in says:
+            self.assertIn(text, out)
+        return out
+
+    def test_ready_with_the_plan_and_both_phones_and_says_what_is_left(self):
+        for risky in (False, True):  # one plan check is enough on a risky section too
+            out = self.ready(risky=risky)
+            for text in ("Check these by hand", "plan-check link", "Every required CI check"):
+                self.assertIn(text, out)
+            self.assertNotIn("real phone", out)
+
+    def test_a_phone_that_did_not_pass_blocks(self):
+        for name, other in ((IPHONE, ANDROID), (ANDROID, IPHONE)):
+            for end in ("failure", "cancelled", "timed_out", "neutral", "stale", "action_required", "startup_failure"):
+                with self.subTest(name, end=end):
+                    out = self.blocked("- phones: %s ended with %s" % (name, end), checks=[phone(name, end), phone(other)])
+                    self.assertNotIn("- phones: " + other, out)
+            self.blocked("- phones: %s is not finished" % name, checks=[phone(name, None), phone(other)])
+            for checks in ([phone(other)], [phone(name, "skipped"), phone(other)], [phone(name, app="other"), phone(other)],
+                           [phone(name + "-2"), phone(other)]):
+                self.blocked("- phones: %s did not run on this head" % name, checks=checks)
+
+    def test_the_newest_run_of_a_phone_counts(self):
+        for old in ("failure", "cancelled"):
+            self.ready(checks=[phone(IPHONE, "success", 5), phone(IPHONE, old, 4), phone(ANDROID)])
+        for new in ("failure", "cancelled", None):
+            for order in (1, -1):
+                runs = [phone(IPHONE, new, 5), phone(IPHONE, "success", 4), phone(ANDROID)][::order]
+                self.blocked("- phones: %s" % IPHONE, checks=runs)
+        # The same commit can be on two PRs. The one that needs no phones only skips them.
+        self.ready(checks=[phone(IPHONE, "skipped", 5), phone(IPHONE, "success", 4), phone(ANDROID)])
+        self.blocked("ended with failure", checks=[phone(IPHONE, "skipped", 5), phone(IPHONE, "failure", 4), phone(ANDROID)])
+
+    def test_reads_every_page_and_every_attempt_on_the_exact_head(self):
+        asked = []
+
+        class Pages(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if "/check-runs" in path:
+                    asked.append(path)
+                    first = [phone("other", cid=i) for i in range(98)] + PHONES
+                    return {"check_runs": first if path.endswith("page=1") else [phone(IPHONE, "failure", 500)]}
+                return super().__call__(method, path, token, body)
+        self.assertEqual(run(Pages(files=["app/x.ts"]), "gate", "--pr", "24")[0], 1)
+        self.assertEqual(len(asked), 2)
+        for path in asked:
+            self.assertIn("/commits/%s/check-runs?filter=all" % HEAD, path)
+        fake = Pages(files=["app/x.ts"])
+        pr.api = fake
+        self.assertEqual(pr.phone_problems("a/b", HEAD, "t", True), [IPHONE + " ended with failure"])
+
+    def test_checks_or_files_that_can_not_be_read_are_never_ready(self):
+        for part in ("/check-runs", "/files"):
+            class Down(FakeGitHub):
+                def __call__(self, method, path, token, body=None):
+                    if part in path:
+                        raise pr.Refused("GitHub answered 502", status=502)
+                    return super().__call__(method, path, token, body)
+            comments = [result_comment(i, role, HEAD, "dot", "gpt", "pass", notes=PLAN if role == "plan-check" else None)
+                        for i, role in enumerate(pr.GATE_ROLES + ("plan-check",))]
+            comments += [result_comment(20 + i, role, HEAD, "claude-3", "claude", "pass") for i, role in enumerate(pr.GATE_ROLES)]
+            code, out, err = run(Down(comments=comments, branch="section/x", checks=PHONES), "gate", "--pr", "24")
+            self.assertEqual(code, 1, out)
+            self.assertIn("502", err)
+
+    def test_a_missing_or_weak_plan_check_blocks(self):
+        self.blocked("- plan-check: needs 1 pass, has 0", plan=None)
+        self.blocked("- plan-check: needs 1 pass, has 0", plan=None, body=BODY + "\n" + PLAN)
+        self.blocked("- plan-check: fail by dot", plan_kw={"verdict": "fail"})
+        for fields in ({"sha": OLD}, {"assoc": "NONE"}, {"assoc": "CONTRIBUTOR"}, {"seat": "claude-2"}):
+            self.blocked("- plan-check: needs 1 pass, has 0", plan_kw=fields)
+        for notes in ("", "All good.", "Plan check: yes", "Plan check:\nhttps://github.com/a/b/pull/7"):
+            self.blocked("the pass by dot does not count, because it leaves out: Plan check", plan=notes)
+        hidden = "Verdict: pass\nPlan check: <!-- https://github.com/a/b/pull/7 -->"  # posted without the script
+        self.assertEqual(pr.left_out("plan-check", hidden), ["Plan check"])
+        for notes in ("- **Plan check:** <https://github.com/a/b/pull/7>", "Plan check: [passed](https://github.com/a/b/pull/7)"):
+            self.ready(plan=notes)
+
+    def test_posting_a_plan_check(self):
+        def post(notes, *more, seat="dot", provider="gpt", verdict="pass", **kw):
+            fake = with_lease(FakeGitHub(branch="section/x", **kw), "plan-check", seat, provider)
+            code, _, err = run(fake, *(R("plan-check", seat, provider, verdict) + ["--notes", notes] + list(more)))
+            return code, len(fake.posted), err
+        self.assertEqual(post(PLAN)[:2], (0, 1))
+        self.assertEqual(post("The plan changed.", verdict="fail")[:2], (0, 1))
+        for more in ([], ["--final"], ["--dry-run"]):
+            code, posted, err = post("Looks good.", *more)
+            self.assertEqual((code, posted), (1, 0))
+            self.assertIn("must link the plan's passed check", err)
+        code, posted, err = post(PLAN, seat="claude-2", provider="claude")
+        self.assertEqual((code, posted), (1, 0))
+        self.assertIn("built PR #24", err)
+
+    def test_one_seat_records_the_plan_on_a_risky_section(self):
+        risky = BODY.replace("Risky: no", "Risky: yes")
+        fake = with_lease(FakeGitHub(branch="section/x", body=risky), "plan-check", "grok", "grok")
+        code, _, err = run(fake, *L("plan-check", "dot", "gpt"))
+        self.assertEqual(code, 1)
+        self.assertIn("already held by grok", err)
+
+    def test_a_section_that_changes_only_markdown_needs_no_phones(self):
+        skipped = [phone(n, "skipped") for n in pr.PHONE_CHECKS]
+        for checks in ([], skipped):
+            self.assertIn("phones: not needed", self.ready(files=["README.md", "app/notes.mdx"], checks=checks))
+        self.blocked("did not run", files=["README.md", "x.txt"], checks=skipped)
+        self.blocked("plan-check: needs", files=["README.md"], checks=skipped, plan=None)
+
+
+class OtherPullRequests(unittest.TestCase):
+    def gate(self, checks=(), base="main", **kw):
+        comments = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
+                    for n, (seat, provider) in enumerate((("dot", "gpt"), ("claude-3", "claude")))
+                    for i, role in enumerate(pr.GATE_ROLES)]
+        code, out, _ = run(FakeGitHub(comments=comments, checks=list(checks), base=base, **kw), "gate", "--pr", "24")
+        return code, out
+
+    def test_a_change_the_phones_do_not_cover_goes_as_before(self):
+        skipped = [phone(n, "skipped") for n in pr.PHONE_CHECKS]
+        for files in (["tools/x.py"], ["START-HERE.md"], ["app/README.md"], [".github/workflows/full-checks.yml"], []):
+            for checks in ([], skipped):
+                code, out = self.gate(checks, files=files)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("plan-check:", out)
+
+    def test_a_change_that_reaches_the_app_needs_both_phones(self):
+        for name in ("app/x.ts", "server/x.ts", "shared/x.ts", "package.json", "package-lock.json", ".maestro/a.yaml",
+                     "tests/journeys/README.md", ".github/workflows/phone-journeys.yml", ("tools/x.ts", "app/x.ts")):
+            with self.subTest(name):
+                code, out = self.gate([], files=[name])
+                self.assertEqual(code, 1, out)
+                self.assertIn("- phones: %s did not run" % IPHONE, out)
+                self.assertNotIn("plan-check:", out)
+                self.assertEqual(self.gate(PHONES, files=[name])[0], 0)
+
+    def test_a_phone_that_started_anyway_must_pass(self):
+        for end in (None, "failure", "cancelled"):
+            code, out = self.gate([phone(IPHONE, end)], files=["tools/x.py"])
+            self.assertEqual(code, 1, out)
+            self.assertIn("- phones: " + IPHONE, out)
+
+    def test_a_list_of_files_that_github_cut_short_needs_the_phones(self):
+        self.assertTrue(pr.phones_needed(["docs/%d.md" % i for i in range(3000)], False))
+        self.assertFalse(pr.phones_needed(["docs/%d.md" % i for i in range(2999)], True))
+
+    def test_a_pr_into_a_section_never_waits_for_a_phone_that_skipped(self):
+        soft = {"name": "soft-checks", "status": "completed", "conclusion": "success"}
+        code, out = self.gate([soft] + [phone(n, "skipped") for n in pr.PHONE_CHECKS], base="section/x",
+                              files=["app/x.ts"], branch="section/x-part")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("phones:", out)
+        self.assertNotIn("plan-check:", out)
+
+    def test_the_gate_and_the_workflow_start_the_phones_for_the_same_files(self):
+        with open(os.path.join(HERE, "../../.github/workflows/phone-journeys.yml"), encoding="utf-8") as f:
+            workflow = f.read()
+        self.assertEqual(re.findall(r"grep -v?q?E '([^']+)'", workflow)[:3],
+                         [pr.MARKDOWN_FILE, pr.APP_FILE, pr.PHONE_RUN_FILE])
+        self.assertIn('if [[ "$BASE_REF" == main && "$HEAD_REF" == section/* && -n "$code" ]]; then', workflow)
+        for name in pr.PHONE_CHECKS:
+            self.assertRegex(workflow, r"(?m)^    name: %s$" % name)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
