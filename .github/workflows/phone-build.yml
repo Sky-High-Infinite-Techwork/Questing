@@ -84,6 +84,8 @@ jobs:
     needs: commit
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      attempt: ${{ github.run_attempt }}
     env:
       QUESTING_COMMIT: ${{ needs.commit.outputs.commit }}
       MAESTRO_VERSION: 2.14.0
@@ -286,4 +288,6 @@ jobs:
       - name: Put it on the install page
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node tests/phone-build/run-publish.ts "$RUNNER_TEMP/questing-test.apk"
+          BUILT_IN_ATTEMPT: ${{ needs.android.outputs.attempt }}
+        # When only this job runs again, the app still holds the build number from the attempt that built it.
+        run: GITHUB_RUN_ATTEMPT="${BUILT_IN_ATTEMPT:?}" node tests/phone-build/run-publish.ts "$RUNNER_TEMP/questing-test.apk"
