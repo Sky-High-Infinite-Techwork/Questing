@@ -71,7 +71,7 @@ appId: ${APP_ID}
 | `await taps(file, values)` | Runs one file of [Maestro](https://docs.maestro.dev) taps on the open app. The file reads each value by its name, like `${CODE}`. The server keeps answering the app while they run. Each file takes a while to start, so use a few longer ones |
 | `await cutSignal()`, `await bringSignalBack()` | Nothing reaches the server until it is back |
 | `relay.loseNextReply()` | The server does the work, but the phone never hears back |
-| `relay.loseReplies(isOn)` | The same, for every send until you turn it off. Use this one when it must be a certain send, because the phone may ask again by itself |
+| `relay.loseReplies(isOn)` | The same, for every send until you turn it off. Use this one when it must be a certain send, because the phone may ask again by itself. To turn it off in the middle of a file of taps, see `accounts/lost-answer.yaml` |
 | `relay.seen` | What the app tried to send so far: the method, the path and the app's commit. No bodies and no sign-in tokens. It doesn't prove the server answered |
 | `relay.buildAnswers` | Each good answer the server gave the app about its commit. Use it to prove the app really reached the server |
 | `setReduceMotion(isOn)` | For the next time the app opens. Every journey starts with it on |

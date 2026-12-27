@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import type { PhoneJourney } from "../phone-journey.ts";
 import { logIn } from "../phone-log-in.ts";
+import { relayPort, stopLosingPath } from "../relay.ts";
 import { newestCode, textsIn } from "../texts.ts";
 import { assertNothingLeaked, robin, waitlist, withDatabase } from "./people.ts";
 
@@ -33,10 +34,13 @@ export const journey: PhoneJourney = async (phone) => {
   // The account is made, but the phone never hears it. The same code still gets Robin in.
   const code = newestCode(world.textsFile, robin.phone);
   relay.loseReplies(true);
-  await taps("accounts/type-code.yaml", { CODE: code, THEN: "That didn.t send.*" });
-  assert.equal((await robins()).length, 1, "The account was made, only the answer was lost.");
-  relay.loseReplies(false);
-  await taps("accounts/send-code-again.yaml", { CODE: code });
+  await taps("accounts/lost-answer.yaml", {
+    CODE: code,
+    STOP_LOSING: `http://127.0.0.1:${String(relayPort)}${stopLosingPath}`,
+  });
+  const signUps = relay.seen.filter(({ path }) => path === "/actions/signUp");
+  assert.ok(signUps.length > 1, "The code was sent again after the answer was lost.");
+  assert.equal((await robins()).length, 1, "Sending the code again made a second account.");
 
   // Outside the area there is only the waitlist. It joins once, after a try with no signal.
   await phone.cutSignal();

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 
-import { createRelay, type Relay } from "./relay.ts";
+import { createRelay, type Relay, stopLosingPath } from "./relay.ts";
 import { checkServerAnswersApp } from "./same-commit.ts";
 import { freePort } from "./wait.ts";
 
@@ -102,6 +102,17 @@ await test("replies stay lost until that is turned off", async () => {
     assert.deepEqual(reached, ["one", "two"]);
     relay.loseReplies(false);
     assert.equal((await fetch(url)).status, 201);
+  });
+});
+
+await test("taps can end the lost replies themselves, and the server never hears of it", async () => {
+  await withRelay(async ({ relay, url, reached }) => {
+    relay.loseReplies(true);
+    await assert.rejects(fetch(url, { method: "POST", body: "one" }));
+    assert.equal((await fetch(`${url}${stopLosingPath}`)).status, 204);
+    assert.equal((await fetch(url, { method: "POST", body: "two" })).status, 201);
+    assert.deepEqual(reached, ["one", "two"]);
+    assert.equal(relay.seen.length, 2);
   });
 });
 
