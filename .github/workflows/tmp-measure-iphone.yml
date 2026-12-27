@@ -1,0 +1,44 @@
+# Temporary (PR 309). Finds what keeps the simulated iPhone's Mac busy. It comes out before the merge.
+name: Measure the iPhone's Mac, for now
+on:
+  push:
+    branches: [claude/project-thread-bwcscl]
+    paths: [.github/workflows/tmp-measure-iphone.yml]
+permissions: {}
+jobs:
+  measure:
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: Measure
+        run: |
+          sysctl -n hw.ncpu hw.memsize
+          look() {
+            echo "=== $1"
+            uptime; vm_stat | head -6; sysctl vm.swapusage
+            top -l 2 -s 20 -n 14 -o cpu -stats pid,command,cpu,mem | awk '/^PID/{n++} n==2'
+            echo "push service connections in 20 s:"
+            xcrun simctl spawn "$id" log show --last 20s --info --debug 2>/dev/null > /tmp/log.txt || true
+            wc -l < /tmp/log.txt
+            awk '{print $4, $5}' /tmp/log.txt | sed 's/\[.*//' | sort | uniq -c | sort -rn | head -8
+            grep -o 'apsd.*\[C[0-9]*' /tmp/log.txt | grep -o 'C[0-9]*$' | sort -u | wc -l
+          }
+          id=$(xcrun simctl create Journey "iPhone 17" com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id" > /dev/null
+          look "just started"
+          sleep 150
+          look "after 3 minutes"
+          sleep 150
+          look "after 6 minutes"
+          xcrun simctl spawn "$id" launchctl print system | grep -i apsd || echo "no apsd in system"
+          xcrun simctl spawn "$id" launchctl list | grep -i apsd || true
+          xcrun simctl spawn "$id" launchctl disable system/com.apple.apsd; echo "disable $?"
+          xcrun simctl spawn "$id" launchctl bootout system/com.apple.apsd; echo "bootout $?"
+          sleep 60
+          look "push service off for 1 minute"
+          pgrep -lf apsd || echo "no apsd left"
+          sleep 60
+          look "push service off for 2 minutes"
