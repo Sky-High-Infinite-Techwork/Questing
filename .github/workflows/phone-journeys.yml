@@ -117,11 +117,12 @@ jobs:
           cd ios && pod install
       - name: Build the iPhone app
         working-directory: app/ios
+        # Signed for this Mac only, which needs no account. The phone's secure store refuses an unsigned app.
         run: |
           workspace=$(ls -d ./*.xcworkspace)
           xcodebuild -workspace "$workspace" -scheme "$(basename "$workspace" .xcworkspace)" \
             -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO \
             build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { grep -E 'error:|\*\* BUILD' "$RUNNER_TEMP/xcodebuild.log" | head -50; tail -60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
           echo "APP_FILE=$(ls -d "$RUNNER_TEMP"/build/Build/Products/Release-iphonesimulator/*.app)" >> "$GITHUB_ENV"
       - name: Install Maestro

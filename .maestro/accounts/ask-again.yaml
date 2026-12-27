@@ -1,0 +1,10 @@
+# Asks for the code again once the signal is back.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Let’s get you set up"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Enter your code"
+    timeout: 40000

@@ -1,0 +1,11 @@
+# Types the code. The sixth number sends it, and then the words in THEN show.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Enter your code"
+- tapOn: "6-digit code"
+- inputText: ${CODE}
+- extendedWaitUntil:
+    visible: ${THEN}
+    timeout: 60000

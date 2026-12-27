@@ -54,6 +54,8 @@ export const phones = {
       },
       installFresh: () => {
         simctl("uninstall", appId);
+        // An iPhone keeps an app's secure store when the app is taken off.
+        simctl("keychain", "reset");
         simctl("install", app);
       },
       openApp: () => {

@@ -1,0 +1,17 @@
+# From the welcome to the code, for someone who has an account.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/welcome.yaml
+- tapOn: "Find paid jobs and help requests near you.*"
+- scrollUntilVisible:
+    element: "I already have an account"
+- tapOn: "I already have an account"
+- extendedWaitUntil:
+    visible: "Welcome back"
+    timeout: 20000
+- tapOn: "Mobile number"
+- inputText: ${PHONE}
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Enter your code"
+    timeout: 40000

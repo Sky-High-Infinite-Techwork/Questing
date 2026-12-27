@@ -1,0 +1,53 @@
+# Every step after the code, up to Home. The answers are saved once, at the last Continue.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: 'Where do you live\?'
+- tapOn: "Afton"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: 'What brings you here\?'
+    timeout: 20000
+- tapOn: "Find work"
+- scrollUntilVisible:
+    element: "Snow removal"
+- tapOn: "Snow removal"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Emergency contact"
+    timeout: 20000
+- scrollUntilVisible:
+    element: "Skip for now"
+- tapOn: "Skip for now"
+- extendedWaitUntil:
+    visible: "The Questing promise"
+    timeout: 20000
+- tapOn: "I’m 18 or older"
+- tapOn: "I’ll keep my word"
+- scrollUntilVisible:
+    element: "I’ll keep chats in the app"
+- tapOn: "I’ll keep chats in the app"
+- scrollUntilVisible:
+    element: "I’ll treat people with respect"
+- tapOn: "I’ll treat people with respect"
+- scrollUntilVisible:
+    element: "I know when Questing can step in"
+- tapOn: "I know when Questing can step in"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Two quick permissions"
+    timeout: 20000
+- tapOn: "Not now, Location"
+- scrollUntilVisible:
+    element: "Not now, Notifications"
+- tapOn: "Not now, Notifications"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "You’re all set, ${FIRST_NAME}"
+    timeout: 40000
+- tapOn: "Start exploring"
+- extendedWaitUntil:
+    visible: "Good .*, ${FIRST_NAME}"
+    timeout: 40000
+- assertVisible: ".*Find your first job.*"

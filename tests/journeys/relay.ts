@@ -30,6 +30,11 @@ export interface Relay {
   readonly close: () => Promise<void>;
   /** The server does the work, but the phone never hears back. */
   readonly loseNextReply: () => void;
+  /**
+   * Loses every reply until it is turned off. On a phone this is the sure one, because the phone may
+   * ask again by itself, and the app asks for the server's commit at any time.
+   */
+  readonly loseReplies: (isOn: boolean) => void;
 }
 
 function commitIn(text: string): string | undefined {
@@ -45,6 +50,7 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
   const seen: Seen[] = [];
   const buildAnswers: BuildAnswer[] = [];
   let losesNextReply = false;
+  let losesReplies = false;
   let servers: Server[] = [];
 
   const pass: RequestListener = (incoming, reply) => {
@@ -55,7 +61,7 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
     const header = incoming.headers["x-questing-app-commit"];
     const appCommit = typeof header === "string" ? header : undefined;
     seen.push({ method, path, appCommit });
-    const losesReply = losesNextReply;
+    const losesReply = losesNextReply || losesReplies;
     losesNextReply = false;
 
     const outgoing = request(new URL(url, serverUrl), { method, headers }, (answer) => {
@@ -94,6 +100,7 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
     buildAnswers,
     close,
     loseNextReply: () => (losesNextReply = true),
+    loseReplies: (isOn) => (losesReplies = isOn),
     open: async () => {
       if (servers.length > 0) return;
       // "localhost" on a phone can mean either address.

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 
 import { phoneTools } from "./phone-journey.ts";
 import { phones } from "./phones.ts";
@@ -15,7 +15,21 @@ import { freePort } from "./wait.ts";
 /** Runs one file of taps with a stand-in for Maestro, which asks the relay like the app would. */
 async function tapsWith(
   standIn: (relayUrl: string) => string,
-  { runner = process.execPath, isOn = true } = {},
+  {
+    runner = process.execPath,
+    isOn = true,
+    code = "",
+    values = {},
+    look = () => undefined,
+  }: {
+    runner?: string;
+    isOn?: boolean;
+    /** A code that was texted before the taps. */
+    code?: string;
+    values?: Record<string, string>;
+    /** Sees the folder for proof once the taps ended, before it goes. */
+    look?: (folder: string) => void;
+  } = {},
 ) {
   const folder = mkdtempSync(join(tmpdir(), "taps-"));
   const server = createServer((_, reply) => reply.end("{}")).listen(0, "127.0.0.1");
@@ -29,6 +43,7 @@ async function tapsWith(
     writeFileSync(join(folder, "maestro"), script);
     chmodSync(join(folder, "maestro"), 0o755);
     process.env.PATH = `${folder}${delimiter}${path}`;
+    if (code) writeFileSync(join(folder, "texts"), JSON.stringify({ phone: "+13075550120", code }));
     await relay.open();
     const phone = {
       ...phones.iphone("none", "none"),
@@ -38,12 +53,16 @@ async function tapsWith(
     const world = {
       serverUrl,
       databaseUrl: "",
-      textsFile: "",
+      textsFile: join(folder, "texts"),
       serverLog: () => "",
       stop: () => undefined,
     };
     const tools = phoneTools({ device: "none", phone, world, relay, proof: folder });
-    await tools.taps("smoke/tabs.yaml");
+    try {
+      await tools.taps("smoke/tabs.yaml", values);
+    } finally {
+      look(join(folder, "1-smoke-tabs.yaml"));
+    }
     return relay.seen.map(({ path: asked }) => asked);
   } finally {
     process.env.PATH = path;
@@ -107,4 +126,77 @@ await test("a Maestro that didn't find a phone that is on starts once more, and 
   // A phone that stopped, and any failure after that, still end the journey at once.
   await assert.rejects(tapsWith(failsUntil(2, notFound), { isOn: false }), /failed/);
   await assert.rejects(tapsWith(failsUntil(2, "Assertion is false")), /failed/);
+});
+
+/** Everything the run prints to its public log while `work` runs, and what it threw. */
+async function printedBy(work: () => Promise<unknown>): Promise<string> {
+  let printed = "";
+  const kept = [process.stdout, process.stderr].map((output) => {
+    const write = output.write.bind(output);
+    // Still written, because the test runner reports through the same output.
+    return mock.method(output, "write", (words: string | Uint8Array) => {
+      printed += String(words);
+      return write(words);
+    });
+  });
+  try {
+    await work();
+  } catch (error) {
+    printed += String(error);
+  } finally {
+    for (const { mock: write } of kept) write.restore();
+  }
+  return printed;
+}
+
+/** A Maestro that shows the code everywhere it can: in both outputs, its report, a log and a picture. */
+const showsCode = (status: number) => () => `
+  const fs = require("node:fs");
+  const { dirname, join } = require("node:path");
+  const code = process.argv.find((word) => word.startsWith("CODE=")).slice(5);
+  const report = process.argv[process.argv.indexOf("--output") + 1];
+  fs.writeFileSync(report, "<failure>No " + code + " on the screen</failure>");
+  fs.writeFileSync(join(dirname(report), "maestro.log"), "Input text " + code);
+  fs.writeFileSync(join(dirname(report), "screen.png"), "a picture");
+  console.error("Typed " + code);
+  process.stdout.write("Typing " + code.slice(0, 3));
+  setTimeout(() => {
+    process.stdout.write(code.slice(3) + " now");
+    process.exitCode = ${String(status)};
+  }, 50);`;
+
+for (const [ending, status] of [
+  ["work", 0],
+  ["fail", 1],
+] as const) {
+  await test(`a sign-in code stays out of the log and the proof when the taps ${ending}`, async () => {
+    const code = "482913";
+    let proof = "";
+    let pictures: string[] = [];
+    const look = (folder: string) => {
+      pictures = globSync("*.png", { cwd: folder });
+      proof = ["report.xml", "maestro.log"]
+        .map((name) => readFileSync(join(folder, name), "utf8"))
+        .join("\n");
+    };
+    const printed = await printedBy(() =>
+      tapsWith(showsCode(status), { code, values: { CODE: code }, look }),
+    );
+    // The hidden words are there, so the code reached Maestro and was found.
+    assert.match(printed, /Typing \[code\] now/);
+    assert.match(printed, /Typed \[code\]/);
+    assert.match(proof, /No \[code\] on the screen[^]*Input text \[code\]/);
+    if (status !== 0) assert.match(printed, /failed\. No \[code\] on the screen/);
+    assert.ok(!`${printed}${proof}`.includes(code));
+    assert.deepEqual(pictures, []);
+  });
+}
+
+await test("taps that were given no code keep their pictures", async () => {
+  let pictures: string[] = [];
+  const look = (folder: string) => (pictures = globSync("*.png", { cwd: folder }));
+  await printedBy(() =>
+    tapsWith(showsCode(0), { code: "482913", values: { CODE: "Afton" }, look }),
+  );
+  assert.deepEqual(pictures, ["screen.png"]);
 });

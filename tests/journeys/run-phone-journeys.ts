@@ -3,11 +3,13 @@
 // Journeys are tests/journeys/<section>/<number>-<name>.phone.ts. Build the server first.
 import { globSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseArgs } from "node:util";
+import { inspect, parseArgs } from "node:util";
 
+import { hideCodes, hideCodesIn } from "./hide-codes.ts";
 import { type PhoneJourney, phoneTools } from "./phone-journey.ts";
 import { phones } from "./phones.ts";
 import { createRelay } from "./relay.ts";
+import { codesIn } from "./texts.ts";
 import { startWorld } from "./world.ts";
 
 const [kind, device, app, proof] = parseArgs({ allowPositionals: true }).positionals;
@@ -38,13 +40,16 @@ for (const file of files) {
   } catch (error) {
     // The other journeys still run, so one red run shows everything that is broken.
     process.exitCode = 1;
+    const hide = (words: string) => hideCodes(words, codesIn(world.textsFile));
     console.error(
       phone.isOn()
-        ? `::error::${file} failed on ${kind}. ${error instanceof Error ? error.message : ""}`
+        ? hide(`::error::${file} failed on ${kind}. ${error instanceof Error ? error.message : ""}`)
         : `::error::The simulated ${kind} stopped by itself during ${file}. That is most likely the machine, not the app.`,
     );
-    console.error(error);
+    console.error(hide(inspect(error)));
   } finally {
+    // Stopping the world takes its texts away.
+    const codes = codesIn(world.textsFile);
     writeFileSync(join(folder, "server.log"), world.serverLog());
     writeFileSync(
       join(folder, "relay.json"),
@@ -58,5 +63,6 @@ for (const file of files) {
       // A phone that stopped has no log to give. The journey has already failed by then.
       console.error("The phone gave no log, so it may have stopped.");
     }
+    hideCodesIn(folder, codes);
   }
 }

@@ -1,0 +1,11 @@
+# After an answer was lost the code is still there, and Continue sends it again.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Enter your code"
+- assertVisible: ${CODE}
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: 'Where do you live\?'
+    timeout: 60000

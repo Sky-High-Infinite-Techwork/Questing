@@ -94,6 +94,17 @@ await test("a lost reply still reached the server, and only the next one is lost
   });
 });
 
+await test("replies stay lost until that is turned off", async () => {
+  await withRelay(async ({ relay, url, reached }) => {
+    relay.loseReplies(true);
+    await assert.rejects(fetch(url, { method: "POST", body: "one" }));
+    await assert.rejects(fetch(url, { method: "POST", body: "two" }));
+    assert.deepEqual(reached, ["one", "two"]);
+    relay.loseReplies(false);
+    assert.equal((await fetch(url)).status, 201);
+  });
+});
+
 await test("a taken port stops the run", async () => {
   await withRelay(async ({ port }) => {
     await assert.rejects(createRelay("http://127.0.0.1:1", port).open(), /can't use port/);
