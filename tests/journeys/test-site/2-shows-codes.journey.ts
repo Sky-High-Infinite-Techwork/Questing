@@ -34,6 +34,8 @@ await test("a code shows in the inbox, only to someone with the password", async
         });
       const goesTo = async (answer: Promise<Response>) => (await answer).headers.get("location");
 
+      assert.equal((await open("x".repeat(3000), "192.0.2.3")).status, 400);
+
       const door = await show();
       assert.match(door, /noindex/);
       assert.match(door, /type="password"/);
