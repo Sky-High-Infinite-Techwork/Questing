@@ -46,7 +46,10 @@ interface BoneProps {
 
 /** One gray shape. It needs a Skeleton around it. */
 export function Bone({ width = "100%", height, radius = 12 }: BoneProps) {
-  const { colors } = useTheme();
+  const { colorMode, colors } = useTheme();
+  // On a dark card the track color all but disappears, so there the shapes are a thin layer of ink.
+  const isDark = colorMode === "dark";
+  const light = isDark ? colors.ink : colors.surface;
   const sweep = use(SweepContext);
   const [size, setSize] = useState(0);
   if (!sweep) throw new Error("A Bone needs a Skeleton around it.");
@@ -55,7 +58,15 @@ export function Bone({ width = "100%", height, radius = 12 }: BoneProps) {
       onLayout={({ nativeEvent }) => {
         setSize(nativeEvent.layout.width);
       }}
-      style={[styles.bone, { width, height, borderRadius: radius, backgroundColor: colors.track }]}
+      style={[
+        styles.bone,
+        {
+          width,
+          height,
+          borderRadius: radius,
+          backgroundColor: isDark ? `${colors.ink}17` : colors.track,
+        },
+      ]}
     >
       <Animated.View
         style={[
@@ -63,7 +74,7 @@ export function Bone({ width = "100%", height, radius = 12 }: BoneProps) {
           {
             // Out of sight at both ends of the sweep, and before the shape's size is known.
             opacity: size === 0 ? 0 : 1,
-            backgroundImage: `linear-gradient(90deg, ${colors.surface}00, ${colors.surface}8C, ${colors.surface}00)`,
+            backgroundImage: `linear-gradient(90deg, ${light}00, ${light}${isDark ? "14" : "8C"}, ${light}00)`,
             transform: [
               { translateX: sweep.interpolate({ inputRange: [0, 1], outputRange: [-size, size] }) },
             ],
