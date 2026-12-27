@@ -13,10 +13,10 @@ const [fence, lawn, gone, roof, shed] = [1, 2, 3, 4, 5].map(quest) as [
 
 export const journey: PhoneJourney = async ({ world, relay, openApp, closeApp, ...phone }) => {
   const server = await startOutboxServer(world.databaseUrl);
-  const appSays = (what: string) =>
-    waitUntil(`the app to say "${what}"`, 90_000, () => {
+  const appSays = (...what: string[]) =>
+    waitUntil(`the app to say "${what.join('" or "')}"`, 90_000, () => {
       if (server.said.startsWith("failed")) throw new Error(server.said);
-      return server.said === what;
+      return what.includes(server.said);
     }).catch((error: unknown) => {
       throw new Error(`The app last said "${server.said}".`, { cause: error });
     });
@@ -67,7 +67,8 @@ export const journey: PhoneJourney = async ({ world, relay, openApp, closeApp, .
     // Lee's unsent save never goes out while Alex is signed in, and goes as Lee's afterwards.
     server.mode = "silent";
     server.save(shed);
-    await appSays("lee/refused,held,waiting");
+    // The server answered a moment ago, so the phone may try first and be unsure it got there.
+    await appSays("lee/refused,held,unsure", "lee/refused,held,waiting");
     server.signIn("admin");
     await appSays("admin/nothing");
     server.mode = "answers";
