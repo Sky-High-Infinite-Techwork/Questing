@@ -1,0 +1,78 @@
+// The input under every box a person types in. It never writes in the box while they type.
+//
+// On an iPhone that hangs for a moment, letters wait in line. If the app sets the box's text then,
+// the phone puts a waiting letter in during that write, and React Native takes no notice of it. The
+// letter is lost, or the next ones land in the wrong place. React Native's own `value` sets the text
+// after nearly every first letter, so this keeps the text in the box and only listens.
+import { type Ref, useRef, useState } from "react";
+import {
+  StyleSheet,
+  TextInput,
+  type TextInputInstance,
+  type TextInputProps,
+  useWindowDimensions,
+} from "react-native";
+
+interface Props extends Omit<TextInputProps, "value" | "defaultValue" | "onChangeText"> {
+  ref?: Ref<TextInputInstance>;
+  /** What the box should say. */
+  value: string;
+  onChangeText: (typed: string) => void;
+  /** Only the digits count. Brackets, dashes and commas are put in when the person leaves the box. */
+  isNumber?: boolean | undefined;
+}
+
+const digits = (text: string) => text.replace(/\D/g, "");
+
+export function TypedInput({
+  value,
+  onChangeText,
+  isNumber = false,
+  onFocus,
+  onBlur,
+  style,
+  ...rest
+}: Props) {
+  const { fontScale } = useWindowDimensions();
+  const isTyping = useRef(false);
+  /** What the person typed, while the app agrees with it. Null when the box says `value`. */
+  const [typed, setTyped] = useState<string | null>(null);
+  /** The text React Native was last given. It writes in the box when this changes. */
+  const [given, setGiven] = useState(value);
+
+  // Text the app didn't take, or changed itself, still has to be put right at once.
+  const isKept =
+    typed !== null && (typed === value || (isNumber && digits(typed) === digits(value)));
+  if (typed !== null && !isKept) setTyped(null);
+  if (!isKept && given !== value) setGiven(value);
+
+  // A new look makes React Native write the text it was last given, so it gets what is there now.
+  const { color, fontSize, fontFamily, fontWeight } = StyleSheet.flatten(style) ?? {};
+  const look = [color, fontSize, fontFamily, fontWeight, fontScale].map(String).join();
+  const [lastLook, setLastLook] = useState(look);
+  if (look !== lastLook) {
+    setLastLook(look);
+    if (isKept) setGiven(typed);
+  }
+
+  return (
+    <TextInput
+      {...rest}
+      {...(isKept ? { defaultValue: given } : { value })}
+      style={style}
+      onChangeText={(next) => {
+        if (isTyping.current) setTyped(next);
+        onChangeText(next);
+      }}
+      onFocus={(event) => {
+        isTyping.current = true;
+        onFocus?.(event);
+      }}
+      onBlur={(event) => {
+        isTyping.current = false;
+        setTyped(null);
+        onBlur?.(event);
+      }}
+    />
+  );
+}

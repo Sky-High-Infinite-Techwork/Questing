@@ -5,7 +5,6 @@ import {
   AccessibilityInfo,
   Pressable,
   StyleSheet,
-  TextInput,
   type TextInputInstance,
   useWindowDimensions,
   View,
@@ -14,6 +13,7 @@ import Svg, { Path } from "react-native-svg";
 
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
+import { TypedInput } from "./typed-input";
 
 const COMMON = [25, 50, 100, 250, 500];
 
@@ -205,7 +205,7 @@ function TypedDistance({ shown, onType, onDone }: TypedProps) {
         }}
         style={styles.typed}
       >
-        <TextInput
+        <TypedInput
           ref={input}
           accessibilityLabel="How far you will go, in miles"
           value={shown}
@@ -217,6 +217,7 @@ function TypedDistance({ shown, onType, onDone }: TypedProps) {
             setIsTyping(false);
             onDone();
           }}
+          isNumber
           inputMode="numeric"
           autoComplete="off"
           selectTextOnFocus
