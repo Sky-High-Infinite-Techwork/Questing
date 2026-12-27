@@ -216,8 +216,11 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME" "$RUNNER_TEMP/proof"
           echo no | avdmanager create avd --name journey --package "$PHONE_SYSTEM" --device "$PHONE_MODEL" > /dev/null
           df -h / | tail -1
+          emulator -version | head -1
+          # The older "swiftshader_indirect" way of drawing crashes the whole phone now and then:
+          # https://github.com/expo/eas-cli/issues/4928
           log="$RUNNER_TEMP/proof/emulator.log"
-          nohup emulator -avd journey -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none -memory 4096 > "$log" 2>&1 &
+          nohup emulator -avd journey -no-window -gpu swangle_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none -memory 4096 > "$log" 2>&1 &
           phone=$!
           give_up_at=$((SECONDS + 420))
           until [ "$(adb shell getprop sys.boot_completed 2> /dev/null)" = 1 ]; do
