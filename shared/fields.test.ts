@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cents, jobPlace, moment, usPhone, words } from "./fields.ts";
+import { cents, jobPlace, moment, travelRadius, usPhone, words } from "./fields.ts";
 
 test("a US number comes out the same however it was typed", () => {
   for (const typed of ["(307) 555-0100", "307.555.0100", "+1 307 555 0100", "13075550100"]) {
@@ -26,6 +26,15 @@ test("money is whole cents that the database can hold", () => {
   assert.equal(cents.safeParse(0).success, true);
   for (const amount of [-1, 10.5, "100", 2 ** 31, Number.NaN]) {
     assert.equal(cents.safeParse(amount).success, false, String(amount));
+  }
+});
+
+test("a person can go as far as they like, in whole miles that the database can hold", () => {
+  for (const miles of [1, 25, 501, 3000, 2 ** 31 - 1]) {
+    assert.equal(travelRadius.safeParse(miles).success, true, String(miles));
+  }
+  for (const miles of [0, -5, 10.5, "25", "", null, 2 ** 31, Number.NaN, Infinity]) {
+    assert.equal(travelRadius.safeParse(miles).success, false, String(miles));
   }
 });
 

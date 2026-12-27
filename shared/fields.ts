@@ -70,8 +70,8 @@ export const jobPlace = position.extend({
   state: stateCode,
 });
 
-/** How far a worker will go, in miles. */
-export const travelRadius = z.int().min(1).max(500);
+/** How far a worker will go, in miles. There is no limit. The cap is what the database column holds. */
+export const travelRadius = z.int32().min(1);
 
 export const emergencyContact = z.object({
   name: words(100),
