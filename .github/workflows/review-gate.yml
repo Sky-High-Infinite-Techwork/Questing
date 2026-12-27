@@ -1,0 +1,65 @@
+# Runs the review gate and posts its answer as the `review-gate` status on the exact commit.
+# Every event below uses main's copy of this file, and the job checks out main. It never runs code from a pull request.
+# Do not add `pull_request` or `merge_group` here: those run the copy that is being reviewed.
+name: Review gate
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review, labeled, unlabeled]
+    branches:
+      - main
+  # Results are comments, so a new, changed or deleted one can change the answer.
+  issue_comment:
+    types: [created, edited, deleted]
+  # The pause-all switch.
+  issues:
+    types: [labeled, unlabeled, closed, reopened]
+  # The merge queue, and checks the gate reads.
+  workflow_run:
+    workflows: [Full checks, Soft checks, Phone journeys]
+    types: [requested, completed]
+  # When the gate changes, every open pull request gets a new answer.
+  push:
+    branches:
+      - main
+    paths:
+      - tools/post-result/**
+      - .github/workflows/review-gate.yml
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  checks: read
+  statuses: write
+
+jobs:
+  # Never name this job `review-gate`. GitHub counts a skipped job as a pass for a required check of the same name.
+  review-gate-run:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request_target' &&
+        (!github.event.label || contains(fromJSON('["pause-all", "speed-fix"]'), github.event.label.name))) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+        (contains(github.event.comment.body, '<!-- questing-result') ||
+         contains(github.event.comment.body, '<!-- questing-speed-proof') ||
+         contains(github.event.changes.body.from, '<!-- questing-result') ||
+         contains(github.event.changes.body.from, '<!-- questing-speed-proof'))) ||
+      (github.event_name == 'issues' &&
+        (github.event.label.name == 'pause-all' ||
+         (!github.event.label && contains(github.event.issue.labels.*.name, 'pause-all')))) ||
+      (github.event_name == 'workflow_run' &&
+        ((github.event.workflow_run.event == 'merge_group' && github.event.workflow_run.name == 'Full checks') ||
+         (github.event.workflow_run.event == 'pull_request' && github.event.action == 'completed')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: tools/post-result
+      - name: Run the gate and post its answer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/post-result/gate_check.py
