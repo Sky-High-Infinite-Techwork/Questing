@@ -56,7 +56,7 @@ Post a result, with findings in a file:
 python3 tools/post-result/post_result.py result --pr 28 --role probe --sha <40-char sha> --seat brother --provider human --model human --verdict pass --final --file findings.md
 ```
 
-Use `--final` only for the big final pass on the section-to-main PR.
+Add `--final` to every critic, shield and probe result on a PR into main, after the full check. A pass without it is not posted there. The gate skips one that was posted another way: it holds no place, so its seat or another can still post a final one on the same commit. A fail always posts and always blocks, final or not.
 
 A final probe pass must fill in these four lines in its findings, each with its answer on the same line:
 
@@ -104,8 +104,8 @@ Add `--dry-run` to check and print without posting.
 
 ## The gate check
 
-- On a PR into main, critic, shield and probe each need a pass on the current head, marked `Final: yes`, from a seat other than the builder. A final probe pass also needs its four lines filled in, as above.
-- A risky PR into main needs two passes per role, from two different seats. A seat that passes twice counts once. At least one passing reviewer must be from a different company than the builder, or a human.
+- On a PR into main, critic, shield and probe each need a pass on the current head from a seat other than the builder. Only a pass marked `Final: yes` counts, on a risky PR too, where both must be. The gate names each pass it left out, and why. A final probe pass also needs its four lines filled in, as above.
+- A risky PR into main needs two final passes per role, from two different seats. A seat that passes twice counts once. At least one passing reviewer must be from a different company than the builder, or a human.
 - A PR into a section branch needs no role results. The gate reads its checks instead: every check on the head must be finished and passing, and `soft-checks` or `full-checks` must be one of them. A fail result on the head still blocks.
 - A compliance fail blocks. A missing compliance result does not.
 - A section PR into main (only a branch whose name starts with `section/` counts as one) also needs one `plan-check` pass on the current head. **This proves only that a trusted seat recorded it.** The gate can't open the link or judge the plan. It never takes the proof from the PR's text. A pass that used the builder's model doesn't count here, on a risky PR too.
