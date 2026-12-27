@@ -12,6 +12,9 @@ const common = [
   "bad_input",
   "too_many_tries",
   "server_error",
+  "update_needed",
+  "still_running",
+  "taken_back",
 ];
 
 test("every action lists each of its own failures once, in snake case", async () => {

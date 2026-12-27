@@ -2,19 +2,16 @@
 // section's code runs, and checks the answer before it leaves.
 import { constants } from "node:os";
 
-import {
-  type Action,
-  actionHeaders,
-  type ActionResult,
-  type CommonFailure,
-} from "@questing/shared/action";
+import { type Action, actionHeaders, type ActionResult } from "@questing/shared/action";
 import * as safety from "@questing/shared/actions/safety";
 import { isTooOld } from "@questing/shared/app-version";
 import { id, moment } from "@questing/shared/fields";
 
 import type { PrismaClient } from "../../prisma/generated/client.ts";
 import type { FindPerson, RegisteredAction, RegisteredActions } from "./handlers.ts";
+import { isCommon, refuse, statusOf } from "./refuse.ts";
 import { runOnce } from "./repeat/run-once.ts";
+import { runOutside } from "./repeat/run-outside.ts";
 
 const { errno } = constants;
 
@@ -23,25 +20,6 @@ const answersAnyVersion = new Set(["signOut", ...Object.keys(safety)]);
 
 /** Far above the longest real input. Photos and videos never travel inside an action. */
 const longestBody = 100_000;
-
-const refusals: Record<CommonFailure, { status: number; message: string }> = {
-  not_signed_in: { status: 401, message: "Please sign in and try again." },
-  not_allowed: { status: 403, message: "You can't do that." },
-  not_found: { status: 404, message: "We couldn't find that. Update the app and try again." },
-  bad_input: { status: 400, message: "Something is missing or not right. Check it and try again." },
-  too_many_tries: { status: 429, message: "Too many tries. Wait a bit and try again." },
-  // A handler can fail after it saved something, so this never says that nothing happened.
-  server_error: {
-    status: 500,
-    message: "Something went wrong, so this may not have gone through. Check before you try again.",
-  },
-  update_needed: {
-    status: 426,
-    message: "Update Questing to keep going. Anything waiting to send is safe on this phone.",
-  },
-  still_running: { status: 409, message: "This is still going through. Give it a few seconds." },
-  taken_back: { status: 409, message: "You took this back, so it didn't go through." },
-};
 
 export interface ActionSetup {
   readonly actions: RegisteredActions;
@@ -87,24 +65,26 @@ async function runAction(
   const sent = await readJson(request);
   const input = contract.input.safeParse(sent);
   if (!input.success) return refuse("bad_input");
-  if (handler.kind !== "write") {
+  if (handler.kind !== "write" && handler.kind !== "write_outside") {
     return checkResult(contract, await handler.run(input.data, person));
   }
   const requestId = id.safeParse(request.headers.get(actionHeaders.requestId));
   const happenedAt = moment.safeParse(request.headers.get(actionHeaders.happenedAt));
   if (!requestId.success || !happenedAt.success) return refuse("bad_input");
-  const answer = await runOnce(db, {
+  const write = {
     name,
-    handler,
     person,
     sent,
     input: input.data,
-    requestId: requestId.data,
+    // The database takes both cases as one id. An outside service may not.
+    requestId: requestId.data.toLowerCase(),
     happenedAt: new Date(happenedAt.data),
     arrivedAt,
-    checkResult: (result) => checkResult(contract, result),
-  });
-  return answer === "other_input" ? refuse("bad_input") : answer;
+    checkResult: (result: unknown) => checkResult(contract, result),
+  };
+  return handler.kind === "write"
+    ? runOnce(db, { ...write, handler })
+    : runOutside(db, { ...write, handler, clock });
 }
 
 /** Keeps only what the contract lists, so a private field cannot slip out. */
@@ -117,7 +97,7 @@ function checkResult(contract: Action, result: unknown): ActionResult<Action> {
       result.ok === false &&
       "code" in result &&
       typeof result.code === "string" &&
-      (contract.failures.includes(result.code) || Object.hasOwn(refusals, result.code)) &&
+      (contract.failures.includes(result.code) || isCommon(result.code)) &&
       "message" in result &&
       typeof result.message === "string" &&
       result.message.trim() !== ""
@@ -153,20 +133,11 @@ async function readJson(request: Request): Promise<unknown> {
   }
 }
 
-function refuse(code: CommonFailure): ActionResult<Action> {
-  return { ok: false, code, message: refusals[code].message };
-}
-
 function respond(result: ActionResult<Action>): Response {
   return Response.json(result, {
     status: result.ok ? 200 : statusOf(result.code),
     headers: { "Cache-Control": "no-store" },
   });
-}
-
-/** A section's own failure, like a wrong code, is an expected answer. */
-function statusOf(code: string): number {
-  return Object.hasOwn(refusals, code) ? refusals[code as CommonFailure].status : 422;
 }
 
 /** Error kinds and codes from our tools. Nothing else is logged, because it can hold what a person typed. */

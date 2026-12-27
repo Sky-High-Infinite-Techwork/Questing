@@ -6,8 +6,8 @@ import { test, type TestContext } from "node:test";
 import * as settings from "@questing/shared/actions/settings";
 
 import { withTestDatabase } from "../../../../tests/database.ts";
-import { answerAction } from "../answer.ts";
 import { refuseAndSave, registerActions, type SignedInPerson } from "../handlers.ts";
+import { sendTap } from "./send-tap.ts";
 
 const now = new Date("2027-01-04T19:00:00Z");
 const tapped = "2027-01-04T18:30:00.000Z";
@@ -82,23 +82,8 @@ function makeWorld(db: Database, people: { poster: { id: string }; worker: { id:
     handle: (next: typeof handler) => {
       handler = next;
     },
-    send: async ({ input = rake, id = null, at = tapped, as, name = "addTool" }: Sent) => {
-      const headers = new Headers({
-        "content-type": "application/json",
-        authorization: `Bearer ${as ?? "poster"}`,
-      });
-      if (id !== null) headers.set("x-questing-request", id);
-      if (at !== null) headers.set("x-questing-happened-at", at);
-      const body = JSON.stringify(input);
-      const request = new Request("https://questing.test", { method: "POST", body, headers });
-      const response = await answerAction(request, name, {
-        actions,
-        findPerson,
-        db,
-        clock: () => now,
-      });
-      return (await response.json()) as { ok: boolean; code?: string };
-    },
+    send: ({ input = rake, id = null, at = tapped, as = "poster", name = "addTool" }: Sent) =>
+      sendTap({ actions, findPerson, db, clock: () => now }, { name, input, id, at, as }),
   };
 }
 
@@ -270,6 +255,23 @@ await repeatTest("fields in another order are still the same input", async (worl
   assert.equal(other.code, "bad_input");
 });
 
+await repeatTest(
+  "an id in capitals is the same id, and handlers get it in small ones",
+  async (world) => {
+    const id = randomUUID();
+    const reached: string[] = [];
+    world.handle({
+      run: (input, _person, { requestId }) => {
+        reached.push(requestId);
+        return Promise.resolve({ ok: true, data: input });
+      },
+    });
+    await world.send({ id: id.toUpperCase() });
+    await world.send({ id });
+    assert.deepEqual(reached, [id]);
+  },
+);
+
 await repeatTest("one person's id tells another person nothing", async (world) => {
   const id = randomUUID();
   await world.send({ id });
@@ -280,7 +282,14 @@ await repeatTest("one person's id tells another person nothing", async (world) =
 
 await repeatTest("a write without a proper id or time is refused before it runs", async (world) => {
   const id = randomUUID();
-  for (const sent of [{}, { id: "7" }, { id, at: null }, { id, at: "yesterday" }]) {
+  const yearZero = "0000-01-04T19:00:00Z";
+  for (const sent of [
+    {},
+    { id: "7" },
+    { id, at: null },
+    { id, at: "yesterday" },
+    { id, at: yearZero },
+  ]) {
     assert.equal((await world.send(sent)).code, "bad_input", JSON.stringify(sent));
   }
   assert.equal(world.runs(), 0);

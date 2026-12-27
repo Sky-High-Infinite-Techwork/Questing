@@ -10,6 +10,7 @@ import * as maps from "@questing/shared/actions/maps";
 import * as pay from "@questing/shared/actions/pay";
 import * as posting from "@questing/shared/actions/posting";
 import * as regulars from "@questing/shared/actions/regulars";
+import * as repeat from "@questing/shared/actions/repeat";
 import * as safety from "@questing/shared/actions/safety";
 import * as search from "@questing/shared/actions/search";
 import * as settings from "@questing/shared/actions/settings";
@@ -27,6 +28,7 @@ export const contracts = {
   ...pay,
   ...posting,
   ...regulars,
+  ...repeat,
   ...safety,
   ...search,
   ...settings,

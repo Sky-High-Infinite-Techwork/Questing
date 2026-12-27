@@ -36,6 +36,49 @@ export interface WriteHandler<A extends Action> {
   run(input: CheckedInput<A>, person: SignedInPerson, tools: WriteTools): Promise<ActionResult<A>>;
 }
 
+/** What the service said it did. Anything that isn't a sure yes or no, like a timeout, is "unclear". */
+type ServiceAnswer =
+  | {
+      readonly said: "yes";
+      /** What the service calls the thing it made, like a hold's id. */
+      readonly reference: string;
+    }
+  | { readonly said: "no"; readonly reason: string }
+  | { readonly said: "unclear" };
+
+/** For the timed job as well as the phone, so there may be no sign-in. */
+type OutsidePerson = Pick<SignedInPerson, "accountId">;
+
+/**
+ * Calls an outside service, such as a card hold, and changes our database. The steps can each run
+ * again after a crash or a lost reply, so the service must do one thing for each key.
+ * None may reach main before the timed job that finishes requests whose phone never comes back.
+ */
+export interface WriteOutsideHandler<A extends Action> {
+  readonly who: "signed_in";
+  readonly kind: "write_outside";
+  /** Runs once, before anything is saved or called. It only reads or checks, and may refuse. */
+  before?(input: CheckedInput<A>, person: OutsidePerson): Promise<Refusal<A> | null>;
+  /** Calls the service. With `askFirst`, find what it did for this key, and call only if nothing. */
+  call(
+    input: CheckedInput<A>,
+    person: OutsidePerson,
+    tools: { readonly key: string; readonly askFirst: boolean },
+  ): Promise<ServiceAnswer>;
+  /**
+   * Saves what came of it. It checks again that the change is allowed, because time has passed.
+   * A refusal undoes every change made here, unless it comes from refuseAndSave.
+   */
+  save(
+    input: CheckedInput<A>,
+    person: OutsidePerson,
+    answer: Exclude<ServiceAnswer, { said: "unclear" }>,
+    tools: WriteTools,
+  ): Promise<ActionResult<A>>;
+  /** Undoes a "yes" that save refused, like releasing the hold. Undoing it twice does no harm. */
+  undo(reference: string): Promise<"undone" | "unclear">;
+}
+
 /**
  * Every action must say who may use it, so none is left open by accident. It also says what a
  * repeat does: "read" loads something, "safe" is harmless to run again by its own design, and
@@ -52,7 +95,8 @@ type Handler<A extends Action> =
       readonly kind: "read" | "safe";
       run(input: CheckedInput<A>): Promise<ActionResult<A>>;
     }
-  | WriteHandler<A>;
+  | WriteHandler<A>
+  | WriteOutsideHandler<A>;
 
 /** For a write that refuses and still changes something by design. Its changes are kept. */
 export function refuseAndSave<Refused extends { readonly ok: false }>(refusal: Refused) {

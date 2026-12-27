@@ -44,6 +44,11 @@ test("a moment must be in UTC", () => {
   assert.equal(moment.safeParse("2027-01-04").success, false);
 });
 
+test("a moment can't be in year 0, which the database refuses", () => {
+  assert.equal(moment.safeParse("0001-01-01T00:00:00Z").success, true);
+  assert.equal(moment.safeParse("0000-12-31T23:59:59Z").success, false);
+});
+
 test("a place must be on the map", () => {
   const place = {
     address: "1 Main St",
