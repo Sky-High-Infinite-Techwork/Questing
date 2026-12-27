@@ -48,6 +48,16 @@ test("onboarding needs a reason to be here and the promise", () => {
   );
 });
 
+test("finding work needs a kind of work, and each kind only once", () => {
+  const fits = (change: object) =>
+    finishOnboarding.input.safeParse({ ...answers, ...change }).success;
+  assert.equal(fits({ jobTypes: [] }), false);
+  assert.equal(fits({ jobTypes: ["Yard work", "Yard work"] }), false);
+  assert.equal(fits({ jobTypes: ["Yard work", " Yard work "] }), false);
+  assert.equal(fits({ jobTypes: ["Yard work", "Snow removal"] }), true);
+  assert.equal(fits({ findsWork: false, postsQuests: true, jobTypes: [] }), true);
+});
+
 test("the ID check only opens a secure page", () => {
   assert.equal(startIdCheck.output.safeParse({ checkUrl: "https://id.example/a" }).success, true);
   assert.equal(startIdCheck.output.safeParse({ checkUrl: "http://id.example/a" }).success, false);

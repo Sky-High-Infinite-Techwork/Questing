@@ -114,7 +114,8 @@ export function Welcome({ hasEnded, onStart, onLogIn }: Props) {
             { fontSize: TERMS * textScale, lineHeight: TERMS * 1.45 * textScale },
           ]}
         >
-          By continuing you agree to the Terms of Service and Privacy Policy.
+          {/* SIGN-OFF S4: what people agree to by continuing. */}
+          Waiting for sign-off
         </Text>
         <BuildLine />
       </View>

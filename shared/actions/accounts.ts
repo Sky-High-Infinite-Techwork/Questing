@@ -20,7 +20,7 @@ export const requestSignUpCode = defineAction({
 export const signUp = defineAction({
   input: newPerson.extend({ code }),
   output: signedIn,
-  failures: ["wrong_code", "code_expired", "number_taken"],
+  failures: ["wrong_code", "code_expired"],
 });
 
 export const requestLogInCode = defineAction({
@@ -57,6 +57,14 @@ export const finishOnboarding = defineAction({
     .refine((answers) => answers.findsWork || answers.postsQuests, {
       path: ["findsWork"],
       error: "Pick at least one.",
+    })
+    .refine((answers) => !answers.findsWork || answers.jobTypes.length > 0, {
+      path: ["jobTypes"],
+      error: "Pick at least one kind of work.",
+    })
+    .refine((answers) => new Set(answers.jobTypes).size === answers.jobTypes.length, {
+      path: ["jobTypes"],
+      error: "Pick each kind of work once.",
     }),
   output: z.object({ accountId: id }),
   failures: ["outside_area"],
