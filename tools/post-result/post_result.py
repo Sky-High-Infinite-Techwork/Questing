@@ -1061,17 +1061,11 @@ def phone_problems(repo, pull, number, token, needed):
 
 def ci_problems(repo, sha, token, base="", label="speed-fix"):
     """Every check run on the head must be finished and pass. No checks means not proven."""
-    runs, page = [], 1
-    while True:
-        try:
-            data = api("GET", "/repos/%s/commits/%s/check-runs?per_page=100&page=%d" % (repo, sha, page), token) or {}
-        except Refused:
-            return [label + ": could not read CI checks on this head"]
-        batch = data.get("check_runs") or []
-        runs.extend(r for r in batch if r.get("name") != GATE_JOB)
-        if len(batch) < 100:
-            break
-        page += 1
+    try:
+        listed = whole_list("/repos/%s/commits/%s/check-runs?filter=latest" % (repo, sha), "check_runs", token)
+    except Refused as err:
+        return ["%s: could not read CI checks on this head (%s)" % (label, err)]
+    runs = [r for r in listed if r.get("name") != GATE_JOB]
     if not runs:
         return [label + ": no CI checks found on this head, so tests are not proven to pass"]
     bad = []

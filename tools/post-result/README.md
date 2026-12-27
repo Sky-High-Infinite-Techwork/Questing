@@ -132,7 +132,7 @@ It only reports for now. It is not a required check, so a red `review-gate` does
 - **pending**: only on the merge queue's commit, while the full checks run. The reviews are read once more when they finish.
 - **error**: it could not read the PR or the job issue. That is never a pass.
 
-It looks again when a result is posted, changed or deleted, when a PR's checks finish, after an edit to the PR, when pause-all goes on or off on an issue, and when the gate changes on main. A new PR or a push gets its answer when its first check finishes, usually within a minute. A fail that comes in while the PR is in the queue turns the queue's commit red too.
+It looks again when a result is posted, changed or deleted, when a PR's checks finish, when its simulated phones start (so an old green goes away when they run again), after an edit to the PR, when pause-all goes on or off on an issue, and when the gate changes on main. A new PR or a push gets its answer when its first check finishes, usually within a minute. A fail that comes in while the PR is in the queue turns the queue's commit red too.
 
 A change on the job issue, such as a claim or the risky label, does not start it, so an old red or an old green can stay until the next look. Run its last run again from the Actions page, or edit the PR's text. The merge queue always looks again.
 

@@ -1564,6 +1564,20 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("no CI checks", out)
 
+    def test_a_list_of_checks_that_is_cut_short_is_never_a_pass(self):
+        class Short(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                data = super().__call__(method, path, token, body)
+                if "/check-runs" in path:
+                    data["total_count"] += 1  # one more check than GitHub listed: it could be the unfinished one
+                return data
+        for labels, comments in (((), ()), (("speed-fix",), self.speed_comments())):
+            for github, want in ((FakeGitHub, 0), (Short, 1)):
+                code, out, _ = run(github(comments=list(comments), base="section/posting", labels=list(labels),
+                                          checks=self.OK_CHECKS), "gate", "--pr", "24")
+                self.assertEqual(code, want, out)
+            self.assertIn("could not read CI checks on this head (GitHub gave only", out)
+
     def test_speed_fix_detected_from_linked_issue_label(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
         body = BODY + "\nFixes #12"

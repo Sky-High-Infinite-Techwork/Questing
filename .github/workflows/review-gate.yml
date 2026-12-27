@@ -16,6 +16,7 @@ on:
   workflow_run:
     workflows: [Full checks, Soft checks, Phone journeys, Review gate nudge]
     # GitHub sends no `requested` when a run is started again, so `in_progress` is what tells about a re-run.
+    # Phones that start again make an old green wrong at once. They are told by file, because each run has its own title.
     types: [requested, in_progress, completed]
   # When the gate changes, every open pull request gets a new answer.
   push:
@@ -49,7 +50,9 @@ jobs:
       (github.event_name == 'workflow_run' &&
         ((github.event.workflow_run.event == 'merge_group' && github.event.workflow_run.name == 'Full checks') ||
          (github.event.workflow_run.event == 'pull_request' && github.event.action == 'completed' &&
-          github.event.workflow_run.conclusion != 'skipped')))
+          github.event.workflow_run.conclusion != 'skipped') ||
+         (github.event.workflow_run.event == 'pull_request' && github.event.action == 'in_progress' &&
+          contains(github.event.workflow_run.path, '/phone-journeys.yml'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
