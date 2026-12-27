@@ -69,7 +69,7 @@ class Board:
         if "labels=pause-all" in path:
             return [{"number": n} for n in self.paused]
         if "/check-runs" in path:
-            return {"check_runs": self.checks}
+            return {"total_count": len(self.checks), "check_runs": self.checks}
         if "/issues/5/comments" in path:
             return self.claims
         if path.endswith("/issues/5"):
@@ -561,9 +561,9 @@ class WaitTests(unittest.TestCase):
         def pages(method, path, token, body=None):
             if "/check-runs" in path:
                 if path.endswith("&page=1"):
-                    return {"check_runs": GREEN * 50}
+                    return {"total_count": 101, "check_runs": GREEN * 50}
                 self.assertTrue(path.endswith("&page=2"), path)
-                return {"check_runs": [dict(GREEN[0], name="phone", conclusion="failure")]}
+                return {"total_count": 101, "check_runs": [dict(GREEN[0], name="phone", conclusion="failure")]}
             return board(method, path, token, body)
 
         with mock.patch.object(self, "board", pages):

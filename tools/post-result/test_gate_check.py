@@ -458,9 +458,17 @@ class TheWorkflow(unittest.TestCase):
 
     def test_a_pull_requests_checks_count_once_they_end_and_only_if_they_ran(self):
         """A skipped run changes no answer, and every look costs calls to GitHub."""
-        rule = re.search(r"\(github\.event\.workflow_run\.event == 'pull_request'(.*?)\)\)", WORKFLOW, re.S).group(1)
-        self.assertEqual(" ".join(rule.split()), "&& github.event.action == 'completed' && "
-                         "github.event.workflow_run.conclusion != 'skipped'")
+        rules = re.findall(r"\(github\.event\.workflow_run\.event == 'pull_request'(.*?)\) \|\|", WORKFLOW, re.S)
+        self.assertEqual([" ".join(rule.split()) for rule in rules], [
+            "&& github.event.action == 'completed' && github.event.workflow_run.conclusion != 'skipped'"])
+
+    def test_phones_that_start_again_are_looked_at_before_they_finish(self):
+        """An old green must not stay while the phones run again. The file tells which run it is: its name is a title."""
+        rule = re.search(r"\|\|\s+\(github\.event\.workflow_run\.event == 'pull_request'"
+                         r"((?:(?!\|\|).)*)\)\)\)\n    runs-on:", WORKFLOW, re.S).group(1)
+        self.assertEqual(" ".join(rule.split()), "&& github.event.action == 'in_progress' && "
+                         "contains(github.event.workflow_run.path, '/phone-journeys.yml')")
+        self.assertTrue(os.path.exists(os.path.join(WORKFLOWS, "phone-journeys.yml")))
 
     def test_no_workflow_uses_the_event_github_blocks(self):
         """GitHub ends a `pull_request_target` run in a public repository before it starts."""
