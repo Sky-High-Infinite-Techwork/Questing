@@ -99,9 +99,11 @@ It only reports for now. It is not a required check, so a red `review-gate` does
 - **pending**: only on the merge queue's commit, while the full checks run. The reviews are read once more when they finish.
 - **error**: it could not read the PR or the job issue. That is never a pass.
 
-It looks again when a result is posted, changed or deleted, after a push or an edit to the PR, when a PR's checks finish, when pause-all goes on or off, and when the gate changes on main. A fail that comes in while the PR is in the queue turns the queue's commit red too.
+It looks again when a result is posted, changed or deleted, when a PR's checks finish, after an edit to the PR, when pause-all goes on or off on an issue, and when the gate changes on main. A new PR or a push gets its answer when its first check finishes, usually within a minute. A fail that comes in while the PR is in the queue turns the queue's commit red too.
 
 A change on the job issue, such as a claim or the risky label, does not start it, so an old red or an old green can stay until the next look. Run its last run again from the Actions page, or edit the PR's text. The merge queue always looks again.
+
+GitHub blocks `pull_request_target` in public repos, so `review-gate-nudge.yml` passes on edits and labels instead. It does nothing itself. When it ends, the gate looks again. A PR from a fork gets its first answer when a result is posted on it.
 
 On the queue's commit, the status link ends in a note such as `#full-checks-123-1-done`: the full checks run, its attempt, and whether it finished. Later looks read these notes, because GitHub's own record can lag behind. Leave them in place.
 

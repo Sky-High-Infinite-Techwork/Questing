@@ -82,10 +82,7 @@ def open_pulls(repo, token):
 
 def targets(name, event, repo, token):
     """(PR numbers, Queued or None) this event may change the answer for."""
-    if name == "pull_request_target":
-        if (event.get("label") or {}).get("name") != "pause-all":
-            return [event["pull_request"]["number"]], None
-    elif name == "issue_comment":
+    if name == "issue_comment":
         return [event["issue"]["number"]] if event["issue"].get("pull_request") else [], None
     elif name == "workflow_run":
         run = event["workflow_run"]

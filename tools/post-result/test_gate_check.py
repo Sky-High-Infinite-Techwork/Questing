@@ -88,7 +88,10 @@ def fire(repo, name, event):
 
 
 def push(repo):
-    return fire(repo, "pull_request_target", {"action": "synchronize", "pull_request": {"number": 24}})
+    """A new pull request or a push reaches the gate when one of the checks it starts ends."""
+    return fire(repo, "workflow_run", {"action": "completed", "workflow_run": {
+        "id": 71, "run_attempt": 1, "event": "pull_request", "head_branch": "work", "head_sha": HEAD,
+        "pull_requests": [{"number": 24}]}})
 
 
 def comment(repo, number=24, is_pull=True):
@@ -399,17 +402,15 @@ class InTheMergeQueue(unittest.TestCase):
 
 class OtherEvents(unittest.TestCase):
     def test_pause_all_reaches_every_open_pull_request_and_the_queue(self):
-        for name, event in (("issues", {"action": "labeled"}),
-                            ("pull_request_target", {"label": {"name": "pause-all"}, "pull_request": {"number": 9}})):
-            repo = Repo(comments=reviews(), queue=[(BRANCH, GROUP)])
-            comment(repo)
-            repo.paused_issues = [5]
-            fire(repo, name, event)
-            self.assertEqual(repo.on(HEAD)[0], "failure")
-            self.assertEqual(repo.on(GROUP)[0], "failure")
-            repo.paused_issues = []
-            fire(repo, name, event)
-            self.assertEqual(repo.on(HEAD)[0], "success")
+        repo = Repo(comments=reviews(), queue=[(BRANCH, GROUP)])
+        comment(repo)
+        repo.paused_issues = [5]
+        fire(repo, "issues", {"action": "labeled"})
+        self.assertEqual(repo.on(HEAD)[0], "failure")
+        self.assertEqual(repo.on(GROUP)[0], "failure")
+        repo.paused_issues = []
+        fire(repo, "issues", {"action": "labeled"})
+        self.assertEqual(repo.on(HEAD)[0], "success")
 
     def test_an_unknown_event_does_not_touch_every_pull_request(self):
         repo = Repo()
@@ -447,8 +448,21 @@ class TheWorkflow(unittest.TestCase):
 
     def test_it_only_starts_from_mains_copy(self):
         events = re.findall(r"^  (\w+):$", WORKFLOW.split("\non:\n")[1].split("\npermissions:")[0], re.M)
-        self.assertEqual(events, ["pull_request_target", "issue_comment", "issues", "workflow_run", "push"])
+        self.assertEqual(events, ["issue_comment", "issues", "workflow_run", "push"])
         self.assertEqual(re.findall(r"^ +ref: (.*)$", WORKFLOW, re.M), ["main"])
+
+    def test_no_workflow_uses_the_event_github_blocks(self):
+        """GitHub ends a `pull_request_target` run in a public repository before it starts."""
+        for name in os.listdir(WORKFLOWS):
+            self.assertNotRegex(workflow(name), r"(?m)^  pull_request_target:|^on:.*pull_request_target", name)
+
+    def test_the_nudge_covers_what_starts_no_check_and_can_do_nothing(self):
+        nudge = workflow("review-gate-nudge.yml")
+        self.assertIn("types: [edited, labeled, unlabeled, ready_for_review]", nudge)
+        self.assertIn("\npermissions: {}\n", nudge)
+        self.assertNotIn("uses:", nudge)
+        followed = re.search(r"workflows: \[(.*)\]", WORKFLOW).group(1).split(", ")
+        self.assertIn(re.search(r"^name: (.+)$", nudge, re.M).group(1), followed)
 
     def test_it_can_only_write_statuses(self):
         self.assertEqual(re.findall(r"^  ([\w-]+): write$", WORKFLOW, re.M), ["statuses"])
