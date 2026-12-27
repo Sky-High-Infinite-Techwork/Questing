@@ -271,6 +271,66 @@ class InTheMergeQueue(unittest.TestCase):
         full_checks(repo, "completed", now={"status": "in_progress", "run_attempt": 1})
         self.assertEqual(repo.on(GROUP)[0], "success")
 
+    def test_the_end_is_remembered_while_github_still_shows_it_running(self):
+        lag = {"status": "in_progress", "run_attempt": 1}
+        repo = Repo(comments=reviews(), queue=[(BRANCH, GROUP)])
+        full_checks(repo, "completed", now=lag)
+        full_checks(repo, "requested", now=lag)
+        repo.run["status"] = "completed"
+        comment(repo)
+        self.assertEqual([s["state"] for s in repo.statuses if s["sha"] == GROUP], ["success"])
+        repo.comments.append(FAIL)  # a late fail still counts
+        full_checks(repo, "requested", now=lag)
+        self.assertEqual(repo.on(GROUP)[0], "failure")
+
+    def test_the_end_is_remembered_when_a_slow_start_posts_in_between(self):
+        lag = {"status": "in_progress", "run_attempt": 1}
+
+        def finish(repo, method, path):
+            if method == "POST" and path.endswith("/statuses/" + GROUP):
+                repo.before = None
+                full_checks(repo, "completed", now=lag)
+        repo = Repo(comments=reviews(), before=finish)
+        full_checks(repo, "requested", now=lag)
+        self.assertEqual([s["state"] for s in repo.statuses if s["sha"] == GROUP], ["success", "pending", "success"])
+
+    def test_the_end_is_remembered_after_a_fail_that_was_posted_first(self):
+        lag = {"status": "in_progress", "run_attempt": 1}
+        repo = Repo(comments=reviews() + [FAIL])
+        full_checks(repo, "requested", now=lag)
+        full_checks(repo, "completed", now=lag)  # the same words, but now the checks are done
+        repo.comments.remove(FAIL)
+        full_checks(repo, "requested", now=lag)
+        self.assertEqual(repo.on(GROUP)[0], "success")
+
+    def test_a_second_attempt_waits_even_if_github_still_shows_the_first(self):
+        first = {"status": "completed", "run_attempt": 1}
+        repo = Repo(comments=reviews())
+        full_checks(repo, "completed")
+        full_checks(repo, "requested", attempt=2, now=first)
+        self.assertEqual(repo.on(GROUP)[0], "pending")
+        full_checks(repo, "completed", now=first)  # the first attempt's end, handled late
+        self.assertEqual(repo.on(GROUP)[0], "pending")
+        full_checks(repo, "completed", attempt=2, now=first)
+        self.assertEqual(repo.on(GROUP)[0], "success")
+
+    def test_another_run_of_the_full_checks_does_not_count(self):
+        repo = Repo(comments=reviews())
+        repo.statuses = [{"sha": GROUP, "context": gc.CONTEXT, "state": "success", "description": "x",
+                          "target_url": "https://github.com/x#full-checks-7-1-done"}]
+        full_checks(repo, "requested")
+        self.assertEqual(repo.on(GROUP)[0], "pending")
+
+    def test_the_end_counts_when_the_run_can_not_be_looked_up(self):
+        def before(repo, method, path):
+            if "/actions/runs/" in path:
+                raise pr.Refused("GitHub answered 502", status=502)
+        repo = Repo(comments=reviews(), before=before)
+        full_checks(repo, "requested")
+        self.assertEqual(repo.on(GROUP)[0], "pending")
+        full_checks(repo, "completed")
+        self.assertEqual(repo.on(GROUP)[0], "success")
+
     def test_the_last_answer_is_posted_even_after_the_merge(self):
         for comments, answer in ((reviews(), "success"), ([], "failure")):
             repo = Repo(comments=comments)

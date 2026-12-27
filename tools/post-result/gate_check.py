@@ -11,7 +11,8 @@ What it posts, and where:
 
 Two runs can overlap, and the slower one could post an old answer. So after every post the gate is read again, and the
 answer is corrected until it holds. Whoever posts last has then also looked last. The same goes for the full checks:
-their run is looked up each time, because the event that started this may be old by now.
+the event that started this may be old by now, and GitHub's record of the run can lag behind. So every status on the
+queue's commit also notes, at the end of its link, how far the full checks were. What one run saw, the next ones know.
 """
 
 import argparse
@@ -27,6 +28,7 @@ CONTEXT = "review-gate"
 # GitHub names the queue's branch after the PR it tests and the commit it builds on.
 QUEUE_PREFIX = "gh-readonly-queue/main/"
 QUEUE_BRANCH = re.compile(re.escape(QUEUE_PREFIX) + r"pr-(\d+)-[0-9a-f]{40}$")
+NOTE = re.compile(r"#full-checks-(\d+)-(\d+)-(started|done)$")
 DESCRIPTION_LIMIT = 140  # GitHub refuses a longer one
 TRIES = 3
 WAIT_SECONDS = 5
@@ -53,9 +55,19 @@ class Queued:
         self.sha, self.run_id, self.attempt, self.completed = sha, run_id, attempt, completed
 
     def checks_done(self, repo, token):
-        """True when the full checks have finished right now, so this answer decides. A re-run counts as not finished."""
-        run = call("GET", "/repos/%s/actions/runs/%d" % (repo, self.run_id), token)
-        return run["status"] == "completed" or (self.completed and run["run_attempt"] == self.attempt)
+        """(done, note): whether the newest known attempt of the full checks has finished, so this answer decides."""
+        seen = [(self.attempt, self.completed)]
+        try:
+            run = call("GET", "/repos/%s/actions/runs/%d" % (repo, self.run_id), token)
+            seen.append((run["run_attempt"], run["status"] == "completed"))
+        except Exception:  # the event and the notes still tell enough
+            print("The full checks run could not be looked up. Going by the event and the earlier notes.")
+        for status in statuses(repo, self.sha, token):
+            match = NOTE.search(status.get("target_url") or "")
+            if match and int(match.group(1)) == self.run_id:
+                seen.append((int(match.group(2)), match.group(3) == "done"))
+        attempt, done = max(seen)  # the newest attempt, and done when anything saw it finish
+        return done, "#full-checks-%d-%d-%s" % (self.run_id, attempt, "done" if done else "started")
 
 
 def open_pulls(repo, token):
@@ -123,42 +135,48 @@ def queue_commits(repo, number, token):
 
 
 def queue_answer(repo, queued, head, state, description, token):
-    """The answer for the queue's commit. It must hold the exact head the gate looked at."""
+    """(state, description, note) for the queue's commit. It must hold the exact head the gate looked at."""
     if state == "success":
         parents = [p["sha"] for p in call("GET", "/repos/%s/commits/%s" % (repo, queued.sha), token)["parents"]]
         if len(parents) != 2 or parents[1] != head:
             state, description = "failure", "The queue's commit is not a merge of the PR's current commit."
-    if state != "failure" and not queued.checks_done(repo, token):
-        return "pending", "Waiting for the full checks, then the reviews are read once more."
-    return state, description
+    done, note = queued.checks_done(repo, token)
+    if state != "failure" and not done:
+        return "pending", "Waiting for the full checks, then the reviews are read once more.", note
+    return state, description, note
 
 
 def wanted(repo, number, queued, is_open, token):
-    """Yield every status that should be there now, as (commit, state, description).
+    """Yield every status that should be there now, as (commit, state, description, note).
 
     The head comes first, so that trouble with the queue can't leave an old pass on it.
     """
     head, state, description = read_answer(repo, number, token)
     if is_open:
-        yield head, state, description
+        yield head, state, description, ""
     if queued:
         yield (queued.sha,) + queue_answer(repo, queued, head, state, description, token)
     elif state == "failure":
         for sha in queue_commits(repo, number, token):
-            yield sha, state, description
+            yield sha, state, description, ""
 
 
-def current(repo, sha, token):
-    """The newest (state, description) of this status on the commit."""
+def statuses(repo, sha, token):
+    """Yield every status of this check on the commit, newest first."""
     page = 1
     while True:
         batch = call("GET", "/repos/%s/commits/%s/statuses?per_page=100&page=%d" % (repo, sha, page), token)
-        for status in batch:
-            if status["context"] == CONTEXT:
-                return status["state"], status["description"]
+        yield from (status for status in batch if status["context"] == CONTEXT)
         if len(batch) < 100:
-            return None
+            return
         page += 1
+
+
+def is_there(repo, sha, state, description, note, token):
+    """True when the newest status on the commit already says this."""
+    newest = next(statuses(repo, sha, token), None)
+    return (newest is not None and (newest["state"], newest["description"]) == (state, description)
+            and (newest.get("target_url") or "").endswith(note))
 
 
 def settle(repo, number, queued, token, url):
@@ -171,11 +189,11 @@ def settle(repo, number, queued, token, url):
         return
     for _ in range(ROUNDS):
         posted = False
-        for sha, state, description in wanted(repo, number, queued, is_open, token):
-            if current(repo, sha, token) == (state, description):
+        for sha, state, description, note in wanted(repo, number, queued, is_open, token):
+            if is_there(repo, sha, state, description, note, token):
                 continue
             call("POST", "/repos/%s/statuses/%s" % (repo, sha), token,
-                   {"state": state, "context": CONTEXT, "description": description, "target_url": url})
+                   {"state": state, "context": CONTEXT, "description": description, "target_url": url + note})
             print("Posted %s on %s: %s" % (state, sha, description))
             posted = True
         if not posted:
