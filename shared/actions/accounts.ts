@@ -79,16 +79,29 @@ export const loadMyAccount = defineAction({
   failures: [],
 });
 
-/** Opens the ID provider's own page. The photos go to the provider, never to us. */
+/**
+ * Opens the ID provider's own page. The photos go to the provider, never to us. It asks how the last
+ * check went first, so a check that is done or still running is never started over.
+ */
 export const startIdCheck = defineAction({
   input: z.object({}),
   output: z.object({ checkUrl: z.url({ protocol: /^https$/ }) }),
-  failures: ["already_verified", "provider_unavailable"],
+  failures: ["already_verified", "still_checking", "under_18", "provider_unavailable"],
 });
 
-/** Asks how the ID check went, once the provider's page closes. */
+/**
+ * Asks how the ID check went, once the provider's page closes. After "under_18", here or when
+ * starting, the account is closed and the phone is signed out.
+ */
 export const finishIdCheck = defineAction({
   input: z.object({}),
   output: z.object({ verifiedAt: moment }),
-  failures: ["not_started", "still_checking", "photos_missing", "under_18", "check_failed"],
+  failures: [
+    "not_started",
+    "still_checking",
+    "photos_missing",
+    "under_18",
+    "check_failed",
+    "provider_unavailable",
+  ],
 });
