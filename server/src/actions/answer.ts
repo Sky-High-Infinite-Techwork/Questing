@@ -2,11 +2,24 @@
 // section's code runs, and checks the answer before it leaves.
 import { constants } from "node:os";
 
-import type { Action, ActionResult, CommonFailure } from "@questing/shared/action";
+import {
+  type Action,
+  actionHeaders,
+  type ActionResult,
+  type CommonFailure,
+} from "@questing/shared/action";
+import * as safety from "@questing/shared/actions/safety";
+import { isTooOld } from "@questing/shared/app-version";
+import { id, moment } from "@questing/shared/fields";
 
+import type { PrismaClient } from "../../prisma/generated/client.ts";
 import type { FindPerson, RegisteredAction, RegisteredActions } from "./handlers.ts";
+import { runOnce } from "./repeat/run-once.ts";
 
 const { errno } = constants;
+
+/** An old app must never stop someone from asking for help, or from signing out. */
+const answersAnyVersion = new Set(["signOut", ...Object.keys(safety)]);
 
 /** Far above the longest real input. Photos and videos never travel inside an action. */
 const longestBody = 100_000;
@@ -22,22 +35,34 @@ const refusals: Record<CommonFailure, { status: number; message: string }> = {
     status: 500,
     message: "Something went wrong, so this may not have gone through. Check before you try again.",
   },
+  update_needed: {
+    status: 426,
+    message: "Update Questing to keep going. Anything waiting to send is safe on this phone.",
+  },
+  still_running: { status: 409, message: "This is still going through. Give it a few seconds." },
+  taken_back: { status: 409, message: "You took this back, so it didn't go through." },
 };
 
 export interface ActionSetup {
   readonly actions: RegisteredActions;
   readonly findPerson: FindPerson;
+  readonly db: PrismaClient;
+  readonly clock: () => Date;
 }
 
 export async function answerAction(
   request: Request,
   name: string,
-  { actions, findPerson }: ActionSetup,
+  setup: ActionSetup,
 ): Promise<Response> {
+  if (!answersAnyVersion.has(name) && isTooOld(request.headers.get(actionHeaders.appVersion))) {
+    return respond(refuse("update_needed"));
+  }
+  const { actions } = setup;
   const action = Object.hasOwn(actions, name) ? actions[name] : undefined;
   if (!action) return respond(refuse("not_found"));
   try {
-    return respond(await runAction(request, action, findPerson));
+    return respond(await runAction(request, name, action, setup));
   } catch (error) {
     console.error(`Action ${name} failed: ${describeSafely(error)}`);
     return respond(refuse("server_error"));
@@ -46,23 +71,40 @@ export async function answerAction(
 
 async function runAction(
   request: Request,
+  name: string,
   { contract, handler }: RegisteredAction,
-  findPerson: FindPerson,
+  { findPerson, db, clock }: ActionSetup,
 ): Promise<ActionResult<Action>> {
-  let result: ActionResult<Action>;
+  const arrivedAt = clock();
   if (handler.who === "anyone") {
     const input = contract.input.safeParse(await readJson(request));
     if (!input.success) return refuse("bad_input");
-    result = await handler.run(input.data);
-  } else {
-    const token = readSessionToken(request);
-    const person = token === undefined ? null : await findPerson(token);
-    if (!person) return refuse("not_signed_in");
-    const input = contract.input.safeParse(await readJson(request));
-    if (!input.success) return refuse("bad_input");
-    result = await handler.run(input.data, person);
+    return checkResult(contract, await handler.run(input.data));
   }
-  return checkResult(contract, result);
+  const token = readSessionToken(request);
+  const person = token === undefined ? null : await findPerson(token);
+  if (!person) return refuse("not_signed_in");
+  const sent = await readJson(request);
+  const input = contract.input.safeParse(sent);
+  if (!input.success) return refuse("bad_input");
+  if (handler.kind !== "write") {
+    return checkResult(contract, await handler.run(input.data, person));
+  }
+  const requestId = id.safeParse(request.headers.get(actionHeaders.requestId));
+  const happenedAt = moment.safeParse(request.headers.get(actionHeaders.happenedAt));
+  if (!requestId.success || !happenedAt.success) return refuse("bad_input");
+  const answer = await runOnce(db, {
+    name,
+    handler,
+    person,
+    sent,
+    input: input.data,
+    requestId: requestId.data,
+    happenedAt: new Date(happenedAt.data),
+    arrivedAt,
+    checkResult: (result) => checkResult(contract, result),
+  });
+  return answer === "other_input" ? refuse("bad_input") : answer;
 }
 
 /** Keeps only what the contract lists, so a private field cannot slip out. */

@@ -66,13 +66,13 @@ Server parts in other sections do not wait for this section. A screen part that 
 - E2. Phone storage and session: the encrypted database, the secure token, the wipe on sign out, and the end keys of sessions still to end. Owns: app/store/.
 - E3. Saved answers: save every read with its time, show saved first, show the age. Owns: app/data/.
 - E4. Outbox: queued actions with request ids, order, retry, the "Waiting to send" states, and sending one action with a named token. Owns: app/outbox/.
-- E5. Server: safe repeats by request id, and the app version check. A contract change. Owns: server/src/actions/repeat/.
-- E6. Files: the upload link on the server, the file store slot and its fake, upload from the outbox, and GPS stripped on the phone. The only owner of the file store's fake. Owns: server/src/files/, server/src/services/files/, app/files/.
+- E5. Server: safe repeats by request id, and the app version check. A contract change. Owns: server/src/actions/repeat/, shared/app-version.ts, shared/actions/repeat.ts.
+- E6. Files: the upload link on the server, the file store slot and its fake, upload from the outbox, and GPS stripped on the phone. The only owner of the file store's fake. Owns: server/src/files/, server/src/services/files/, server/app/files/, app/files/.
 - E7. Shared screen parts and the UI rules file: button, field, sheet, skeleton, empty, error, offline line, toast. Owns: app/ui/.
 - E8. Run-through tests, built first, because no section can merge into main before this run exists: the simulator builds for both phones, the seed world, the server journey runner, the phone journey runner on a simulated iPhone and Android with the server inside the same job, the version check, and a smoke journey that opens the app to its tabs. Each section adds its own journeys. Owns: tests/journeys/, .maestro/, .github/workflows/phone-journeys.yml.
-- E9. Timed work on the server, and the one way to notify. Owns: server/src/jobs/, server/src/notify/.
-- E10. Location: permission, one reading when asked, and the on-site distance. Owns: app/location/.
-- E11. Feature flags from the server, saved on the phone. Owns: server/src/flags/, app/flags/.
+- E9. Timed work on the server, and the one way to notify. Owns: server/src/jobs/, server/src/notify/, server/app/jobs/run/.
+- E10. Location: permission, one reading when asked, and the on-site distance. Owns: app/location/, shared/distance.ts.
+- E11. Feature flags from the server, saved on the phone. Owns: server/src/flags/, app/flags/, shared/flags/, shared/actions/flags.ts.
 
 ### phone-build
 
