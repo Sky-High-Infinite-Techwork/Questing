@@ -65,6 +65,11 @@ NOTE_PR_LINE = re.compile(r"^[\s>#*-]*branch(?: or pr)?[\s*]*:.*", re.I | re.M)
 NOTE_WAITS_FOR = re.compile(r"\b(?:depends on|blocked by|waits? for|after|before)\s+(?:PR\s*)?#?\d+", re.I)
 NOTE_PR_NAME = re.compile(r"/pull/\d+|\bPRs?\s*#?\d+", re.I)
 FINAL_ROLES = ("critic", "shield", "probe")
+# What a final probe pass must fill in, one line each. This proves the lines are there, not that the work was done.
+PROBE_LINES = ("Full checks", "Path", "Errors tried", "Not tested")
+# Answers that say nothing, once punctuation is gone. "Nothing" is a real answer for "Not tested" only.
+UNFILLED = ("", "tbd", "todo", "none", "nothing", "no", "n a", "na", "not applicable", "not run", "not tested",
+            "skipped")
 
 
 class Refused(Exception):
@@ -401,8 +406,38 @@ def outside_model(seat, model):
     return bool(m) and m.group(1) in OUTSIDE_MAKERS and seat == "openrouter-" + m.group(1)
 
 
+def left_out(role, body):
+    """The lines a final probe pass did not fill in. Empty for every other result: a fail blocks whatever it says."""
+    if role != "probe" or field(body, "Verdict") != "pass" or field(body, "Final") != "yes":
+        return []
+    missing = []
+    for name in PROBE_LINES:
+        # A bullet, a number, a heading, bold or code marks are fine. The answer must be on the same line, or an empty
+        # line would borrow the next one.
+        label = r"[ \t>*_`#+-]*(?:\d+[.)])?[ \t*_`]*%s[ \t*_`]*:(.*)" % name
+        answers = [m.group(1) for m in (re.match(label, line, re.I) for line in body.splitlines()) if m]
+        # Hidden comments, and an example like <what you ran> on its own, are not answers.
+        seen = [re.sub(r"<!--.*?(-->|$)", "", answer) for answer in answers]
+        said = ["" if re.fullmatch(r"[\W_]*<[^<>]*>[\W_]*", answer) else re.sub(r"[\W_]+", " ", answer).strip().lower()
+                for answer in seen]
+        if all(answer in UNFILLED and (name, answer) != ("Not tested", "nothing") for answer in said):
+            missing.append(name)
+    return missing
+
+
+def result_prefix(role, sha):
+    return "<!-- questing-result role=%s sha=%s seat=" % (role, sha)
+
+
+def thin_probes(comments, sha):
+    """(seat, the lines left out) for each final probe pass on this head that does not count."""
+    bodies = [c.get("body") or "" for c in comments]
+    return [(field(body, "Seat"), left_out("probe", body)) for body in bodies
+            if result_prefix("probe", sha) in body and left_out("probe", body)]
+
+
 def results_for(comments, role, sha):
-    prefix = "<!-- questing-result role=%s sha=%s seat=" % (role, sha)
+    prefix = result_prefix(role, sha)
     found = []
     for c in comments:
         body = c.get("body") or ""
@@ -410,6 +445,8 @@ def results_for(comments, role, sha):
             if (field(body, "Provider") == "openrouter" and field(body, "Verdict") == "pass"
                     and not outside_model(field(body, "Seat"), field(body, "Model"))):
                 continue  # a pass that does not prove who made the model counts for nothing
+            if left_out(role, body):
+                continue  # nor does a final probe that leaves out what it ran. Its seat may post again
             found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
                           "verdict": field(body, "Verdict"), "model": field(body, "Model"),
                           "final": (field(body, "Final") or "no") == "yes"})
@@ -618,6 +655,10 @@ def do_result(a, token):
     elif a.notes:
         notes = a.notes
     body = build_result(a.role, a.sha, a.seat, a.provider, a.verdict, notes, a.pr, a.model, a.final)
+    missing = left_out(a.role, body)
+    if missing:
+        raise Refused("A final probe pass must fill in these lines, each with its answer on the same line: %s. "
+                      "If one does not apply, say why there. Nothing was posted." % ", ".join(m + ":" for m in missing))
     if a.dry_run:
         print(body)
         print("\nDry run. Nothing was posted.")
@@ -976,6 +1017,12 @@ def do_gate(a, token):
                 state += " (a pass used the builder's model, which does not count on a normal PR)"
         elif into_main and needs_final(role, passes):
             state = "needs a final big pass (Final: yes)"
+        if role == "probe" and role in required_roles:
+            for seat, missing in thin_probes(comments, sha):
+                thin = "the final pass by %s does not count, because it leaves out: %s" % (seat, ", ".join(missing))
+                print("probe: " + thin)
+                if state != "ok":
+                    state += "; " + thin
         if role in required_roles and state != "ok":
             problems.append("%s: %s" % (role, state))
         if role == "compliance" and fails:

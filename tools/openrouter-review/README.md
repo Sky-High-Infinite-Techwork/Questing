@@ -28,6 +28,7 @@ The rule is about what gets checked, not what gets read. While it checks an ordi
 ## What never becomes a pass
 
 - A changed file the model did not open (for a lock file, the script's list of every package that changed), or a review where no command worked.
+- A probe that does not say which full checks it ran, the path it used, the errors it tried and what it did not test, or why one does not apply. The script checks that these are filled in, not that they are true. The commands it saw are listed below them.
 - A verdict sent in the same message as its proof, or before that role's checklist was shown.
 - An answer from another model, a refused call, the money or time limit, or a review that stops early.
 - A head that moved during the review, a fork, or a reviewer that differs from the one on `main`.
