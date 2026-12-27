@@ -106,6 +106,14 @@ test("the iPhone may wake the closed app, which it refuses without this", () => 
   expect(appConfig({}).plugins).toContain("expo-background-task");
 });
 
+test("the app never asks for the microphone, and says why it asks for the camera", () => {
+  const plugin = appConfig({}).plugins?.find((entry) => entry[0] === "expo-image-picker");
+  expect(plugin?.[1]).toMatchObject({
+    microphonePermission: false,
+    cameraPermission: expect.stringContaining("take a photo") as string,
+  });
+});
+
 test("the Update button's address must be https", () => {
   const address = "https://example.com/app";
   expect(appConfig({ QUESTING_UPDATE_URL: address }).extra?.updateUrl).toBe(address);

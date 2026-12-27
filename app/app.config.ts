@@ -122,6 +122,15 @@ export function appConfig(env: Env): ExpoConfig {
       ["expo-sqlite", { useSQLCipher: true }],
       // Lets the iPhone wake the closed app now and then, to send what waits.
       "expo-background-task",
+      [
+        "expo-image-picker",
+        {
+          cameraPermission: "Questing uses the camera when you take a photo for a quest.",
+          // The phone's own picker needs no permission. Apple still wants the words in the app.
+          photosPermission: "Questing gets only the photos you choose.",
+          microphonePermission: false,
+        },
+      ],
     ],
     extra: {
       site,
