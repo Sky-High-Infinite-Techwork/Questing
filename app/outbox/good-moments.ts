@@ -1,4 +1,4 @@
-// The moments when sending is worth another try: the app comes to the front, or a network is back.
+// The moments when asking the server is worth another try: the app comes to the front, or a network is back.
 import { addNetworkStateListener, type NetworkState } from "expo-network";
 import { AppState } from "react-native";
 
