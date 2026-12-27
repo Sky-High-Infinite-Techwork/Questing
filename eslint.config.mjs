@@ -34,6 +34,19 @@ export default defineConfig([
     },
   },
   {
+    files: ["server/src/**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}"],
+    ignores: ["server/src/actions/repeat/request.ts", "**/*.test.{ts,tsx,js,jsx,mts,cts,mjs,cjs}"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          property: "$transaction",
+          message: "Use inTransaction from actions/repeat/request.ts for the shared time limits.",
+        },
+      ],
+    },
+  },
+  {
     // Colors come from the theme, so every screen works in all four. app/ui/README.md says how.
     files: ["app/screens/**/*.{ts,tsx}"],
     // Home was built before this rule. #187 moves it over and takes this line out.
