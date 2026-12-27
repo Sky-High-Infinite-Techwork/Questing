@@ -3,6 +3,9 @@ import { PrismaPg } from "@prisma/adapter-pg";
 
 import { PrismaClient } from "./generated/client.ts";
 
-export function connectDatabase(url: string): PrismaClient {
-  return new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+/** `max` is how many connections it may open at once. */
+export function connectDatabase(url: string, max?: number): PrismaClient {
+  return new PrismaClient({
+    adapter: new PrismaPg({ connectionString: url, ...(max !== undefined && { max }) }),
+  });
 }

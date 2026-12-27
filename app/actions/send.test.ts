@@ -2,6 +2,12 @@
 import { contracts } from "./contracts";
 import { createSend } from "./send";
 
+const commit = "3f786850e387550fdab836ed7e6dc881de23001b";
+jest.mock("expo-constants", () => ({
+  __esModule: true,
+  default: { expoConfig: { extra: { commit: "3f786850e387550fdab836ed7e6dc881de23001b" } } },
+}));
+
 const accountId = "5f0c2f3e-7f0b-4a55-9d55-0f6b0c1d2e3f";
 const wentWrong = {
   ok: false,
@@ -54,11 +60,43 @@ test("sends the input to the action's address with the session token, and return
 test("sends no token while signed out", async () => {
   serverSays({ ok: true, data: { expiresAt: "2027-01-04T19:10:00Z" } });
   await sender(() => Promise.resolve(null))("requestLogInCode", { phone: "307-555-0100" });
-  expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({ "Content-Type": "application/json" });
+  expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("Authorization");
+});
+
+test("every action says which app sent it and when it happened", async () => {
+  jest.useFakeTimers({ now: new Date("2027-01-04T19:00:00Z") });
+  serverSays({ ok: true, data: { accountId } });
+  await sender()("updateProfile", {});
+  expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+    "Content-Type": "application/json",
+    Authorization: "Bearer rowan-token",
+    "x-questing-app-version": "1",
+    "x-questing-app-commit": commit,
+    "x-questing-happened-at": "2027-01-04T19:00:00.000Z",
+  });
+});
+
+test("every try of one tap sends the same request id and time", async () => {
+  const tap = {
+    requestId: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    happenedAt: "2027-01-04T18:30:00Z",
+  };
+  const send = sender();
+  serverSays({ ok: true, data: { accountId } });
+  await send("updateProfile", {}, tap);
+  await send("updateProfile", {}, tap);
+  for (const [, sent] of fetchMock.mock.calls) {
+    expect(sent?.headers).toMatchObject({
+      "x-questing-request": tap.requestId,
+      "x-questing-happened-at": tap.happenedAt,
+    });
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 test("passes on the action's own failures and the common ones", async () => {
-  for (const code of ["wrong_code", "too_many_tries"]) {
+  const common = ["too_many_tries", "update_needed", "still_running", "taken_back"];
+  for (const code of ["wrong_code", ...common]) {
     const failure = { ok: false, code, message: "Try the newest code." };
     serverSays(failure, 422);
     const result = await sender()("logIn", { phone: "307-555-0100", code: "012345" });

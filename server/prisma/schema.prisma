@@ -83,6 +83,7 @@ model Account {
   offlineAreas     OfflineArea[]
   safetyAlerts     SafetyAlert[]
   dataExports      DataExport[]
+  actionRequests   ActionRequest[]
 }
 
 /// Everything personal about an account. Deleting the account deletes this row.
@@ -963,4 +964,32 @@ model ProviderSwitch {
   slot      String   @id
   provider  String
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
+}
+
+// ---------- Safe repeats ----------
+
+/// One tap that changes something, by the id the phone gave it, so a repeat gets the first answer.
+/// Kept 90 days, which is longer than a phone keeps trying. Deleting an account deletes its rows.
+model ActionRequest {
+  accountId      String    @db.Uuid
+  account        Account   @relation(fields: [accountId], references: [id])
+  requestId      String    @db.Uuid
+  /// Null only when the person took the request back before it ever ran.
+  action         String?
+  /// The same id with another input is refused. Null together with action.
+  inputHash      String?
+  /// What the app was told. Null while an outside service has not answered for sure.
+  answer         Json?
+  happenedAt     DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  /// The next four are only for a request that calls an outside service, and only until it is answered.
+  input          Json?
+  /// Which run is working on it, and until when. Only that run may finish it.
+  leaseId        String?   @db.Uuid
+  leaseUntil     DateTime? @db.Timestamptz(3)
+  unclearAnswers Int       @default(0)
+
+  @@id([accountId, requestId])
+  @@index([createdAt])
+  @@index([leaseUntil])
 }
