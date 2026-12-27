@@ -1,5 +1,6 @@
 // Runs the ID check through the real entry point, on a real database, with a fake provider.
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 
 import { withTestDatabase } from "../../../../tests/database.ts";
@@ -39,6 +40,8 @@ async function makeWorld({ db, poster, worker }: Fixture) {
       ...createIdActions({ db, identity: services.identity, clock }),
     },
     findPerson: createFindPerson(db, clock),
+    db,
+    clock,
   };
   const signIn = (accountId: string) =>
     db.$transaction(async (tx) => (await startSession(tx, accountId, clock())).sessionToken);
@@ -194,6 +197,9 @@ for (const action of ["startIdCheck", "finishIdCheck"]) {
       const sam = await world.signIn(world.samId);
       await world.usePage("under_18");
       await world.db.waitlistEntry.create({ data: { phone, town: "Jackson" } });
+      // What they typed can still be in a saved answer.
+      const request = { accountId: world.patId, requestId: randomUUID(), answer: { ok: true } };
+      await world.db.actionRequest.create({ data: request });
       await world.send("requestLogInCode", { phone });
 
       const { code, message } = await world.send(action);
@@ -205,6 +211,7 @@ for (const action of ["startIdCheck", "finishIdCheck"]) {
       assert.equal(await db.session.count({ where: { accountId: patId } }), 0);
       assert.equal(await db.loginCode.count({ where: { phone } }), 0);
       assert.equal(await db.waitlistEntry.count({ where: { phone } }), 0);
+      assert.equal(await db.actionRequest.count({ where: { accountId: patId } }), 0);
       const account = await db.account.findUniqueOrThrow({ where: { id: patId } });
       assert.deepEqual(account.deletedAt, start);
       assert.equal(world.idChecks.size, 0);

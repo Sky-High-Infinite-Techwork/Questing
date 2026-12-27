@@ -9,6 +9,7 @@ import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
+from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wake  # noqa: E402
@@ -368,6 +369,164 @@ class SendTests(unittest.TestCase):
         self.assertEqual((code, board.changes), (0, []))
         self.assertIn("Round 2.", out)
         self.assertIn("Only the README moved.", out)
+
+
+class WaitTests(unittest.TestCase):
+    def setUp(self):
+        self.board = Live(checks=[], paused=[])
+        self.elapsed = 0
+        self.sleeps = []
+        self.clock = mock.Mock()
+        self.clock.monotonic.side_effect = lambda: self.elapsed
+        # Keep every wait offline, including paths expected to stop immediately.
+        patch = mock.patch.object(wake, "time", self.clock, create=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def wait(self, advance=None, *extra):
+        def tick(seconds):
+            self.sleeps.append(seconds)
+            self.elapsed += seconds
+            if advance:
+                advance()
+        self.clock.sleep.side_effect = tick
+        return run(self.board, "send", "--wait", "--pr", "28", "--sha", HEAD, "--to", "dot", "--from", "duet",
+                   "--round", "6", *extra)
+
+    def stops(self, reason, advance=None):
+        code, out = self.wait(advance)
+        self.assertEqual(code, 1, out)
+        self.assertIn(reason, out)
+        self.assertEqual(self.board.changes, [])
+
+    def test_waits_for_both_checks_then_sends_one_marked_ask(self):
+        checks = iter([GREEN[1:], GREEN[:1], GREEN + [{"name": "other", "status": "queued"}], GREEN])
+        code, out = self.wait(lambda: setattr(self.board, "checks", next(checks)))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.sleeps), 4)
+        self.assertEqual([c[1] for c in self.board.changes], ["labels", "comments"])
+        body = self.board.comments[0]["body"]
+        self.assertIn("Round 6.", body)
+        self.assertTrue(body.endswith(wake.ask_marker("dot", HEAD)))
+
+    def test_failure_stops_even_while_another_check_runs(self):
+        self.board.checks = [{"status": "in_progress"}, dict(GREEN[1], conclusion="failure")]
+        self.stops("full-checks")
+        self.assertFalse(self.sleeps)
+
+    def test_required_check_skipped_is_not_success(self):
+        self.board.checks = [GREEN[0], dict(GREEN[1], conclusion="skipped")]
+        self.stops("skipped")
+        self.assertFalse(self.sleeps)
+
+    def test_a_push_stops_the_wait(self):
+        self.stops("not the head", lambda: self.board.pull["head"].update(sha="b" * 40))
+        self.assertEqual(len(self.sleeps), 1)
+
+    def test_waits_for_a_27_minute_phone_check_then_asks_once(self):
+        phone = {"name": "phone-journeys-iphone", "status": "in_progress"}
+        self.board.checks = GREEN + [phone]
+
+        def finish_phone():
+            if self.elapsed >= 27 * 60:
+                phone.update(status="completed", conclusion="success")
+
+        code, out = self.wait(finish_phone)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.elapsed, 27 * 60)
+        self.assertEqual([c[1] for c in self.board.changes], ["labels", "comments"])
+        self.assertTrue(self.board.comments[0]["body"].endswith(wake.ask_marker("dot", HEAD)))
+
+    def test_failure_on_second_page_stops_the_wait(self):
+        board = self.board
+
+        def pages(method, path, token, body=None):
+            if "/check-runs" in path:
+                if path.endswith("&page=1"):
+                    return {"check_runs": GREEN * 50}
+                self.assertTrue(path.endswith("&page=2"), path)
+                return {"check_runs": [dict(GREEN[0], name="phone", conclusion="failure")]}
+            return board(method, path, token, body)
+
+        with mock.patch.object(self, "board", pages):
+            code, out = self.wait()
+        self.assertEqual(code, 1, out)
+        self.assertIn("Check phone ended with failure", out)
+        self.assertFalse(self.sleeps)
+        self.assertFalse(board.changes)
+
+    def test_timeout_during_final_head_read_stops_before_writing(self):
+        self.board.checks = GREEN
+        check = wake.pr.check_head
+        reads = 0
+
+        def slow_head(*args):
+            nonlocal reads
+            check(*args)
+            reads += 1
+            if reads == 3:  # poll, eligibility, then the last read before posting
+                self.elapsed = 3600
+
+        with mock.patch.object(wake.pr, "check_head", slow_head):
+            self.stops("Timed out")
+
+    def test_timeout_stops_without_writes(self):
+        self.stops("Timed out")
+        self.assertEqual(self.elapsed, 3600)
+
+    def test_late_green_is_too_late(self):
+        def late():
+            self.elapsed = 3601
+            self.board.checks = GREEN
+        self.stops("Timed out", late)
+
+    def test_checks_for_a_new_marked_ask_after_waiting(self):
+        def asked():
+            self.board.comments.append(ask())
+            self.board.checks = GREEN
+        self.stops("already asked", asked)
+
+    def test_pause_during_wait_stops_the_command(self):
+        self.stops("pause-all", lambda: self.board.paused.append(3))
+
+    def test_recovers_from_lost_reads(self):
+        board = self.board
+        errors = iter([http.client.IncompleteRead(b""), TimeoutError(), wake.pr.Refused("offline", status=503)])
+        def flaky(method, path, token, body=None):
+            if "/check-runs" in path:
+                err = next(errors, None)
+                if err:
+                    raise err
+            return board(method, path, token, body)
+        board.checks = GREEN
+        self.board = flaky
+        code, out = self.wait(None, "--dry-run")
+        self.assertEqual((code, len(self.sleeps), board.changes), (0, 3, []), out)
+        self.assertIn("Dry run", out)
+
+    def test_wrapped_connection_error_retries_but_permission_denial_stops(self):
+        board, api = self.board, wake.pr.api
+        def offline(method, path, token, body=None):
+            if "labels=pause-all" in path:
+                return api(method, path, token, body)
+            return board(method, path, token, body)
+        self.board = offline
+        errors = [URLError("disconnected"), HTTPError("url", 403, "forbidden", {}, None)]
+        with mock.patch("urllib.request.urlopen", side_effect=errors):
+            code, out = self.wait()
+        self.assertEqual(code, 1, out)
+        self.assertIn("403", out)
+        self.assertEqual(len(self.sleeps), 1)
+        self.assertFalse(board.changes)
+
+    def test_lost_write_is_never_retried(self):
+        self.board.checks = GREEN
+        self.board.fail = (1, TimeoutError(), True)
+        code, out = self.wait()
+        self.assertEqual(code, 1)
+        self.assertIn("Posting the ask may not have gone through", out)
+        self.assertEqual(len(self.board.comments), 1)
+        self.assertFalse(self.sleeps)
 
 
 class StatusTests(unittest.TestCase):

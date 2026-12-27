@@ -45,11 +45,14 @@ function makeWorld(db: Database) {
       ...registerActions(settings, {
         updateProfile: {
           who: "signed_in",
+          kind: "safe",
           run: (_input, { accountId }) => Promise.resolve({ ok: true, data: { accountId } }),
         },
       }),
     },
     findPerson: createFindPerson(db, clock),
+    db,
+    clock,
   };
 
   async function send(name: string, input: object, token?: string): Promise<Answer> {

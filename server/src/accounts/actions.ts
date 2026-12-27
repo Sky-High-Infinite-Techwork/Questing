@@ -65,16 +65,19 @@ export function createAccountActions({ db, sms, clock }: Setup): RegisteredActio
   return registerActions(contracts, {
     requestSignUpCode: {
       who: "anyone",
+      kind: "safe",
       run: async ({ phone }) =>
         (await db.profile.findUnique({ where: { phone } })) ? numberTaken : textCode(phone),
     },
     requestLogInCode: {
       who: "anyone",
+      kind: "safe",
       run: async ({ phone }) =>
         (await db.profile.findUnique({ where: { phone } })) ? textCode(phone) : unknownNumber,
     },
     signUp: {
       who: "anyone",
+      kind: "safe",
       run: ({ firstName, lastName, phone, code }) =>
         takeTurn(db, phone, async (tx) => {
           const now = clock();
@@ -94,6 +97,7 @@ export function createAccountActions({ db, sms, clock }: Setup): RegisteredActio
     },
     logIn: {
       who: "anyone",
+      kind: "safe",
       run: ({ phone, code }) =>
         takeTurn(db, phone, async (tx) => {
           const now = clock();

@@ -197,6 +197,11 @@ Seat: brother
 Provider: human
 Model: human
 Final: yes
+
+Full checks: npm run lint, npm run typecheck, npm test and npm run build, all green.
+Path: signed in on an iPhone, posted a job, opened it on the map, went back.
+Errors tried: empty title, wrong code, no signal.
+Not tested: Android.
 ```
 
 ## Teams working in parallel
@@ -210,7 +215,7 @@ Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 - Builder lines. Every PR body names the builder, each on its own line: `Builder seat:`, `Builder provider:`, `Builder model:`, and `Risky: yes` or `Risky: no`.
 - No self-checks. A seat never reviews, QAs, security-checks or compliance-checks a PR it built. The checker is a different seat.
 - Normal PRs. Any different seat that uses a different model is enough.
-- One provider is enough. If only Claude or only GPT is working, it builds and does the checks it may do. An outside model on OpenRouter does the check that needs another company. Grok goes first when it is available. See `.agents/skills/openrouter-review/` (Skyy, Dec 26, 2026).
+- One provider is enough. If only Claude or only GPT is working, it builds and does the checks it may do. An outside model on OpenRouter does the check that needs another company. Grok goes first when it is available. See `.agents/skills/openrouter-review/` (Skyy, Dec 26, 2026). Checks on sign-in, payments, the ID check and safety features never go to OpenRouter. They wait for GPT, Grok or Claude, whichever is from another company than the builder, or a human.
 - Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human.
 - PRs into a section branch. These need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026).
 - Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.

@@ -32,6 +32,8 @@ function makeWorld({ db, poster, worker }: Fixture) {
       const accountId = { pat: poster.id, sam: worker.id }[token];
       return Promise.resolve(accountId ? { accountId, sessionId: "unused" } : null);
     },
+    db,
+    clock: () => new Date("2027-01-04T19:00:00Z"),
   };
   async function send(name: string, input: object, token = "pat"): Promise<unknown> {
     const request = new Request(`https://questing.test/actions/${name}`, {

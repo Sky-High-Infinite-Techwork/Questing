@@ -61,13 +61,13 @@ export function createSignIn(serverUrl: string): SignIn {
     show({ at: "welcome", hasEnded });
   }
 
-  const send: Send = async (name, input) => {
+  const send: Send = async (name, input, tap) => {
     const sender = session;
     const sendNow = createSend({
       serverUrl,
       readSessionToken: () => Promise.resolve(sender?.sessionToken ?? null),
     });
-    const answer = await sendNow(name, input);
+    const answer = await sendNow(name, input, tap);
     // Someone else may be signed in by now, and their sign-in has not ended.
     if (!answer.ok && answer.code === "not_signed_in" && sender !== null && sender === session) {
       leave(true);
