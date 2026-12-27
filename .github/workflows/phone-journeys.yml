@@ -54,9 +54,14 @@ jobs:
         run: |
           files=$(git diff --no-renames --name-only "$BASE"...HEAD)
           printf 'Changed files:\n%s\n' "$files"
+          code=$(grep -vE '\.(md|mdx|markdown)$' <<< "$files" || true)
           phones=false
           # A section on its way to main, unless only Markdown changed.
-          if [[ "$BASE_REF" == main && "$HEAD_REF" == section/* ]] && grep -qvE '\.(md|mdx|markdown)$' <<< "$files"; then
+          if [[ "$BASE_REF" == main && "$HEAD_REF" == section/* && -n "$code" ]]; then
+            phones=true
+          fi
+          # Any other change on its way to main that can reach the app or the server.
+          if [[ "$BASE_REF" == main ]] && grep -qE '^(app/|server/|shared/|package\.json$|package-lock\.json$)' <<< "$code"; then
             phones=true
           fi
           # Any change to this run itself.
@@ -199,6 +204,9 @@ jobs:
           sudo apt-get update -qq && sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq libpulse0 > /dev/null
           (yes 2> /dev/null || true) | sdkmanager --licenses > /dev/null
           sdkmanager --install emulator "$PHONE_SYSTEM" > /dev/null
+          # These two have no pinned version, so the log says which ones this run used.
+          dpkg-query --show libpulse0
+          grep -E '^Pkg\.Revision|^SystemImage' "$ANDROID_HOME/$(tr ';' '/' <<< "$PHONE_SYSTEM")/source.properties"
           zip="$RUNNER_TEMP/emulator.zip"
           curl -sSfL --retry 3 -o "$zip" "https://dl.google.com/android/repository/emulator-linux_x64-$EMULATOR_BUILD.zip"
           echo "$EMULATOR_SHA256  $zip" | sha256sum -c -

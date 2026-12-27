@@ -12,10 +12,10 @@ export interface Phone {
   /** The commit written inside the built app file. */
   readonly commitInApp: () => string | undefined;
   /**
-   * Turns on the phone's Reduce Motion. The taps wait for the screen to stop moving, and Home's sky
-   * never does, so without this every tap takes about 20 seconds.
+   * Turns the phone's Reduce Motion on or off. The app reads it when it opens. The taps wait for the
+   * screen to stop moving, and Home's sky never does, so with it off every tap takes about 20 seconds.
    */
-  readonly reduceMotion: () => void;
+  readonly setReduceMotion: (isOn: boolean) => void;
   /** Puts the app on with nothing saved from before. */
   readonly installFresh: () => void;
   /** Opens the app the way a tap on its icon does. */
@@ -48,8 +48,8 @@ export const phones = {
       run("xcrun", "simctl", command, device, ...words);
     return {
       commitInApp: () => commitOf(readFileSync(join(app, "EXConstants.bundle/app.config"), "utf8")),
-      reduceMotion: () => {
-        const setting = ["com.apple.Accessibility", "ReduceMotionEnabled", "-bool", "true"];
+      setReduceMotion: (isOn) => {
+        const setting = ["com.apple.Accessibility", "ReduceMotionEnabled", "-bool", String(isOn)];
         simctl("spawn", "defaults", "write", ...setting);
       },
       installFresh: () => {
@@ -79,10 +79,10 @@ export const phones = {
     const adb = (...words: string[]) => run("adb", "-s", device, ...words);
     return {
       commitInApp: () => commitOf(run("unzip", "-p", app, "assets/app.config").toString()),
-      reduceMotion: () => {
+      setReduceMotion: (isOn) => {
         for (const kind of ["window", "transition", "animator"]) {
           const name = kind === "animator" ? "animator_duration_scale" : `${kind}_animation_scale`;
-          adb("shell", "settings", "put", "global", name, "0");
+          adb("shell", "settings", "put", "global", name, isOn ? "0" : "1");
         }
       },
       installFresh: () => {

@@ -178,6 +178,8 @@ def checks_ready(a, token, deadline):
         runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
         for run in runs:
             name, result = run.get("name"), run.get("conclusion")
+            if name == pr.GATE_JOB:  # it waits for the reviews this ask starts
+                continue
             if run.get("status") != "completed":
                 pending = True
             elif result not in pr.OK_CHECK_CONCLUSIONS or (name in required and result != "success"):
