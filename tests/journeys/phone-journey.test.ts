@@ -28,7 +28,13 @@ async function tapsWith(standIn: (relayUrl: string) => string) {
     process.env.PATH = `${folder}${delimiter}${path}`;
     await relay.open();
     const phone = { ...phones.iphone("none", "none"), commitInApp: () => undefined };
-    const world = { serverUrl, databaseUrl: "", serverLog: () => "", stop: () => undefined };
+    const world = {
+      serverUrl,
+      databaseUrl: "",
+      textsFile: "",
+      serverLog: () => "",
+      stop: () => undefined,
+    };
     const tools = phoneTools({ device: "none", phone, world, relay, proof: folder });
     await tools.taps("smoke/tabs.yaml");
     return relay.seen.map(({ path: asked }) => asked);
