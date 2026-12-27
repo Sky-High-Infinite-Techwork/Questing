@@ -195,6 +195,8 @@ jobs:
           key: phone-image-${{ env.PHONE_SYSTEM }}
       - name: Make the phone, with the pinned emulator
         run: |
+          # The phone won't start without this sound library, even with the sound off.
+          sudo apt-get update -qq && sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq libpulse0 > /dev/null
           (yes 2> /dev/null || true) | sdkmanager --licenses > /dev/null
           sdkmanager --install emulator "$PHONE_SYSTEM" > /dev/null
           zip="$RUNNER_TEMP/emulator.zip"
@@ -228,8 +230,6 @@ jobs:
         run: *maestro
       - name: Start the phone
         run: |
-          # The phone won't start without this sound library, even with the sound off.
-          sudo apt-get update -qq && sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq libpulse0 > /dev/null
           mkdir -p "$RUNNER_TEMP/proof"
           df -h / | tail -1
           # The older "swiftshader_indirect" way of drawing crashes the whole phone now and then:
