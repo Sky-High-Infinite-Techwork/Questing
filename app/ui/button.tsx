@@ -6,6 +6,7 @@ import type { Colors } from "../theme/colors";
 import { useSpring } from "../theme/motion";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
+import { lightTap } from "./light-tap";
 
 const PressableBox = Animated.createAnimatedComponent(Pressable);
 
@@ -22,6 +23,8 @@ interface Props {
   isReady?: boolean;
   /** True while its action runs. It takes no more taps until then. */
   isBusy?: boolean;
+  /** A light tap in the hand. Only for I'm in, Pass, and Confirm and pay. */
+  hasTap?: boolean;
   /** A line under it, such as why it can't work right now. */
   note?: string;
 }
@@ -33,6 +36,7 @@ export function Button({
   size = "big",
   isReady = true,
   isBusy = false,
+  hasTap = false,
   note,
 }: Props) {
   const { colors } = useTheme();
@@ -47,7 +51,10 @@ export function Button({
       accessibilityState={{ busy: isBusy, disabled: isBusy }}
       accessibilityHint={note}
       disabled={isBusy}
-      onPress={onPress}
+      onPress={() => {
+        if (hasTap) lightTap();
+        onPress();
+      }}
       onPressIn={() => {
         setIsPressed(true);
       }}
