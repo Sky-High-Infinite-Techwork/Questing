@@ -33,7 +33,7 @@ await serverJourney("Pat posts a job", async ({ send }) => {
 });
 ```
 
-`send(name, input, { token, tap })` sends a real action over HTTP, with the headers the app sends. Give it a session `token` to be signed in. Give it a `tap` when the action changes something, because the server refuses it without one. Send the same `tap` again to try a repeat. `serverUrl` and `databaseUrl` are there for anything else. When a journey fails, it prints what the server printed.
+`send(name, input, { token, tap })` sends a real action over HTTP, with the headers the app sends. Give it a session `token` to be signed in. Give it a `tap` when the action changes something, because the server refuses it without one. Send the same `tap` again to try a repeat. `serverUrl` and `databaseUrl` are there for anything else. No real text is ever sent. `newestCode(textsFile, phone)` from `texts.ts` reads the code the server would have texted. When a journey fails, it prints what the server printed.
 
 ## Add a phone journey
 
