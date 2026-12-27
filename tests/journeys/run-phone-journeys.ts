@@ -28,10 +28,11 @@ for (const file of files) {
   const world = await startWorld();
   const relay = createRelay(world.serverUrl);
   try {
-    await relay.open();
     phone.setNetwork(true);
     phone.setReduceMotion(true);
     phone.installFresh();
+    // Not before, or the last words of the app from the journey before would reach this one's server.
+    await relay.open();
     const { journey } = (await import(`./${file}`)) as { journey: PhoneJourney };
     await journey(phoneTools({ device, phone, world, relay, proof: folder }));
     console.info(`passed: ${file}`);
