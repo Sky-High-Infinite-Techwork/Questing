@@ -173,7 +173,7 @@ test("with no signal it tries again by itself, until there is an answer", async 
   await sees("failed");
   await fireEvent.press(screen.getByText("Leave"));
   await act(() => jest.advanceTimersByTimeAsync(90_000));
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(2); // One try, and the second one at once.
   await fireEvent.press(screen.getByText("Back"));
   await sees("failed");
   server.hasSignal = true;

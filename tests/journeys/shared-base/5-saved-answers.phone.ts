@@ -10,6 +10,8 @@ export const journey: PhoneJourney = async ({ world, relay, openApp, closeApp, .
     openApp();
     server.showAccount("sam");
     await phone.taps("shared-base/loaded.yaml");
+    // Coming back after a while, when the server has closed the app's connections, isn't "no signal".
+    await phone.taps("shared-base/loaded.yaml");
 
     await phone.cutSignal();
     closeApp();

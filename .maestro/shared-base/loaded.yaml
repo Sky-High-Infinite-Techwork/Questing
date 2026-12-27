@@ -1,4 +1,5 @@
-# The account comes from the server, with nothing said about the signal.
+# The account comes from the server, with nothing said about the signal. Then the app goes to the back,
+# where the phone stops it, so opening this again is like someone coming back to it.
 appId: ${APP_ID}
 ---
 - launchApp:
@@ -8,3 +9,4 @@ appId: ${APP_ID}
     timeout: 90000
 - assertNotVisible: ".*No signal.*"
 - assertNotVisible: ".*Updated .*"
+- pressKey: Home

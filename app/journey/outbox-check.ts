@@ -3,6 +3,7 @@
 // server has no such address, so in every other journey it stops at once.
 import Constants from "expo-constants";
 import { File, Paths } from "expo-file-system";
+import { AppState } from "react-native";
 
 import { openReads, type Reads } from "../data/open-reads";
 import { cleanPhoto } from "../files/clean-photo";
@@ -55,6 +56,24 @@ const shownPerson = new File(Paths.document, "journey-person.json");
 /** The photo that is open. */
 let openId: string | null = null;
 let stopListening = () => {};
+
+/** How each send to our server went, and when the app came and went. The run prints it. */
+let notes: string[] = [];
+const note = (what: string) => notes.push(`${new Date().toISOString()} ${what}`);
+AppState.addEventListener("change", note);
+const usualFetch = globalThis.fetch;
+globalThis.fetch = async (address, init) => {
+  const path = (address instanceof Request ? address.url : String(address)).replace(serverUrl, "");
+  if (path.startsWith("/journey/")) return usualFetch(address, init);
+  try {
+    const response = await usualFetch(address, init);
+    note(`${path} got ${String(response.status)}`);
+    return response;
+  } catch (error) {
+    note(`${path} got no answer: ${String(error)}`);
+    throw error;
+  }
+};
 
 setUpWakeUps(() => Promise.resolve(outbox));
 
@@ -144,8 +163,13 @@ async function askTheRun(): Promise<Ask | "stop"> {
   const waits = outbox?.list().map(({ state }) => state.at) ?? [];
   const photo = openId === null ? "" : `/${encodeURIComponent(howOpeningGoes(openId))}`;
   const said = `${encodeURIComponent(person)}/${waits.join() || "nothing"}${photo}`;
+  const told = notes;
+  const query = told.length > 0 ? `?notes=${encodeURIComponent(told.join("\n"))}` : "";
   try {
-    const response = await fetch(`${serverUrl}/journey/outbox/${launch}/${String(done)}/${said}`);
+    const response = await fetch(
+      `${serverUrl}/journey/outbox/${launch}/${String(done)}/${said}${query}`,
+    );
+    notes = notes.slice(told.length);
     return response.ok ? ((await response.json()) as Ask) : "stop";
   } catch {
     return {}; // No signal, so it asks again.
