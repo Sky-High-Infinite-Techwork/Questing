@@ -1,6 +1,7 @@
 // Everything one journey needs: an empty database, the real migrations, the made-up people, and the
 // real built server. It always starts its own database, so it can never touch another one.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -16,6 +17,9 @@ const next = fromServer.resolve("next/dist/bin/next");
 const prisma = fromServer.resolve("prisma/build/index.js");
 
 const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/** Made up for each run. The host's own key never reaches a journey. */
+export const jobsKey = randomUUID();
 
 export interface World {
   readonly serverUrl: string;
@@ -75,6 +79,7 @@ export async function startWorld(commit = commitUnderTest()): Promise<World> {
         env: cleanEnv({
           DATABASE_URL: postgres.url,
           QUESTING_COMMIT: commit,
+          QUESTING_JOBS_KEY: jobsKey,
           QUESTING_SITE: "test",
         }),
       },
