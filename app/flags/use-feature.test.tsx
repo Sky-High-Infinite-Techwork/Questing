@@ -80,7 +80,6 @@ async function openOnceWithVideo() {
   await close();
 }
 
-/** With no signal, each time counts twice, because the app tries once more. */
 const isAsked = (times: number) =>
   waitFor(() => {
     expect(fetch).toHaveBeenCalledTimes(times);
@@ -106,13 +105,13 @@ test("a name the server leaves out is off, and one this app doesn't know changes
 test("with nothing saved, no signal or a failing server leaves it off", async () => {
   server.hasSignal = false;
   const close = await openApp();
-  await isAsked(2);
+  await isAsked(1);
   await expect(screen.findByText("Video on", {}, { timeout: 200 })).rejects.toThrow();
   await close();
   server.hasSignal = true;
   server.says(refusal("server_error"));
   await openApp();
-  await isAsked(3);
+  await isAsked(2);
   await expect(screen.findByText("Video on", {}, { timeout: 200 })).rejects.toThrow();
 });
 
@@ -121,7 +120,7 @@ test("with no signal, the answer saved before the app closed still counts", asyn
   server.hasSignal = false;
   await openApp();
   await screen.findByText("Video on");
-  await isAsked(3);
+  await isAsked(2);
   expect(screen.getByText("Video on")).toBeOnTheScreen();
 });
 
@@ -134,7 +133,7 @@ test("switched off on the server, it goes off here and stays off with no signal"
   await close();
   server.hasSignal = false;
   await openApp();
-  await isAsked(4);
+  await isAsked(3);
   await expect(screen.findByText("Video on", {}, { timeout: 200 })).rejects.toThrow();
 });
 

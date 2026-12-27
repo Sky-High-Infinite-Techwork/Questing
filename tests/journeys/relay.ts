@@ -8,7 +8,6 @@ export const relayPort = 4310;
 
 /** What one request was. No bodies and no sign-in tokens are kept. */
 interface Seen {
-  readonly at: string;
   readonly method: string;
   readonly path: string;
   readonly appCommit: string | undefined;
@@ -58,7 +57,7 @@ export function createRelay(firstServer: string, port = relayPort): Relay {
     const path = url.split("?")[0] ?? url;
     const header = incoming.headers["x-questing-app-commit"];
     const appCommit = typeof header === "string" ? header : undefined;
-    seen.push({ at: new Date().toISOString(), method, path, appCommit });
+    seen.push({ method, path, appCommit });
     const losesReply = losesNextReply;
     losesNextReply = false;
 

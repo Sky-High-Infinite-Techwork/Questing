@@ -88,11 +88,7 @@ export function createSend({ serverUrl, readSessionToken }: SendSetup): Send {
       ...(tap && { [actionHeaders.requestId]: tap.requestId }),
       ...(token !== null && { Authorization: `Bearer ${token}` }),
     };
-    const reply = await post(
-      `${serverUrl}/actions/${name}`,
-      { method: "POST", headers, body: JSON.stringify(input) },
-      tap ? 1 : 2,
-    );
+    const reply = await post(`${serverUrl}/actions/${name}`, headers, JSON.stringify(input));
     if (!reply) return noSignal;
     // readResult checked the answer against this action's own contract, which types cannot follow.
     return readResult(contract, reply.body) as SendResult<ContractOf<typeof name>>;
@@ -105,32 +101,20 @@ function readCommit(): string {
   return typeof commit === "string" ? commit : "unknown";
 }
 
-/**
- * Null when no full answer came back in time.
- *
- * An iPhone app that was in the background can hold connections our server has closed since. The first
- * send on one fails at once, though the signal is fine, and iOS only tries a GET again by itself
- * (developer.apple.com/library/archive/qa/qa1941). So what has no tap, and is safe to ask twice, gets
- * a second try. What has a tap belongs to the outbox, which decides about every try.
- */
+/** Null when no full answer came back in time. */
 async function post(
   url: string,
-  request: { method: "POST"; headers: Record<string, string>; body: string },
-  tries: number,
+  headers: Record<string, string>,
+  body: string,
 ): Promise<{ body: string } | null> {
   const timer = new AbortController();
   const timeout = setTimeout(() => {
     timer.abort();
   }, longestWaitMs);
   try {
-    for (let left = tries; left > 0 && !timer.signal.aborted; left -= 1) {
-      try {
-        const response = await fetch(url, { ...request, signal: timer.signal });
-        return { body: await response.text() };
-      } catch {
-        // No answer came to this try.
-      }
-    }
+    const response = await fetch(url, { method: "POST", headers, body, signal: timer.signal });
+    return { body: await response.text() };
+  } catch {
     return null;
   } finally {
     clearTimeout(timeout);

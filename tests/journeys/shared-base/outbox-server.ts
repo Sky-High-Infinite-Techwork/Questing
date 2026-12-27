@@ -195,7 +195,7 @@ export async function startOutboxServer(databaseUrl: string) {
 
   /** Null when the phone gets no answer. */
   async function answer(incoming: IncomingMessage): Promise<Response | null> {
-    const [path = "", query] = (incoming.url ?? "").split("?");
+    const [path = ""] = (incoming.url ?? "").split("?");
     const [, kind = "", name = "", ...rest] = path.split("/");
     if (kind === "files" && incoming.method === "PUT") {
       server.fileTries += 1;
@@ -210,8 +210,6 @@ export async function startOutboxServer(databaseUrl: string) {
       const [from = "", done = "", ...said] = rest;
       if (from === closedLaunch) return null;
       const words = decodeURIComponent(said.join("/"));
-      const notes = new URLSearchParams(query).get("notes");
-      if (notes) console.log(notes.replace(/^/gm, "The app: "));
       if (from !== launch && launch !== closedLaunch) {
         startedAgain = "failed: the app started again by itself";
       }

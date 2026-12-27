@@ -130,23 +130,6 @@ test("no signal is its own failure", async () => {
   expect(await sender()("updateProfile", {})).toEqual(noSignal);
 });
 
-test("a connection the server closed while the app was away is not taken for no signal", async () => {
-  serverSays({ ok: true, data: {} });
-  fetchMock.mockRejectedValueOnce(new TypeError("The network connection was lost."));
-  expect(await sender()("updateProfile", {})).not.toEqual(noSignal);
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-});
-
-test("a tap is sent once, because the outbox decides about every other try", async () => {
-  fetchMock.mockRejectedValue(new TypeError("The network connection was lost."));
-  const tap = {
-    requestId: "6f1c1f0e-3f0b-4b52-9a56-1b5a4c1f7a10",
-    happenedAt: "2027-01-04T19:00:00Z",
-  };
-  expect(await sender()("updateProfile", {}, tap)).toEqual(noSignal);
-  expect(fetchMock).toHaveBeenCalledTimes(1);
-});
-
 test("losing signal halfway through the answer never says the action did not happen", async () => {
   const text = () => Promise.reject(new TypeError("Network request failed"));
   fetchMock.mockResolvedValue(response(200, text));
@@ -171,7 +154,6 @@ test("stops waiting after 20 seconds", async () => {
   expect(answered).not.toHaveBeenCalled();
   await jest.advanceTimersByTimeAsync(1);
   expect(answered).toHaveBeenCalledWith(noSignal);
-  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 test("a phone that cannot read its token does not send as signed out", async () => {

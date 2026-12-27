@@ -3,7 +3,6 @@
 // server has no such address, so in every other journey it stops at once.
 import Constants from "expo-constants";
 import { File, Paths } from "expo-file-system";
-import { AppState } from "react-native";
 
 import { openReads, type Reads } from "../data/open-reads";
 import { cleanPhoto } from "../files/clean-photo";
@@ -56,56 +55,6 @@ const shownPerson = new File(Paths.document, "journey-person.json");
 /** The photo that is open. */
 let openId: string | null = null;
 let stopListening = () => {};
-
-/** How each send to our server went, and when the app came and went. The run prints it. */
-let notes: string[] = [];
-// DIAGNOSIS ONLY, taken out before this merges: the same notes in a file, so they can be read with no network.
-const allNotes: string[] = [];
-const notesFile = new File(Paths.document, "journey-notes.txt");
-let writing = Promise.resolve();
-const note = (what: string) => {
-  const line = `${new Date().toISOString()} ${what}`;
-  allNotes.push(line);
-  writing = writing
-    .then(() => notesFile.write(allNotes.join("\n")))
-    .then(
-      () => undefined,
-      () => undefined,
-    );
-  return notes.push(line);
-};
-note(`started, ${String(AppState.currentState)}`);
-AppState.addEventListener("change", note);
-let sends = 0;
-let lastTick = Date.now();
-setInterval(() => {
-  const now = Date.now();
-  if (now - lastTick > 2000) note(`was paused for ${String(now - lastTick)} ms`);
-  lastTick = now;
-}, 250);
-const usualFetch = globalThis.fetch;
-globalThis.fetch = async (address, init) => {
-  const path = (address instanceof Request ? address.url : String(address))
-    .replace(serverUrl, "")
-    .replace(/\?.*/, "");
-  const isPoll = path.startsWith("/journey/");
-  const about = `${String(++sends)} ${isPoll ? "poll" : path}`;
-  const from = Date.now();
-  if (!isPoll) note(`${about} asks`);
-  const slow = setTimeout(() => note(`${about} still waits after 2 s`), 2000);
-  try {
-    const response = await usualFetch(address, init);
-    const took = Date.now() - from;
-    if (!isPoll || took > 2000)
-      note(`${about} got ${String(response.status)} in ${String(took)} ms`);
-    return response;
-  } catch (error) {
-    note(`${about} got no answer in ${String(Date.now() - from)} ms: ${String(error)}`);
-    throw error;
-  } finally {
-    clearTimeout(slow);
-  }
-};
 
 setUpWakeUps(() => Promise.resolve(outbox));
 
@@ -195,13 +144,8 @@ async function askTheRun(): Promise<Ask | "stop"> {
   const waits = outbox?.list().map(({ state }) => state.at) ?? [];
   const photo = openId === null ? "" : `/${encodeURIComponent(howOpeningGoes(openId))}`;
   const said = `${encodeURIComponent(person)}/${waits.join() || "nothing"}${photo}`;
-  const told = notes;
-  const query = told.length > 0 ? `?notes=${encodeURIComponent(told.join("\n"))}` : "";
   try {
-    const response = await fetch(
-      `${serverUrl}/journey/outbox/${launch}/${String(done)}/${said}${query}`,
-    );
-    notes = notes.slice(told.length);
+    const response = await fetch(`${serverUrl}/journey/outbox/${launch}/${String(done)}/${said}`);
     return response.ok ? ((await response.json()) as Ask) : "stop";
   } catch {
     return {}; // No signal, so it asks again.
