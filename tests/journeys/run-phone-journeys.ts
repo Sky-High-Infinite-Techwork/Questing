@@ -42,7 +42,10 @@ for (const file of files) {
     console.error(error);
   } finally {
     writeFileSync(join(folder, "server.log"), world.serverLog());
-    writeFileSync(join(folder, "relay.json"), JSON.stringify(relay.seen, null, 2));
+    writeFileSync(
+      join(folder, "relay.json"),
+      JSON.stringify({ seen: relay.seen, buildAnswers: relay.buildAnswers }, null, 2),
+    );
     await relay.close();
     world.stop();
     try {

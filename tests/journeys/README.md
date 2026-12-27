@@ -66,7 +66,8 @@ appId: ${APP_ID}
 | `taps(file)` | Runs one file of [Maestro](https://docs.maestro.dev) taps on the open app. Each file takes a while to start, so use a few longer ones |
 | `await cutSignal()`, `await bringSignalBack()` | Nothing reaches the server until it is back |
 | `relay.loseNextReply()` | The server does the work, but the phone never hears back |
-| `relay.seen` | What the app sent so far: the method, the path and the app's commit. No bodies and no sign-in tokens |
+| `relay.seen` | What the app tried to send so far: the method, the path and the app's commit. No bodies and no sign-in tokens. It doesn't prove the server answered |
+| `relay.buildAnswers` | Each good answer the server gave the app about its commit. Use it to prove the app really reached the server |
 | `await pictures(name)` | Saves the screen in light and in dark |
 
 - Start each file of taps with `launchApp` and `stopApp: false`, as above. It brings the app back in front of Maestro's own helper without starting it again.
