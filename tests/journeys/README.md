@@ -82,6 +82,7 @@ appId: ${APP_ID}
 - The iPhone can lose the first tap after that. So make the first tap one that changes nothing, like the tab that is already open.
 - `retryTapIfNoChange: true` taps again when the screen stays the same. Use it only where a second tap is harmless, like a tab. Never use it on something that sends, because it could hide a button that sends twice.
 - The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey only shows that something moves if it turns that off, like `smoke/1-moves.phone.ts`. Then only look at the screen and don't tap: on Android each check of a moving screen takes about 20 seconds, and one tap took over 7 minutes.
+- Keep the files of taps few. Each one takes about a minute to start on the iPhone, on top of its taps. The iPhone's whole run stops at 75 minutes.
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
 - A clean app opens on the welcome. To start signed in, open the app and call `await logIn(phone, people.sam)` from `phone-log-in.ts`. It ends on Home.
