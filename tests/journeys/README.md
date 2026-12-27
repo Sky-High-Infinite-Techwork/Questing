@@ -86,6 +86,7 @@ appId: ${APP_ID}
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
 - A clean app opens on the welcome. To start signed in, open the app and call `await logIn(phone, people.sam)` from `phone-log-in.ts`. It ends on Home.
+- To type names or numbers, use `accounts/type-slowly.yaml`. On the iPhone, Maestro types the first letter and then the rest in a burst, and the phone sometimes drops the burst. Never use it for a texted code, because single numbers can't be taken out of the log.
 - The runs are public. The runner takes every texted code out of the log and the saved files, and drops the pictures Maestro took during taps that were given a code. It can't see a code in a picture you take, so never call `pictures` while a code is on the screen.
 - If your section changes the first screen a new phone shows, change `.maestro/smoke/welcome.yaml`.
 

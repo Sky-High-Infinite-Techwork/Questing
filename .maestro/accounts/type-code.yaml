@@ -7,6 +7,17 @@ appId: ${APP_ID}
 - tapOn: "Step . of ."
 - tapOn: "6-digit code"
 - inputText: ${CODE}
+# The iPhone sometimes drops all but the first number (see type-slowly.yaml). A code with numbers
+# missing was never sent, so typing it again can't hide a code that failed.
+- repeat:
+    times: 3
+    while:
+      visible:
+        text: "\\d{1,5}"
+        above: "Send a new code"
+    commands:
+      - eraseText: 6
+      - inputText: ${CODE}
 - extendedWaitUntil:
     visible: ${THEN}
     timeout: 60000

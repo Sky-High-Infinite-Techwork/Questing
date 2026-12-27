@@ -87,20 +87,40 @@ function wordsIn(part: unknown): string[] {
   });
 }
 
+/** Maestro saves the screen as step-<number>-<command>.json. The last one is where the taps stopped. */
+function wordsOnScreen(folder: string): string[] {
+  const numberOf = (file: string) => Number(/step-(\d+)[^/]*$/.exec(file)?.[1]);
+  const last = globSync("**/screen-hierarchy/step-*.json", { cwd: folder })
+    .sort((one, other) => numberOf(one) - numberOf(other))
+    .at(-1);
+  if (last === undefined) return ["Maestro didn't save the screen."];
+  try {
+    return [...new Set(wordsIn(JSON.parse(readFileSync(join(folder, last), "utf8"))))];
+  } catch {
+    return ["Maestro's copy of the screen can't be read."];
+  }
+}
+
 /** Says what the screen showed and what the app asked for, so a failed run can be understood from its log. */
-function printWhatHappened(folder: string, asked: Relay["seen"]): void {
-  const words = globSync("**/commands*.json", { cwd: folder }).flatMap((file) => {
-    try {
-      return wordsIn(JSON.parse(readFileSync(join(folder, file), "utf8")));
-    } catch {
-      return [];
-    }
-  });
-  const list = (lines: string[]) => (lines.length > 0 ? lines.join("\n") : "nothing");
-  console.error(`--- on the screen\n${list([...new Set(words)])}`);
-  console.error(
-    `--- what the app asked during these taps\n${list(asked.map(({ method, path }) => `${method} ${path}`))}`,
+function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): void {
+  const print = (title: string, lines: string[]) => {
+    console.error(`--- ${title}\n${lines.length > 0 ? lines.join("\n") : "nothing"}`);
+  };
+  print("on the screen", wordsOnScreen(folder));
+  print(
+    "what the app asked during these taps",
+    asked.map(({ method, path }) => `${method} ${path}`),
   );
+  // A picture shows what the words can't, like a step that is there but can't be seen.
+  const picture = globSync("**/*.png", { cwd: folder }).sort().at(-1);
+  if (picture === undefined) return;
+  try {
+    const small = phone.smallPicture(join(folder, picture))?.toString("base64");
+    if (small) print("the screen as a JPEG, in base64", small.match(/.{1,2000}/g) ?? []);
+  } catch {
+    // Only a help for reading the log. The taps' own error matters more.
+    console.error("The picture of the screen couldn't be made smaller.");
+  }
 }
 
 /** Runs Maestro once. Its words go to the run's log as they come, and come back at the end. */
@@ -179,7 +199,7 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     hasHelper = true;
     if (status !== 0) {
       printLogs(out);
-      printWhatHappened(out, relay.seen.slice(askedBefore));
+      printWhatHappened(out, relay.seen.slice(askedBefore), phone);
       throw new Error(`The taps in .maestro/${file} failed. ${reasonIn(report)}`);
     }
   };
