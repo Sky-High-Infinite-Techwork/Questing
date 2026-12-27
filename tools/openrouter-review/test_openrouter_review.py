@@ -155,6 +155,8 @@ class ResultTests(unittest.TestCase):
             for bare in (" ", "none", "n/a"):
                 with self.subTest(field, bare=bare), self.assertRaises(tool.Stopped):
                     talk(Model(PROOF, [verdict("probe", **{field: bare})]), roles=["probe"])
+        with self.assertRaises(tool.Stopped):  # said in the summary, which is not where it goes
+            talk(Model(PROOF, [verdict("probe", path="", summary="Fine.\nPath: opened it.")]), roles=["probe"])
         model = Model(PROOF, [verdict("probe", path="n/a")], [verdict("probe")])  # told what is missing, then it answers
         notes = talk(model, roles=["probe"]).results["probe"]["notes"]
         self.assertIn("or why they do not apply: Path.", json.dumps(model.sent[2]))

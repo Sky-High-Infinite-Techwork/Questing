@@ -237,13 +237,16 @@ class Review:
             return "Not taken: a pass needs at least one command that ran and worked, such as the tests."
         if not summary.strip():
             return "Not taken: say what you checked."
-        probe = (full_checks, path, errors_tried, not_checked) if role == "probe" else None
-        notes = self.notes(summary, not_checked, problems, probe)
-        # The same test the posting tool makes, now, while the model can still answer it.
-        missing = board.left_out(role, board.build_result(role, "", "", "", verdict, notes, 0, final=True))
+        said = "Not checked: %s" % (not_checked.strip() or "nothing named")
+        if role == "probe":  # one line each, in the words the posting tool and the gate look for
+            answers = (full_checks, path, errors_tried, not_checked)
+            said = "\n".join("%s: %s" % (name, " ".join(a.split())) for name, a in zip(board.PROBE_LINES, answers))
+        # The same test the posting tool makes, now, while the model can still answer it. Only its answers are read, so
+        # the same words in the summary do not stand in for them.
+        missing = board.left_out(role, board.build_result(role, "", "", "", verdict, said, 0, final=True))
         if missing:
             return "Not taken: a probe pass must say these, or why they do not apply: %s." % ", ".join(missing)
-        result = {"verdict": verdict, "notes": notes}
+        result = {"verdict": verdict, "notes": self.notes(summary, said, problems)}
         left = self.open_roles()[1:]
         reply = "Taken. " + ("Now do the %s role: %s" % (left[0], role_brief(left[0])) if left else "All done.")
         self.results[role] = result  # last, so a verdict counts only when everything around it worked
@@ -252,15 +255,11 @@ class Review:
     def open_roles(self):
         return [r for r in self.roles if r not in self.results]
 
-    def notes(self, summary, not_checked, problems, probe=None):
+    def notes(self, summary, said, problems):
         lines = [summary.strip(), ""]
         lines += ["- %s line %d: %s To pass: %s" % (p["file"], p["line"], p["problem"], p["to_pass"]) for p in problems]
         ran = ["- `%s` (exit %d)" % (" ".join(c.replace("`", "'").split())[:160], code) for c, code in self.commands]
-        if probe:  # one line each, in the words the posting tool and the gate look for
-            said = ["%s: %s" % (name, " ".join(answer.split())) for name, answer in zip(board.PROBE_LINES, probe)]
-        else:
-            said = ["Not checked: %s" % (not_checked.strip() or "nothing named")]
-        lines += [""] + said + ["", "Commands run in the locked box, recorded by the script:"] + (ran[-15:] or ["- none"])
+        lines += ["", said, "", "Commands run in the locked box, recorded by the script:"] + (ran[-15:] or ["- none"])
         if len(ran) > 15:
             lines.append("- and %d earlier ones" % (len(ran) - 15))
         return redact("\n".join(lines)).replace("@", "@\u200b")  # a quoted name must not notify anyone

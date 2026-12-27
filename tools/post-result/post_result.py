@@ -412,9 +412,14 @@ def left_out(role, body):
         return []
     missing = []
     for name in PROBE_LINES:
-        # A bullet or bold is fine. The answer must be on the same line, or an empty line would borrow the next one.
-        answers = re.findall(r"^[ \t>*-]*%s[ \t]*\**[ \t]*:(.*)$" % name, body, re.M | re.I)
-        said = [re.sub(r"[\W_]+", " ", re.sub(r"<[^>]*>", "", answer)).strip().lower() for answer in answers]
+        # A bullet, a number, a heading, bold or code marks are fine. The answer must be on the same line, or an empty
+        # line would borrow the next one.
+        label = r"[ \t>*_`#+-]*(?:\d+[.)])?[ \t*_`]*%s[ \t*_`]*:(.*)" % name
+        answers = [m.group(1) for m in (re.match(label, line, re.I) for line in body.splitlines()) if m]
+        # Hidden comments, and an example like <what you ran> on its own, are not answers.
+        seen = [re.sub(r"<!--.*?(-->|$)", "", answer) for answer in answers]
+        said = ["" if re.fullmatch(r"[\W_]*<[^<>]*>[\W_]*", answer) else re.sub(r"[\W_]+", " ", answer).strip().lower()
+                for answer in seen]
         if all(answer in UNFILLED and (name, answer) != ("Not tested", "nothing") for answer in said):
             missing.append(name)
     return missing

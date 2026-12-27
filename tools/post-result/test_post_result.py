@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -471,6 +472,8 @@ class Tests(unittest.TestCase):
         "no reason given": (PROBE_NOTES.replace("empty town, no signal.", "N/A."), "Errors tried"),
         "the example not filled in": (PROBE_NOTES.replace("npm test, lint and build, all green.", "<what you ran>"),
                                       "Full checks"),
+        **{"answer after a hidden line break %r" % end: (PROBE_NOTES.replace("Path: ", "Path:" + end), "Path")
+           for end in ("\r", "\v", "\f", "\u2028")},
         "still to do": (PROBE_NOTES.replace("the iPhone app.", "TBD"), "Not tested"),
         **{"not tested, answered " + bare: (PROBE_NOTES.replace("the iPhone app.", bare), "Not tested")
            for bare in ("none", "N/A.", "not applicable", "not run", "not tested", "skipped")},
@@ -490,11 +493,20 @@ class Tests(unittest.TestCase):
                       "- " + PROBE_NOTES.replace("\n", "\n- "),
                       PROBE_NOTES.replace("Path:", "**Path:**").replace("Not tested:", "**Not tested**:"),
                       PROBE_NOTES.replace("the iPhone app.", "nothing"),
+                      PROBE_NOTES.replace("empty town, no signal.", "<empty title>, <wrong code>"),
+                      *(re.sub(r"^([^:\n]+):", shape, PROBE_NOTES, flags=re.M)
+                        for shape in (r"`\1:`", r"- `\1`:", r"1. \1:", r"2) **\1:**", r"### \1:", r"+ \1:", r"_\1:_")),
                       PROBE_NOTES.replace("opened Post, chose Help, sent it, went back.", "none, only rules text changed")):
             with self.subTest(notes):
                 fake = with_lease(FakeGitHub(), "probe", "grok", "grok")
                 code, _, err = run(fake, *(R("probe", "grok", "grok", "pass") + ["--final", "--notes", notes]))
                 self.assertEqual((code, len(fake.posted)), (0, 1), err)
+
+    def test_an_answer_nobody_can_see_does_not_count(self):
+        body = result_comment(1, "probe", HEAD, "dot", "gpt", "pass", final=True)["body"]  # posted without the script
+        self.assertEqual(pr.left_out("probe", body), [])
+        for hidden in ("<!-- the iPhone app -->", "<!-- the iPhone app"):
+            self.assertEqual(pr.left_out("probe", body.replace("the iPhone app.", hidden)), ["Not tested"])
 
     def test_only_a_final_probe_pass_needs_the_lines(self):
         for role, answer, final in (("probe", "fail", True), ("probe", "fail", False), ("probe", "pass", False),
