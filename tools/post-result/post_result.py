@@ -68,8 +68,8 @@ FINAL_ROLES = ("critic", "shield", "probe")
 # What a final probe pass must fill in, one line each. This proves the lines are there, not that the work was done.
 PROBE_LINES = ("Full checks", "Path", "Errors tried", "Not tested")
 # Answers that say nothing, once punctuation is gone. "Nothing" is a real answer for "Not tested" only.
-UNFILLED = ("", "tbd", "todo")
-NO_REASON = ("none", "nothing", "no", "n a", "na", "not applicable", "not run", "not tested", "skipped")
+UNFILLED = ("", "tbd", "todo", "none", "nothing", "no", "n a", "na", "not applicable", "not run", "not tested",
+            "skipped")
 
 
 class Refused(Exception):
@@ -415,8 +415,7 @@ def left_out(role, body):
         # A bullet or bold is fine. The answer must be on the same line, or an empty line would borrow the next one.
         answers = re.findall(r"^[ \t>*-]*%s[ \t]*\**[ \t]*:(.*)$" % name, body, re.M | re.I)
         said = [re.sub(r"[\W_]+", " ", re.sub(r"<[^>]*>", "", answer)).strip().lower() for answer in answers]
-        empty = UNFILLED if name == "Not tested" else UNFILLED + NO_REASON
-        if all(answer in empty for answer in said):
+        if all(answer in UNFILLED and (name, answer) != ("Not tested", "nothing") for answer in said):
             missing.append(name)
     return missing
 

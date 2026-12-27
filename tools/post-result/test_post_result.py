@@ -472,6 +472,8 @@ class Tests(unittest.TestCase):
         "the example not filled in": (PROBE_NOTES.replace("npm test, lint and build, all green.", "<what you ran>"),
                                       "Full checks"),
         "still to do": (PROBE_NOTES.replace("the iPhone app.", "TBD"), "Not tested"),
+        **{"not tested, answered " + bare: (PROBE_NOTES.replace("the iPhone app.", bare), "Not tested")
+           for bare in ("none", "N/A.", "not applicable", "not run", "not tested", "skipped")},
     }
 
     def test_final_probe_that_leaves_a_line_out_is_not_posted(self):

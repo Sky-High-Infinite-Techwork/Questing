@@ -152,8 +152,9 @@ class ResultTests(unittest.TestCase):
 
     def test_a_probe_pass_must_say_what_it_ran(self):
         for field in ("full_checks", "path", "errors_tried", "not_checked"):
-            with self.subTest(field), self.assertRaises(tool.Stopped):
-                talk(Model(PROOF, [verdict("probe", **{field: " "})]), roles=["probe"])
+            for bare in (" ", "none", "n/a"):
+                with self.subTest(field, bare=bare), self.assertRaises(tool.Stopped):
+                    talk(Model(PROOF, [verdict("probe", **{field: bare})]), roles=["probe"])
         model = Model(PROOF, [verdict("probe", path="n/a")], [verdict("probe")])  # told what is missing, then it answers
         notes = talk(model, roles=["probe"]).results["probe"]["notes"]
         self.assertIn("or why they do not apply: Path.", json.dumps(model.sent[2]))
@@ -161,6 +162,18 @@ class ResultTests(unittest.TestCase):
                       "Not tested: nothing\n", notes)
         failed = talk(Model([verdict("probe", "fail", [PROBLEM], path="", full_checks="")]), roles=["probe"])
         self.assertEqual(failed.results["probe"]["verdict"], "fail")
+
+    def test_the_probe_lines_can_be_left_out_of_everything_but_a_probe_pass(self):
+        old = dict(summary="Checked it.", not_checked="nothing")
+        for role in ROLES:
+            with self.subTest(role):
+                fail = call("submit", role=role, verdict="fail", problems=[PROBLEM], **old)
+                self.assertEqual(talk(Model([fail]), roles=[role]).results[role]["verdict"], "fail")
+        passed = call("submit", role="critic", verdict="pass", problems=[], **old)
+        self.assertTrue(talk(Model(PROOF, [passed]), roles=["critic"]).results)
+        model = Model(PROOF, [call("submit", role="probe", verdict="pass", problems=[], **old)], [verdict("probe")])
+        self.assertTrue(talk(model, roles=["probe"]).results)
+        self.assertIn("apply: Full checks, Path, Errors tried.", json.dumps(model.sent[2]))
 
     def test_a_role_is_only_decided_after_its_own_checklist(self):
         model = Model(PROOF, *[[verdict(role)] for role in ("shield", "probe", "critic", "probe", "shield", "probe")])

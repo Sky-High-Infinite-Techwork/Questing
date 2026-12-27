@@ -62,9 +62,10 @@ How to work:
 - Finish each role by calling submit on its own, after you have read every answer. The next role's checklist follows."""
 
 
-def tool(name, description, **fields):
+def tool(name, description, optional=(), **fields):
     return {"type": "function", "function": {"name": name, "description": description, "parameters": {
-        "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}}}
+        "type": "object", "properties": fields, "required": [f for f in fields if f not in optional],
+        "additionalProperties": False}}}
 
 
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
@@ -73,14 +74,15 @@ TOOLS = [
     tool("read_file", "Numbered lines of a file as it is after the change.", path=TEXT, first=NUMBER, last=NUMBER),
     tool("run", "Run a bash command from the top of the repo. Stops after 5 minutes.", command=TEXT),
     tool("submit", "Your result for one role. problems must be empty for a pass.",
+         optional=("full_checks", "path", "errors_tried"),  # so a fail is never lost for leaving them out
          role={"type": "string", "enum": list(ROLE_SKILLS)}, verdict={"type": "string", "enum": ["pass", "fail"]},
          summary={"type": "string", "description": "What you checked and found, in a few plain sentences."},
          not_checked={"type": "string", "description": "What you could not check, or 'nothing'."},
-         full_checks={"type": "string", "description": "Probe only, else empty. The full checks you ran and how each "
+         full_checks={"type": "string", "description": "Needed for a probe pass. The full checks you ran and how each "
                                                        "ended, or why one could not run."},
-         path={"type": "string", "description": "Probe only, else empty. The path through the running change you used, "
+         path={"type": "string", "description": "Needed for a probe pass. The path through the running change you used, "
                                                 "or why there is none."},
-         errors_tried={"type": "string", "description": "Probe only, else empty. The bad input and failures you tried, "
+         errors_tried={"type": "string", "description": "Needed for a probe pass. The bad input and failures you tried, "
                                                         "or why none apply."},
          problems={"type": "array", "items": {
              "type": "object", "required": ["file", "line", "problem", "to_pass"], "additionalProperties": False,
@@ -94,8 +96,8 @@ FIELDS = {t["function"]["name"]: t["function"]["parameters"] for t in TOOLS}
 def fits(value, schema):
     """True when a model's value has exactly the shape the tool asks for. JSON's 1.0 and true are not the number 1."""
     if schema["type"] == "object":
-        return (type(value) is dict and value.keys() == schema["properties"].keys()
-                and all(fits(value[k], part) for k, part in schema["properties"].items()))
+        return (type(value) is dict and set(schema["required"]) <= value.keys() <= schema["properties"].keys()
+                and all(fits(part, schema["properties"][k]) for k, part in value.items()))
     if schema["type"] == "array":
         return type(value) is list and all(fits(v, schema["items"]) for v in value)
     return type(value) is {"string": str, "integer": int}[schema["type"]]
