@@ -456,6 +456,8 @@ def review(a):
     sha = pull["head"]["sha"].lower()
     if pull.get("state") != "open" or ((pull["head"].get("repo") or {}).get("full_name") or "").lower() != REPO.lower():
         raise Stopped("PR #%d is closed, or comes from a fork" % a.pr)
+    if a.post and not a.final and pull["base"]["ref"] == "main":
+        raise Stopped("a pass on a pull request into main counts only when it is final. Add --final")
     issues, sections, titles = linked_jobs(pull, a.pr, token)
     if not issues:
         raise Stopped("can't tell which job this pull request belongs to, so it can't be cleared for an outside model. "
@@ -517,7 +519,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Review a Questing PR with an outside model on OpenRouter.")
     p.add_argument("--pr", type=int, required=True)
     p.add_argument("--roles", default="critic,shield,probe", help="comma list of critic, shield and probe")
-    p.add_argument("--final", action="store_true", help="this is the big final pass on a section-to-main PR")
+    p.add_argument("--final", action="store_true", help="this is the full check of a PR into main. A pass there needs it")
     p.add_argument("--model", choices=[m[0] for m in MODELS], help="use this model instead of the best one that is up")
     p.add_argument("--max-price", type=dollars, default=2.0, help="most this review may cost, in dollars")
     p.add_argument("--post", action="store_true", help="take leases and post results on the PR")
