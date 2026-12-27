@@ -42,9 +42,9 @@ import type { PhoneJourney } from "../phone-journey.ts";
 
 export const journey: PhoneJourney = async (phone) => {
   phone.openApp();
-  phone.taps("posting/write-a-job.yaml");
+  await phone.taps("posting/write-a-job.yaml");
   phone.relay.loseNextReply();
-  phone.taps("posting/send-it.yaml");
+  await phone.taps("posting/send-it.yaml");
   await phone.pictures("sent");
 };
 ```
@@ -63,7 +63,7 @@ appId: ${APP_ID}
 | Step | What it does |
 | --- | --- |
 | `openApp()`, `closeApp()` | Opens the app like a tap on its icon. Closes it fully |
-| `taps(file)` | Runs one file of [Maestro](https://docs.maestro.dev) taps on the open app. Each file takes a while to start, so use a few longer ones |
+| `await taps(file)` | Runs one file of [Maestro](https://docs.maestro.dev) taps on the open app. The server keeps answering the app while they run. Each file takes a while to start, so use a few longer ones |
 | `await cutSignal()`, `await bringSignalBack()` | Nothing reaches the server until it is back |
 | `relay.loseNextReply()` | The server does the work, but the phone never hears back |
 | `relay.seen` | What the app tried to send so far: the method, the path and the app's commit. No bodies and no sign-in tokens. It doesn't prove the server answered |
@@ -71,6 +71,7 @@ appId: ${APP_ID}
 | `await pictures(name)` | Saves the screen in light and in dark |
 
 - Start each file of taps with `launchApp` and `stopApp: false`, as above. It brings the app back in front of Maestro's own helper without starting it again.
+- The iPhone can lose the first tap after that. So make the first tap one that changes nothing, like the tab that is already open.
 - The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey never shows that an animation works.
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
@@ -95,6 +96,6 @@ export async function seed(db: Database): Promise<void> {
 
 ## When a phone check is red
 
-1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" is GitHub's machine, not the app.
+1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" are GitHub's machine, not the app.
 2. The pictures, the taps' report, and the server, relay and phone logs are at the bottom of the run's page for 14 days.
 3. You may run it again once by hand. If it then passes, open an issue and mark the journey flaky. Never run it again until it is green.
