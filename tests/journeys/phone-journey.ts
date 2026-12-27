@@ -1,6 +1,7 @@
 // The steps a phone journey is made of. A journey file exports `journey`, and the same file runs on
 // both phones.
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { globSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +26,7 @@ export interface PhoneTools {
    * Runs one file of taps from .maestro/ on the open app, like "smoke/tabs.yaml".
    * Starting Maestro takes a while, so a few longer files beat many short ones.
    */
-  readonly taps: (file: string) => void;
+  readonly taps: (file: string) => Promise<void>;
   readonly cutSignal: () => Promise<void>;
   readonly bringSignalBack: () => Promise<void>;
   /** Saves a picture of the screen in light and in dark. */
@@ -53,11 +54,12 @@ function printReasons(folder: string): void {
 
 export function phoneTools({ device, phone, world, relay, proof }: Setup): PhoneTools {
   let count = 0;
-  const taps: PhoneTools["taps"] = (file) => {
+  const taps: PhoneTools["taps"] = async (file) => {
     count += 1;
     const out = join(proof, `${String(count)}-${file.replaceAll("/", "-")}`);
     mkdirSync(out, { recursive: true });
-    const { status } = spawnSync(
+    // The relay is in this program, so waiting must not stop it from answering the app.
+    const maestro = spawn(
       "maestro",
       [
         ...["--device", device, "test", "-e", `APP_ID=${appId}`],
@@ -67,6 +69,7 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
       ],
       { stdio: "inherit", timeout: 600_000 },
     );
+    const [status] = (await once(maestro, "close")) as [number | null];
     hasHelper = true;
     if (status !== 0) {
       printReasons(out);
