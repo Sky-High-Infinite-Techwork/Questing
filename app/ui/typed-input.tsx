@@ -1,9 +1,10 @@
-// The input under every box a person types in. It never writes in the box while they type.
+// The input under every box a person types in. The app never changes the box's text while they type.
 //
-// On an iPhone that hangs for a moment, letters wait in line. If the app sets the box's text then,
-// the phone puts a waiting letter in during that write, and React Native takes no notice of it. The
-// letter is lost, or the next ones land in the wrong place. React Native's own `value` sets the text
-// after nearly every first letter, so this keeps the text in the box and only listens.
+// When an iPhone is busy, letters wait in line. If the app writes in the box then, to put brackets
+// in a phone number for one, the phone lets the waiting letters in during that write, and React
+// Native takes no notice of them. They are lost, or the next ones land in the wrong place. So this
+// keeps the text in the box and only listens. React Native also writes the same text again by
+// itself, and modules/keep-typing stops that.
 import { type Ref, useRef, useState } from "react";
 import {
   StyleSheet,

@@ -10,13 +10,10 @@ appId: ${APP_ID}
     visible: "Welcome back"
     timeout: 20000
 - tapOn: "Mobile number"
-- runFlow:
-    file: type-slowly.yaml
-    env:
-      TEXT: ${PHONE}
-# The app can still be taking the numbers in. The dots stand for how it shows them.
+- inputText: ${PHONE}
+# The app can still be taking the numbers in. The brackets come when the box is left.
 - extendedWaitUntil:
-    visible: ".${PHONE.slice(0, 3)}. ${PHONE.slice(3, 6)}-${PHONE.slice(6)}"
+    visible: ${PHONE}
     timeout: 20000
 - tapOn: "Continue"
 - extendedWaitUntil:
