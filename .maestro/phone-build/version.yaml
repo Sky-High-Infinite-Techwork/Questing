@@ -1,0 +1,8 @@
+# Waits on the welcome for the line that says which version the app is.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/welcome.yaml
+# On a small phone the line is below the screen.
+- scrollUntilVisible:
+    element: "${VERSION_LINE}"
+    timeout: 60000

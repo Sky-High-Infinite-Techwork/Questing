@@ -3,6 +3,7 @@ import Constants from "expo-constants";
 import { useState } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { BuildInfoProvider } from "./build-info/build-info";
 import { createSignIn } from "./session/sign-in";
 import { SignInContext } from "./session/use-sign-in";
 import { FrontDoor } from "./shell/front-door";
@@ -16,11 +17,13 @@ export default function App() {
   const [signIn] = useState(() => createSignIn(serverUrl));
   return (
     <ThemeProvider>
-      <SafeAreaProvider>
-        <SignInContext value={signIn}>
-          <FrontDoor />
-        </SignInContext>
-      </SafeAreaProvider>
+      <BuildInfoProvider>
+        <SafeAreaProvider>
+          <SignInContext value={signIn}>
+            <FrontDoor />
+          </SignInContext>
+        </SafeAreaProvider>
+      </BuildInfoProvider>
     </ThemeProvider>
   );
 }

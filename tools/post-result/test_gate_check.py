@@ -57,7 +57,7 @@ class Repo(t.FakeGitHub):
         if "/statuses?" in path:
             sha = path.split("/commits/")[1].split("/")[0]
             return [s for s in self.statuses if s["sha"] == sha]
-        if "/pulls?" in path:
+        if "/pulls?" in path and "&head=" not in path:
             return [{"number": n} for n in self.pulls]
         if "/matching-refs/" in path:
             wanted = path.split("matching-refs/heads/")[1]

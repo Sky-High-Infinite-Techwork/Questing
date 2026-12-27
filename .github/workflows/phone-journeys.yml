@@ -52,7 +52,8 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
-          files=$(git diff --no-renames --name-only "$BASE"...HEAD)
+          # quotePath: without it a name like café.ts comes out in quotes, and no rule below matches it.
+          files=$(git -c core.quotePath=false diff --no-renames --name-only "$BASE"...HEAD)
           printf 'Changed files:\n%s\n' "$files"
           code=$(grep -vE '\.(md|mdx|markdown)$' <<< "$files" || true)
           phones=false

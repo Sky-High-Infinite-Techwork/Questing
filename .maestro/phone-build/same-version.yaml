@@ -1,0 +1,9 @@
+# Waits on the welcome until the app and the server say the same version.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/welcome.yaml
+# On a small phone the line is below the screen.
+# "\1" is the app's own version again. "(different versions)" after it would not match.
+- scrollUntilVisible:
+    element: 'App (.+)( · |, )Server \1'
+    timeout: 60000

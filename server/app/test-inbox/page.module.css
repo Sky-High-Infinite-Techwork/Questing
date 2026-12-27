@@ -1,0 +1,117 @@
+/* The app's Harbor colors, following the phone's light or dark mode. */
+.page {
+  --background: #f4f6fa;
+  --surface: #ffffff;
+  --ink: #0b1f3a;
+  --muted: #46546a;
+  --line: #66758b;
+  --button: #0b1f3a;
+  --danger: #c8322b;
+
+  /* Covers the browser's own white edge around a page. */
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  box-sizing: border-box;
+  min-height: 100dvh;
+  padding: max(24px, env(safe-area-inset-top)) max(20px, calc(50vw - 240px)) 40px;
+  background: var(--background);
+  color: var(--ink);
+  font:
+    1rem/1.5 system-ui,
+    sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  .page {
+    --background: #08111f;
+    --surface: #101c30;
+    --ink: #edf2f9;
+    --muted: #a0adc1;
+    --button: #2563eb;
+    --danger: #ff8f88;
+  }
+}
+
+.page h1 {
+  margin: 0 0 8px;
+  font-size: 1.75rem;
+}
+
+.page p {
+  margin: 0;
+}
+
+.page ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card {
+  margin: 16px 0;
+  padding: 20px;
+  border-radius: 20px;
+  background: var(--surface);
+}
+
+.page p.card {
+  margin: 16px 0;
+}
+
+.card label {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+/* 16px or more, or an iPhone zooms in when the box is tapped. */
+.card input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.card button,
+.again {
+  display: grid;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 16px;
+  place-items: center;
+  border: 0;
+  border-radius: 14px;
+  background: var(--button);
+  color: #ffffff;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.page p.problem {
+  margin-top: 8px;
+  color: var(--danger);
+}
+
+/* A tap and hold picks the whole code. */
+.words {
+  font-size: 2rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.muted {
+  color: var(--muted);
+}

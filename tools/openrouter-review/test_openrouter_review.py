@@ -321,7 +321,9 @@ class PullRequest(github.FakeGitHub):
     def __init__(self, provider, native_pass=True):
         body = "Fixes #12\nBuilder seat: builder-1\nBuilder provider: %s\nBuilder model: big\nRisky: yes" % provider
         passes = [github.result_comment(i, role, HEAD, "checker-2", provider, "pass") for i, role in enumerate(ROLES)]
-        super().__init__(body=body, comments=passes if native_pass else [], issues={12: {"title": "Job", "labels": []}},
+        # What the gate also wants on a section PR. It is always here, so these tests turn on the reviews alone.
+        plan = github.result_comment(20, "plan-check", HEAD, "checker-2", provider, "pass", final=False, notes=github.PLAN)
+        super().__init__(body=body, comments=[plan] + (passes if native_pass else []), checks=github.PHONES, issues={12: {"title": "Job", "labels": []}},
                          issue_comments={12: [{"id": 1, "body": body, "author_association": "OWNER"}]})
         self.source, self.private = tool.board.DEFAULT_REPO, False
         self.title, self.branch, self.files, self.unlisted = "Change", "section/offline-maps", ["app/look/sun.ts"], 0
@@ -340,7 +342,7 @@ class PullRequest(github.FakeGitHub):
         if method == "GET" and "/pulls/" in path and "/files" not in path:
             answer["title"], answer["changed_files"] = self.title, len(self.files) + self.unlisted
             answer["head"]["ref"] = self.branch
-            answer["head"]["repo"] = {"full_name": self.source}
+            answer["head"]["repo"] = {"id": 1, "full_name": self.source}
         return answer
 
 
@@ -374,8 +376,11 @@ class WholeRunTests(unittest.TestCase):
                 self.assertNotIn("Only the section says this", str(model.sent))  # read here, never sent
 
     def test_openrouter_alone_is_not_two_checkers(self):
-        code, gate, _ = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
+        code, gate, out = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
         self.assertEqual((code, gate), (0, 1))
+        self.assertIn("- critic: needs 2 pass", out)
+        self.assertNotIn("- phones:", out)
+        self.assertNotIn("- plan-check:", out)
 
     def test_a_failed_role_is_posted_and_closes_the_gate(self):
         turns = [PROOF, [verdict("critic", "fail", [PROBLEM])], [verdict("shield")], [verdict("probe")]]

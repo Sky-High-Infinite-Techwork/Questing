@@ -1,0 +1,8 @@
+# Waits on the welcome until the line says there is no signal.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/welcome.yaml
+# On a small phone the line is below the screen.
+- scrollUntilVisible:
+    element: "App (.+)( · |, )Server: no signal"
+    timeout: 60000

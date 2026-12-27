@@ -3,6 +3,7 @@ import { StatusBar } from "expo-status-bar";
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { BuildLine } from "../../../build-info/build-line";
 import { Scenery } from "../../../look/scenery";
 import { SkyText } from "../../../look/sky-text";
 import { useView } from "../../../look/use-view";
@@ -115,6 +116,7 @@ export function Welcome({ hasEnded, onStart, onLogIn }: Props) {
         >
           By continuing you agree to the Terms of Service and Privacy Policy.
         </Text>
+        <BuildLine />
       </View>
     </ScrollView>
   );

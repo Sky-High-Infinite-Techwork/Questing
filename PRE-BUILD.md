@@ -162,7 +162,7 @@ This is about GitHub and build minutes, not seat usage. Seat usage stays as sect
 
 - Set a GitHub Actions spending limit on the account. One team saw agents push GitHub build charges past $35,000, and the default was unlimited.
 - Cancel old runs when a new commit is pushed to the same PR.
-- Run EAS builds only when a section merges, not on every part PR.
+- Phone builds run on GitHub's own machines, in `.github/workflows/phone-build.yml`. GitHub doesn't charge for them, because this repo is public. They run when main changes, once a month, and on a pull request that changes the build itself, not on every part PR.
 - Limit fix rounds per part to 3, as "After the dry run" says.
 
 Source: [the $35,000 GitHub bill](https://cellcog.ai/blog/ai-coding-agents-35000-github-bill/).
@@ -206,7 +206,7 @@ A new native library or config plugin can break the phone build, even when the J
 
 - Native changes go only through Foundation or a separate risky PR. That covers a new native package, app config and config plugins.
 - expo-doctor runs in the soft checks.
-- When a section that touched native code merges, run one EAS build.
+- A section into main that changes the app config or `app/package.json` builds both phones first. When it merges, the phone build runs by itself.
 - Foundation pins the Node, package manager and Expo SDK versions in the repo. CI and local runs use npm ci, never npm install.
 
 Sources: [Expo build troubleshooting](https://docs.expo.dev/build-reference/troubleshooting), [Expo development builds](https://docs.expo.dev/develop/development-builds/introduction/).
@@ -215,7 +215,7 @@ Sources: [Expo build troubleshooting](https://docs.expo.dev/build-reference/trou
 
 No workflow files exist yet. When Foundation adds them, they follow these rules.
 
-- Workflows use only the pull_request and merge_group triggers.
+- Workflows use only the pull_request and merge_group triggers. One exception: `phone-build.yml` also runs on a push to main, once a month and by hand. The rule keeps unknown code away from anything that can write or holds a key. Those three runs only publish code that is already on main, and only one job in them can write.
 - Never use pull_request_target with a checkout of the PR code. That can leak secrets to untrusted code.
 - Keep deploy secrets and live keys out of PR checks.
 - Outside PRs never run with secrets.

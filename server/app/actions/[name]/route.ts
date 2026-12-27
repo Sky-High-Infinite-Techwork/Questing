@@ -7,12 +7,13 @@ import { createFindPerson } from "../../../src/accounts/sessions.ts";
 import { answerAction, type ActionSetup } from "../../../src/actions/answer.ts";
 import { repeatActions } from "../../../src/actions/repeat/take-back.ts";
 import { chooseTexts } from "../../../src/services/sms/texts.ts";
+import { deliverToInbox } from "../../test-inbox/inbox.ts";
 
 const clock = () => new Date();
 // Connects on the first question it is asked, so the build and the tests need no database.
 const db = connectDatabase(process.env.DATABASE_URL ?? "");
 // Only a test server gets the stand-in. Any other refuses every code with "We couldn't text you".
-const sms = chooseTexts(process.env);
+const sms = chooseTexts(process.env, deliverToInbox(process.env, db));
 // The real ID provider replaces this. Until then every check gets "We couldn't reach the ID check".
 const noIdProvider = () => Promise.reject(new Error("There is no ID provider yet"));
 const identity = { openPage: noIdProvider, newestCheck: noIdProvider, forget: noIdProvider };
