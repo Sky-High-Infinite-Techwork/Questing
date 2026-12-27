@@ -111,6 +111,9 @@ export function appConfig(env: Env): ExpoConfig {
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
+        // Expo adds these automatically. Contact selection never reads or writes the address book.
+        "android.permission.READ_CONTACTS",
+        "android.permission.WRITE_CONTACTS",
         // The sign-in is kept without asking for a face or a finger.
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT",
@@ -134,6 +137,8 @@ export function appConfig(env: Env): ExpoConfig {
           },
         },
       ],
+      // The iOS system picker grants only the selected person.
+      ["expo-contacts", { contactsPermission: false }],
       ["expo-secure-store", { faceIDPermission: false }],
       [
         "expo-location",

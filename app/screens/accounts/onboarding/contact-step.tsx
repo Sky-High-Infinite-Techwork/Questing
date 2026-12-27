@@ -1,8 +1,8 @@
 // Who to alert if a person ever presses SOS. It can wait.
 import { usPhone } from "@questing/shared/fields";
+import { presentContactPickerAsync } from "expo-contacts/legacy";
 import { useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, type TextInputInstance, View } from "react-native";
-
 import Svg, { Circle, Path } from "react-native-svg";
 
 import { Text } from "../../../theme/text";
@@ -38,6 +38,11 @@ function missingFrom({ name, phone, relationship }: Contact): string | null {
   return null;
 }
 
+// iOS omits the name for an unnamed contact even though Expo types it as required.
+function pickedName(name = "") {
+  return name.trim().slice(0, LONGEST_NAME);
+}
+
 // Validate the entire number. phoneDigits truncates pasted input and can turn
 // an international number or an extension into a different, valid-looking number.
 function pickedPhone(numbers: readonly { number?: string; countryCode?: string }[] = []) {
@@ -55,6 +60,7 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
   const { colors } = useTheme();
   const phone = useRef<TextInputInstance>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [picking, setPicking] = useState(false);
   const missing = missingFrom(contact);
 
   function change(next: Partial<Contact>) {
@@ -62,14 +68,11 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
     onChange(next);
   }
 
-  const [picking, setPicking] = useState(false);
-
   async function pickContact() {
     setPicking(true);
     try {
       // Expo 58's legacy iOS picker returns the chosen person directly.
       // The newer API needs a separate address book lookup to read their phone.
-      const { presentContactPickerAsync } = await import("expo-contacts/legacy");
       const person = await presentContactPickerAsync();
       if (!person) return;
       const number = pickedPhone(person.phoneNumbers);
@@ -81,7 +84,7 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
         phone.current?.focus();
         return;
       }
-      change({ name: (person.name ?? "").trim().slice(0, LONGEST_NAME), phone: number });
+      change({ name: pickedName(person.name), phone: number });
     } catch {
       setNotice({
         words: "Couldn’t open that contact. Type their name and phone number.",
