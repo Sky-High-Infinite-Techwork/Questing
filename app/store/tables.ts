@@ -18,4 +18,14 @@ export const steps: readonly string[] = [
     reason TEXT NOT NULL,
     errors INTEGER NOT NULL
   )`,
+  // The last answer of each read, for app/data/. The size comes first, so adding them up is quick.
+  `CREATE TABLE answers (
+    name TEXT NOT NULL,
+    input TEXT NOT NULL,
+    saved_at INTEGER NOT NULL,
+    opened_at INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (name, input)
+  )`,
 ];
