@@ -2,6 +2,8 @@
 import { type ReactNode, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
+import { type JobType, jobTypes as workTypes } from "@questing/shared/job-types";
+
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { Icon } from "../signup/icons";
@@ -12,7 +14,7 @@ import { Picture, type PictureName } from "./pictures";
 export interface Goals {
   findsWork: boolean;
   postsQuests: boolean;
-  jobTypes: string[];
+  jobTypes: JobType[];
 }
 
 interface Props {
@@ -22,23 +24,23 @@ interface Props {
   onNext: () => void;
 }
 
-const JOB_TYPES: { name: string; picture: PictureName }[] = [
-  { name: "Landscaping", picture: "leaf" },
-  { name: "Yard cleanup", picture: "leaf" },
-  { name: "Snow removal", picture: "snow" },
-  { name: "Moving", picture: "toolbox" },
-  { name: "General labor", picture: "tools" },
-  { name: "Handyman", picture: "tools" },
-  { name: "Fencing", picture: "fence" },
-  { name: "Painting", picture: "paint" },
-  { name: "Cleaning", picture: "house" },
-  { name: "Firewood", picture: "wood" },
-  { name: "Farm and ranch", picture: "hay" },
-  { name: "Pet care", picture: "paw" },
-  { name: "Tech help", picture: "phone" },
-  { name: "Errands", picture: "cart" },
-  { name: "Childcare", picture: "heart" },
-];
+const pictures: Record<JobType, PictureName> = {
+  Landscaping: "leaf",
+  "Yard cleanup": "leaf",
+  "Snow removal": "snow",
+  Moving: "toolbox",
+  "General labor": "tools",
+  Handyman: "tools",
+  Fencing: "fence",
+  Painting: "paint",
+  Cleaning: "house",
+  Firewood: "wood",
+  "Farm and ranch": "hay",
+  "Pet care": "paw",
+  "Tech help": "phone",
+  Errands: "cart",
+  Childcare: "heart",
+};
 
 function missingFrom({ findsWork, postsQuests, jobTypes }: Goals): string | null {
   if (!findsWork && !postsQuests) return "Pick at least one";
@@ -106,7 +108,7 @@ export function WorkStep({ goals, onChange, onBack, onNext }: Props) {
             </Text>
           </View>
           <View style={styles.jobTypes}>
-            {JOB_TYPES.map(({ name, picture }) => {
+            {workTypes.map((name) => {
               const isPicked = jobTypes.includes(name);
               return (
                 <Pressable
@@ -130,7 +132,7 @@ export function WorkStep({ goals, onChange, onBack, onNext }: Props) {
                   ]}
                 >
                   <Picture
-                    name={picture}
+                    name={pictures[name]}
                     color={isPicked ? colors.accentText : colors.ink}
                     size={15}
                   />
