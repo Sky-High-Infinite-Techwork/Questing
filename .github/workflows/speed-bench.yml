@@ -12,7 +12,7 @@ defaults:
     shell: bash
 env:
   BEFORE: cd0cc9cfa387e859c32e922ef03cf03570890a04
-  AFTER: 616cc210ea46e6d31f5430d5700c7570994e56f2
+  AFTER: 18643762887f2fb18973bc47c7ab0c58f6843290
   APP_ID: com.skyhighinfinitetechwork.questing.test
   QUESTING_APP: test
   QUESTING_SERVER_URL: http://localhost:4310
