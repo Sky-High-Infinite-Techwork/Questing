@@ -39,7 +39,6 @@ test("the distance is right north, east and far away", () => {
 test("the distance works across the date line and to the other side of the earth", () => {
   const west = { latitude: 0, longitude: 179.9995 };
   assertClose(metersBetween(west, { latitude: 0, longitude: -179.9995 }), 111.2, 0.1);
-  // Rounding takes this pair past the largest distance there is.
   const here = { latitude: 84.0176, longitude: 146.9809 };
   const opposite = { latitude: -84.0176, longitude: 146.9809 - 180 };
   assertClose(metersBetween(here, opposite), 20_015_087, 1);

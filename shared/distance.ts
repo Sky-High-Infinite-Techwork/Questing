@@ -21,8 +21,7 @@ export function metersBetween(from: Position, to: Position): number {
   const east = Math.sin(toRadians(to.longitude - from.longitude) / 2);
   const share =
     north ** 2 + Math.cos(toRadians(from.latitude)) * Math.cos(toRadians(to.latitude)) * east ** 2;
-  // Rounding can push this just past 1 for opposite sides of the earth.
-  return 2 * earthRadiusMeters * Math.asin(Math.sqrt(Math.min(1, share)));
+  return 2 * earthRadiusMeters * Math.asin(Math.sqrt(share));
 }
 
 /**
