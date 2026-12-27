@@ -132,6 +132,8 @@ jobs:
         run: |
           npx expo prebuild --platform ios --no-install
           cd ios && pod install
+      # Signed with no one's name, which needs no account. An app that isn't signed at all can't use the
+      # phone's secure store.
       - name: Build the iPhone app
         if: steps.built.outputs.cache-hit != 'true'
         working-directory: app/ios
@@ -139,7 +141,7 @@ jobs:
           workspace=$(ls -d ./*.xcworkspace)
           xcodebuild -workspace "$workspace" -scheme "$(basename "$workspace" .xcworkspace)" \
             -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO \
             build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { grep -E 'error:|\*\* BUILD' "$RUNNER_TEMP/xcodebuild.log" | head -50; tail -60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
           mkdir "$RUNNER_TEMP/phone-app"
           cp -R "$RUNNER_TEMP"/build/Build/Products/Release-iphonesimulator/*.app Pods/hermes-engine/destroot/bin/hermesc "$RUNNER_TEMP/phone-app"

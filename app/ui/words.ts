@@ -1,0 +1,41 @@
+// The words every section says the same way. The section plan for shared-base owns them.
+
+export const words = {
+  updating: "Updating.",
+  noSignal: "No signal. We’ll try again when you’re back online.",
+  updateFailed: "Couldn’t update. Pull down to try again.",
+  savedHere: "Saved on this phone.",
+  /** Something was saved to send later. */
+  queued: "No signal. This is saved and will send when you’re back online.",
+  /** An action failed at once, and nothing was saved to send later. */
+  actionFailed: "That didn’t go through. Try again.",
+  /** On a button that can't work without a signal, before the tap. */
+  needsSignal: "No signal. Connect to do this.",
+  waiting: "Waiting to send.",
+  sending: "Sending…",
+  sendFailed: "That didn’t send. It’s still on this phone. Try again.",
+  mayHaveSent: "This may have gone through. We’ll check when you’re back online.",
+} as const;
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/** How old saved things are. A phone clock that was set back reads as "just now". */
+export function ageWords(savedAt: Date, now: Date): string {
+  const age = now.getTime() - savedAt.getTime();
+  if (age < MINUTE) return "Updated just now";
+  if (age < HOUR) return `Updated ${String(Math.floor(age / MINUTE))} min ago`;
+  if (age < DAY) return `Updated ${String(Math.floor(age / HOUR))} h ago`;
+  const days = Math.floor(age / DAY);
+  return `Updated ${String(days)} ${days === 1 ? "day" : "days"} ago`;
+}
+
+/** "Tuesday", or "December 12" once a weekday could mean the wrong week. */
+export function sinceWords(since: Date, now: Date): string {
+  const isThisWeek = now.getTime() - since.getTime() < 6 * DAY;
+  return since.toLocaleDateString(
+    "en-US",
+    isThisWeek ? { weekday: "long" } : { month: "long", day: "numeric" },
+  );
+}
