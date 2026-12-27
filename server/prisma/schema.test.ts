@@ -321,6 +321,35 @@ test("only an answered request may have no action", async () => {
   }
 });
 
+test("one event tells each person once, and can tell many people", async () => {
+  const accountId = await addPerson();
+  const news = { eventKey: "hired/1", kind: "hired", newestLine: "You got the job" };
+  await db.notification.create({ data: { ...news, accountId } });
+  await db.notification.create({ data: { ...news, accountId: await addPerson() } });
+  await db.notification.create({ data: { ...news, accountId, eventKey: "hired/2" } });
+  const again = db.notification.create({ data: { ...news, accountId } });
+  await assert.rejects(again, { code: "P2002" });
+});
+
+test("the same kind and key is one job", async () => {
+  const job = { kind: "send_push", key: randomUUID(), runAt: noon };
+  await db.job.create({ data: job });
+  await db.job.create({ data: { ...job, kind: "expire" } });
+  await assert.rejects(db.job.create({ data: job }), { code: "P2002" });
+});
+
+test("a job's lease has an owner and an end, and a stuck job has no lease", async () => {
+  const job = () => ({ kind: "send_push", key: randomUUID(), runAt: noon });
+  const lease = { leaseId: randomUUID(), leaseUntil: two };
+  await db.job.create({ data: { ...job(), ...lease } });
+  await db.job.create({ data: { ...job(), stuckAt: two } });
+  for (const half of [{ leaseId: lease.leaseId }, { leaseUntil: two }]) {
+    await assert.rejects(db.job.create({ data: { ...job(), ...half } }), /Job_lease_is_whole/);
+  }
+  const both = db.job.create({ data: { ...job(), ...lease, stuckAt: two } });
+  await assert.rejects(both, /Job_stuck_has_no_lease/);
+});
+
 test("deleting a profile keeps the job record", async () => {
   const quest = await addQuest();
   await db.profile.delete({ where: { accountId: quest.posterId } });

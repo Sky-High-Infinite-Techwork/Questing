@@ -77,7 +77,12 @@ function makeWorld(
       call: (input, person, tools) => steps.call(input, person, tools),
       save: async (input, person, answer, tools) => {
         await tools.tx.notification.create({
-          data: { accountId: person.accountId, kind: "test", newestLine: "It saved" },
+          data: {
+            accountId: person.accountId,
+            eventKey: randomUUID(),
+            kind: "test",
+            newestLine: "It saved",
+          },
         });
         return steps.save(input, person, answer, tools);
       },

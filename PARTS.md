@@ -96,7 +96,12 @@ Finished result: a new adult can sign up, log in, verify ID, and land on Home.
 - A5. Home screen: greeting, next step, current job, regular card, Find work, Post a quest. Built with empty places that posting, map-and-search, live-work and regulars fill. Owns: app/screens/home/.
 - A6. Background check: disclosure, consent, paying the provider cost, status and badge. Hidden behind a flag. Blocked by: payments-services part A. Owns: app/screens/accounts/background/, server/src/accounts/background/.
 - A7. Sign out by an end key that can only end its own session. A contract change. Owns: server/src/accounts/end-key/.
-- A8. Move the built sign-up, onboarding and Home screens onto the shared screen parts, saved answers and offline states. Blocked by: shared-base, and A2, A4 and A5 merged into the section branch. From then on A8 alone owns those files, and A2, A4 and A5 no longer change them. Owns: the screen files of A2, A4 and A5.
+- A8. Move the built sign-up, onboarding and Home screens onto the shared screen parts, saved answers and offline states. Blocked by: shared-base, and A2, A4, A5, A10 and A12 merged into the section branch. From then on A8 alone owns those files, and A2, A4 and A5 no longer change them. Owns: the screen files of A2, A4 and A5.
+- A9. Join sign-up, onboarding and Home to the server and the secure store: which screen opens, keeping the sign-in, the server address, and the native packages for the secure store, location and notifications. Owns: app/App.tsx, app/session/, app/permissions/, and its own lines in app/shell/, app/app.config.ts and app/package.json.
+- A10. Use the shared list of the kinds of work: onboarding shows it, and the server refuses a kind that is not on it. Blocked by: the shared list of the kinds of work on main and brought into the section branch. Owns: only the kinds-of-work lines in app/screens/accounts/onboarding/work-step.tsx (A4) and in server/src/accounts/onboarding.ts (A1), after A1 and A4 are merged into the section branch and before A8 takes over the screen.
+- A11. Apply the signed-off sign-up changes (S1 and S2), including the distance picker and the next step on Home. Blocked by: the distance contract change for the picker. Owns: only the sign-up changes to the A2, A4 and A5 screens and A9's session and shell files, plus app/ui/distance.tsx and app/ui/arrive.tsx. A11 follows A9 and hands the screens back before A10, A12 and A8.
+- A12. Pick an emergency contact from the phone or type one in. The native package goes in its own PR. Owns: only the picker changes in app/screens/accounts/onboarding/contact-step.tsx and its test, and its own lines in app/package.json, app/app.config.ts and package-lock.json. A12 follows A11 and finishes before A8 takes over the screen.
+- A13. Keep small text readable as the sun or moon passes behind it, show the moon's craters and test that the sky follows the clock in both themes. Owns: app/look/scenery.tsx, app/look/sky-screen.tsx, app/look/sky-text.tsx, and the words over the sky in Home and Welcome. This work is already in the section branch, before A8 takes over the screens.
 
 ### posting
 
@@ -109,6 +114,9 @@ Finished result: a poster can post a paid job or a help request and see it on Qu
 - P3. Posted quest screen and the Quests tab, built with empty places that hiring and map-and-search fill. Owns: app/screens/posting/posted/, app/screens/quests/.
 - P4. Choices on a post: proof asked, materials, tools, don't showcase. Owns: app/screens/posting/options/.
 - P5. Quest details screen, built with empty places for other sections' buttons. Owns: app/screens/quest/.
+- P6. Your post: edit it before a hire, and add extra work after one. Blocked by: shared-base, the posting contract change, and P2. Owns: app/screens/posting/manage/.
+- P7. Your posts on Home, joined to real accounts. Blocked by: accounts, shared-base, and P3. Owns: app/screens/posting/home/, and one line in Home's list.
+- P8. Tell people about an edit or extra work. Blocked by: P1, and E9 on main. Owns: only the notification lines in server/src/posting/edit.ts and server/src/posting/extra-work.ts, after P1.
 
 ### payments-services part A
 
