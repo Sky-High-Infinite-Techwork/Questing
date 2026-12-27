@@ -10,7 +10,7 @@ export const journey: PhoneJourney = async (phone) => {
   const known = { "the pull request": commitUnderTest(), "the app file": phone.commitInApp };
 
   phone.openApp();
-  phone.taps("smoke/tabs.yaml");
+  await phone.taps("smoke/tabs.yaml");
   await phone.pictures("signal");
 
   await checkServerAnswersApp(relay, 0, known);
@@ -19,7 +19,7 @@ export const journey: PhoneJourney = async (phone) => {
   await phone.cutSignal();
   const sentBefore = relay.seen.length;
   phone.openApp();
-  phone.taps("smoke/tabs.yaml");
+  await phone.taps("smoke/tabs.yaml");
   await phone.pictures("no-signal");
   assert.equal(relay.seen.length, sentBefore, "The app reached the server with the signal cut.");
 
