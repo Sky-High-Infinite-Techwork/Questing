@@ -9,14 +9,7 @@ import { type ConfigInApp, configProblems, differences, type Expected } from "./
  * Everything the test app may ask the phone for. A new package can add one without anyone noticing,
  * so a section that needs another permission adds it here in the same pull request.
  */
-const allowedPermissions = [
-  "android.permission.INTERNET",
-  "android.permission.VIBRATE",
-  // These three come with Expo's own project. The app doesn't use them.
-  "android.permission.SYSTEM_ALERT_WINDOW",
-  "android.permission.READ_EXTERNAL_STORAGE",
-  "android.permission.WRITE_EXTERNAL_STORAGE",
-];
+const allowedPermissions = ["android.permission.INTERNET", "android.permission.VIBRATE"];
 
 /** The fingerprint of the debug certificate in every Expo project. It is public, so it proves nothing about who built the app. */
 const publicSignerPrint = "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c";
