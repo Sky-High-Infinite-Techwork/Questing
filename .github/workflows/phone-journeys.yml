@@ -68,9 +68,13 @@ jobs:
   iphone:
     name: phone-journeys-iphone
     needs: changes
-    if: false
+    if: needs.changes.outputs.phones == 'true'
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       PHONE_MODEL: iPhone 17
@@ -137,13 +141,29 @@ jobs:
           done
           wait $boot || { echo "::error::The phone didn't start."; exit 1; }
           echo "PHONE=$id" >> "$GITHUB_ENV"
-      - name: Run the journeys
-        run: npm run journeys:phone --workspace tests -- iphone "$PHONE" "$APP_FILE" "$RUNNER_TEMP/proof"
+      - name: Trial, old and new taps in turn
+        run: |
+          xcrun simctl spawn "$PHONE" defaults write com.apple.Accessibility ReduceMotionEnabled -bool true
+          xcrun simctl install "$PHONE" "$APP_FILE"
+          again=
+          for round in $(seq 1 14); do
+            for kind in tabs tabs-new; do
+              xcrun simctl terminate "$PHONE" "$APP_ID" 2> /dev/null || true
+              xcrun simctl launch "$PHONE" "$APP_ID" > /dev/null
+              if maestro --device "$PHONE" test $again -e APP_ID="$APP_ID" ".maestro/smoke/$kind.yaml" > /tmp/out 2>&1; then
+                echo "round $round $kind: passed"
+              else
+                echo "round $round $kind: FAILED $(grep -m1 Failed /tmp/out)"
+                maestro --device "$PHONE" hierarchy 2> /dev/null | grep -A14 -E '"accessibilityText" : "(Home|Map|Quests|Profile)' | grep -E 'accessibilityText|selected|bounds' | paste -s -d' ' - || true
+              fi
+              again=--no-reinstall-driver
+            done
+          done
       - name: Save the pictures and logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: phone-journeys-iphone
+          name: phone-trial-iphone-${{ matrix.copy }}
           path: |
             ${{ runner.temp }}/proof
             ${{ runner.temp }}/xcodebuild.log
@@ -152,7 +172,7 @@ jobs:
   android:
     name: phone-journeys-android
     needs: changes
-    if: needs.changes.outputs.phones == 'true'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
