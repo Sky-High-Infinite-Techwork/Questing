@@ -25,6 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path[:0] = [os.path.join(ROOT, "tools", name) for name in ("post-result", "cheap-ask")]
 
 import cheap_ask_mcp as openrouter  # noqa: E402
+import limits  # noqa: E402
 import post_result as board  # noqa: E402
 from sandbox import Sandbox, SandboxError  # noqa: E402
 
@@ -378,30 +379,93 @@ def outside_check_exists(comments, sha, roles):
                for r in board.results_for(comments, role, sha) + board.live_leases(comments, role, sha))
 
 
+def check_allowed(paths, names, texts, diffs=None):
+    """Sign-in, payments, the ID check and safety features never go to an outside model."""
+    why = limits.refusal(paths, names) or limits.text_refusal(texts) or limits.code_refusal(diffs or {})
+    if why:
+        raise Stopped(why)
+
+
+def linked_jobs(pull, pr, token):
+    """(the jobs this pull request finishes, their sections, the titles of every job and section it may belong to).
+
+    A job is confirmed only by a "Fixes #12" line or GitHub's own link. A mention proves nothing, but its title is still
+    looked at, however it is written, unless its handoff note names another pull request. A list that can't be read ends the review.
+    """
+    strict, loose = board.linked_job_issues(REPO, pr, token)
+    sure = set(board.strict_body_refs(REPO, pull.get("body"))) | set(strict or [])
+    issues, sections, titles = [], [], []
+    for number in sorted(sure | set(loose) | set(board.body_issue_refs(pull.get("body")))):
+        try:
+            issue = board.api("GET", "/repos/%s/issues/%d" % (REPO, number), token)
+        except board.Refused as err:
+            if number not in sure and (err.status == 404 or str(err) == "404"):
+                continue  # a number in the text that is no job
+            raise
+        if "pull_request" in issue or (
+                number not in sure and board.builds_other_pr(board.claim_history(REPO, number, token), pull, pr)):
+            continue
+        if number in sure:
+            issues.append(issue)
+        titles.append(issue["title"])
+        # Only a section in this repo. Another repo's issue with the same number would be the wrong text to check.
+        parent = re.fullmatch(r"https://api\.github\.com/repos/%s/issues/(\d+)" % re.escape(REPO),
+                              issue.get("parent_issue_url") or "", re.I)
+        if parent:
+            try:
+                section = board.api("GET", "/repos/%s/issues/%s" % (REPO, parent.group(1)), token)
+            except board.Refused as err:
+                raise Stopped("can't read the section of job #%d (%s), so it can't be cleared for an outside model. "
+                              "%s. %s" % (number, err, limits.RULE, limits.WHO))
+            if "pull_request" in section:
+                raise Stopped("the section of job #%d is a pull request, so it can't be cleared for an outside model. "
+                              "%s. %s" % (number, limits.RULE, limits.WHO))
+            titles.append(section["title"])
+            if number in sure:
+                sections.append(section)
+        elif number in sure:
+            raise Stopped("can't tell which section job #%d belongs to, so it can't be cleared for an outside model. "
+                          "%s. %s" % (number, limits.RULE, limits.WHO))
+    return issues, sections, titles
+
+
 def review(a):
     if a.post:
         check_own_copy()
     token = board.get_token()
     if board.api("GET", "/repos/" + REPO, token).get("private") is not False:
         raise Stopped("%s is not public, so its code must not be sent to an outside model" % REPO)
-    left = money_left()
-    if left < MIN_CREDIT:
-        raise Stopped("the OpenRouter key can spend $%.2f more and a review needs $%.2f. Skyy can add credit at "
-                      "https://openrouter.ai/settings/credits or raise the key's limit" % (left, MIN_CREDIT))
     board.check_pause_all(REPO, token)
     pull = board.get_pull(REPO, a.pr, token)
     sha = pull["head"]["sha"].lower()
     if pull.get("state") != "open" or ((pull["head"].get("repo") or {}).get("full_name") or "").lower() != REPO.lower():
         raise Stopped("PR #%d is closed, or comes from a fork" % a.pr)
+    issues, sections, titles = linked_jobs(pull, a.pr, token)
+    if not issues:
+        raise Stopped("can't tell which job this pull request belongs to, so it can't be cleared for an outside model. "
+                      "%s. %s" % (limits.RULE, limits.WHO))
+    # A section's text is only read here. The model is not given it.
+    texts = dict([("its description", pull.get("body"))] + [("job #%d" % i["number"], i.get("body")) for i in issues] +
+                 [("section #%d" % s["number"], s.get("body")) for s in sections])
+    names = [pull["title"], pull["head"]["ref"], pull["base"]["ref"]] + titles
+    paths = board.list_files(REPO, a.pr, token)
+    if len(paths) != pull.get("changed_files"):  # GitHub lists at most 3,000 files
+        raise Stopped("GitHub did not list every changed file, so this can't be cleared for an outside model. "
+                      "%s. %s" % (limits.RULE, limits.WHO))
+    check_allowed(paths, names, texts)
     if a.post and outside_check_exists(board.list_comments(REPO, a.pr, token), sha, a.roles):
         raise Stopped("an outside model already has this version, so another is not needed")
-    model, cap_in, cap_out = pick_model(openrouter.zdr_list(), a.model)
-    seat = seat_for(model)
-    print("PR #%d at %s, checked by %s as seat %s" % (a.pr, sha, model, seat), flush=True)
-    issues = [board.api("GET", "/repos/%s/issues/%d" % (REPO, n), token)
-              for n in board.strict_body_refs(REPO, pull.get("body"))[:5]]
     box = Sandbox("https://github.com/" + REPO, sha, pull["base"]["sha"])
     try:
+        check_allowed(box.diffs, names, texts, box.diffs)  # the exact version, with both names of a moved file
+        # Nothing above this line asks OpenRouter anything, not even for the price or the credit.
+        left = money_left()
+        if left < MIN_CREDIT:
+            raise Stopped("the OpenRouter key can spend $%.2f more and a review needs $%.2f. Skyy can add credit at "
+                          "https://openrouter.ai/settings/credits or raise the key's limit" % (left, MIN_CREDIT))
+        model, cap_in, cap_out = pick_model(openrouter.zdr_list(), a.model)
+        seat = seat_for(model)
+        print("PR #%d at %s, checked by %s as seat %s" % (a.pr, sha, model, seat), flush=True)
         setup = box.install()
         post = argparse.Namespace(repo=REPO, pr=a.pr, sha=sha, seat=seat, provider="openrouter", model=model,
                                   final=a.final, file=None, dry_run=False, no_settle=False)
@@ -409,7 +473,7 @@ def review(a):
             post.role = role
             board.do_lease(post, token)
         work = Review(box, model, cap_in, cap_out, a.roles, min(a.max_price, left))
-        opening = opening_message(pull, issues, box, setup, a.roles[0])
+        opening = opening_message(pull, issues[:5], box, setup, a.roles[0])
         try:
             work.talk(opening)
         finally:

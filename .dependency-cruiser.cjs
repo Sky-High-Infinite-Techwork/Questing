@@ -40,10 +40,13 @@ module.exports = {
     {
       name: "server-sections-stay-apart",
       comment:
-        "A server section does not import another section. Outside services and the shared way to answer actions are the exceptions.",
+        "A server section does not import another section. The shared tools are the exceptions: outside services, the way to answer actions, timed jobs, notifications and files.",
       severity: "error",
       from: { path: "^server/src/([^/]+)/" },
-      to: { path: "^server/src/[^/]+/", pathNot: "^server/src/($1|services|actions)/" },
+      to: {
+        path: "^server/src/[^/]+/",
+        pathNot: "^server/src/($1|services|actions|jobs|notify|files)/",
+      },
     },
     {
       name: "no-unresolved",

@@ -1,5 +1,13 @@
 // Sends one action to the server and gives back a typed result. It never throws.
-import type { Action, ActionInput, ActionResult, CommonFailure } from "@questing/shared/action";
+import {
+  type Action,
+  actionHeaders,
+  type ActionInput,
+  type ActionResult,
+  type CommonFailure,
+} from "@questing/shared/action";
+import { appVersion } from "@questing/shared/app-version";
+import Constants from "expo-constants";
 
 import { contracts, type ActionName, type ContractOf } from "./contracts";
 
@@ -8,9 +16,19 @@ type NoSignal = { ok: false; code: "no_signal"; message: string };
 
 type SendResult<A extends Action> = ActionResult<A> | NoSignal;
 
+/** One tap. Every try of it sends the same two, so the server does it once. */
+interface Tap {
+  /** A random UUID. */
+  readonly requestId: string;
+  /** In UTC, like 2027-01-04T19:00:00Z. */
+  readonly happenedAt: string;
+}
+
+/** An action that changes something needs its tap. The server refuses it without one. */
 export type Send = <Name extends ActionName>(
   name: Name,
   input: ActionInput<ContractOf<Name>>,
+  tap?: Tap,
 ) => Promise<SendResult<ContractOf<Name>>>;
 
 export interface SendSetup {
@@ -29,6 +47,9 @@ const commonFailures: Record<CommonFailure, true> = {
   bad_input: true,
   too_many_tries: true,
   server_error: true,
+  update_needed: true,
+  still_running: true,
+  taken_back: true,
 };
 
 const noSignal: NoSignal = {
@@ -51,7 +72,7 @@ const wentWrong = {
 } as const;
 
 export function createSend({ serverUrl, readSessionToken }: SendSetup): Send {
-  return async (name, input) => {
+  return async (name, input, tap) => {
     const contract: Action = contracts[name];
     let token: string | null;
     try {
@@ -59,17 +80,31 @@ export function createSend({ serverUrl, readSessionToken }: SendSetup): Send {
     } catch {
       return notSent; // The phone's secure store can fail. That does not mean signed out.
     }
-    const reply = await post(`${serverUrl}/actions/${name}`, token, JSON.stringify(input));
+    const headers = {
+      "Content-Type": "application/json",
+      [actionHeaders.appVersion]: String(appVersion),
+      [actionHeaders.appCommit]: readCommit(),
+      [actionHeaders.happenedAt]: tap?.happenedAt ?? new Date().toISOString(),
+      ...(tap && { [actionHeaders.requestId]: tap.requestId }),
+      ...(token !== null && { Authorization: `Bearer ${token}` }),
+    };
+    const reply = await post(`${serverUrl}/actions/${name}`, headers, JSON.stringify(input));
     if (!reply) return noSignal;
     // readResult checked the answer against this action's own contract, which types cannot follow.
     return readResult(contract, reply.body) as SendResult<ContractOf<typeof name>>;
   };
 }
 
+/** The app config puts it in every build. */
+function readCommit(): string {
+  const commit: unknown = Constants.expoConfig?.extra?.commit;
+  return typeof commit === "string" ? commit : "unknown";
+}
+
 /** Null when no full answer came back in time. */
 async function post(
   url: string,
-  token: string | null,
+  headers: Record<string, string>,
   body: string,
 ): Promise<{ body: string } | null> {
   const timer = new AbortController();
@@ -77,15 +112,7 @@ async function post(
     timer.abort();
   }, longestWaitMs);
   try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
-      },
-      body,
-      signal: timer.signal,
-    });
+    const response = await fetch(url, { method: "POST", headers, body, signal: timer.signal });
     return { body: await response.text() };
   } catch {
     return null;
