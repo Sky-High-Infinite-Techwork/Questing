@@ -84,6 +84,8 @@ export function appConfig(env: Env): ExpoConfig {
     android: {
       package: id,
       versionCode: buildNumber,
+      // Expo's default would copy everything a person saved in the app to their Google account.
+      allowBackup: false,
       adaptiveIcon: {
         foregroundImage: `./assets/android-icon${art}.png`,
         backgroundColor: light.accent,
