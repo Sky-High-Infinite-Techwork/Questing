@@ -52,6 +52,8 @@ class Repo(t.FakeGitHub):
         if method == "POST" and "/statuses/" in path:
             self.statuses.insert(0, dict(body, sha=path.rsplit("/", 1)[1]))
             return {}
+        if path == "/rate_limit":
+            return {"resources": {"core": {"remaining": 900, "limit": 1000}}}
         if "/statuses?" in path:
             sha = path.split("/commits/")[1].split("/")[0]
             return [s for s in self.statuses if s["sha"] == sha]
@@ -86,7 +88,10 @@ def fire(repo, name, event):
 
 
 def push(repo):
-    return fire(repo, "pull_request_target", {"action": "synchronize", "pull_request": {"number": 24}})
+    """A new pull request or a push reaches the gate when one of the checks it starts ends."""
+    return fire(repo, "workflow_run", {"action": "completed", "workflow_run": {
+        "id": 71, "run_attempt": 1, "event": "pull_request", "head_branch": "work", "head_sha": HEAD,
+        "pull_requests": [{"number": 24}]}})
 
 
 def comment(repo, number=24, is_pull=True):
@@ -161,6 +166,10 @@ class OnThePullRequest(unittest.TestCase):
         repo = Repo(body=t.BODY.replace("Risky: no", "Risky: yes"))
         push(repo)
         self.assertLessEqual(len(repo.on(HEAD)[1]), 140)
+
+
+    def test_the_log_says_how_many_calls_are_left(self):
+        self.assertIn("900 of 1000", push(Repo())[1])
 
 
 class WhenGitHubFails(unittest.TestCase):
@@ -315,11 +324,13 @@ class InTheMergeQueue(unittest.TestCase):
         self.assertEqual(repo.on(GROUP)[0], "success")
 
     def test_another_run_of_the_full_checks_does_not_count(self):
-        repo = Repo(comments=reviews())
-        repo.statuses = [{"sha": GROUP, "context": gc.CONTEXT, "state": "success", "description": "x",
-                          "target_url": "https://github.com/x#full-checks-7-1-done"}]
-        full_checks(repo, "requested")
-        self.assertEqual(repo.on(GROUP)[0], "pending")
+        ours = "https://github.com/%s/actions/runs/7#full-checks-" % pr.DEFAULT_REPO
+        for link in (ours + "7-1-done", "https://github.com/x/y/actions/runs/7#full-checks-70-1-done", ours + "70-1-done-", None):
+            repo = Repo(comments=reviews())
+            repo.statuses = [{"sha": GROUP, "context": gc.CONTEXT, "state": "success", "description": "x",
+                              "target_url": link}]
+            full_checks(repo, "requested")
+            self.assertEqual(repo.on(GROUP)[0], "pending", link)
 
     def test_the_end_counts_when_the_run_can_not_be_looked_up(self):
         def before(repo, method, path):
@@ -391,17 +402,15 @@ class InTheMergeQueue(unittest.TestCase):
 
 class OtherEvents(unittest.TestCase):
     def test_pause_all_reaches_every_open_pull_request_and_the_queue(self):
-        for name, event in (("issues", {"action": "labeled"}),
-                            ("pull_request_target", {"label": {"name": "pause-all"}, "pull_request": {"number": 9}})):
-            repo = Repo(comments=reviews(), queue=[(BRANCH, GROUP)])
-            comment(repo)
-            repo.paused_issues = [5]
-            fire(repo, name, event)
-            self.assertEqual(repo.on(HEAD)[0], "failure")
-            self.assertEqual(repo.on(GROUP)[0], "failure")
-            repo.paused_issues = []
-            fire(repo, name, event)
-            self.assertEqual(repo.on(HEAD)[0], "success")
+        repo = Repo(comments=reviews(), queue=[(BRANCH, GROUP)])
+        comment(repo)
+        repo.paused_issues = [5]
+        fire(repo, "issues", {"action": "labeled"})
+        self.assertEqual(repo.on(HEAD)[0], "failure")
+        self.assertEqual(repo.on(GROUP)[0], "failure")
+        repo.paused_issues = []
+        fire(repo, "issues", {"action": "labeled"})
+        self.assertEqual(repo.on(HEAD)[0], "success")
 
     def test_an_unknown_event_does_not_touch_every_pull_request(self):
         repo = Repo()
@@ -439,8 +448,21 @@ class TheWorkflow(unittest.TestCase):
 
     def test_it_only_starts_from_mains_copy(self):
         events = re.findall(r"^  (\w+):$", WORKFLOW.split("\non:\n")[1].split("\npermissions:")[0], re.M)
-        self.assertEqual(events, ["pull_request_target", "issue_comment", "issues", "workflow_run", "push"])
+        self.assertEqual(events, ["issue_comment", "issues", "workflow_run", "push"])
         self.assertEqual(re.findall(r"^ +ref: (.*)$", WORKFLOW, re.M), ["main"])
+
+    def test_no_workflow_uses_the_event_github_blocks(self):
+        """GitHub ends a `pull_request_target` run in a public repository before it starts."""
+        for name in os.listdir(WORKFLOWS):
+            self.assertNotRegex(workflow(name), r"(?m)^  pull_request_target:|^on:.*pull_request_target", name)
+
+    def test_the_nudge_covers_what_starts_no_check_and_can_do_nothing(self):
+        nudge = workflow("review-gate-nudge.yml")
+        self.assertIn("types: [edited, labeled, unlabeled, ready_for_review]", nudge)
+        self.assertIn("\npermissions: {}\n", nudge)
+        self.assertNotIn("uses:", nudge)
+        followed = re.search(r"workflows: \[(.*)\]", WORKFLOW).group(1).split(", ")
+        self.assertIn(re.search(r"^name: (.+)$", nudge, re.M).group(1), followed)
 
     def test_it_can_only_write_statuses(self):
         self.assertEqual(re.findall(r"^  ([\w-]+): write$", WORKFLOW, re.M), ["statuses"])
