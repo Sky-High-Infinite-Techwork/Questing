@@ -1,10 +1,10 @@
-// Robin signs up on a bad signal, lands on Home, opens the app again, and logs in on a new phone.
+// Robin signs up on a bad signal, tries the waitlist, lands on Home, opens the app again, and logs in on a new phone.
 import assert from "node:assert/strict";
 
 import type { PhoneJourney } from "../phone-journey.ts";
 import { logIn } from "../phone-log-in.ts";
 import { newestCode, textsIn } from "../texts.ts";
-import { assertNothingLeaked, robin, withDatabase } from "./people.ts";
+import { assertNothingLeaked, robin, waitlist, withDatabase } from "./people.ts";
 
 export const journey: PhoneJourney = async (phone) => {
   const { relay, taps, world } = phone;
@@ -38,9 +38,25 @@ export const journey: PhoneJourney = async (phone) => {
   relay.loseReplies(false);
   await taps("accounts/send-code-again.yaml", { CODE: code });
 
+  // Outside the area there is only the waitlist. It joins once, after a try with no signal.
+  await phone.cutSignal();
+  await taps("accounts/waitlist-no-signal.yaml");
+  await phone.pictures("waitlist-no-signal");
+  assert.deepEqual(await waitlist(world.databaseUrl), []);
+  await phone.bringSignalBack();
+  await taps("accounts/waitlist.yaml");
+  assert.deepEqual(await waitlist(world.databaseUrl), [
+    { phone: robin.phone, town: "somewhere else" },
+  ]);
+
   await taps("accounts/onboarding.yaml", { FIRST_NAME: firstName });
   await phone.pictures("home");
   assert.deepEqual(await robins(), [{ town: "Afton", findsWork: true }]);
+  assert.deepEqual(
+    await waitlist(world.databaseUrl),
+    [],
+    "Someone with a town is off the waitlist.",
+  );
 
   // Robin is still signed in after the app was closed, even with no signal.
   phone.closeApp();

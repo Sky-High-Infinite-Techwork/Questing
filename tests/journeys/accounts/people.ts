@@ -42,6 +42,13 @@ export async function withDatabase<T>(url: string, ask: (db: Database) => Promis
   }
 }
 
+/** Who is on the waitlist, and for which town. */
+export function waitlist(databaseUrl: string): Promise<{ phone: string; town: string }[]> {
+  return withDatabase(databaseUrl, (db) =>
+    db.waitlistEntry.findMany({ select: { phone: true, town: true } }),
+  );
+}
+
 /** No code, phone number or token in what the server printed, and no code or token in the database. */
 export async function assertNothingLeaked(
   world: Pick<World, "textsFile" | "databaseUrl" | "serverLog">,

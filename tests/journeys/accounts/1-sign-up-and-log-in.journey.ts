@@ -10,7 +10,7 @@ import {
   assertWorked,
   robin,
   tokenIn,
-  withDatabase,
+  waitlist,
 } from "./people.ts";
 
 const { phone } = robin;
@@ -49,16 +49,12 @@ await serverJourney("Robin signs up, and logs in on a new phone", async (world) 
   };
 
   // Jackson is outside the area, so Robin can only join the waitlist, until they pick a town in it.
-  const waiting = () =>
-    withDatabase(world.databaseUrl, (db) =>
-      db.waitlistEntry.findMany({ select: { phone: true, town: true } }),
-    );
   const outside = { ...answers, town: "Jackson" };
   assertFailed(await send("finishOnboarding", outside, { token }), "outside_area");
   assertWorked(await send("joinWaitlist", { town: "Jackson" }, { token }));
-  assert.deepEqual(await waiting(), [{ phone, town: "Jackson" }]);
+  assert.deepEqual(await waitlist(world.databaseUrl), [{ phone, town: "Jackson" }]);
   assertWorked(await send("finishOnboarding", answers, { token }));
-  assert.deepEqual(await waiting(), []);
+  assert.deepEqual(await waitlist(world.databaseUrl), []);
 
   assertFailed(await send("requestSignUpCode", robin), "number_taken");
   assertWorked(await send("requestLogInCode", { phone }));
