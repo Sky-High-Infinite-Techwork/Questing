@@ -103,7 +103,9 @@ It looks again when a result is posted, changed or deleted, when a PR's checks f
 
 A change on the job issue, such as a claim or the risky label, does not start it, so an old red or an old green can stay until the next look. Run its last run again from the Actions page, or edit the PR's text. The merge queue always looks again.
 
-GitHub blocks `pull_request_target` in public repos, so `review-gate-nudge.yml` passes on edits and labels instead. It does nothing itself. When it ends, the gate looks again. A PR from a fork gets its first answer when a result is posted on it.
+To pause every merge, put pause-all on an issue. On a PR it counts too, but only that PR is looked at right away. The others keep their old answer until their next look or the merge queue. A PR that was in the queue during a pause stays red there. When the pause is over, take it out of the queue if it is still in it, and put it back in.
+
+GitHub blocks `pull_request_target` in public repos, so `review-gate-nudge.yml` passes on edits and labels instead. It does nothing itself. When it ends, the gate looks again. For some PRs the gate hears only the results posted on it, not the pushes, edits, labels or checks: a PR from a fork, one with conflicts, and one whose last commit says to skip CI. Such a PR gets its first answer when a result is posted.
 
 On the queue's commit, the status link ends in a note such as `#full-checks-123-1-done`: the full checks run, its attempt, and whether it finished. Later looks read these notes, because GitHub's own record can lag behind. Leave them in place.
 
