@@ -13,6 +13,8 @@ const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const setupFile = join(repo, "server/deploy/test/render.yaml");
 
 interface Service {
+  readonly branch: string;
+  readonly buildFilter: { readonly paths: readonly string[] };
   readonly buildCommand: string;
   readonly startCommand: string;
   readonly healthCheckPath: string;
@@ -26,7 +28,8 @@ interface Answer {
 
 export type Settings = Readonly<Record<string, string>>;
 
-function readSetup(): Service {
+/** The one service in the setup file. */
+export function readSetup(): Service {
   const { services } = parse(readFileSync(setupFile, "utf8")) as { services: Service[] };
   const [service] = services;
   if (!service) throw new Error("render.yaml has no service.");
