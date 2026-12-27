@@ -13,7 +13,7 @@ Only comments from repo owners, members and collaborators count as leases, resul
 - A SHA that is not the PR head any more.
 - A closed or merged PR.
 - For check roles (critic, shield, probe, compliance, plan-check, phone-check): a post from the seat that built the PR, or a PR where the builder seat is unknown.
-- For check roles on a normal PR: a result that used the builder's model.
+- For check roles on a normal PR, and for `plan-check` and `phone-check` on every PR: a result that used the builder's model. With `--model`, the lease is refused too. If such a pass is there already, it doesn't take the place, and another seat can do the check.
 - A lease when another seat already holds it. On a risky section-to-main PR, each check role has two lease slots, except plan-check and phone-check, which have one.
 - A check result (critic, shield, probe, compliance, plan-check, phone-check) when the seat holds no live lease for that role and tip.
 

@@ -1967,6 +1967,55 @@ class SectionIntoMain(unittest.TestCase):
         code, out, _ = run(fake, "gate", "--pr", "24")
         self.assertEqual(code, 0, out)
 
+    def test_a_single_check_that_does_not_count_never_takes_the_place_of_one_that_does(self):
+        """Posting, places and the gate use one rule, so a pass the gate ignores can't leave a PR stuck on this head."""
+        notes = {"plan-check": PLAN, "phone-check": "Phone run: both still open the app."}
+        for role in pr.SINGLE_ROLES:
+            for risky in (True, False):
+                for minutes in (0, 60):  # the other seat's lease is still live, or long dead
+                    with self.subTest(role, risky=risky, minutes=minutes):
+                        body = BODY.replace("Risky: no", "Risky: yes") if risky else BODY
+                        def github(*more):
+                            reviews = [result_comment(10 * n + i, name, HEAD, seat, provider, "pass")
+                                       for n, (seat, provider) in enumerate((("dot", "gpt"), ("claude-3", "claude")))
+                                       for i, name in enumerate(pr.GATE_ROLES)]
+                            section = role == "plan-check"
+                            return FakeGitHub(comments=reviews + list(more), body=body, checks=PHONES,
+                                              branch="section/x" if section else "work",
+                                              files=["docs/x.txt" if section else ".github/workflows/phone-journeys.yml"])
+                        # The builder's model is refused up front, with nothing posted.
+                        fake = github()
+                        self.assertIn("different model", run(fake, *(L(role, "claude-4", "claude") + ["--model", "sonnet"]))[2])
+                        self.assertEqual(fake.posted, [])
+                        with_lease(fake, role, "claude-4", "claude")
+                        for model in ("sonnet", "Sonnet 5"):
+                            code, _, err = run(fake, *(R(role, "claude-4", "claude", "pass", model=model) + ["--notes", notes[role]]))
+                            self.assertEqual(code, 1)
+                            self.assertIn("different model", err)
+                        self.assertEqual(fake.posted, [])
+                        # One that is already there does not count, and does not hold the place.
+                        fake = github(lease_comment(80, role, HEAD, "claude-4", "claude", minutes),
+                                      result_comment(81, role, HEAD, "claude-4", "claude", "pass", model="sonnet", notes=notes[role]))
+                        code, out, _ = run(fake, "gate", "--pr", "24")
+                        self.assertEqual(code, 1)
+                        self.assertIn("%s: needs 1 pass, has 0 (a pass used the builder's model" % role, out)
+                        self.assertIn("Another seat must do this", run(fake, *L(role, "claude-4", "claude"))[2])
+                        code, _, err = run(fake, *L(role, "dot", "gpt"))
+                        self.assertEqual(code, 0, err)
+                        code, _, err = run(fake, *(R(role, "dot", "gpt", "pass") + ["--notes", notes[role]]))
+                        self.assertEqual(code, 0, err)
+                        code, out, _ = run(fake, "gate", "--pr", "24")
+                        self.assertEqual(code, 0, out)
+                        # The place is full now, and a fail by the builder's model still blocks.
+                        with_lease(fake, role, "brother", "human")
+                        self.assertEqual(run(fake, *(R(role, "brother", "human", "pass") + ["--notes", notes[role]]))[0], 1)
+                        fake = github(result_comment(81, role, HEAD, "claude-4", "claude", "fail", model="sonnet"))
+                        self.assertIn("%s: fail by claude-4" % role, run(fake, "gate", "--pr", "24")[1])
+                        with_lease(fake, role, "dot", "gpt")
+                        code, _, err = run(fake, *(R(role, "dot", "gpt", "pass") + ["--notes", notes[role]]))
+                        self.assertEqual(code, 1)
+                        self.assertIn("already has 1", err)
+
     def test_posting_a_plan_check(self):
         def post(notes, *more, seat="dot", provider="gpt", verdict="pass", **kw):
             fake = with_lease(FakeGitHub(branch="section/x", **kw), "plan-check", seat, provider)

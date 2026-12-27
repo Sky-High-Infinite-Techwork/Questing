@@ -549,14 +549,50 @@ def places(seats):
     return len({"openrouter" if seat.startswith("openrouter-") else seat for seat in seats})
 
 
+def why_not_counted(role, result, builders, risky):
+    """Why this pass counts for nothing: "seat", "person" or "model". Empty when it counts, and for a fail, which always
+    blocks. Posting, places and the gate all ask here, so a pass the gate ignores never fills the place of a real one."""
+    seats, _, where, _, models = builders
+    if result["verdict"] != "pass":
+        return ""
+    if result["seat"] in seats:
+        return "seat"
+    if where == "human claim" and result["provider"] == "human":
+        return "person"
+    if (not risky or role in SINGLE_ROLES) and result["model"] in models:
+        return "model"
+    return ""
+
+
+def check_model(a, builders, risky):
+    """Refuse a check by the model that built the PR, where the gate would not count it."""
+    _, _, where, _, models = builders
+    if a.role not in CHECK_ROLES or (risky and a.role not in SINGLE_ROLES):
+        return
+    if not models and where != "human claim":
+        raise Refused("Cannot tell which model built PR #%d. Add 'Builder model: <model>' to the PR body. "
+                      "Nothing was posted." % a.pr)
+    if a.model.split()[0] in models:  # the gate reads the first word
+        raise Refused("Model %s built PR #%d. The %s must use a different model. Nothing was posted."
+                      % (a.model, a.pr, a.role))
+
+
 def review_slots(a, comments, builders, risky, posting=False):
     """Return competing leases and capacity for this role on this exact tip."""
-    seats, providers, where, _, _ = builders
+    providers = builders[1]
     leases = sorted(live_leases(comments, a.role, a.sha), key=lambda l: l["id"])
     limit = slots(a, risky)
+    done = results_for(comments, a.role, a.sha)
+    counted = [r for r in done if not why_not_counted(a.role, r, builders, risky)]
+    finished = {r["seat"] for r in counted if r["seat"]}
+    if a.role in CHECK_ROLES:  # a seat whose pass does not count is done here, so its lease holds no place
+        spent = {r["seat"] for r in done} - finished
+        if a.seat in spent:
+            raise Refused("Seat %s already posted a %s result on %s, and it does not count. Another seat must do this "
+                          "check. Nothing was posted." % (a.seat, a.role, a.sha[:8]))
+        leases = [l for l in leases if l["seat"] not in spent]
     if not posting and not (risky and a.role in GATE_ROLES):
         return leases, limit
-    done = results_for(comments, a.role, a.sha)
     for r in done:
         if r["seat"] == a.seat:
             raise Refused("Seat %s already posted a %s result (%s) on %s. Nothing was posted."
@@ -564,9 +600,6 @@ def review_slots(a, comments, builders, risky, posting=False):
     if a.role not in CHECK_ROLES:
         return leases, limit
 
-    counted = [r for r in done if r["verdict"] != "pass" or
-               (r["seat"] not in seats and not (where == "human claim" and r["provider"] == "human"))]
-    finished = {r["seat"] for r in counted if r["seat"]}
     full = "This tip already has %d %s result(s) on %s. Nothing was posted." % (limit, a.role, a.sha[:8])
     if not risky or a.role not in GATE_ROLES:
         if posting and len(finished) >= limit:
@@ -605,6 +638,8 @@ def do_lease(a, token):
     check_not_builder(a, token)
     builders = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
     risky = bool(builders[3]) and base_ref(a.repo, a.pr, token) == "main"
+    if a.model:
+        check_model(a, builders, risky)
     comments = list_comments(a.repo, a.pr, token)
     existing, limit = review_slots(a, comments, builders, risky)
     if any(l["seat"] == a.seat for l in existing[:limit]):
@@ -647,16 +682,8 @@ def do_result(a, token):
     if not a.model:
         raise Refused("--model is required for a result, so the model used can be checked. Nothing was posted.")
     builders = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
-    _, _, where, risky, bmodels = builders
-    risky = bool(risky) and base_ref(a.repo, a.pr, token) == "main"
-    human_built = where == "human claim"
-    if a.role in CHECK_ROLES and not risky and not human_built:
-        if not bmodels:
-            raise Refused("Cannot tell which model built PR #%d. Add 'Builder model: <model>' to the PR body. "
-                          "Nothing was posted." % a.pr)
-        if a.model.lower() in bmodels:
-            raise Refused("Model %s built PR #%d. On a normal PR the checker must use a different model. "
-                          "Nothing was posted." % (a.model, a.pr))
+    risky = bool(builders[3]) and base_ref(a.repo, a.pr, token) == "main"
+    check_model(a, builders, risky)
     comments = list_comments(a.repo, a.pr, token)
     leases, limit = review_slots(a, comments, builders, risky, posting=True)
     holders = [l["seat"] for l in leases[:limit]]
@@ -1154,7 +1181,7 @@ def look_at_gate(a, token):
     problems_base = []
     if not into_main and not base.startswith("section/"):
         problems_base.append("unsupported base %s: only PRs into main or section/** are gated here" % (base or "unknown"))
-    seats, provs, where, risky, bmodels = builder_info(a.repo, a.pr, token)
+    builders = seats, provs, where, risky, bmodels = builder_info(a.repo, a.pr, token)
     comments = list_comments(a.repo, a.pr, token)
     print("PR #%d head %s, base %s" % (a.pr, sha, base or "unknown"))
     problems = list(problems_base)
@@ -1181,13 +1208,8 @@ def look_at_gate(a, token):
     role_passes = {}
     for role in required_roles + ("compliance",):
         need = 2 if risky_final and role in GATE_ROLES else 1
-        res = [r for r in results_for(comments, role, sha)
-               if r["seat"] not in seats or r["verdict"] == "fail"]
-        if where == "human claim":
-            res = [r for r in res if not (r["verdict"] == "pass" and (r["provider"] or "").lower() == "human")]
-        if (not risky_final or role in SINGLE_ROLES) and bmodels:
-            res = [r for r in res if not (r["verdict"] == "pass" and r["model"] in bmodels)] or \
-                  [dict(r, verdict="same-model") for r in res]
+        res = [(r, why_not_counted(role, r, builders, risky_final)) for r in results_for(comments, role, sha)]
+        res = [dict(r, verdict="same-model") if why else r for r, why in res if why in ("", "model")]
         passes = [r for r in res if r["verdict"] == "pass"]
         passing_seats = {r["seat"] for r in passes if r["seat"]}  # one seat counts once, however often it posts
         fails = [r for r in res if r["verdict"] == "fail"]
