@@ -48,7 +48,12 @@ function makeWorld(db: Database, people: { poster: { id: string }; worker: { id:
   };
   const mark = (person: SignedInPerson, { tx }: Pick<Tools, "tx">) =>
     tx.notification.create({
-      data: { accountId: person.accountId, kind: "test", newestLine: "It ran" },
+      data: {
+        accountId: person.accountId,
+        eventKey: randomUUID(),
+        kind: "test",
+        newestLine: "It ran",
+      },
     });
   const write: AddTool = {
     who: "signed_in",
