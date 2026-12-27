@@ -1,0 +1,248 @@
+# Opens the real app on a simulated iPhone and a simulated Android phone.
+# A section goes into main only when both phones are green on its exact head. A skipped phone is not a pass.
+name: Phone journeys
+
+on:
+  pull_request:
+
+concurrency:
+  group: phone-journeys-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  APP_ID: com.skyhighinfinitetechwork.questing.test
+  QUESTING_APP: test
+  QUESTING_COMMIT: ${{ github.event.pull_request.head.sha }}
+  # Built into the app, so the phone always calls this machine.
+  QUESTING_SERVER_URL: http://localhost:4310
+  # Puts the probe in the app, which tells the run what the app can reach.
+  EXPO_PUBLIC_QUESTING_JOURNEY: '1'
+  EXPO_NO_TELEMETRY: '1'
+  MAESTRO_VERSION: 2.14.0
+  MAESTRO_SHA256: 8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500
+  MAESTRO_CLI_NO_ANALYTICS: '1'
+  MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: 'true'
+  MAESTRO_DRIVER_STARTUP_TIMEOUT: '240000'
+  NODE_VERSION: 22.23.5
+
+jobs:
+  changes:
+    name: phone-journeys-needed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      phones: ${{ steps.detect.outputs.phones }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide whether this change needs the phones
+        id: detect
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          files=$(git diff --no-renames --name-only "$BASE"...HEAD)
+          printf 'Changed files:\n%s\n' "$files"
+          phones=false
+          # A section on its way to main, unless only Markdown changed.
+          if [[ "$BASE_REF" == main && "$HEAD_REF" == section/* ]] && grep -qvE '\.(md|mdx|markdown)$' <<< "$files"; then
+            phones=true
+          fi
+          # Any change to this run itself.
+          if grep -qE '^(\.github/workflows/phone-journeys\.yml$|\.maestro/|tests/journeys/|app/journey/|app/app\.config\.ts$|app/package\.json$)' <<< "$files"; then
+            phones=true
+          fi
+          echo "phones=$phones" | tee -a "$GITHUB_OUTPUT"
+
+  iphone:
+    name: phone-journeys-iphone
+    needs: changes
+    if: needs.changes.outputs.phones == 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      PHONE_MODEL: iPhone 17
+      PHONE_SYSTEM: com.apple.CoreSimulator.SimRuntime.iOS-26-5
+    steps:
+      - name: Check the pinned tools are on this machine
+        run: |
+          [ -d "$DEVELOPER_DIR" ] || { echo '::error::Xcode 26.6 is not on this machine any more. Pick a new version in this file.'; exit 1; }
+          xcodebuild -version
+          xcrun simctl list runtimes | grep -F "$PHONE_SYSTEM" || { echo '::error::The iOS 26.5 simulator is not on this machine any more. Pick a new version in this file.'; exit 1; }
+          echo "JAVA_HOME=$JAVA_HOME_17_arm64" >> "$GITHUB_ENV"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Save the CocoaPods downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: phone-pods-${{ hashFiles('package-lock.json') }}
+          restore-keys: phone-pods-
+      - name: Install packages
+        run: npm ci --no-audit --no-fund
+      - name: Install Postgres 16
+        run: brew install --quiet postgresql@16
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      - name: Build the server, and check it on its own
+        run: npm run test:full
+      - name: Make the iPhone project
+        working-directory: app
+        run: |
+          npx expo prebuild --platform ios --no-install
+          cd ios && pod install
+      - name: Build the iPhone app
+        working-directory: app/ios
+        run: |
+          workspace=$(ls -d ./*.xcworkspace)
+          xcodebuild -workspace "$workspace" -scheme "$(basename "$workspace" .xcworkspace)" \
+            -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { grep -E 'error:|\*\* BUILD' "$RUNNER_TEMP/xcodebuild.log" | head -50; tail -60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+          echo "APP_FILE=$(ls -d "$RUNNER_TEMP"/build/Build/Products/Release-iphonesimulator/*.app)" >> "$GITHUB_ENV"
+      - name: Install Maestro
+        run: &maestro |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
+          echo "$MAESTRO_SHA256  $RUNNER_TEMP/maestro.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+      - name: Start the phone
+        run: |
+          id=$(xcrun simctl create Journey "$PHONE_MODEL" "$PHONE_SYSTEM")
+          xcrun simctl boot "$id"
+          timeout_at=$((SECONDS + 420))
+          xcrun simctl bootstatus "$id" & boot=$!
+          while kill -0 $boot 2>/dev/null; do
+            if (( SECONDS > timeout_at )); then echo "::error::The phone didn't start."; exit 1; fi
+            sleep 2
+          done
+          wait $boot || { echo "::error::The phone didn't start."; exit 1; }
+          echo "PHONE=$id" >> "$GITHUB_ENV"
+      - name: Run the journeys
+        run: npm run journeys:phone --workspace tests -- iphone "$PHONE" "$APP_FILE" "$RUNNER_TEMP/proof"
+      - name: Save the pictures and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phone-journeys-iphone
+          path: |
+            ${{ runner.temp }}/proof
+            ${{ runner.temp }}/xcodebuild.log
+          retention-days: 14
+
+  android:
+    name: phone-journeys-android
+    needs: changes
+    if: needs.changes.outputs.phones == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PHONE_MODEL: pixel
+      PHONE_SYSTEM: system-images;android-36;google_apis;x86_64
+      # Without this, the two Android tools look for the phone in different folders.
+      ANDROID_AVD_HOME: /home/runner/.android/avd
+    steps:
+      - name: Turn on hardware speed-up and pick Java 17
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin" | tr ':' '\n' >> "$GITHUB_PATH"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      # Only downloads are saved, never anything built, so an old app can't be tested by mistake.
+      - name: Save the Gradle downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: phone-gradle-${{ hashFiles('package-lock.json') }}
+          restore-keys: phone-gradle-
+      - name: Save the Android phone image
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: /usr/local/lib/android/sdk/system-images
+          key: phone-image-${{ env.PHONE_SYSTEM }}
+      - name: Install packages
+        run: npm ci --no-audit --no-fund
+      - name: Build the server, and check it on its own
+        run: npm run test:full
+      - name: Make the Android project
+        working-directory: app
+        run: npx expo prebuild --platform android --no-install
+      - name: Build the Android app
+        working-directory: app/android
+        run: |
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain
+          echo "APP_FILE=$PWD/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+          # The build leaves its helpers running, and the phone needs their memory.
+          ./gradlew --stop > /dev/null
+          pkill -f KotlinCompileDaemon || true
+      - name: Install Maestro
+        run: *maestro
+      - name: Start the phone
+        run: |
+          # The phone won't start without this sound library, even with the sound off.
+          sudo apt-get update -qq && sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq libpulse0 > /dev/null
+          (yes 2> /dev/null || true) | sdkmanager --licenses > /dev/null
+          sdkmanager --install emulator "$PHONE_SYSTEM" > /dev/null
+          mkdir -p "$ANDROID_AVD_HOME" "$RUNNER_TEMP/proof"
+          echo no | avdmanager create avd --name journey --package "$PHONE_SYSTEM" --device "$PHONE_MODEL" > /dev/null
+          df -h / | tail -1
+          log="$RUNNER_TEMP/proof/emulator.log"
+          nohup emulator -avd journey -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none -memory 4096 > "$log" 2>&1 &
+          phone=$!
+          give_up_at=$((SECONDS + 420))
+          until [ "$(adb shell getprop sys.boot_completed 2> /dev/null)" = 1 ]; do
+            if ! kill -0 "$phone" 2> /dev/null || (( SECONDS > give_up_at )); then
+              echo "::error::The phone didn't start."
+              tail -40 "$log"
+              exit 1
+            fi
+            sleep 2
+          done
+          echo PHONE=emulator-5554 >> "$GITHUB_ENV"
+      - name: Run the journeys
+        run: npm run journeys:phone --workspace tests -- android "$PHONE" "$APP_FILE" "$RUNNER_TEMP/proof"
+      - name: Say how the phone and this machine are doing
+        if: ${{ !cancelled() }}
+        run: |
+          adb devices || true
+          free -m
+          ps aux --sort=-rss | head -8 | cut -c1-160
+          sudo dmesg | grep -iE 'out of memory|oom-kill|killed process|segfault' || echo 'Nothing was stopped for lack of memory.'
+          tail -60 "$RUNNER_TEMP/proof/emulator.log" || true
+      - name: Save the pictures and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phone-journeys-android
+          path: ${{ runner.temp }}/proof
+          retention-days: 14

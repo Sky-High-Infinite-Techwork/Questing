@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer, request, type RequestListener, type Server } from "node:http";
 
 /** Built into the app before anything starts, so it can't be a free port. */
-const relayPort = 4310;
+export const relayPort = 4310;
 
 /** What one request was. No bodies and no sign-in tokens are kept. */
 interface Seen {
