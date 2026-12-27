@@ -34,7 +34,11 @@ interface Undoing {
   readonly reference: string;
 }
 
-/** One run at a time works on a request. If it dies, the next may go on after this long. */
+/**
+ * One run at a time works on a request. If it dies, the next may go on after this long. Two can
+ * overlap when a server's clock is this far ahead. That's safe, because the service does one thing
+ * for each key.
+ */
 const leaseMs = 60_000;
 
 /** Stripe forgets a key after 24 hours. Past this, a repeated call could hold the money twice. */
