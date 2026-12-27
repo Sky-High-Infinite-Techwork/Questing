@@ -65,10 +65,12 @@ export async function addPhoto(store: FileStore, content: Uint8Array): Promise<A
     return { ok: true, id };
   } catch {
     deleteFromDisk(store, [id]);
-    const isFull = Paths.availableDiskSpace < content.length + MEGABYTE;
-    return { ok: false, why: isFull ? "full" : "failed" };
+    return { ok: false, why: isNearlyFull() ? "full" : "failed" };
   }
 }
+
+/** Less room than the largest photo needs. */
+export const isNearlyFull = () => Paths.availableDiskSpace < 25 * MEGABYTE;
 
 /** For a copy that `onDisk(store, fileId)` holds already. Older copies go when it doesn't fit. */
 export async function addCopy(store: FileStore, fileId: string): Promise<void> {
@@ -118,6 +120,10 @@ export async function markOpened(store: FileStore, id: string): Promise<void> {
   await store.write(({ run }) => run("UPDATE files SET opened_at = ? WHERE id = ?", now(), id));
 }
 
+export async function markChecked(store: FileStore, id: string): Promise<void> {
+  await store.write(({ run }) => run("UPDATE files SET checked_at = ? WHERE id = ?", now(), id));
+}
+
 /** The text in the ? uses the file, by either of its names. */
 const isIn = "(instr(?, id) > 0 OR (file_id IS NOT NULL AND instr(?, file_id) > 0))";
 const namedIn = (column: string) =>
@@ -144,6 +150,10 @@ export async function keepAsCopies(store: FileStore, input: unknown): Promise<vo
 export function deleteUnneeded(store: FileStore, input: unknown): Promise<void> {
   const text = JSON.stringify(input);
   return deleteWhere(store, `is_waiting = 1 AND ${isIn} AND NOT ${isNeeded}`, text, text);
+}
+
+export function deleteFile(store: FileStore, id: string): Promise<void> {
+  return deleteWhere(store, "id = ?", id);
 }
 
 /** Adds up from the last one opened, and deletes from where they no longer fit. */
