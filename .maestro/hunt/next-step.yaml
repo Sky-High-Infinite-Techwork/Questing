@@ -3,7 +3,7 @@ appId: ${APP_ID}
 ---
 - evalScript: ${output.next = Number(START)}
 - repeat:
-    times: 8
+    times: 4
     commands:
       - evalScript: ${output.next = output.next + 1}
       - launchApp:
@@ -16,18 +16,25 @@ appId: ${APP_ID}
       - extendedWaitUntil:
           visible: "Welcome back"
           timeout: 20000
-      - tapOn: "Back"
+      - launchApp:
+          stopApp: true
+      - extendedWaitUntil:
+          visible: "Find paid jobs and help requests near you.*"
+          timeout: 60000
+      - tapOn: "Find paid jobs and help requests near you.*"
       - tapOn: "Get started"
       - extendedWaitUntil:
           visible: "Let.s get you set up"
           timeout: 20000
       - tapOn: "First name"
-      - inputText: "Robin"
+      - inputText: "R"
       - tapOn: "Last name"
-      - inputText: "Test"
+      - inputText: "T"
       - tapOn: "Mobile number"
-      - inputText: ${"3075550" + output.next}
-      - tapOn: "Step . of ."
+      - runFlow:
+          file: ../accounts/type-slowly.yaml
+          env:
+            TEXT: ${"3075550" + output.next}
       - extendedWaitUntil:
           visible: ".307. 555-0${output.next}"
           timeout: 20000
