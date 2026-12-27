@@ -3,6 +3,7 @@ import { randomInt, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 
 import type { Prisma, PrismaClient } from "../../prisma/generated/client.ts";
+import { inTransaction } from "../actions/repeat/request.ts";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -32,7 +33,7 @@ export function takeTurn<T>(
   phone: string,
   work: (tx: Transaction) => Promise<T>,
 ): Promise<T> {
-  return db.$transaction(async (tx) => {
+  return inTransaction(db, async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${phone}, 0))`;
     return work(tx);
   });

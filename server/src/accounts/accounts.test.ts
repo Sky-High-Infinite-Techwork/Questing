@@ -260,3 +260,20 @@ await accountsTest("a deleted account and a made-up token are not signed in", as
   await world.db.account.update({ where: { id: accountId }, data: { deletedAt: new Date() } });
   assert.equal(await world.isSignedIn(sessionToken), false);
 });
+
+await accountsTest("a log-in waits for a database that answers slowly", async (world) => {
+  await world.send("requestLogInCode", pat);
+  const code = world.newestCode();
+  // The test database has one connection, so this keeps the log-in waiting for its turn.
+  const busy = world.db.$transaction((tx) => tx.$queryRaw`SELECT pg_sleep(3)::text`);
+  const [answer] = await Promise.all([world.send("logIn", { ...pat, code }), busy]);
+  assert.equal(answer.ok, true);
+});
+
+await accountsTest("one slow answer from the database does not undo a turn", async (world) => {
+  const slow = takeTurn(world.db, pat.phone, async (tx) => {
+    await tx.$queryRaw`SELECT pg_sleep(6)::text`;
+    return makeCode(tx, pat.phone, new Date());
+  });
+  assert.notEqual(await slow, null);
+});

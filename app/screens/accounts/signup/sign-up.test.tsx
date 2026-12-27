@@ -95,6 +95,12 @@ function held<T>(answer: T) {
   return { promise, release };
 }
 
+test("the welcome shows no terms until Skyy signs them off", async () => {
+  await open();
+  expect(screen.getByText("Waiting for sign-off")).toBeOnTheScreen();
+  expect(screen.queryByText(/you agree/)).toBeNull();
+});
+
 test("a new person signs up with their name, number and code", async () => {
   const { actions, onSignedIn } = await openDetails();
   expect(screen.getByRole("header", { name: "Let’s get you set up" })).toBeVisible();

@@ -11,23 +11,14 @@ appId: ${APP_ID}
     visible: "Let’s get you set up"
     timeout: 20000
 - tapOn: "First name"
-- runFlow:
-    file: type-slowly.yaml
-    env:
-      TEXT: ${FIRST_NAME}
+- inputText: ${FIRST_NAME}
 - tapOn: "Last name"
-- runFlow:
-    file: type-slowly.yaml
-    env:
-      TEXT: ${LAST_NAME}
+- inputText: ${LAST_NAME}
 - tapOn: "Mobile number"
-- runFlow:
-    file: type-slowly.yaml
-    env:
-      TEXT: ${PHONE}
-# The app can still be taking the numbers in. The dots stand for how it shows them.
+- inputText: ${PHONE}
+# The app can still be taking the numbers in. The brackets come when the box is left.
 - extendedWaitUntil:
-    visible: ".${PHONE.slice(0, 3)}. ${PHONE.slice(3, 6)}-${PHONE.slice(6)}"
+    visible: ${PHONE}
     timeout: 20000
 - tapOn: "Continue"
 - extendedWaitUntil:

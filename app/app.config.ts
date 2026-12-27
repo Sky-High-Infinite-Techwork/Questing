@@ -114,6 +114,8 @@ export function appConfig(env: Env): ExpoConfig {
         // The sign-in is kept without asking for a face or a finger.
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT",
+        // expo-notifications brings this one. It tells an app which link or ad it was installed from.
+        "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE",
         ...badgePermissions,
       ],
       adaptiveIcon: {
