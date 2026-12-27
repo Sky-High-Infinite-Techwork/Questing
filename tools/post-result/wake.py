@@ -13,7 +13,9 @@ import http.client
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
+from urllib.error import URLError
 from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,6 +28,8 @@ SEATS = {
     "grok": {"provider": "grok", "label": None},
 }
 MAX_ROUND = 6
+WAIT_SECONDS = 20 * 60
+POLL_SECONDS = 15
 START_MINUTES = 5  # a woken seat usually takes its lease within 2 to 3 minutes
 LOST = (OSError, http.client.HTTPException)  # the connection broke, so there is no answer
 
@@ -144,7 +148,7 @@ def change(what, call, *args):
                          "again to finish it." % (what, "failed" if sure else "may not have gone through", reason))
 
 
-def do_send(a, token):
+def reviewable_pull(a, token):
     pull = read_pull(a, token)
     pr.check_head(a.repo, a.pr, a.sha, token)
     if pull.get("draft"):
@@ -152,6 +156,70 @@ def do_send(a, token):
     if ((pull.get("base") or {}).get("ref") or "") != "main":
         raise pr.Refused("PR #%d does not go into main. A part PR needs no review, so it wakes nobody." % a.pr)
     pr.check_pause_all(a.repo, token)
+    return pull
+
+
+def time_left(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise pr.Refused("Timed out waiting for checks. Nothing was posted.")
+    return left
+
+
+def checks_ready(a, token, deadline):
+    """A missing job can still appear. A failed job ends the wait, even when other jobs are pending."""
+    required = {"soft-checks", "full-checks"}
+    missing = required.copy()
+    pending = False
+    page = 1
+    while True:
+        time_left(deadline)
+        path = "/repos/%s/commits/%s/check-runs?per_page=100&page=%d" % (a.repo, a.sha, page)
+        runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
+        for run in runs:
+            name, result = run.get("name"), run.get("conclusion")
+            if run.get("status") != "completed":
+                pending = True
+            elif result not in pr.OK_CHECK_CONCLUSIONS or (name in required and result != "success"):
+                raise pr.Refused("Check %s ended with %s. Nothing was posted." % (name, result))
+            else:
+                missing.discard(name)
+        if len(runs) < 100:
+            return not missing and not pending
+        page += 1
+
+
+def transient(err):
+    # post_result.api wraps URLError in Refused. The pause check can wrap that refusal again.
+    while err:
+        if isinstance(err, pr.Refused) and err.status is not None:
+            return 500 <= err.status < 600
+        if isinstance(err, URLError):
+            return True
+        err = err.__context__
+    return False
+
+
+def wait_for_checks(a, token):
+    """Retry only read operations. Always leave sending to the ordinary checks on fresh PR data."""
+    deadline = time.monotonic() + WAIT_SECONDS
+    while True:
+        time_left(deadline)
+        try:
+            reviewable_pull(a, token)
+            if checks_ready(a, token, deadline):
+                time_left(deadline)
+                return deadline
+        except (pr.Refused,) + LOST as err:
+            if isinstance(err, pr.Refused) and not transient(err):
+                raise
+            print("Lost contact with GitHub. Retrying the checks.", file=sys.stderr)
+        time.sleep(min(POLL_SECONDS, time_left(deadline)))
+
+
+def do_send(a, token):
+    deadline = wait_for_checks(a, token) if a.wait else None
+    pull = reviewable_pull(a, token)
     # The same proof of who built it that the lease needs, so nobody is asked for a review they can't take.
     seat = argparse.Namespace(repo=a.repo, pr=a.pr, sha=a.sha, seat=a.to, provider=SEATS[a.to]["provider"])
     seat.role = a.roles[0]
@@ -186,10 +254,14 @@ def do_send(a, token):
                 str(l["seat"]) for l in held)))
 
     label, on, body = SEATS[a.to]["label"], label_is_on(pull, a.to), build_ask(a)
+    if deadline is not None:
+        time_left(deadline)
     if a.dry_run:
         print("Dry run. Would add the label %s and post:\n\n%s" % (label or "(none)", body))
         return 0
     pr.check_head(a.repo, a.pr, a.sha, token)  # again, because a push during the checks above makes the ask stale
+    if deadline is not None:
+        time_left(deadline)
     labels = "/repos/%s/issues/%d/labels" % (a.repo, a.pr)
     add_label = ("Adding the label %s" % label, pr.api, "POST", labels, token, {"labels": [label]})
     post_ask = ("Posting the ask", pr.post_comment, a.repo, a.pr, token, body)
@@ -248,6 +320,7 @@ def main(argv=None):
                       help="1 for the first ask on this PR, then 2, up to %d" % MAX_ROUND)
     send.add_argument("--roles", type=roles_list, default=["critic", "shield", "probe"])
     send.add_argument("--details", help="what changed since the last round, or what to look at")
+    send.add_argument("--wait", action="store_true", help="wait up to 20 minutes for green checks on this head")
     send.add_argument("--dry-run", action="store_true", help="run every check and print the ask, post nothing")
     status = sub.add_parser("status", help="did the seat really take the job?")
     status.add_argument("--pr", type=int, required=True)
