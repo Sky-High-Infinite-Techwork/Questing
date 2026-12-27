@@ -65,28 +65,32 @@ jobs:
           fi
           echo "phones=$phones" | tee -a "$GITHUB_OUTPUT"
 
-  iphone:
-    name: phone-journeys-iphone
+  # Two machines work at once: this one builds the app while the other gets the phone ready.
+  iphone-app:
+    name: phone-journeys-iphone-app
     needs: changes
     if: needs.changes.outputs.phones == 'true'
     runs-on: macos-26
     timeout-minutes: 45
-    env:
+    env: &iphone
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       PHONE_MODEL: iPhone 17
       PHONE_SYSTEM: com.apple.CoreSimulator.SimRuntime.iOS-26-5
     steps:
-      - name: Check the pinned tools are on this machine
+      - &iphone-tools
+        name: Check the pinned tools are on this machine
         run: |
           [ -d "$DEVELOPER_DIR" ] || { echo '::error::Xcode 26.6 is not on this machine any more. Pick a new version in this file.'; exit 1; }
           xcodebuild -version
           xcrun simctl list runtimes | grep -F "$PHONE_SYSTEM" || { echo '::error::The iOS 26.5 simulator is not on this machine any more. Pick a new version in this file.'; exit 1; }
           echo "JAVA_HOME=$JAVA_HOME_17_arm64" >> "$GITHUB_ENV"
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - &node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -96,15 +100,9 @@ jobs:
           path: ~/Library/Caches/CocoaPods
           key: phone-pods-${{ hashFiles('package-lock.json') }}
           restore-keys: phone-pods-
-      - name: Install packages
+      - &packages
+        name: Install packages
         run: npm ci --no-audit --no-fund
-      - name: Install Postgres 16
-        run: brew install --quiet postgresql@16
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      - name: Build the server, and check it on its own
-        run: npm run test:full
       - name: Make the iPhone project
         working-directory: app
         run: |
@@ -118,7 +116,49 @@ jobs:
             -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
             build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { grep -E 'error:|\*\* BUILD' "$RUNNER_TEMP/xcodebuild.log" | head -50; tail -60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
-          echo "APP_FILE=$(ls -d "$RUNNER_TEMP"/build/Build/Products/Release-iphonesimulator/*.app)" >> "$GITHUB_ENV"
+          # Packed first, because an upload drops the marks that let a file run.
+          tar -cf "$RUNNER_TEMP/app.tar" -C "$RUNNER_TEMP/build/Build/Products/Release-iphonesimulator" "$(basename "$workspace" .xcworkspace).app"
+      # Only this run can take it, and the journeys check that it was built from this commit.
+      - name: Hand the app to the phone
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iphone-app
+          path: ${{ runner.temp }}/app.tar
+          compression-level: 1
+          overwrite: true
+          retention-days: 1
+      - name: Save the build's log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phone-journeys-iphone-build
+          path: ${{ runner.temp }}/xcodebuild.log
+          overwrite: true
+          retention-days: 14
+
+  iphone:
+    name: phone-journeys-iphone
+    needs: changes
+    if: needs.changes.outputs.phones == 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      # To see when the app is built, and take it.
+      actions: read
+    env: *iphone
+    steps:
+      - *iphone-tools
+      - *checkout
+      - *node
+      - *packages
+      - name: Install Postgres 16
+        run: brew install --quiet postgresql@16
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      - name: Build the server, and check it on its own
+        run: npm run test:full
       - name: Install Maestro
         run: &maestro |
           curl -sSfL --retry 3 -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
@@ -137,6 +177,32 @@ jobs:
           done
           wait $boot || { echo "::error::The phone didn't start."; exit 1; }
           echo "PHONE=$id" >> "$GITHUB_ENV"
+      # Its first start takes minutes, so it happens while the app is still being built.
+      - name: Put Maestro's helper on the phone
+        run: |
+          xcrun simctl spawn "$PHONE" defaults write com.apple.Accessibility ReduceMotionEnabled -bool true
+          maestro --device "$PHONE" test .maestro/helper.yaml
+          echo HAS_MAESTRO_HELPER=1 >> "$GITHUB_ENV"
+      - name: Wait for the app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_JOB: phone-journeys-iphone-app
+        run: |
+          give_up_at=$((SECONDS + 1800))
+          while true; do
+            # "ready" once it is handed over, "failed" once the build ended without that, else "building".
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '
+              .jobs[] | select(.name == env.BUILD_JOB)
+              | if any(.steps[]?; .name == "Hand the app to the phone" and .conclusion == "success") then "ready"
+                elif .status == "completed" then "failed" else "building" end') || state=unknown
+            [ "$state" = ready ] && break
+            if [ "$state" = failed ]; then echo '::error::The app was not built. See the phone-journeys-iphone-app job.'; exit 1; fi
+            if (( SECONDS > give_up_at )); then echo "::error::The app never arrived (last seen: $state)."; exit 1; fi
+            sleep 5
+          done
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name iphone-app --dir "$RUNNER_TEMP/app"
+          tar -xf "$RUNNER_TEMP/app/app.tar" -C "$RUNNER_TEMP/app"
+          echo "APP_FILE=$(ls -d "$RUNNER_TEMP"/app/*.app)" >> "$GITHUB_ENV"
       - name: Run the journeys
         run: npm run journeys:phone --workspace tests -- iphone "$PHONE" "$APP_FILE" "$RUNNER_TEMP/proof"
       - name: Save the pictures and logs
@@ -144,9 +210,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: phone-journeys-iphone
-          path: |
-            ${{ runner.temp }}/proof
-            ${{ runner.temp }}/xcodebuild.log
+          path: ${{ runner.temp }}/proof
           retention-days: 14
 
   android:

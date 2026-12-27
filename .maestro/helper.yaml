@@ -1,0 +1,5 @@
+# Opens the phone's own Settings, only so that Maestro puts its helper on the phone before the app is ready.
+appId: com.apple.Preferences
+---
+- launchApp
+- stopApp

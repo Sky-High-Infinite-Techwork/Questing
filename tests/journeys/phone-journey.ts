@@ -12,8 +12,11 @@ import type { World } from "./world.ts";
 
 const flows = fileURLToPath(new URL("../../.maestro/", import.meta.url));
 
-/** Maestro puts its helper on the phone the first time. Doing that again takes minutes on the iPhone. */
-let hasHelper = false;
+/**
+ * Maestro puts its helper on the phone the first time. Doing that again takes minutes on the iPhone.
+ * On GitHub the iPhone already has it, put there while the app was being built.
+ */
+let hasHelper = process.env.HAS_MAESTRO_HELPER === "1";
 
 export interface PhoneTools {
   readonly world: World;

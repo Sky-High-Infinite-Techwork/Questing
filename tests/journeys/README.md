@@ -12,6 +12,8 @@ A journey is one thing a person does from start to end, like posting a job and h
 
 **A skipped phone check is not a pass.** Whoever merges a section looks for both checks in green on the exact head.
 
+The iPhone uses two machines so nothing waits its turn: `phone-journeys-iphone-app` builds the app while `phone-journeys-iphone` gets the phone ready, then takes that app and does the taps. If the build fails, `phone-journeys-iphone` fails too.
+
 Every journey starts with an empty Postgres 16, the real migrations, the made-up people, the real built server and a clean app. So their order never matters. The runner finds the files by itself, and finding none is a failure.
 
 You need Postgres 16. On Ubuntu: `sudo apt install postgresql-16`. On a Mac: `brew install postgresql@16`.
