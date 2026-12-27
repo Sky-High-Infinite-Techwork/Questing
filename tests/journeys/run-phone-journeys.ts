@@ -40,8 +40,8 @@ for (const file of files) {
     process.exitCode = 1;
     console.error(
       phone.isOn()
-        ? `::error::${file} failed on ${kind}.`
-        : `::error::The simulated ${kind} stopped by itself during ${file}. That is the machine, not the app.`,
+        ? `::error::${file} failed on ${kind}. ${error instanceof Error ? error.message : ""}`
+        : `::error::The simulated ${kind} stopped by itself during ${file}. That is most likely the machine, not the app.`,
     );
     console.error(error);
   } finally {

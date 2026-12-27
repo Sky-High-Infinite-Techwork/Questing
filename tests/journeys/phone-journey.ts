@@ -2,7 +2,7 @@
 // both phones.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { globSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -44,8 +44,15 @@ interface Setup {
   readonly proof: string;
 }
 
-/** Puts Maestro's own reasons in the run's log, so nobody has to download anything to see them. */
-function printReasons(folder: string): void {
+/** Maestro's own words for what went wrong, like: App crashed (SIGABRT). */
+function reasonIn(report: string): string {
+  if (!existsSync(report)) return "Maestro gave no reason.";
+  const [, reason] = /<failure[^>]*>([^<]*)</.exec(readFileSync(report, "utf8")) ?? [];
+  return reason ?? "Maestro gave no reason.";
+}
+
+/** Puts the end of Maestro's logs in the run's log, so nobody has to download anything to see them. */
+function printLogs(folder: string): void {
   for (const file of globSync("**/{report.xml,*.log}", { cwd: folder })) {
     const lines = readFileSync(join(folder, file), "utf8").trimEnd().split("\n");
     console.error(`--- the end of ${file}\n${lines.slice(-60).join("\n")}`);
@@ -57,6 +64,7 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
   const taps: PhoneTools["taps"] = async (file) => {
     count += 1;
     const out = join(proof, `${String(count)}-${file.replaceAll("/", "-")}`);
+    const report = join(out, "report.xml");
     mkdirSync(out, { recursive: true });
     // The relay is in this program, so waiting must not stop it from answering the app.
     const maestro = spawn(
@@ -64,16 +72,21 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
       [
         ...["--device", device, "test", "-e", `APP_ID=${appId}`],
         ...(hasHelper ? ["--no-reinstall-driver"] : []),
-        ...["--format", "junit", "--output", join(out, "report.xml"), "--test-output-dir", out],
+        ...["--format", "junit", "--output", report, "--test-output-dir", out],
         join(flows, file),
       ],
-      { stdio: "inherit", timeout: 600_000 },
+      // This timer never keeps the run alive, unlike the "timeout" setting when Maestro can't start.
+      { stdio: "inherit", signal: AbortSignal.timeout(600_000) },
     );
-    const [status] = (await once(maestro, "close")) as [number | null];
+    // Ends at once with an error when Maestro can't start or takes too long.
+    const [status] = (await once(maestro, "close").catch((cause: unknown) => {
+      printLogs(out);
+      throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
+    })) as [number | null];
     hasHelper = true;
     if (status !== 0) {
-      printReasons(out);
-      throw new Error(`The taps in .maestro/${file} failed.`);
+      printLogs(out);
+      throw new Error(`The taps in .maestro/${file} failed. ${reasonIn(report)}`);
     }
   };
   return {

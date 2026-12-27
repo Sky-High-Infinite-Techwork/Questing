@@ -74,6 +74,7 @@ appId: ${APP_ID}
 
 - Start each file of taps with `launchApp` and `stopApp: false`, as above. It brings the app back in front of Maestro's own helper without starting it again.
 - The iPhone can lose the first tap after that. So make the first tap one that changes nothing, like the tab that is already open.
+- `retryTapIfNoChange: true` taps again when the screen stays the same. Use it only where a second tap is harmless, like a tab. Never use it on something that sends, because it could hide a button that sends twice.
 - The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey never shows that an animation works.
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
@@ -98,6 +99,6 @@ export async function seed(db: Database): Promise<void> {
 
 ## When a phone check is red
 
-1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" are GitHub's machine, not the app.
+1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" are most likely GitHub's machine, not the app.
 2. The pictures, the taps' report, and the server, relay and phone logs are at the bottom of the run's page for 14 days.
 3. You may run it again once by hand. If it then passes, open an issue and mark the journey flaky. Never run it again until it is green.
