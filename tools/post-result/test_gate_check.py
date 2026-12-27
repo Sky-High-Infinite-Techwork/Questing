@@ -259,7 +259,7 @@ class InTheMergeQueue(unittest.TestCase):
         again = {"status": "in_progress", "run_attempt": 2}
         repo = Repo(comments=reviews())
         full_checks(repo, "completed")
-        full_checks(repo, "requested", attempt=2)
+        full_checks(repo, "in_progress", attempt=2)
         self.assertEqual(repo.on(GROUP)[0], "pending")
         full_checks(repo, "completed", attempt=1, now=again)  # the first run's end, handled late
         self.assertEqual(repo.on(GROUP)[0], "pending")
@@ -307,7 +307,7 @@ class InTheMergeQueue(unittest.TestCase):
         first = {"status": "completed", "run_attempt": 1}
         repo = Repo(comments=reviews())
         full_checks(repo, "completed")
-        full_checks(repo, "requested", attempt=2, now=first)
+        full_checks(repo, "in_progress", attempt=2, now=first)
         self.assertEqual(repo.on(GROUP)[0], "pending")
         full_checks(repo, "completed", now=first)  # the first attempt's end, handled late
         self.assertEqual(repo.on(GROUP)[0], "pending")
@@ -429,6 +429,13 @@ class TheWorkflow(unittest.TestCase):
         jobs = re.findall(r"^  ([\w-]+):$", WORKFLOW.split("\njobs:\n")[1], re.M)
         self.assertEqual(jobs, [pr.GATE_JOB])
         self.assertNotIn(gc.CONTEXT, jobs)
+
+    def test_it_hears_the_full_checks_start_again(self):
+        """GitHub sends `requested` for a first run only. A re-run is heard through `in_progress`."""
+        types = re.search(r"  workflow_run:\n(?:    .*\n)*?    types: \[(.*)\]", WORKFLOW).group(1)
+        self.assertEqual(types, "requested, in_progress, completed")
+        queue = re.search(r"\(\(github\.event\.workflow_run\.event == 'merge_group'(.*)\) \|\|", WORKFLOW).group(1)
+        self.assertNotIn("action", queue)  # every one of them starts the job for the queue
 
     def test_it_only_starts_from_mains_copy(self):
         events = re.findall(r"^  (\w+):$", WORKFLOW.split("\non:\n")[1].split("\npermissions:")[0], re.M)

@@ -17,7 +17,8 @@ on:
   # The merge queue, and checks the gate reads.
   workflow_run:
     workflows: [Full checks, Soft checks, Phone journeys]
-    types: [requested, completed]
+    # GitHub sends no `requested` when a run is started again, so `in_progress` is what tells about a re-run.
+    types: [requested, in_progress, completed]
   # When the gate changes, every open pull request gets a new answer.
   push:
     branches:
