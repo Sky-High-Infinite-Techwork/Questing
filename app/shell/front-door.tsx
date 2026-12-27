@@ -7,7 +7,6 @@ import { askForLocation, askForNotifications } from "../permissions/ask-phone";
 import { Onboarding } from "../screens/accounts/onboarding/onboarding";
 import { MainButton, SecondButton } from "../screens/accounts/signup/main-button";
 import { SignUp } from "../screens/accounts/signup/sign-up";
-import { NEW_STEPS, StepFrame } from "../screens/accounts/signup/step-frame";
 import { useSignIn } from "../session/use-sign-in";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
@@ -60,14 +59,7 @@ function Opened() {
             return answer;
           }}
           ask={askPhone}
-          renderIdStep={({ onBack, onNext }) => (
-            <IdStepComingSoon
-              onBack={onBack}
-              onLater={() => {
-                onNext(false);
-              }}
-            />
-          )}
+          firstName={place.firstName}
           onStart={goHome}
         />
       );
@@ -123,23 +115,6 @@ function Stuck({ why, onRetry, onLogIn }: StuckProps) {
       <MainButton label="Try again" onPress={onRetry} />
       {why === "store shut" && <SecondButton label="Log in again" onPress={onLogIn} />}
     </View>
-  );
-}
-
-/** Holds the ID check's place until its part builds it. Until then everyone verifies later. */
-function IdStepComingSoon({ onBack, onLater }: { onBack: () => void; onLater: () => void }) {
-  return (
-    <StepFrame
-      at={5}
-      of={NEW_STEPS}
-      title="Verify your ID"
-      about="Everyone on Questing is a verified adult, 18 or older."
-      notice={null}
-      onBack={onBack}
-      button={{ label: "Verify later", onPress: onLater }}
-    >
-      <Text>The ID check is coming soon. You’ll need it before your first apply or post.</Text>
-    </StepFrame>
   );
 }
 

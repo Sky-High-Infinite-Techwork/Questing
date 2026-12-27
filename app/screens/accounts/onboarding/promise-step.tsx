@@ -1,4 +1,4 @@
-// The four things everyone on Questing agrees to.
+// The five things everyone on Questing agrees to.
 import { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
@@ -8,18 +8,23 @@ import { NEW_STEPS, type Notice, StepFrame } from "../signup/step-frame";
 import { CheckBox } from "./check-box";
 
 const PROMISES = [
-  { title: "I’m 18 or older", about: "Questing is for verified adults." },
+  { title: "I’m 18 or older", about: "Questing is for adults only." },
   {
-    title: "I’ll do what I agreed to",
-    about: "Show up when you said, and finish the work, or say so early.",
+    title: "I’ll keep my word",
+    about:
+      "Show up on time, do the work we agreed on, and confirm and pay when it’s done. If plans change, I’ll say so early.",
   },
   {
-    title: "I’ll keep it in Questing",
-    about: "Chats and pay stay in the app, so Report and SOS can help you.",
+    title: "I’ll keep chats in the app",
+    about: "That way there’s a record if something goes wrong.",
   },
   {
     title: "I’ll treat people with respect",
     about: "Kind, honest and safe, even when things go wrong.",
+  },
+  {
+    title: "I know when Questing can step in",
+    about: "We can only help with a dispute when the job’s chat and payment stay in the app.",
   },
 ];
 
@@ -37,12 +42,13 @@ export function PromiseStep({ promised, onChange, onBack, onNext }: Props) {
   const isReady = PROMISES.every(({ title }) => promised.includes(title));
   return (
     <StepFrame
-      at={7}
+      at={6}
       of={NEW_STEPS}
       title="The Questing promise"
       about="A few things everyone agrees to. It’s what keeps this a good place to work."
       notice={notice}
       onBack={onBack}
+      gap={14}
       button={{
         label: "Continue",
         isReady,

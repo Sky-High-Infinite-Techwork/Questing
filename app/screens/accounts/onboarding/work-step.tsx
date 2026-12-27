@@ -65,6 +65,7 @@ export function WorkStep({ goals, onChange, onBack, onNext }: Props) {
       about="Pick one or both. You can switch any time."
       notice={notice}
       onBack={onBack}
+      gap={14}
       button={{
         label: "Continue",
         isReady: missing === null,

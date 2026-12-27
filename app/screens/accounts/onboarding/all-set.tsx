@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
+import { Arrive } from "../../../ui/arrive";
 import type { HomeArea } from "../signup/home-area-step";
 import { Icon } from "../signup/icons";
 import { MainButton } from "../signup/main-button";
@@ -11,9 +12,9 @@ import { Picture } from "./pictures";
 import type { Goals } from "./work-step";
 
 interface Props {
+  firstName: string;
   area: HomeArea;
   goals: Goals;
-  isIdVerified: boolean;
   contactName: string | null;
   onStart: () => void;
 }
@@ -23,17 +24,11 @@ function describe({ findsWork, jobTypes }: Goals): string {
   return jobTypes.length === 1 ? "1 kind of work" : `${String(jobTypes.length)} kinds of work`;
 }
 
-export function AllSet({ area, goals, isIdVerified, contactName, onStart }: Props) {
+export function AllSet({ firstName, area, goals, contactName, onStart }: Props) {
   const { colors } = useTheme();
   const { top, bottom } = useSafeAreaInsets();
   const done = <Icon name="check" color={colors.good} size={18} />;
   const lines = [
-    isIdVerified
-      ? { words: "ID verified", picture: done }
-      : {
-          words: "Verify your ID before your first apply or post",
-          picture: <Picture name="clock" color={colors.help} size={18} />,
-        },
     { words: `${area.town}, WY · ${String(area.travelRadiusMiles)} mi`, picture: done },
     { words: describe(goals), picture: done },
     contactName !== null
@@ -47,57 +42,63 @@ export function AllSet({ area, goals, isIdVerified, contactName, onStart }: Prop
 
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
-      <ScrollView
-        style={styles.screen}
-        contentContainerStyle={[styles.body, { paddingTop: top + 56 }]}
-      >
-        <View
-          style={[
-            styles.badge,
-            { backgroundColor: colors.good, boxShadow: `0 0 0 8px ${colors.goodSoft}` },
-          ]}
+      <Arrive from="below" style={styles.screen}>
+        <ScrollView
+          style={styles.screen}
+          contentContainerStyle={[styles.body, { paddingTop: top + 56 }]}
         >
-          <Icon name="check" color={colors.surface} size={32} />
+          <Arrive
+            from="small"
+            style={[
+              styles.badge,
+              { backgroundColor: colors.good, boxShadow: `0 0 0 8px ${colors.goodSoft}` },
+            ]}
+          >
+            <Icon name="check" color={colors.surface} size={32} />
+          </Arrive>
+          <View style={styles.words}>
+            <Text kind="screenTitle" accessibilityRole="header" style={styles.title}>
+              {`You’re all set, ${firstName.trim() || "there"}`}
+            </Text>
+            <Text kind="intro" color="muted">
+              Your first finished job starts your proven work. You start as New, and a clear score
+              shows after 6 to 10 jobs.
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: colors.surface, boxShadow: colors.cardShadow },
+              colors.cardGradient !== undefined && { backgroundImage: colors.cardGradient },
+            ]}
+          >
+            {lines.map(({ words, picture, isMissing }, place) => (
+              <View
+                key={words}
+                style={[
+                  styles.line,
+                  place > 0 && { borderTopWidth: 1, borderTopColor: colors.line },
+                ]}
+              >
+                {picture}
+                <Text weight="bold" color={isMissing ? "help" : "ink"} style={styles.lineWords}>
+                  {words}
+                </Text>
+              </View>
+            ))}
+          </View>
+          <View style={[styles.note, { backgroundColor: colors.accentSoft }]}>
+            <Picture name="map" color={colors.accentText} size={17} />
+            <Text kind="caption" style={styles.lineWords}>
+              Look around as long as you like. We’ll only ask for more when you’re ready to apply,
+              post or get paid.
+            </Text>
+          </View>
+        </ScrollView>
+        <View style={[styles.foot, { paddingBottom: bottom + 12 }]}>
+          <MainButton label="Start exploring" onPress={onStart} />
         </View>
-        <View style={styles.words}>
-          <Text kind="screenTitle" accessibilityRole="header">
-            You’re all set
-          </Text>
-          <Text kind="label" weight="regular" color="muted">
-            Your first finished job starts your proven work. You start as New, and a clear score
-            shows after 6 to 10 jobs.
-          </Text>
-        </View>
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: colors.surface, boxShadow: colors.cardShadow },
-            colors.cardGradient !== undefined && { backgroundImage: colors.cardGradient },
-          ]}
-        >
-          {lines.map(({ words, picture, isMissing }, place) => (
-            <View
-              key={words}
-              style={[styles.line, place > 0 && { borderTopWidth: 1, borderTopColor: colors.line }]}
-            >
-              {picture}
-              <Text weight="bold" color={isMissing ? "help" : "ink"} style={styles.lineWords}>
-                {words}
-              </Text>
-            </View>
-          ))}
-        </View>
-        <View style={[styles.note, { backgroundColor: colors.accentSoft }]}>
-          <Picture name="card" color={colors.accentText} size={17} />
-          <Text kind="caption" style={styles.lineWords}>
-            When you take your first paid job, we’ll ask for your bank details through Stripe so you
-            can get paid.
-          </Text>
-        </View>
-      </ScrollView>
-      <View style={[styles.foot, { paddingBottom: bottom + 12 }]}>
-        <MainButton label="Start exploring" onPress={onStart} />
-      </View>
+      </Arrive>
     </View>
   );
 }
@@ -113,6 +114,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   words: { gap: 6 },
+  title: { letterSpacing: -0.8 },
   card: { borderRadius: 24, paddingHorizontal: 16, paddingVertical: 2 },
   line: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 13 },
   lineWords: { flex: 1 },

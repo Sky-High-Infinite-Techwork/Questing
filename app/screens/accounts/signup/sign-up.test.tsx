@@ -98,7 +98,7 @@ function held<T>(answer: T) {
 test("a new person signs up with their name, number and code", async () => {
   const { actions, onSignedIn } = await openDetails();
   expect(screen.getByRole("header", { name: "Let’s get you set up" })).toBeVisible();
-  expect(screen.getByText("Step 1 of 8")).toBeVisible();
+  expect(screen.getByText("Step 1 of 7")).toBeVisible();
   await tap("Continue");
   expect(actions.requestSignUpCode).toHaveBeenCalledWith({
     firstName: "Rowan",
@@ -106,7 +106,7 @@ test("a new person signs up with their name, number and code", async () => {
     phone,
   });
   expect(screen.getByRole("header", { name: "Enter your code" })).toBeVisible();
-  expect(screen.getByText("Step 2 of 8")).toBeVisible();
+  expect(screen.getByText("Step 2 of 7")).toBeVisible();
   expect(screen.getByText(/We texted a 6-digit code to \(307\) 555-0148\./)).toBeVisible();
   await type("6-digit code", "482913");
   expect(actions.signUp).toHaveBeenCalledWith({
@@ -115,7 +115,7 @@ test("a new person signs up with their name, number and code", async () => {
     phone,
     code: "482913",
   });
-  expect(onSignedIn).toHaveBeenCalledWith(session, true);
+  expect(onSignedIn).toHaveBeenCalledWith(session, "Rowan");
 });
 
 test("a person with an account logs in with only their number and code", async () => {
@@ -129,7 +129,7 @@ test("a person with an account logs in with only their number and code", async (
   expect(actions.requestLogInCode).toHaveBeenCalledWith({ phone });
   await type("6-digit code", "482913");
   expect(actions.logIn).toHaveBeenCalledWith({ phone, code: "482913" });
-  expect(onSignedIn).toHaveBeenCalledWith(session, false);
+  expect(onSignedIn).toHaveBeenCalledWith(session, null);
   expect(actions.requestSignUpCode).not.toHaveBeenCalled();
   expect(actions.signUp).not.toHaveBeenCalled();
 });

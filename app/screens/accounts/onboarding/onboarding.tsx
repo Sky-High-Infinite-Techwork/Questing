@@ -1,39 +1,46 @@
 // Everything a new person answers after their code, from the home town to all set.
 // The answers are kept while they go back and forth, and saved once, at the end.
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 
+import { useSpring } from "../../../theme/motion";
 import type { FinishOnboarding, JoinWaitlist } from "../signup/account-actions";
 import { type HomeArea, HomeAreaStep } from "../signup/home-area-step";
-import { problem } from "../signup/step-frame";
+import { NEW_STEPS, problem, SharedProgress } from "../signup/step-frame";
 import { AllSet } from "./all-set";
 import { type Contact, ContactStep } from "./contact-step";
 import { type Allowed, type AskPermission, PermissionsStep } from "./permissions-step";
 import { PromiseStep } from "./promise-step";
 import { type Goals, WorkStep } from "./work-step";
 
-interface IdStepProps {
-  onBack: () => void;
-  /** False when the person chose to verify later. */
-  onNext: (isVerified: boolean) => void;
-}
-
 interface Props {
+  firstName: string;
   joinWaitlist: JoinWaitlist;
   finishOnboarding: FinishOnboarding;
   ask: AskPermission;
-  /** Step 5, the ID check. It has its own provider, so it is passed in. */
-  renderIdStep: (props: IdStepProps) => ReactNode;
   /** Opens Home. */
   onStart: () => void;
 }
 
-const steps = ["area", "work", "id", "contact", "promise", "permissions", "all set"] as const;
+const steps = ["area", "work", "contact", "promise", "permissions", "all set"] as const;
+
+/** Name and code come first. */
+const STEPS_BEFORE = 2;
 
 export function Onboarding(props: Props) {
   const [at, setAt] = useState(0);
+  // Kept here, so the line moves on from the last step.
+  const progress = useSpring((STEPS_BEFORE + at + 1) / NEW_STEPS, STEPS_BEFORE / NEW_STEPS);
+  return (
+    <SharedProgress value={progress}>
+      <Step {...props} at={at} setAt={setAt} />
+    </SharedProgress>
+  );
+}
+
+/** Whichever step is open. It keeps every answer. */
+function Step({ at, setAt, ...props }: Props & { at: number; setAt: (at: number) => void }) {
   const [area, setArea] = useState<HomeArea | null>(null);
   const [goals, setGoals] = useState<Goals>({ findsWork: false, postsQuests: false, jobTypes: [] });
-  const [isIdVerified, setIsIdVerified] = useState(false);
   const [contact, setContact] = useState<Contact>({ name: "", phone: "", relationship: null });
   const [isContactSkipped, setIsContactSkipped] = useState(false);
   const [promised, setPromised] = useState<string[]>([]);
@@ -77,14 +84,6 @@ export function Onboarding(props: Props) {
           }}
         />
       );
-    case "id":
-      return props.renderIdStep({
-        ...move,
-        onNext: (isVerified) => {
-          setIsIdVerified(isVerified);
-          move.onNext();
-        },
-      });
     case "contact":
       return (
         <ContactStep
@@ -131,9 +130,9 @@ export function Onboarding(props: Props) {
     default:
       return (
         <AllSet
+          firstName={props.firstName}
           area={area}
           goals={goals}
-          isIdVerified={isIdVerified}
           contactName={emergencyContact?.name ?? null}
           onStart={props.onStart}
         />

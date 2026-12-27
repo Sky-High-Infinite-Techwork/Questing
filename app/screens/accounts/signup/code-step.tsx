@@ -82,5 +82,5 @@ const styles = StyleSheet.create({
   },
   // Clear words, not a clear view: an iPhone ignores taps on a view that is see-through.
   input: { color: "transparent", padding: 0 },
-  under: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
+  under: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center", marginVertical: -8 },
 });

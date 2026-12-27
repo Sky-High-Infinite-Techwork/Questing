@@ -69,11 +69,7 @@ export function NextStep({ account, isSaved, onFindWork, onPostQuest }: Props) {
         <Text kind="caption" weight="bold" color="accentText">
           Next step
         </Text>
-        <Text kind="heading">
-          {account.isIdVerified
-            ? "Find your first job."
-            : "Look around. Verify your ID when you apply."}
-        </Text>
+        <Text kind="heading">Find your first job.</Text>
         <Text kind="small" color="muted">
           Jobs near {account.town ?? "you"} are on the map.
         </Text>

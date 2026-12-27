@@ -6,6 +6,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { TabIcon } from "../../../shell/tab-icons";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
+import { Arrive } from "../../../ui/arrive";
 import type { JoinWaitlist } from "./account-actions";
 import { Icon } from "./icons";
 import { MainButton, SecondButton } from "./main-button";
@@ -186,21 +187,22 @@ function NotThereYet({ joinWaitlist, onBack }: { joinWaitlist: JoinWaitlist; onB
       {...step}
       picture={
         <View style={[styles.pin, { backgroundColor: colors.accentSoft }]}>
-          <TabIcon name="Map" color={colors.accentText} />
+          <TabIcon name="Map" color={colors.accentText} size={30} />
         </View>
       }
       title="We’re not there yet"
       about="Questing is only open in Lincoln County, Wyoming for now. Join the list and we’ll text you the day it opens near you."
+      from="below"
       notice={notice}
       onBack={onBack}
     >
       {progress === "joined" ? (
-        <View style={[styles.joined, { backgroundColor: colors.goodSoft }]}>
+        <Arrive from="below" style={[styles.joined, { backgroundColor: colors.goodSoft }]}>
           <Icon name="check" color={colors.good} size={18} />
           <Text weight="bold" accessibilityLiveRegion="polite" style={styles.joinedWords}>
             You’re on the list. We’ll text you the day it opens.
           </Text>
-        </View>
+        </Arrive>
       ) : (
         <MainButton
           label={progress === "sending" ? "Sending…" : "Join the waitlist"}
@@ -222,7 +224,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     justifyContent: "center",
   },
-  elsewhere: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
+  elsewhere: {
+    alignSelf: "flex-start",
+    minHeight: 44,
+    justifyContent: "center",
+    marginVertical: -10,
+  },
   distance: {
     gap: 10,
     paddingVertical: 14,

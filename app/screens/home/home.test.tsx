@@ -129,7 +129,7 @@ test("a new person is sent to the map to find work", async () => {
 
 test("someone who skipped the ID check can do it from Home, and can still look around", async () => {
   const { onVerifyId } = await open({ answers: [loaded({ isIdVerified: false })] });
-  expect(screen.getByText("Look around. Verify your ID when you apply.")).toBeVisible();
+  expect(screen.getByText("Find your first job.")).toBeVisible();
   expect(screen.queryByText("ID verified")).toBeNull();
   await tap("Verify your ID");
   expect(onVerifyId).toHaveBeenCalledTimes(1);

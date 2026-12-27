@@ -8,7 +8,7 @@ export type Place =
   /** Signed in or not, we cannot tell yet, so nothing else may open. */
   | { at: "stuck"; why: "store shut" | "no signal" | "failed" }
   | { at: "welcome"; hasEnded: boolean }
-  | { at: "onboarding" }
+  | { at: "onboarding"; firstName: string }
   /** The account is null until its first load. */
   | { at: "home"; account: Account | null };
 
@@ -20,8 +20,8 @@ export interface SignIn {
   readonly subscribe: (onChange: () => void) => () => void;
   /** Opens the sign-in this phone kept. Also the way to try again. It never rejects. */
   readonly open: () => Promise<void>;
-  /** Keeps a new sign-in and moves on. It never rejects. */
-  readonly start: (session: Session, isNew: boolean) => Promise<void>;
+  /** Keeps a new sign-in and moves on. Only someone new has a new name. It never rejects. */
+  readonly start: (session: Session, newName: string | null) => Promise<void>;
   /** Forgets whoever is signed in. */
   readonly forget: () => void;
   /** The server saved the onboarding answers. */
@@ -90,7 +90,7 @@ export function createSignIn(serverUrl: string): SignIn {
     if (!answer.ok) {
       show({ at: "stuck", why: answer.code === "no_signal" ? "no signal" : "failed" });
     } else if (answer.data.town === null) {
-      show({ at: "onboarding" });
+      show({ at: "onboarding", firstName: answer.data.firstName });
     } else {
       keepAccount(answer.data);
       show({ at: "home", account });
@@ -127,11 +127,11 @@ export function createSignIn(serverUrl: string): SignIn {
       show({ at: "opening", isLoading: true });
       await load();
     },
-    start: async (started, isNew) => {
+    start: async (started, newName) => {
       session = started;
       account = null;
       await write({ session, account });
-      if (isNew) show({ at: "onboarding" });
+      if (newName !== null) show({ at: "onboarding", firstName: newName });
       else await load();
     },
     forget: () => {

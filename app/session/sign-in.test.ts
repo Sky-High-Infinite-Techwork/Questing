@@ -62,7 +62,7 @@ test("a late answer for one person never signs out or shows up for the next", as
   signIn.onboarded(); // Loads Rowan's account.
   await settle();
   signIn.forget();
-  const started = signIn.start(wren, false);
+  const started = signIn.start(wren, null);
   await settle();
   expect(waiting.map(({ token }) => token)).toEqual([
     "Bearer rowan-token",
@@ -84,21 +84,21 @@ test("a late answer for one person never signs out or shows up for the next", as
 test("a new sign-in drops what was saved for the person before", async () => {
   mockPhone.saved = { session: rowan, account: accountOf(rowan, "Rowan") };
   const signIn = createSignIn("https://questing.test");
-  await signIn.start(wren, true);
+  await signIn.start(wren, "Wren");
   expect(mockPhone.saved).toEqual({ session: wren, account: null });
-  expect(signIn.getPlace()).toEqual({ at: "onboarding" });
+  expect(signIn.getPlace()).toEqual({ at: "onboarding", firstName: "Wren" });
 });
 
 test("a phone that can't save still lets the person in", async () => {
   mockPhone.isFull = true;
   const signIn = createSignIn("https://questing.test");
-  await signIn.start(rowan, true);
-  expect(signIn.getPlace()).toEqual({ at: "onboarding" });
+  await signIn.start(rowan, "Rowan");
+  expect(signIn.getPlace()).toEqual({ at: "onboarding", firstName: "Rowan" });
 });
 
 test("nothing late brings back someone who was forgotten", async () => {
   const signIn = createSignIn("https://questing.test");
-  await signIn.start(rowan, true);
+  await signIn.start(rowan, "Rowan");
   signIn.keepAccount(accountOf(rowan, "Rowan"));
   signIn.forget();
   signIn.keepAccount(accountOf(rowan, "Rowan"));
