@@ -1,0 +1,12 @@
+// Next runs this once when a server starts, before it answers anyone.
+import { checkSite } from "./deploy/test/check-site.ts";
+
+export function register(): void {
+  try {
+    checkSite(process.env);
+  } catch (error) {
+    // An error alone leaves Next running and answering every request with a failure, so stop it here.
+    console.error(`This server won't start. ${error instanceof Error ? error.message : ""}`);
+    process.exit(1);
+  }
+}
