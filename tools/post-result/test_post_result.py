@@ -554,6 +554,10 @@ class Tests(unittest.TestCase):
                 self.assertEqual(pr.left_out("probe", by_hand), every)
         seen = "Verdict: pass\nFinal: yes\n<!-- a note\nfor later -->\n" + PROBE_NOTES
         self.assertEqual(pr.left_out("probe", seen), [])
+        for end in ("\n", "\r\n", "\r"):  # the answer after the comment is not on the same line as its label
+            split = seen.replace("Path: ", "Path: <!-- a note%s-->" % end)
+            self.assertEqual(pr.left_out("probe", split), ["Path"])
+        self.assertEqual(pr.left_out("probe", seen.replace("Path: ", "Path: <!-- a note -->")), [])
 
     def test_a_very_long_line_is_read_quickly(self):
         many = 60000
@@ -602,6 +606,33 @@ class Tests(unittest.TestCase):
                     code, out, _ = run(fake, "gate", "--pr", "24")
                     self.assertEqual(code, 0, out)
                     self.assertIn("critic: the pass by dot does not count, because it is not marked final", out)
+
+    def test_what_a_pass_hides_in_a_comment_does_not_count(self):
+        """Posted without the script. Every line a pass rests on must be one that people can see."""
+        why = {"Final: yes": "it is not marked final", "Verdict: pass": "it shows no verdict"}
+        for role in pr.GATE_ROLES:
+            for line, reason in why.items():
+                for hidden in ("<!--\n%s\n-->", "<!-- note\r\n%s\r\n-->", "<!-- note\n%s\n--> "):
+                    for shown in ("", line.split(":")[0] + ": no\n") if line == "Final: yes" else ("",):
+                        with self.subTest(role, line=line, hidden=hidden, shown=shown):
+                            cs = [result_comment(i, r, HEAD, "dot", "gpt", "pass") for i, r in enumerate(pr.GATE_ROLES)]
+                            bad = cs[pr.GATE_ROLES.index(role)]
+                            bad["body"] = bad["body"].replace(line, shown + hidden % line)
+                            self.assertEqual(pr.results_for(cs, role, HEAD), [])
+                            code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
+                            self.assertEqual(code, 1)
+                            self.assertIn("- %s: needs 1 pass, has 0; the pass by dot does not count, because %s\n"
+                                          % (role, reason), out)
+
+    def test_a_fail_blocks_even_when_hidden(self):
+        whole = result_comment(1, "critic", HEAD, "dot", "gpt", "fail")
+        whole["body"] = whole["body"].replace("Verdict: fail", "<!--\nVerdict: fail\n-->")
+        behind = result_comment(1, "critic", HEAD, "dot", "gpt", "fail")
+        behind["body"] = behind["body"].replace("Verdict: fail", "<!--\nVerdict: pass\n-->\nVerdict: fail")
+        for comment in (whole, behind):
+            code, out, _ = run(FakeGitHub(comments=[comment]), "gate", "--pr", "24")
+            self.assertEqual(code, 1)
+            self.assertIn("- critic: fail by dot", out)
 
     def test_a_fail_that_is_not_final_still_blocks(self):
         for role in pr.GATE_ROLES:

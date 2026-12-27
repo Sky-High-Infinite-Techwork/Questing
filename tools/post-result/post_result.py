@@ -368,6 +368,14 @@ def field(body, name):
     return m.group(1).lower() if m else None
 
 
+def result_text(body):
+    """What a result says to the people who read it. A hidden comment proves nothing, so it is taken out. What follows one
+    that spans lines stays on its own line. A fail is read as it is, because it blocks wherever it stands."""
+    if field(body, "Verdict") == "fail":
+        return body
+    return re.sub(r"<!--.*?(-->|\Z)", lambda m: "\n" * (len(m.group().splitlines()) > 1), body, flags=re.S)
+
+
 def leases_for(comments, role, sha):
     marker = lease_marker(role, sha)
     found = []
@@ -419,18 +427,17 @@ def outside_model(seat, model):
 def left_out(role, body):
     """The lines a final probe pass, a plan-check pass or a phone-check pass did not fill in. Empty for every other
     result: a fail blocks whatever it says."""
+    body = result_text(body)
     lines = {"plan-check": PLAN_LINES, "phone-check": PHONE_LINES,
              "probe": PROBE_LINES if field(body, "Final") == "yes" else ()}.get(role, ())
     if field(body, "Verdict") != "pass":
         return []
     missing = []
-    # A hidden comment can span several lines. What it hides is not an answer.
-    shown = re.sub(r"<!--.*?(-->|\Z)", "", body, flags=re.S).splitlines()
     for name in lines:
         # A bullet, a number, a heading, bold or code marks are fine. The answer must be on the same line, or an empty
         # line would borrow the next one.
         label = r"[ \t>*_`#+-]*(?:\d+[.)][ \t*_`]*)?%s[ \t*_`]*:(.*)" % name
-        seen = [m.group(1) for m in (re.match(label, line, re.I) for line in shown) if m]
+        seen = [m.group(1) for m in (re.match(label, line, re.I) for line in body.splitlines()) if m]
         if name in PLAN_LINES:
             if not any(PLAN_LINK.search(answer) for answer in seen):
                 missing.append(name)
@@ -449,6 +456,9 @@ def result_prefix(role, sha):
 
 def why_incomplete(role, body):
     """Why this pass counts for nothing as it was posted. Empty when it is complete, and for a fail, which always blocks."""
+    body = result_text(body)
+    if not field(body, "Verdict"):
+        return "it shows no verdict"
     if role in FINAL_ROLES and field(body, "Verdict") == "pass" and field(body, "Final") != "yes":
         return "it is not marked final"
     missing = left_out(role, body)
@@ -468,11 +478,12 @@ def results_for(comments, role, sha):
     for c in comments:
         body = c.get("body") or ""
         if prefix in body:
+            body = result_text(body)
             if (field(body, "Provider") == "openrouter" and field(body, "Verdict") == "pass"
                     and not outside_model(field(body, "Seat"), field(body, "Model"))):
                 continue  # a pass that does not prove who made the model counts for nothing
             if why_incomplete(role, body):
-                continue  # nor does a pass that is not final, or leaves out a line. It holds no place, and its seat may post again
+                continue  # nor does a pass that is not final, or hides or leaves out a line. It holds no place, and its seat may post again
             found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
                           "verdict": field(body, "Verdict"), "model": field(body, "Model"),
                           "final": (field(body, "Final") or "no") == "yes"})
