@@ -4,6 +4,7 @@
 import Constants from "expo-constants";
 import { File } from "expo-file-system";
 
+import { forgetOldAnswers, readAnswer, saveAnswer } from "../data/answers";
 import { openDatabase } from "../store/database";
 import { endLater, keepEndKey, readKeysToEnd, removeKeyToEnd } from "../store/end-keys";
 import { createPeopleStore, type Store } from "../store/people-store";
@@ -17,6 +18,15 @@ const add = "INSERT INTO kept VALUES ('fence', ?, 9999999999999)";
 const all = "SELECT value FROM kept";
 /** Easy to find in a file that is not encrypted. */
 const words = "Mend the north fence before snow";
+const question = { name: "loadMyAccount", input: "{}" } as const;
+const answer = {
+  accountId: pat,
+  firstName: "Pat",
+  town: words,
+  findsWork: true,
+  postsQuests: false,
+  isIdVerified: true,
+};
 
 function check(isRight: boolean, problem: string): void {
   if (!isRight) throw new Error(problem);
@@ -33,6 +43,22 @@ async function checkNothingIsReadable({ folder }: Store): Promise<void> {
   }
 }
 
+/** What a screen loaded last time is still here after a restart, and can be saved over. */
+async function checkAnswers(store: Store, isNew: boolean): Promise<void> {
+  const readTown = async () => {
+    const saved = await readAnswer(store, question);
+    return (saved?.data as typeof answer | undefined)?.town;
+  };
+  await forgetOldAnswers(store);
+  check((await readTown()) === (isNew ? undefined : words), "not the answer from last time");
+  for (const town of ["Boise", words]) {
+    const now = new Date();
+    const given = { data: { ...answer, town }, savedAt: now, openedAt: now.getTime() };
+    check(await saveAnswer(store, question, given), "the answer was not saved");
+    check((await readTown()) === town, "not the answer just saved");
+  }
+}
+
 /** The first time the app opens it saves. The next time it looks for what it saved. */
 async function checkStore(): Promise<"new" | "kept"> {
   const people = createPeopleStore(async ({ read }) => (await read(all)).length);
@@ -46,10 +72,12 @@ async function checkStore(): Promise<"new" | "kept"> {
   const first = await openFor(pat);
   const isNew = (await first.read(all)).length === 0;
   if (isNew) await first.write(({ run }) => run(add, words));
+  await checkAnswers(first, isNew);
   await checkNothingIsReadable(first);
 
   const other = await openFor(sam);
   check((await other.read(all)).length === 0, "Sam sees Pat's things");
+  check((await readAnswer(other, question)) === null, "Sam sees Pat's answer");
   await people.wipe(sam);
   check(!other.folder.exists, "signing out left the folder");
 
