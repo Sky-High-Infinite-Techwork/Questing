@@ -124,7 +124,6 @@ async function answerOnboarding() {
   await tap("Continue");
   await fireEvent.press(screen.getByRole("checkbox", { name: /Post quests/ }));
   await tap("Continue");
-  await tap("Verify later");
   await tap("Skip for now");
   for (const promise of screen.getAllByRole("checkbox")) await fireEvent.press(promise);
   await tap("Continue");
@@ -140,7 +139,7 @@ test("a new person signs up, answers onboarding, and lands on Home", async () =>
   await signUp();
   expect(title("Where do you live?")).toBeVisible();
   await answerOnboarding();
-  expect(title("You’re all set")).toBeVisible();
+  expect(title("You’re all set, Rowan")).toBeVisible();
   await tap("Start exploring");
   expect(title("Good morning, Rowan")).toBeVisible();
   expect(screen.getByRole("tab", { name: "Home" })).toBeSelected();

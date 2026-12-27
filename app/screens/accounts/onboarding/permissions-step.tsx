@@ -69,6 +69,7 @@ export function PermissionsStep({ ask, allowed, onChange, onBack, onNext }: Prop
       title="Two quick permissions"
       about="Both make Questing work better. You can change them in your phone’s settings."
       notice={notice}
+      gap={14}
       onBack={() => {
         if (!isBusy.current) onBack();
       }}
@@ -82,7 +83,7 @@ export function PermissionsStep({ ask, allowed, onChange, onBack, onNext }: Prop
       <Permission
         name="Location"
         about="Shows quests near you and checks you in on site. Only while you use the app."
-        picture={<TabIcon name="Map" color={colors.accentText} />}
+        picture={<TabIcon name="Map" color={colors.accentText} size={19} />}
         answer={allowed.location}
         onAnswer={(isAllowed) => void answer("location", isAllowed)}
       />
@@ -109,12 +110,19 @@ function Permission({ name, about, picture, answer, onAnswer }: PermissionProps)
   const { colors } = useTheme();
   const allowed = { fill: colors.accent, edge: colors.accent, words: "onAccent" } as const;
   const refused = { fill: colors.surfaceSoft, edge: colors.ink, words: "ink" } as const;
-  const open = { fill: colors.surface, edge: colors.line, words: "ink" } as const;
+  const open = {
+    fill: colors.surface,
+    edge: colors.line,
+  } as const;
 
   function choice(isAllowed: boolean) {
     const isPicked = answer === isAllowed;
     const label = isAllowed ? "Allow" : "Not now";
-    const look = !isPicked ? open : isAllowed ? allowed : refused;
+    const look = !isPicked
+      ? ({ ...open, words: isAllowed ? "ink" : "muted" } as const)
+      : isAllowed
+        ? allowed
+        : refused;
     return (
       <Pressable
         accessibilityRole="radio"

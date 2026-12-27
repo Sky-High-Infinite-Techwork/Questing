@@ -42,7 +42,7 @@ export function Field({ label, start, input, ...rest }: FieldProps) {
         <TextInput
           ref={field}
           accessibilityLabel={label}
-          placeholderTextColor={colors.muted}
+          placeholderTextColor={`${colors.muted}CC`}
           selectionColor={colors.accent}
           submitBehavior="submit"
           style={[

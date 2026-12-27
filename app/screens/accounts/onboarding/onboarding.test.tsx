@@ -1,6 +1,6 @@
 import { finishOnboarding as contract } from "@questing/shared/actions/accounts";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
-import { AccessibilityInfo, Pressable, Text } from "react-native";
+import { AccessibilityInfo } from "react-native";
 
 import { ThemeProvider } from "../../../theme/theme";
 import type { FinishOnboarding } from "../signup/account-actions";
@@ -31,7 +31,7 @@ const type = (label: string, typed: string) =>
   fireEvent.changeText(screen.getByLabelText(label), typed);
 const title = (name: string) => screen.getByRole("header", { name });
 
-async function open() {
+async function open(firstName = "Rowan") {
   const finishOnboarding = jest.fn<ReturnType<FinishOnboarding>, Parameters<FinishOnboarding>>(() =>
     Promise.resolve(saved),
   );
@@ -46,26 +46,7 @@ async function open() {
         joinWaitlist={jest.fn()}
         finishOnboarding={finishOnboarding}
         ask={ask}
-        renderIdStep={({ onNext }) => (
-          <>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                onNext(true);
-              }}
-            >
-              <Text>Verified</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                onNext(false);
-              }}
-            >
-              <Text>Later</Text>
-            </Pressable>
-          </>
-        )}
+        firstName={firstName}
         onStart={onStart}
       />
     </ThemeProvider>,
@@ -85,7 +66,6 @@ async function openPermissions() {
   await tap("Continue");
   await toggle("Post quests");
   await tap("Continue");
-  await tap("Later");
   await tap("Skip for now");
   await promiseAll();
   expect(title("Two quick permissions")).toBeVisible();
@@ -100,7 +80,6 @@ test("a person who answers everything is saved once and starts exploring", async
   await toggle("Find work");
   await toggle("Firewood");
   await tap("Continue");
-  await tap("Verified");
   await type("Name", " Maria Ellis ");
   await type("Phone", "3075550142");
   await pick("Parent");
@@ -122,13 +101,8 @@ test("a person who answers everything is saved once and starts exploring", async
     promiseAccepted: true,
   });
   expect(contract.input.safeParse(sent).success).toBe(true);
-  expect(title("You’re all set")).toBeVisible();
-  for (const line of [
-    "ID verified",
-    "Thayne, WY · 30 mi",
-    "1 kind of work",
-    "Maria Ellis · emergency contact",
-  ]) {
+  expect(title("You’re all set, Rowan")).toBeVisible();
+  for (const line of ["Thayne, WY · 30 mi", "1 kind of work", "Maria Ellis · emergency contact"]) {
     expect(screen.getByText(line)).toBeVisible();
   }
   await tap("Start exploring");
@@ -141,7 +115,6 @@ test("what was left for later is listed at the end", async () => {
   await pick("Not now, Notifications");
   await tap("Continue");
   expect(finishOnboarding.mock.lastCall?.[0].emergencyContact).toBeNull();
-  expect(screen.getByText("Verify your ID before your first apply or post")).toBeVisible();
   expect(screen.getByText("Posting quests")).toBeVisible();
   expect(screen.getByText("Add an emergency contact in Settings")).toBeVisible();
 });
@@ -159,7 +132,6 @@ test("answers survive going back, and dropped ones are not sent", async () => {
   await toggle("Find work");
   await toggle("Post quests");
   await tap("Continue");
-  await tap("Later");
   await type("Name", "Maria");
   await type("Phone", "3075550142");
   await pick("Friend");
@@ -177,15 +149,53 @@ test("answers survive going back, and dropped ones are not sent", async () => {
   );
 });
 
-test("every promise has to be checked", async () => {
+test("the steps count to 7, with no ID step, going on and going back", async () => {
+  await open();
+  const at = (words: string) => {
+    expect(screen.getByText(words)).toBeVisible();
+  };
+  at("Step 3 of 7");
+  await pick("Afton");
+  await tap("Continue");
+  at("Step 4 of 7");
+  await toggle("Post quests");
+  await tap("Continue");
+  at("Step 5 of 7");
+  expect(title("Emergency contact")).toBeVisible();
+  await tap("Back");
+  expect(title("What brings you here?")).toBeVisible();
+  await tap("Continue");
+  await tap("Skip for now");
+  at("Step 6 of 7");
+  await promiseAll();
+  at("Step 7 of 7");
+});
+
+test("the end still reads well without a first name", async () => {
+  await open(" ");
+  await pick("Afton");
+  await tap("Continue");
+  await toggle("Post quests");
+  await tap("Continue");
+  await tap("Skip for now");
+  await promiseAll();
+  await pick("Not now, Location");
+  await pick("Not now, Notifications");
+  await tap("Continue");
+  expect(title("You’re all set, there")).toBeVisible();
+});
+
+test("all five promises have to be checked", async () => {
   await open();
   await pick("Afton");
   await tap("Continue");
   await toggle("Post quests");
   await tap("Continue");
-  await tap("Later");
   await tap("Skip for now");
-  await toggle("I’m 18 or older");
+  expect(screen.getAllByRole("checkbox")).toHaveLength(5);
+  for (const promise of screen.getAllByRole("checkbox").slice(0, 4)) {
+    await fireEvent.press(promise);
+  }
   await tap("Continue");
   expect(screen.getByText("Check each one to continue")).toBeVisible();
   expect(title("The Questing promise")).toBeVisible();
@@ -219,7 +229,7 @@ test.each([
   await tap("Continue");
   expect(screen.getByText(words)).toBeVisible();
   await tap("Continue");
-  expect(title("You’re all set")).toBeVisible();
+  expect(title("You’re all set, Rowan")).toBeVisible();
 });
 
 test("a fast second tap or Back while saving does nothing", async () => {
@@ -240,5 +250,5 @@ test("a fast second tap or Back while saving does nothing", async () => {
     await waiting;
   });
   expect(finishOnboarding).toHaveBeenCalledTimes(1);
-  expect(title("You’re all set")).toBeVisible();
+  expect(title("You’re all set, Rowan")).toBeVisible();
 });

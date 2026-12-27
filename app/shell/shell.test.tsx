@@ -68,7 +68,7 @@ test.each(["Map", "Quests", "Profile"])("tapping %s opens it and marks it", asyn
 
 test("Home's next step opens the map", async () => {
   await openApp();
-  await fireEvent.press(screen.getByRole("button", { name: /Look around/ }));
+  await fireEvent.press(screen.getByRole("button", { name: /Find your first job/ }));
   expect(screen.getByRole("tab", { name: "Map" })).toBeSelected();
 });
 

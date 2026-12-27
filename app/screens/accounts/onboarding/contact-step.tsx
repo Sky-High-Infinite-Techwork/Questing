@@ -49,12 +49,13 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
 
   return (
     <StepFrame
-      at={6}
+      at={5}
       of={NEW_STEPS}
       title="Emergency contact"
       about="If you ever press SOS, we alert this person with your live location. It never calls 911 for you."
       notice={notice}
       onBack={onBack}
+      gap={14}
       button={{
         label: "Continue",
         isReady: missing === null,
@@ -136,5 +137,5 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     justifyContent: "center",
   },
-  skip: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center" },
+  skip: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center", marginVertical: -10 },
 });

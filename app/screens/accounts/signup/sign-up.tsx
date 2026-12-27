@@ -19,8 +19,11 @@ interface Props {
   actions: AccountActions;
   /** True when this person was signed in and the server ended it. */
   hasEnded?: boolean;
-  /** Keeps the session and moves on. It must not reject. A new person still has steps to do. */
-  onSignedIn: (session: Session, isNew: boolean) => Promise<void>;
+  /**
+   * Keeps the session and moves on. It must not reject. A new person still has steps to do, so it
+   * gets their first name. For someone logging in that is null.
+   */
+  onSignedIn: (session: Session, newName: string | null) => Promise<void>;
 }
 
 /** Logging in is only the number and the code. */
@@ -90,7 +93,7 @@ export function SignUp({ actions, hasEnded = false, onSignedIn }: Props) {
         ? await actions.signUp({ ...details, code: typed })
         : await actions.logIn({ phone: details.phone, code: typed });
       if (answer.ok) {
-        await onSignedIn(answer.data, isNew);
+        await onSignedIn(answer.data, isNew ? details.firstName.trim() : null);
         return null;
       }
       if (answer.code === "wrong_code" || answer.code === "code_expired") setCode("");
@@ -141,7 +144,7 @@ export function SignUp({ actions, hasEnded = false, onSignedIn }: Props) {
         title={isNew ? "Let’s get you set up" : "Welcome back"}
         about={
           isNew
-            ? "Use your real name. It shows on your profile with your ID verified badge."
+            ? "Use your real name. It shows on your profile."
             : "Enter the phone number on your account. We’ll text you a code."
         }
       >

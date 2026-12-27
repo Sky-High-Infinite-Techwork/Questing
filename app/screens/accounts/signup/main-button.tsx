@@ -13,7 +13,7 @@ interface Props {
 }
 
 export function MainButton({ label, onPress, isReady = true, isBusy = false }: Props) {
-  const { colors } = useTheme();
+  const { colors, mainButton } = useTheme();
   const isBright = isReady && !isBusy;
   return (
     <Pressable
@@ -22,10 +22,8 @@ export function MainButton({ label, onPress, isReady = true, isBusy = false }: P
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
-        {
-          backgroundColor: isBright ? colors.primary : colors.disabled,
-          opacity: pressed ? 0.85 : 1,
-        },
+        isBright ? mainButton : { backgroundColor: colors.disabled },
+        { opacity: pressed ? 0.85 : 1 },
       ]}
     >
       <Text kind="button" color={isBright ? "onPrimary" : "muted"}>
