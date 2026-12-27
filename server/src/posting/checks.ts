@@ -12,11 +12,16 @@ const minute = 60_000;
 const slowSend = 10 * minute;
 const longestHeadStartHours = 7 * 24;
 
-export const allParts = ["place", "startsAt", "jobType", "headStart", "people"] as const;
+export const allParts = ["place", "startsAt", "jobType", "headStart", "video", "people"] as const;
 export type QuestPart = (typeof allParts)[number];
 
 type Problem = (typeof refusals)[
-  "outsideArea" | "startsInPast" | "unknownJobType" | "headStartTooLong" | "workerUnavailable"];
+  | "outsideArea"
+  | "startsInPast"
+  | "unknownJobType"
+  | "headStartTooLong"
+  | "videoOff"
+  | "workerUnavailable"];
 
 /** The first thing wrong with the given parts, or null. */
 export async function findProblem(
@@ -26,7 +31,7 @@ export async function findProblem(
   parts: readonly QuestPart[],
   now: Date,
 ): Promise<Problem | null> {
-  const { place, startsAt, jobType, audience } = quest;
+  const { place, startsAt, jobType, audience, proof } = quest;
   if (parts.includes("place") && !isOpenAt(place)) return refusals.outsideArea;
   if (parts.includes("startsAt") && Date.parse(startsAt) < now.getTime() - slowSend) {
     return refusals.startsInPast;
@@ -39,6 +44,9 @@ export async function findProblem(
   ) {
     return refusals.headStartTooLong;
   }
+  // Off for everyone until a video's hidden location is proven gone on real phones. The `video`
+  // feature switch joins here.
+  if (parts.includes("video") && proof.video) return refusals.videoOff;
   if (parts.includes("people") && !(await canAskPeople(tx, posterId, audience))) {
     return refusals.workerUnavailable;
   }
