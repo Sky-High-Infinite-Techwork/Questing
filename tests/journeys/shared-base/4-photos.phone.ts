@@ -16,6 +16,7 @@ export const journey: PhoneJourney = async ({ world, relay, openApp, closeApp, .
       if (server.said.startsWith("failed")) throw new Error(server.said);
       return server.said === what;
     }).catch((error: unknown) => {
+      console.error(`What the app said:\n${server.heard.join("\n")}`);
       throw new Error(`The app last said "${server.said}".`, { cause: error });
     });
   const restart = () => {

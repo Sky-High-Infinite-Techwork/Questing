@@ -42,8 +42,8 @@ export async function startOutboxServer(databaseUrl: string) {
   /** The opening of the app that spoke last, and the one the run closed. */
   let launch = "";
   let closedLaunch = "";
-  /** The last words of the opening that spoke last, even while it still had something to do. */
-  let lastWords = "";
+  /** Everything new the app said, and which opening said it after how many asks. */
+  const heard: string[] = [];
   /** Set for good once the app opens without the run opening it. */
   let startedAgain = "";
   /** Each stays until the app says it did it, because an answer can get lost on the way. */
@@ -58,6 +58,7 @@ export async function startOutboxServer(databaseUrl: string) {
   const server = {
     /** What the app last said about itself, like "lee/waiting,held". */
     said: "",
+    heard,
     /** Every try that got here, with the phone's id for it. */
     tries: [] as (Ran & { readonly requestId: string })[],
     /** What was really done, in order. */
@@ -188,10 +189,11 @@ export async function startOutboxServer(databaseUrl: string) {
       if (from === closedLaunch) return null;
       const words = decodeURIComponent(said.join("/"));
       if (from !== launch && launch !== closedLaunch) {
-        startedAgain = `failed: the app started again by itself, after it said "${lastWords}"`;
+        startedAgain = "failed: the app started again by itself";
       }
       launch = from;
-      lastWords = words;
+      const line = `${from}, ${done} done: ${words}`;
+      if (line !== heard.at(-1)) heard.push(line);
       asks = asks.filter(({ number }) => number > Number(done));
       // Said before it did what was asked, so it doesn't count yet.
       if (!asks[0]) server.said = words;

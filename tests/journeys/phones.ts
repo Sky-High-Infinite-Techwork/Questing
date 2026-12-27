@@ -1,6 +1,7 @@
 // What a run can do to each simulated phone. The rest of the run is the same for both.
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { globSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { relayPort } from "./relay.ts";
@@ -30,7 +31,7 @@ export interface Phone {
   readonly isOn: () => boolean;
   /** What the phone itself logged. Empty where Maestro already saves it. */
   readonly log: () => string;
-  /** Every time the app stopped since it was put on, and why. Empty where the phone doesn't say. */
+  /** What the phone says about the app stopping by itself. It never holds more than made-up people. */
   readonly whyAppStopped: () => string;
 }
 
@@ -74,7 +75,19 @@ export const phones = {
       },
       isOn: () => run("xcrun", "simctl", "list", "devices", "booted").includes(device),
       log: () => "",
-      whyAppStopped: () => "",
+      whyAppStopped: () => {
+        const folder = join(homedir(), "Library/Logs/DiagnosticReports");
+        const reports = globSync("*.ips", { cwd: folder })
+          .map((name) => readFileSync(join(folder, name), "utf8"))
+          .filter((report) => report.includes(appId));
+        const about = `eventMessage CONTAINS "${appId}" AND messageType != debug`;
+        const words = ["--last", "5m", "--style", "compact", "--predicate", about];
+        const lines = simctl("spawn", "log", "show", ...words)
+          .toString()
+          .split("\n");
+        // A crash report starts with what went wrong, and is far too long to print in full.
+        return [...reports.map((report) => report.slice(0, 6000)), ...lines.slice(-100)].join("\n");
+      },
     };
   },
 
