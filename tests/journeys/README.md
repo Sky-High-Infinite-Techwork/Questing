@@ -12,7 +12,7 @@ A journey is one thing a person does from start to end, like posting a job and h
 
 **A skipped phone check is not a pass.** Whoever merges a section looks for both checks in green on the exact head.
 
-The iPhone uses two machines so nothing waits its turn: `phone-journeys-iphone-app` builds the app while `phone-journeys-iphone` gets the phone ready, then takes that app and does the taps. If the build fails, `phone-journeys-iphone` fails too.
+The first iPhone run on a pull request builds the whole app. Later runs reuse its native parts, but only when nothing they are made from has changed and that run passed. The code, pictures and settings are always made fresh from the exact commit, by `refresh-iphone-app.sh`. Each full build also checks that a refreshed app matches it, file for file.
 
 Every journey starts with an empty Postgres 16, the real migrations, the made-up people, the real built server and a clean app. So their order never matters. The runner finds the files by itself, and finding none is a failure.
 
