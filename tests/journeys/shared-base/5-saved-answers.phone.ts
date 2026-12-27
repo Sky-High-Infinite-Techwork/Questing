@@ -1,6 +1,9 @@
 // What a screen loaded is still there with its age after the app closes and opens with no signal, and
 // it becomes the server's newest by itself once the signal is back.
+import { setTimeout as pause } from "node:timers/promises";
+
 import type { PhoneJourney } from "../phone-journey.ts";
+import { relayPort } from "../relay.ts";
 import { startOutboxServer } from "./outbox-server.ts";
 
 export const journey: PhoneJourney = async ({ world, relay, openApp, closeApp, ...phone }) => {
@@ -25,6 +28,14 @@ export const journey: PhoneJourney = async ({ world, relay, openApp, closeApp, .
     await phone.bringSignalBack();
     await phone.taps("shared-base/newest.yaml");
   } catch (error) {
+    // DIAGNOSIS ONLY, taken out before this merges: is the relay alive, and does the app recover?
+    for (const host of ["127.0.0.1", "[::1]"]) {
+      const answer = await fetch(`http://${host}:${String(relayPort)}/build`).catch(String);
+      console.info(
+        `Relay on ${host}: ${typeof answer === "string" ? answer : String(answer.status)}`,
+      );
+    }
+    await pause(45_000);
     console.error(`What the app said:\n${server.heard.join("\n")}`);
     throw error;
   } finally {

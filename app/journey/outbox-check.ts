@@ -59,19 +59,51 @@ let stopListening = () => {};
 
 /** How each send to our server went, and when the app came and went. The run prints it. */
 let notes: string[] = [];
-const note = (what: string) => notes.push(`${new Date().toISOString()} ${what}`);
+// DIAGNOSIS ONLY, taken out before this merges: the same notes in a file, so they can be read with no network.
+const allNotes: string[] = [];
+const notesFile = new File(Paths.document, "journey-notes.txt");
+let writing = Promise.resolve();
+const note = (what: string) => {
+  const line = `${new Date().toISOString()} ${what}`;
+  allNotes.push(line);
+  writing = writing
+    .then(() => notesFile.write(allNotes.join("\n")))
+    .then(
+      () => undefined,
+      () => undefined,
+    );
+  return notes.push(line);
+};
+note(`started, ${String(AppState.currentState)}`);
 AppState.addEventListener("change", note);
+let sends = 0;
+let lastTick = Date.now();
+setInterval(() => {
+  const now = Date.now();
+  if (now - lastTick > 2000) note(`was paused for ${String(now - lastTick)} ms`);
+  lastTick = now;
+}, 250);
 const usualFetch = globalThis.fetch;
 globalThis.fetch = async (address, init) => {
-  const path = (address instanceof Request ? address.url : String(address)).replace(serverUrl, "");
-  if (path.startsWith("/journey/")) return usualFetch(address, init);
+  const path = (address instanceof Request ? address.url : String(address))
+    .replace(serverUrl, "")
+    .replace(/\?.*/, "");
+  const isPoll = path.startsWith("/journey/");
+  const about = `${String(++sends)} ${isPoll ? "poll" : path}`;
+  const from = Date.now();
+  if (!isPoll) note(`${about} asks`);
+  const slow = setTimeout(() => note(`${about} still waits after 2 s`), 2000);
   try {
     const response = await usualFetch(address, init);
-    note(`${path} got ${String(response.status)}`);
+    const took = Date.now() - from;
+    if (!isPoll || took > 2000)
+      note(`${about} got ${String(response.status)} in ${String(took)} ms`);
     return response;
   } catch (error) {
-    note(`${path} got no answer: ${String(error)}`);
+    note(`${about} got no answer in ${String(Date.now() - from)} ms: ${String(error)}`);
     throw error;
+  } finally {
+    clearTimeout(slow);
   }
 };
 
