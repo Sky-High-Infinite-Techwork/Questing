@@ -49,7 +49,6 @@ LEASE_MINUTES = 30
 # Only comments from these author associations count as leases, results or claims.
 # Anyone can comment on a public repo, so comments from outside accounts are ignored.
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
-MAX_PR_COMMITS = 250  # GitHub lists no more of a PR's commits than this
 # A section-to-main PR whose files match these is treated as risky, even if its body says "Risky: no".
 RISKY_PATHS = re.compile(
     r"(^|/)\.github/workflows/|(^|/)(auth|login|signin|signup|session|sessions|oauth|identity)(/|\.|$)|"
@@ -204,18 +203,22 @@ def base_ref(repo, pr, token):
     return (pull.get("base") or {}).get("ref") or ""
 
 
+BY_A_PERSON = ("human claim", "human claim on a part")  # what builder_info says when a person built some of it
+
+
 def builder_info(repo, pr, token, fail_closed=True):
     """(seats, providers, where) that built this PR.
 
     The exclusion set is every seat named in a claim on a job this PR did: GitHub's closing and
     connected issues, and the ones the PR body says it finishes or is part of. Any other issue of this
     repo that the body names, or that mentions the PR, counts too, unless it is clearly another job:
-    not a part (sub-issue) of a linked job, and its handoff note names a different PR or it was
-    finished before this PR's first commit. A 'Builder seat:' line in the PR body can add a builder,
+    not a part (sub-issue) of a linked job, and its handoff note names a different PR or another merged
+    PR finished it. A 'Builder seat:' line in the PR body can add a builder,
     but it is never proof on its own.
     A section going into main also counts everyone who built one of its parts, and every issue that
     its body names. See section_parts.
-    where is "human claim" when a person built this PR or a part of it, so no person may check it.
+    where is "human claim" when a person did the job this PR finishes, and "human claim on a part" when a person built
+    something else in it. Either way no person may check it. Only the first explains a missing seat or model.
     """
     pull = get_pull(repo, pr, token)
     body = pull.get("body") or ""
@@ -256,10 +259,9 @@ def builder_info(repo, pr, token, fail_closed=True):
             models_found |= part["models"]
     ours = roots | part_jobs | finished_parts
     linked = sorted(ours | named | set(loose_linked))
-    began = None
     claims = {}
     claimed = set()
-    human = False
+    human = human_part = False
     real = False
     for num in linked:
         try:
@@ -296,13 +298,12 @@ def builder_info(repo, pr, token, fail_closed=True):
                 continue
             if issue.get("state") == "closed":
                 try:
-                    began = began or first_commit_time(repo, pr, token)
+                    if done_by_other_pr(repo, num, pull, token):
+                        continue
                 except Refused as err:
                     if fail_closed:
-                        raise Refused("Could not read when the work on PR #%d began (%s). Cannot prove who built it, so the "
-                                      "builder check fails closed. Nothing was posted. Retry later." % (pr, err))
-                if began and finished_before(issue, began):
-                    continue
+                        raise Refused("Could not read which PR finished issue #%d (%s). Cannot prove who built PR #%d, so the "
+                                      "builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
         is_strict = num in strict
         is_job = num in ours  # its claim says who built what this PR brings in. Only a strict one proves this PR's job
         claim = claims[num] = {"seats": set(), "provs": set(), "models": set(), "person": False}
@@ -318,7 +319,9 @@ def builder_info(repo, pr, token, fail_closed=True):
                 # Issue labels can only be set by collaborators, so this is a trusted actor's label.
                 provs.add("human")
                 claim["provs"].add("human")
-                claim["person"] = human = True
+                claim["person"] = True
+                human = human or is_strict
+                human_part = True
                 real = real or is_strict
         for c in claim_comments:
             text = c.get("body") or ""
@@ -342,12 +345,14 @@ def builder_info(repo, pr, token, fail_closed=True):
         check_parts_known(pr, parts, claims)
         # A person who built any of a section may use another name now, so then no person checks it. provs holds what the
         # section, its parts and the claims on all of its jobs say.
-        human = human or section and "human" in provs
+        human_part = human_part or section and "human" in provs
     if fail_closed:
         seats = claimed | seats  # body lines can add a builder, but cannot replace the claim history
         where = "linked issue claim"
         if human:
             where = "human claim"
+        elif human_part:
+            where = "human claim on a part"
     if risky is not True and base_ref(repo, pr, token) == "main":
         try:
             files = list_files(repo, pr, token)
@@ -385,26 +390,25 @@ def builds_other_pr(comments, pull, pr):
     return names_other
 
 
-def finished_before(issue, began):
-    """True when this closed job was finished before the work on this PR began, so this PR did not do it."""
-    closed = parse_time(issue.get("closed_at"))
-    return bool(closed) and closed < began
+def done_by_other_pr(repo, num, pull, token):
+    """True only when another PR that says 'Fixes #num' is merged into main, or into the branch this PR goes into.
 
-
-def first_commit_time(repo, pr, token):
-    """When the oldest commit of this PR was written. The PR itself can open long after the work on it is done."""
-    commits = plain_list("/repos/%s/pulls/%d/commits?" % (repo, pr), "this PR's commits", token)
-    times = []
-    for item in commits:
-        commit = item.get("commit") if isinstance(item, dict) else None
-        for who in ("author", "committer"):
-            person = commit.get(who) if isinstance(commit, dict) else None
-            times.append(parse_time(person.get("date")) if isinstance(person, dict) else None)
-    if not times or None in times:
-        raise Refused("GitHub sent a commit that could not be read")
-    if len(commits) >= MAX_PR_COMMITS:
-        return datetime.min.replace(tzinfo=timezone.utc)  # the oldest may be missing, so nothing was finished before it
-    return min(times)
+    Then this job's work got there without this PR. Its dates prove nothing, because squashed work gets new ones.
+    """
+    for event in plain_list("/repos/%s/issues/%d/timeline?" % (repo, num), "what happened to this issue", token):
+        try:
+            if event["event"] != "cross-referenced":
+                continue
+            other = event["source"]["issue"]
+            if ("pull_request" not in other or num not in strict_body_refs(repo, other["body"])
+                    or other["repository"]["full_name"].lower() != repo.lower()):
+                continue
+            found = get_pull(repo, other["number"], token)
+            if found["merged_at"] and found["base"]["ref"] in ("main", pull["base"]["ref"]):
+                return True
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise Refused("GitHub sent an answer that could not be read")
+    return False
 
 
 def goes_into_main_as_section(pull):
@@ -518,7 +522,7 @@ def check_not_builder(a, token):
     if not seats and where != "human claim":
         raise Refused("Cannot tell which seat built PR #%d from the claim history of its linked job issue. "
                       "A 'Builder seat:' line in the PR body is not proof on its own. Nothing was posted." % a.pr)
-    if where == "human claim" and (a.provider or "").lower() == "human":
+    if where in BY_A_PERSON and (a.provider or "").lower() == "human":
         raise Refused("PR #%d was built by a person, and the gate cannot tell which person. "
                       "Only a bot seat may check it. Nothing was posted." % a.pr)
     if a.seat in seats:
@@ -765,7 +769,7 @@ def why_not_counted(role, result, builders, risky):
         return ""
     if result["seat"] in seats:
         return "seat"
-    if where == "human claim" and result["provider"] == "human":
+    if where in BY_A_PERSON and result["provider"] == "human":
         return "person"
     if (not risky or role in SINGLE_ROLES) and result["model"] in models:
         return "model"
