@@ -106,7 +106,7 @@ Finished result: a new adult can sign up, log in, verify ID, and land on Home.
 - A12. Pick an emergency contact from the phone or type one in. The native package goes in its own PR. Owns: only the picker changes in app/screens/accounts/onboarding/contact-step.tsx and its test, and its own lines in app/package.json, app/app.config.ts and package-lock.json. A12 follows A11 and finishes before A8 takes over the screen.
 - A13. Keep small text readable as the sun or moon passes behind it, show the moon's craters and test that the sky follows the clock in both themes. Owns: app/look/scenery.tsx, app/look/sky-screen.tsx, app/look/sky-text.tsx, and the words over the sky in Home and Welcome. This work is already in the section branch, before A8 takes over the screens.
 - A16. Server: change the phone number, add and confirm an email, and list and sign out phones. The screens are T1's. A contract and database change first. Needs its own security check. Blocked by: accounts on main, and payments-services part S6 for the email. Owns: server/src/accounts/contact/.
-- A17. Account standing: paused or closed, the one server check that refuses posting, offering, claiming and hiring, the person's side, one appeal, the pages, the red row for Home and Profile, and the shared step at the first tap, which fills the places P2 and H4 leave. A contract and database change first. Needs its own security check. Pages waiting for sign-off. Blocked by: accounts and shared-base on main. Owns: server/src/accounts/standing/, app/screens/accounts/standing/.
+- A17. Account standing: paused or closed, the one server check that refuses posting, offering, claiming and hiring, the person's side, one appeal, the pages, the red row for Home and Profile, and the shared step at the first tap, which fills the place P2 leaves and which H4 opens. A contract and database change first. Needs its own security check. Pages waiting for sign-off. Blocked by: accounts and shared-base on main. Owns: server/src/accounts/standing/, app/screens/accounts/standing/.
 - A18. Get back in without the old phone number. Needs its own security check. Held: Dec 27 design fixes. Blocked by: A3, A16. Owns: server/src/accounts/recovery/, app/screens/accounts/recovery/.
 
 A16, A17 and A18 own only their own folders inside A1's server/src/accounts/. They go in on a second trip of the section branch, after accounts is on main.
@@ -151,14 +151,14 @@ Finished result: a worker can find open quests on the map, in the list, and by s
 
 ### hiring
 
-Branch: section/hiring. Risky: yes (payments, database). Blocked by: posting, accounts (with A17 before H2 and H3), payments-services part A.
+Branch: section/hiring. Risky: yes (payments, database). Blocked by: posting, accounts (with A17 before H2, H3 and H4), payments-services part A.
 
 Finished result: a worker can apply or claim. A poster can pick, counter, or hire.
 
 - H1. Server: apply, offer to help, decline. Also the refusal of a paid job to a worker who hasn't started payout setup, with one server check that every section uses, and the account-lock step that hire, claim, I'm in and Delete account all run inside. A contract change first. Owns: server/src/hiring/offers/.
-- H2. Server: counter-offer, accept, hire, with the card hold at hire. When there is no card or it is declined, the hire is kept and the person tries again. Blocked by: H5 and A17. Owns: server/src/hiring/hire/.
-- H3. Server: on my way, first-come claim inside the poster's range, and release, which opens the quest again and releases the hold. Also the way back after the card fails on a first-come claim: nobody is started, the quest goes private, and a good hold on the fixed card opens it again with nobody on it. Never two live holds for one quest. Blocked by: H5 and A17. Owns: server/src/hiring/claims/.
-- H4. Screens: offers, counter-offer sheet, quest details actions. Also the hired person's card on the poster's page (P6), with the time of the last update, and the worker's screen when the card fails on a first-come claim. A17's paused or closed step opens at the first tap. Leaves a named empty place for the step that turns on paid jobs, which K3 fills. Owns: app/screens/hiring/.
+- H2. Server: counter-offer, accept, hire, with the card hold at hire. When there is no card or it is declined, the hire is kept and the person tries again. Uses H1's payout check and account-lock step. Blocked by: H1, H5 and A17. Owns: server/src/hiring/hire/.
+- H3. Server: on my way, first-come claim inside the poster's range, and release, which opens the quest again and releases the hold. Also the way back after the card fails on a first-come claim: nobody is started, the quest goes private, and a good hold on the fixed card opens it again with nobody on it. Never two live holds for one quest. Uses H1's payout check and account-lock step. Blocked by: H1, H5 and A17. Owns: server/src/hiring/claims/.
+- H4. Screens: offers, counter-offer sheet, quest details actions. Also the hired person's card on the poster's page (P6), with the time of the last update, and the worker's screen when the card fails on a first-come claim. A17's paused or closed step opens at the first tap. Leaves a named empty place for the step that turns on paid jobs, which K3 fills. Blocked by: A17. Owns: app/screens/hiring/.
 - H5. Server: saved cards (list, add, remove, choose the main one), and moving a booked quest to another card, with the new hold placed before the old one ends. Built against the pretend service. Questing never stores the card number. A contract and database change first, merged before H2 and H3. Held: Dec 27 design fixes. Blocked by: payments-services part A and accounts on main. Owns: server/src/pay/cards/.
 - H6. Card pages, no card or a declined card when hiring, the poster's fix after a failed first-come claim, and A6's "Use a different card". Pages waiting for sign-off. Held: Dec 27 design fixes. Blocked by: H5, H2, H3, and shared-base on main. Owns: app/screens/pay/cards/. K3 owns the rest of app/screens/pay/.
 
@@ -206,7 +206,7 @@ Finished result: a hired worker can send an ETA, clock in, add proof, and mark d
 
 ### profile-and-portfolio
 
-Branch: section/profile-and-portfolio. Risky: no. Blocked by: accounts. The score shows "New" until ratings land.
+Branch: section/profile-and-portfolio. Risky: yes (database, for R4). Blocked by: accounts. R4 also waits for shared-base. The score shows "New" until ratings land.
 
 Finished result: a profile shows the public score, the job types graph, and proven work.
 
