@@ -24,12 +24,16 @@ FULL_TEST_MINUTES = 30
 STUCK_MINUTES = 120
 GROK_CAP = 95  # Grok stops at 95% used
 SEAT_PROVIDER = {"dot": "gpt", "duet": "claude", "grok": "grok"}
-PROVIDER_SEAT = {"gpt": "dot", "claude": "duet", "grok": "grok"}
+LABEL_OWNER = {"orch:grok": "grok", "orch:duet": "duet", "orch:dot": "dot"}
 # Different company first. Same company only when no other company can take the job.
 ORDER = ("duet", "dot", "grok")
-RELEASE_MARK = "<!-- questing-release -->"
-USAGE_RE = re.compile(r"Grok,\s*weekly[^|]*\|\s*([0-9]+(?:\.[0-9]+)?)\s*%", re.I)
+SENDER = "dispatcher"
+FULL_ROLES = ["critic", "shield", "probe"]
+ROLE_RE = re.compile(r"for the (.+?) roles?, marked final", re.I)
+ROUND_RE = re.compile(r"Round (\d+)\.")
 STATUS_RE = re.compile(r"^\|\s*Grok\s*\|\s*([a-z]+)\s*\|", re.I | re.M)
+USAGE_RE = re.compile(r"Grok,\s*weekly[^|]*\|\s*([0-9]+(?:\.[0-9]+)?)\s*%", re.I)
+RELEASE_RE = re.compile(r"<!-- questing-release claim=([^ ]+) -->")
 
 
 def minutes_since(at, now):
@@ -38,42 +42,34 @@ def minutes_since(at, now):
     return (now - at).total_seconds() / 60.0
 
 
-def grok_used(status_text):
-    """Percent of Grok's weekly limit used, or None when the reading is missing. Never logs the text."""
+def grok_capped(status_text):
+    """True when the board says capped, the percent is 95 or more, or the reading is missing."""
     if not status_text:
-        return None
-    found = USAGE_RE.search(status_text)
-    if found:
-        return float(found.group(1))
+        return True
     row = STATUS_RE.search(status_text)
     if row and row.group(1).lower() == "capped":
-        return float(GROK_CAP)
-    return None
-
-
-def grok_capped(status_text):
-    """True when Grok is at or over 95% used, or the reading cannot be trusted. Unknown usage stays off Grok."""
-    used = grok_used(status_text)
-    return used is None or used >= GROK_CAP
+        return True
+    found = USAGE_RE.search(status_text)
+    if not found:
+        return True
+    return float(found.group(1)) >= GROK_CAP
 
 
 def builder_providers(body):
-    found = []
-    for match in pr.PROVIDER_LINE.finditer(body or ""):
-        found.append(match.group(1).lower())
-    return found
+    return [m.group(1).lower() for m in pr.PROVIDER_LINE.finditer(body or "")]
 
 
 def builder_seats(body):
-    found = []
-    for match in pr.SEAT_LINE.finditer(body or ""):
-        found.append(match.group(1).lower())
-    return found
+    return [m.group(1).lower() for m in pr.SEAT_LINE.finditer(body or "")]
+
+
+def is_risky(body):
+    found = pr.RISKY_LINE.search(body or "")
+    return bool(found and found.group(1).lower() == "yes")
 
 
 def is_builder_seat(seat, body):
-    seats = builder_seats(body)
-    return any(wake.is_seat(name, seat) or wake.is_seat(seat, name) for name in seats)
+    return any(wake.is_seat(name, seat) or wake.is_seat(seat, name) for name in builder_seats(body))
 
 
 def eligible(seat, body, status_text, for_review=True):
@@ -81,6 +77,8 @@ def eligible(seat, body, status_text, for_review=True):
     if seat not in SEAT_PROVIDER:
         return False
     if for_review and is_builder_seat(seat, body):
+        return False
+    if for_review and is_risky(body) and SEAT_PROVIDER[seat] in set(builder_providers(body)):
         return False
     if seat == "grok" and grok_capped(status_text):
         return False
@@ -100,6 +98,26 @@ def next_seat(body, status_text, skip=(), for_review=True):
     return ranked[0][2] if ranked else None
 
 
+def ask_roles(body):
+    """Roles named on the ask's first line. Words elsewhere in the comment do not count."""
+    first = (body or "").splitlines()[0] if body else ""
+    found = ROLE_RE.search(first)
+    if not found:
+        return ["critic"]
+    text = found.group(1).lower()
+    roles = [role for role in FULL_ROLES if re.search(r"\b%s\b" % role, text)]
+    return roles or ["critic"]
+
+
+def ask_round(body):
+    first = (body or "").splitlines()[0] if body else ""
+    found = ROUND_RE.search(first)
+    if not found:
+        return 1
+    number = int(found.group(1))
+    return number if 1 <= number <= wake.MAX_ROUND else wake.MAX_ROUND
+
+
 def ask_age(comments, seat, sha, now):
     times = [pr.parse_time(c.get("created_at")) for c in wake.tool_asks(comments, seat, sha)]
     times = [t for t in times if t]
@@ -109,12 +127,24 @@ def ask_age(comments, seat, sha, now):
 
 
 def has_start(comments, seat, sha):
-    work = wake.Work(comments, seat, sha)
-    return bool(work.taken)
+    return bool(wake.Work(comments, seat, sha).taken)
+
+
+def any_ask(comments, sha):
+    return any(wake.tool_asks(comments, seat, sha) for seat in ORDER)
+
+
+def ask_details(body, seat, why):
+    lines = [why]
+    if SEAT_PROVIDER.get(seat) in set(builder_providers(body)):
+        lines.append("Use a fresh session and the top model. This seat did not build the PR.")
+    if is_risky(body):
+        lines.append("This PR is risky. A checker from another company, or a person, is still needed.")
+    return " ".join(lines)
 
 
 def decide(pr_state, now, status_text):
-    """Return the actions for one open PR. Each action is a dict the runner can apply twice with no extra effect."""
+    """Return the actions for one open PR. Each action is safe to compute twice."""
     actions = []
     body = pr_state.get("body") or ""
     sha = pr_state.get("sha") or ""
@@ -123,54 +153,86 @@ def decide(pr_state, now, status_text):
         return actions
     if not pr_state.get("checks_green"):
         return actions
+    if not trusted_pull(pr_state):
+        return actions
 
-    # Final tests go to the cloud runner: if nobody has been asked for a probe, ask the eligible seat.
-    probe_asked = any(wake.tool_asks(comments, seat, sha) and "probe" in (c.get("body") or "")
-                      for seat in ORDER for c in comments)
-    probe_held = any(pr.live_leases(comments, "probe", sha) or pr.results_for(comments, "probe", sha))
-    if not probe_asked and not probe_held:
+    # First ask carries every review role, so a later full ask is not blocked by a probe-only ask.
+    if not any_ask(comments, sha):
         seat = next_seat(body, status_text)
         if seat:
-            actions.append({"kind": "ask", "to": seat, "roles": ["probe"], "why": "final test"})
+            actions.append({"kind": "ask", "to": seat, "roles": list(FULL_ROLES), "round": 1,
+                            "why": "final test", "details": ask_details(body, seat, "final test")})
+        return actions
 
+    asked = set()
+    for seat in ORDER:
+        if wake.tool_asks(comments, seat, sha):
+            asked.add(seat)
     for seat in ORDER:
         age = ask_age(comments, seat, sha, now)
         if age is None or has_start(comments, seat, sha):
             continue
-        asks = wake.tool_asks(comments, seat, sha)
-        roles = ["critic"]
-        if asks and "probe" in (asks[-1].get("body") or ""):
-            roles = ["probe"]
-        # 30-minute Grok backup for a full test GPT has not started.
-        if seat == "dot" and roles == ["probe"] and age >= FULL_TEST_MINUTES:
-            if eligible("grok", body, status_text) and not has_start(comments, "grok", sha):
-                actions.append({"kind": "ask", "to": "grok", "roles": ["probe"], "why": "30-minute full-test backup"})
-            continue
-        # 5-minute claim timeout: the ask goes to the next eligible reviewer.
+        latest = wake.tool_asks(comments, seat, sha)[-1]
+        roles = ask_roles(latest.get("body"))
+        rnd = ask_round(latest.get("body"))
+        if seat == "dot" and "probe" in roles and age >= FULL_TEST_MINUTES:
+            if eligible("grok", body, status_text) and not has_start(comments, "grok", sha) and "grok" not in asked:
+                why = "30-minute full-test backup"
+                actions.append({"kind": "ask", "to": "grok", "roles": roles, "round": rnd,
+                                "why": why, "details": ask_details(body, "grok", why)})
+                asked.add("grok")
+                continue
         if age >= CLAIM_MINUTES:
-            nxt = next_seat(body, status_text, skip=(seat,))
+            nxt = next_seat(body, status_text, skip=tuple(asked | {seat}))
             if nxt and not has_start(comments, nxt, sha):
-                actions.append({"kind": "ask", "to": nxt, "roles": roles, "why": "5-minute claim timeout"})
+                why = "5-minute claim timeout"
+                actions.append({"kind": "ask", "to": nxt, "roles": roles, "round": rnd,
+                                "why": why, "details": ask_details(body, nxt, why)})
+                asked.add(nxt)
     return actions
 
 
+def trusted_pull(pull):
+    """Only a trusted author, and only a head in this repository."""
+    assoc = (pull.get("author_association") or "").upper()
+    if assoc not in pr.TRUSTED_ASSOCIATIONS:
+        return False
+    head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+    repo = ((head.get("repo") or {}).get("full_name") or "")
+    base = pull.get("base") if isinstance(pull.get("base"), dict) else {}
+    base_repo = ((base.get("repo") or {}).get("full_name") or pr.DEFAULT_REPO)
+    if repo and repo != base_repo:
+        return False
+    return True
+
+
+def claim_owner(labels):
+    for label in labels:
+        if label in LABEL_OWNER:
+            return LABEL_OWNER[label]
+    return None
+
+
 def stuck_claim(issue, now):
-    """Release a claimed job with no update from its seat for 2 hours, and offer it on."""
+    """Release a bot claim idle for 2 hours. Never a person's claim, and never a job waiting on a check."""
     labels = set(issue.get("labels") or [])
-    if "claimed" not in labels:
+    if "claimed" not in labels or "who:human" in labels or "review" in labels:
         return None
-    updated = pr.parse_time(issue.get("updated_at"))
-    age = minutes_since(updated, now)
+    updated = issue.get("updated_at") or ""
+    age = minutes_since(pr.parse_time(updated), now)
     if age is None or age < STUCK_MINUTES:
         return None
-    owner = None
-    for label in labels:
-        if label.startswith("who:"):
-            owner = label.split(":", 1)[1]
-    body = issue.get("body") or ""
-    nxt = next_seat(body, issue.get("status_text") or "", skip=((owner,) if owner in ORDER else ()),
-                    for_review=False)
-    return {"kind": "release", "issue": issue.get("number"), "next": nxt, "why": "2-hour stuck job"}
+    owner = claim_owner(labels)
+    nxt = next_seat(issue.get("body") or "", issue.get("status_text") or "",
+                    skip=((owner,) if owner else ()), for_review=False)
+    if owner and nxt == owner:
+        nxt = None
+    return {"kind": "release", "issue": issue.get("number"), "next": nxt, "owner": owner,
+            "claim": updated, "why": "2-hour stuck job"}
+
+
+def release_mark(claim):
+    return "<!-- questing-release claim=%s -->" % claim
 
 
 def token_or_stop():
@@ -196,24 +258,71 @@ def read_status(token):
         return ""
 
 
+def pages(path, token):
+    """Read every page of a GitHub list. A missing list is empty."""
+    found, page = [], 1
+    while True:
+        join = "&" if "?" in path else "?"
+        batch = pr.api("GET", "%s%spage=%d" % (path, join, page), token) or []
+        if not isinstance(batch, list):
+            return found
+        found.extend(batch)
+        if len(batch) < 100:
+            return found
+        page += 1
+
+
+def checks_green(checks):
+    if not isinstance(checks, dict) or not isinstance(checks.get("check_runs"), list):
+        return False
+    names = {r.get("name") for r in checks["check_runs"]
+             if isinstance(r, dict) and r.get("conclusion") == "success"}
+    return {"soft-checks", "full-checks"} <= names
+
+
+def paused(repo, token):
+    try:
+        return bool(pr.pause_all_issues(repo, token))
+    except pr.Refused:
+        return True
+
+
+def finish_release(repo, token, number, labels, action):
+    """Clear the stuck claim. Safe to call again if an earlier try stopped halfway."""
+    mark = release_mark(action["claim"])
+    comments = pr.list_comments(repo, number, token)
+    if not any(mark in (c.get("body") or "") for c in comments):
+        note = ("%s\nReleased: no update from the seat for 2 hours. Offered to %s."
+                % (mark, action["next"] or "the next eligible seat"))
+        pr.post_comment(repo, number, token, note)
+    for label in labels:
+        if label == "claimed" or label in LABEL_OWNER:
+            pr.api("DELETE", "/repos/%s/issues/%d/labels/%s" % (repo, number, label), token)
+    if "ready" not in labels:
+        pr.api("POST", "/repos/%s/issues/%d/labels" % (repo, number), token, {"labels": ["ready"]})
+
+
 def main(argv=None):
     argparse.ArgumentParser(description="Hand out Questing jobs. Does nothing without DISPATCHER_BOT_TOKEN.").parse_args(argv)
     token = token_or_stop()
     if not token:
         return 0
-    # Live reconcile stays behind the token. Tests call decide() and stuck_claim() with fake state.
+    repo = os.environ.get("GITHUB_REPOSITORY", pr.DEFAULT_REPO)
+    if paused(repo, token):
+        print("Dispatcher paused: pause-all is on. Nothing was posted.")
+        return 0
     status = read_status(token)
     now = datetime.now(timezone.utc)
-    print("Dispatcher is on. Usage readings stay in memory. Grok is %s."
-          % ("capped" if grok_capped(status) else "under the cap"))
-    repo = os.environ.get("GITHUB_REPOSITORY", pr.DEFAULT_REPO)
+    print("Dispatcher is on. Usage readings stay in memory.")
     try:
-        pulls = pr.api("GET", "/repos/%s/pulls?state=open&base=main&per_page=50" % repo, token) or []
+        pulls = pages("/repos/%s/pulls?state=open&base=main&per_page=100" % repo, token)
     except pr.Refused as err:
         print("Dispatcher could not read open pull requests: %s" % err)
         return 0
     posted = 0
     for pull in pulls:
+        if not trusted_pull(pull):
+            continue
         number = pull.get("number")
         sha = ((pull.get("head") or {}).get("sha") or "").lower()
         try:
@@ -221,55 +330,59 @@ def main(argv=None):
             checks = pr.api("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), token) or {}
         except pr.Refused:
             continue
-        runs = checks.get("check_runs") if isinstance(checks, dict) else []
-        green = {"soft-checks", "full-checks"} <= {
-            r.get("name") for r in runs if r.get("conclusion") == "success"}
         state = {"body": pull.get("body") or "", "sha": sha, "comments": comments,
                  "draft": pull.get("draft"), "base": ((pull.get("base") or {}).get("ref")),
-                 "state": pull.get("state"), "checks_green": green}
+                 "state": pull.get("state"), "checks_green": checks_green(checks),
+                 "author_association": pull.get("author_association"),
+                 "head": pull.get("head"), "base_repo": pull.get("base")}
+        # decide() reads base as the branch name. Keep the branch, and check the head repo above.
+        state["base"] = ((pull.get("base") or {}).get("ref"))
         for action in decide(state, now, status):
             if action["kind"] != "ask":
                 continue
-            args = argparse.Namespace(pr=number, sha=sha, to=action["to"], sender="grok", round=1,
-                                      roles=action["roles"], details=action["why"], repo=repo,
-                                      dry_run=False, wait=False)
+            if action["to"] == SENDER:
+                continue
+            args = argparse.Namespace(pr=number, sha=sha, to=action["to"], sender=SENDER,
+                                      round=action["round"], roles=action["roles"],
+                                      details=action["details"], repo=repo, dry_run=False, wait=False)
             try:
                 wake.do_send(args, token)
                 posted += 1
             except pr.Refused as err:
                 print("Left PR #%s for later: %s" % (number, err))
     try:
-        issues = pr.api("GET", "/repos/%s/issues?state=open&labels=claimed&per_page=50" % repo, token) or []
+        issues = pages("/repos/%s/issues?state=open&labels=claimed&per_page=100" % repo, token)
     except pr.Refused:
         issues = []
     released = 0
     for issue in issues:
         if issue.get("pull_request"):
             continue
-        labels = [lb.get("name") for lb in issue.get("labels") or []]
+        labels = [lb.get("name") for lb in issue.get("labels") or [] if isinstance(lb, dict) or isinstance(lb, str)]
+        labels = [lb if isinstance(lb, str) else lb.get("name") for lb in labels]
         action = stuck_claim({"number": issue.get("number"), "labels": labels,
                               "updated_at": issue.get("updated_at"), "body": issue.get("body") or "",
                               "status_text": status}, now)
         if not action:
-            continue
-        number = action["issue"]
+            # A half-done release still has the mark and the claimed label. Finish it.
+            if "claimed" in labels and "who:human" not in labels:
+                try:
+                    comments = pr.list_comments(repo, issue.get("number"), token)
+                except pr.Refused:
+                    continue
+                marks = [RELEASE_RE.search(c.get("body") or "") for c in comments]
+                marks = [m.group(1) for m in marks if m]
+                if marks and issue.get("updated_at") in marks:
+                    action = {"next": None, "claim": issue.get("updated_at")}
+                else:
+                    continue
+            else:
+                continue
         try:
-            comments = pr.list_comments(repo, number, token)
-        except pr.Refused:
-            continue
-        if any(RELEASE_MARK in (c.get("body") or "") for c in comments):
-            continue
-        note = ("%s\nReleased: no update from the seat for 2 hours. Offered to %s."
-                % (RELEASE_MARK, action["next"] or "the next eligible seat"))
-        try:
-            pr.post_comment(repo, number, token, note)
-            for label in labels:
-                if label == "claimed" or label.startswith("who:"):
-                    pr.api("DELETE", "/repos/%s/issues/%d/labels/%s" % (repo, number, label), token)
-            pr.api("POST", "/repos/%s/issues/%d/labels" % (repo, number), token, {"labels": ["ready"]})
+            finish_release(repo, token, issue.get("number"), labels, action)
             released += 1
         except pr.Refused as err:
-            print("Left issue #%s claimed: %s" % (number, err))
+            print("Left issue #%s claimed: %s" % (issue.get("number"), err))
     print("Dispatcher finished. Asks posted: %d. Stuck claims released: %d." % (posted, released))
     return 0
 

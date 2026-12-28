@@ -669,6 +669,7 @@ class Tests(unittest.TestCase):
         fake = FakeGitHub()
         code, _, err = run(fake, *L("probe", "dot", "gpt", proof="setting"))
         self.assertEqual(code, 0, err)
+        self.assertIn("Proof: setting", fake.posted[0]["body"])
 
     def test_only_a_top_model_can_take_or_post_a_final_check(self):
         for provider, model, good in self.MODELS:

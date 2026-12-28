@@ -704,7 +704,7 @@ def results_for(comments, role, sha):
     return found
 
 
-def build_lease(role, sha, seat, provider, pr, risky, model=None):
+def build_lease(role, sha, seat, provider, pr, risky, model=None, proof=None):
     lines = [
         lease_marker(role, sha),
         "### Lease: %s on PR #%d" % (role, pr),
@@ -715,6 +715,8 @@ def build_lease(role, sha, seat, provider, pr, risky, model=None):
     ]
     if model:
         lines.append("Model: %s" % model)
+    if proof:
+        lines.append("Proof: %s" % proof)
     lines += [
         "Taken: %s" % utc_now(),
         "",
@@ -920,7 +922,7 @@ def do_lease(a, token):
         raise Refused("The %s lease on %s is already held by %s. Skip this job, unless that lease is dead "
                       "(no update for 30 minutes), in which case say so on the PR first."
                       % (a.role, a.sha[:8], ", ".join(str(l["seat"]) for l in existing)))
-    body = build_lease(a.role, a.sha, a.seat, a.provider, a.pr, risky, a.model)
+    body = build_lease(a.role, a.sha, a.seat, a.provider, a.pr, risky, a.model, getattr(a, "proof", None))
     if a.dry_run:
         print(body)
         print("\nDry run. Nothing was posted.")

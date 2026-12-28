@@ -79,6 +79,7 @@ A final critic, shield or probe pass counts only when `--model` is one of its pr
 - Sign only with a model that this exact run can show it used, such as its own session record. A task's setting or prompt shows only which model was asked for. If the run can't show its model, the seat says so, takes no lease and posts no result, and the place stays open.
 - GPT is one exception (Skyy, Dec 27, 2026). When a GPT run has no evidence of its own, the top model set on the task that is running counts as proof. A default or empty setting, another task's setting, or a model named only in the prompt or the request does not. If anything points to another model, don't sign.
 - Grok is the other exception (Skyy, Dec 28, 2026, 6:29 AM MT). When a Grok run has no evidence of its own, the owner's setting `grok-4.7` counts as proof, the same way GPT's setting counts. Take the lease with `--model grok-4.7 --proof setting`. If the run shows another model, don't sign.
+- Every Grok result that rests on that setting says so on one line: `Model proof: Skyy's Grok setting, Grok 4.7 (accepted by Skyy, Dec 28, 2026).`
 - Every GPT result says what its model really rests on, on one line in its findings:
   - The task setting: `Model proof: Vin's task setting, GPT-6.3 Astra (accepted by Skyy, Dec 27, 2026).` Vin is the assistant that sets up GPT's tasks.
   - Its own evidence: `Model proof:` and which record shows it. That is enough alone. Don't name a setting the run didn't use as its proof.
