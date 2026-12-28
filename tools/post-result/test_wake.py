@@ -50,6 +50,9 @@ def ask(minutes_ago=0, to="dot", sha=HEAD, who="MEMBER", number=1):
     return comment(wake.build_ask(argparse.Namespace(**fields)), minutes_ago, who)
 
 
+PART = {"ref": "part", "repo": {"full_name": wake.pr.DEFAULT_REPO}}
+
+
 class Board:
     """A fake GitHub that remembers every change, in order."""
 
@@ -78,6 +81,8 @@ class Board:
             return {"number": 5, "body": "", "labels": []}
         if "/pulls?state=closed&base=section%2Fx&" in path:
             return self.parts
+        if "/pulls?state=closed&base=" in path:
+            return []
         if "/timeline" in path or "/sub_issues" in path or "/files" in path:
             return []
         if "/comments" in path:
@@ -335,7 +340,7 @@ class SendTests(unittest.TestCase):
 
     def section(self, *built, **more):
         """A risky section with one merged part PR for each (seat, provider), and duet's own claim on the section."""
-        parts = [{"number": 40 + n, "merged_at": ago(90), "head": {"ref": "part"},
+        parts = [{"number": 40 + n, "merged_at": ago(90), "head": PART,
                   "body": "Builder seat: %s\nBuilder provider: %s\nBuilder model: x" % who} for n, who in enumerate(built)]
         return Board(parts=parts, risky=True, labels=["wake:dot"], **more)
 
@@ -358,7 +363,7 @@ class SendTests(unittest.TestCase):
                     return claim if "page=1" in path else []
                 return super().__call__(method, path, token, body)
         claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: duet\nBuilder provider: claude\nBuilder model: x"}]
-        part = {"number": 40, "merged_at": ago(90), "head": {"ref": "part"}, "body": "Builder seat: dot\nBuilder provider: gpt"}
+        part = {"number": 40, "merged_at": ago(90), "head": PART, "body": "Builder seat: dot\nBuilder provider: gpt"}
         board = Two(parts=[part], risky=True, labels=["wake:dot"], body="Builder seat: dot\nBuilder provider: gpt\nPart of #7",
                     claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x")
         code, out = send(board)
@@ -376,11 +381,14 @@ class SendTests(unittest.TestCase):
                     return claim if "/issues/8/" in path and "page=1" in path else []
                 return super().__call__(method, path, token, body)
         claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}]
-        part = {"number": 40, "merged_at": ago(90), "head": {"ref": "part"}, "body": "Builder seat: duet\nBuilder provider: claude"}
-        board = Nested(parts=[part], risky=True, labels=["wake:dot"], body="Parts: #7")
-        code, out = send(board)
-        self.assertEqual(code, 0, out)
-        self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
+        lines = "Builder seat: duet\nBuilder provider: claude"
+        part = {"number": 40, "merged_at": ago(90), "head": PART, "body": lines}
+        inner = dict(part, body=lines + "\nParts: #7", head=dict(PART, ref="section/y"))
+        for parts, body in (([part], "Parts: #7"), ([inner], "")):  # or a section inside the section names it
+            board = Nested(parts=parts, risky=True, labels=["wake:dot"], body=body)
+            code, out = send(board)
+            self.assertEqual(code, 0, out)
+            self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
 
     def test_a_section_that_one_company_built_never_asks_that_company(self):
         self.refused(self.section(("dot", "gpt"), body="Builder seat: dot\nBuilder provider: gpt", claim="Builder seat: dot"),

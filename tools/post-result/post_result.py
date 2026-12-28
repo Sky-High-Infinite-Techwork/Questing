@@ -253,11 +253,12 @@ def builder_info(repo, pr, token, fail_closed=True):
                 raise Refused("Could not read who built the parts of this section (%s). Cannot prove who built PR #%d, so "
                               "the builder check fails closed. Nothing was posted. Retry later." % (err, pr))
         for part in parts:
-            part_jobs |= part["jobs"]
+            part_jobs |= part["jobs"] | part["named"]
             seats |= part["seats"]
             provs |= part["provs"]
             models_found |= part["models"]
-    ours = roots | part_jobs | finished_parts
+    roots |= part_jobs
+    ours = roots | finished_parts
     linked = sorted(ours | named | set(loose_linked))
     claims = {}
     claimed = set()
@@ -438,8 +439,8 @@ def section_parts(repo, branch, jobs, token):
     """(the part PRs merged into this section branch, the finished sub-issues of these jobs and of its parts).
 
     The merged part PRs say what was built, whatever the section PR's own text says. The jobs are the section's own and
-    every other issue that its text names, for work that had no part PR of its own. A section branch merged into this one
-    brings its own parts along. A second trip to main counts the first trip's parts again, which only asks for more. A
+    every other issue that its text names, for work that had no part PR of its own. A branch merged into this one brings
+    along the PRs that were merged into it. When it is a section branch, its PR's text is read the same way. A second trip to main counts the first trip's parts again, which only asks for more. A
     part's jobs are read like the section PR's own: what GitHub links to it, and what its body says. The sub-issues add
     people who claimed a part and handed it on. An open one with no merged part PR is not in this section yet.
     A record with a piece missing is refused, because skipping it would hide a builder.
@@ -455,14 +456,16 @@ def section_parts(repo, branch, jobs, token):
             seats, provs, models = (set(m.group(1).lower() for m in line.finditer(body))
                                     for line in (SEAT_LINE, PROVIDER_LINE, MODEL_LINE))
             own = set(linked_job_issues(repo, pull["number"], token)[0] or []) | set(job_refs(repo, body))
-            parents.extend(sorted(own - set(parents)))
+            source = pull["head"]
+            here = (source["repo"] or {}).get("full_name", "").lower() == repo.lower()
+            # Main's own history is not a part, and its builders were checked on the way there.
+            if here and source["ref"] != "main" and source["ref"] not in branches:
+                branches.append(source["ref"])
+            named = set(issue_refs(repo, body)) if here and source["ref"].startswith("section/") else set()
+            parents.extend(sorted((own | named) - set(parents)))
             # An issue that it only mentions says nothing about who built it, so such a part is refused without the lines.
             parts[pull["number"]] = {"number": pull["number"], "seats": seats, "provs": provs, "models": models,
-                                     "jobs": own}
-            source = pull["head"]
-            if source["ref"].startswith("section/") and source["ref"] not in branches and (
-                    source["repo"] or {}).get("full_name", "").lower() == repo.lower():
-                branches.append(source["ref"])
+                                     "jobs": own, "named": named}
     finished = set()
     for job in parents:  # grows while it is read
         try:
@@ -485,7 +488,7 @@ def check_part_pull(pull):
     ok = (isinstance(head, dict) and is_branch(head.get("ref")) and type(pull.get("number")) is int
           and "body" in pull and isinstance(pull["body"], (str, type(None))) and "merged_at" in pull
           and (pull["merged_at"] is None or isinstance(pull["merged_at"], str) and parse_time(pull["merged_at"])))
-    if ok and head["ref"].startswith("section/"):  # GitHub gives null for a fork that was deleted
+    if ok:  # GitHub gives null for a fork that was deleted
         ok = "repo" in head and (head["repo"] is None or isinstance(head["repo"], dict)
                                  and re.fullmatch(r"[^/\s]+/[^/\s]+", str(head["repo"].get("full_name"))))
     if not ok:

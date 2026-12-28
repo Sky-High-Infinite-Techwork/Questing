@@ -2547,6 +2547,70 @@ class WhoBuiltIt(unittest.TestCase):
         fake.links, fake.body = [], "Parts: #41\nRisky: yes"
         self.assertIn("no linked job issue with a claim", run(fake, *L("critic", "grok", "grok"))[2])
 
+    def test_a_pr_into_a_part_s_own_branch_counts(self):
+        """What happened with PR #105: one seat's PR went into another seat's working branch, and that went into a section."""
+        claude, gpt = built_by("duet", "claude"), built_by("dot", "gpt")
+        fake = self.section(part_pr(40, claude, ref="work"))
+        fake.parts["work"] = [part_pr(41, claude, ref="more")]
+        fake.parts["more"] = [part_pr(42, gpt, ref="work")]
+        self.assertEqual(self.builders(fake), self.BOTH)
+        fake.parts["more"] = [part_pr(42, "No builder lines.")]
+        self.assertIn("Cannot tell who built part PR #42", run(fake, *L("critic", "grok", "grok"))[2])
+        # Bringing main in brings no parts, and a branch in another repo is another branch.
+        for part in ({"ref": "main"}, {"ref": "work", "home": "someone/questing"}, {"ref": "work", "merged": False}):
+            fake = self.section(part_pr(40, claude, **part))
+            fake.parts[part["ref"]] = [part_pr(41, gpt)]
+            self.assertEqual(self.builders(fake), (["duet"], ["claude"]), part)
+
+    def test_a_section_inside_the_section_names_its_jobs_the_same_way(self):
+        """PR #40 brings section/y into section/x, and its text only names #41. No part PR brought #41 or its part #42 in."""
+        def nested(text="Parts: #41", lines=built_by("duet", "claude"), **part):
+            fake = self.section(part_pr(40, "%s\n%s" % (text, lines), **{"ref": "section/y", **part}),
+                                issues={n: self.DONE for n in (41, 42, 43)})
+            fake.subs = {41: [self.sub(42)], 42: [self.sub(43)]}
+            return fake
+        for num in (41, 42, 43):
+            for deeper in (False, True):  # or section/z names it, one more section down
+                fake = nested("Parts: none" if deeper else "Parts: #41")
+                if deeper:
+                    fake.parts["section/y"] = [part_pr(45, "Parts: #41\n" + built_by("duet", "claude"), ref="section/z")]
+                fake.issue_comments[num] = claim("dot", "gpt")
+                self.assertEqual(self.builders(fake), self.BOTH, (num, deeper))
+        # An ordinary part, or a branch with that name in another repo, only mentions it.
+        for part in ({"ref": "part"}, {"home": "someone/questing"}):
+            fake = nested(**part)
+            fake.issue_comments[41] = claim("dot", "gpt")
+            self.assertEqual(self.builders(fake), (["duet"], ["claude"]), part)
+        # A person's claim on it bars people. It still doesn't say who built the part that names it.
+        fake = nested()
+        fake.issue_comments[41] = claim("boss", "human")
+        self.assertIn("built by a person", run(fake, *L("critic", "friend", "human"))[2])
+        fake = nested(lines="")
+        fake.issue_comments[41] = claim("dot", "gpt")
+        self.assertIn("Cannot tell who built part PR #40", run(fake, *L("critic", "grok", "grok"))[2])
+        # An open part of #41 that talks about this PR counts, whatever its note says.
+        fake = nested()
+        fake.issues[44] = {"labels": [], "state": "open",
+                           "parent_issue_url": "https://api.github.com/repos/%s/issues/41" % pr.DEFAULT_REPO}
+        fake.issue_comments[44] = claim("dot", "gpt") + [{"id": 9, "body": "Branch or PR: PR #20", "author_association": "OWNER"}]
+        with mock.patch.object(pr, "linked_job_issues", lambda repo, num, token: ([12], [44]) if num == 24 else ([], [])):
+            self.assertEqual(self.builders(fake)[0], ["dot", "duet"])
+        # The gate and the lease go by the same list.
+        fake = nested()
+        fake.issue_comments[42] = claim("dot", "gpt")
+        fake.comments = self.passes(("dot-2", "gpt"), ("dot-3", "gpt"))
+        self.assertEqual(self.not_covered(fake), [(r, "gpt") for r in pr.GATE_ROLES])
+        fake.comments = self.passes(("dot", "gpt"), ("duet-26", "claude"))
+        builders = pr.builder_info(pr.DEFAULT_REPO, 24, "test-token")
+        for role in pr.GATE_ROLES:
+            for seat, reason in (("dot", "seat"), ("dot-2", "")):
+                result = {"verdict": "pass", "seat": seat, "provider": "gpt", "model": "gpt-6.3-astra"}
+                self.assertEqual(pr.why_not_counted(role, result, builders, True), reason)
+            fake.comments = []
+            self.assertIn("Seat dot built PR", run(fake, *L(role, "dot", "gpt"))[2])
+        fake.issues[42] = {"labels": [{"name": "who:human"}], "state": "closed"}
+        self.assertIn("built by a person", run(fake, *L("critic", "friend", "human"))[2])
+
     def test_a_mention_does_not_say_who_built_a_part(self):
         fake = self.section(part_pr(40, "Like #30, a small fix."), issues={30: self.DONE}, claims={30: claim("duet", "claude")})
         code, _, err = run(fake, *L("critic", "grok", "grok"))
@@ -2698,7 +2762,7 @@ class WhoBuiltIt(unittest.TestCase):
         inner = part_pr(40, built_by("dot", "gpt"), ref="section/y")
         for bad in (None, "40", without(part, "number"), without(part, "merged_at"), without(part, "head"), without(part, "body"),
                     dict(part, number="40"), dict(part, merged_at=True), dict(part, merged_at="soon"), dict(part, body=7),
-                    dict(part, head={}), dict(part, head={"ref": None}), dict(part, head={"ref": ""}), dict(inner, head={"ref": "section/y"}),
+                    dict(part, head={}), dict(part, head={"ref": None}), dict(part, head={"ref": ""}), dict(part, head={"ref": "work"}), dict(inner, head={"ref": "section/y"}),
                     *(dict(inner, head={"ref": "section/y", "repo": repo})
                       for repo in ({}, {"full_name": None}, {"full_name": ""}, {"full_name": "questing"}, {"full_name": "a/b/c"}))):
             fake = self.section(bad)
