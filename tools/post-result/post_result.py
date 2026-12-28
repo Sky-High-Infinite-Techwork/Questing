@@ -49,6 +49,7 @@ LEASE_MINUTES = 30
 # Only comments from these author associations count as leases, results or claims.
 # Anyone can comment on a public repo, so comments from outside accounts are ignored.
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+MAX_PR_COMMITS = 250  # GitHub lists no more of a PR's commits than this
 # A section-to-main PR whose files match these is treated as risky, even if its body says "Risky: no".
 RISKY_PATHS = re.compile(
     r"(^|/)\.github/workflows/|(^|/)(auth|login|signin|signup|session|sessions|oauth|identity)(/|\.|$)|"
@@ -210,9 +211,10 @@ def builder_info(repo, pr, token, fail_closed=True):
     connected issues, and the ones the PR body says it finishes or is part of. Any other issue of this
     repo that the body names, or that mentions the PR, counts too, unless it is clearly another job:
     not a part (sub-issue) of a linked job, and its handoff note names a different PR or it was
-    finished before this PR opened. A 'Builder seat:' line in the PR body can add a builder, but it
-    is never proof on its own.
-    A section going into main also counts everyone who built one of its parts. See section_parts.
+    finished before this PR's first commit. A 'Builder seat:' line in the PR body can add a builder,
+    but it is never proof on its own.
+    A section going into main also counts everyone who built one of its parts, and every issue that
+    its body names. See section_parts.
     where is "human claim" when a person built this PR or a part of it, so no person may check it.
     """
     pull = get_pull(repo, pr, token)
@@ -234,8 +236,10 @@ def builder_info(repo, pr, token, fail_closed=True):
         strict_linked, loose_linked = [], []
     strict = set(strict_linked or []) | set(strict_body_refs(repo, body))
     jobs = strict | set(job_refs(repo, body))
+    named = set(issue_refs(repo, body))
     parts, part_jobs, finished_parts = [], set(), set()
-    if goes_into_main_as_section(pull):
+    section = goes_into_main_as_section(pull)
+    if section:
         try:
             parts, finished_parts = section_parts(repo, pull["head"]["ref"], jobs, token)
         except Refused as err:
@@ -248,7 +252,10 @@ def builder_info(repo, pr, token, fail_closed=True):
             provs |= part["provs"]
             models_found |= part["models"]
     ours = jobs | part_jobs | finished_parts
-    linked = sorted(ours | set(issue_refs(repo, body)) | set(loose_linked))
+    if section:
+        ours |= named  # a part can be finished long before its section's PR opens, and get there without a PR of its own
+    linked = sorted(ours | named | set(loose_linked))
+    began = None
     claims = {}
     claimed = set()
     human = False
@@ -282,9 +289,19 @@ def builder_info(repo, pr, token, fail_closed=True):
                 continue
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
-        if num not in ours and not is_part_of(issue, jobs) and (
-                finished_before(issue, pull) or builds_other_pr(claim_comments, pull, pr)):
-            continue  # another job that only talks about this PR, or that this PR only talks about, did not build it
+        if num not in ours and not is_part_of(issue, jobs):
+            # Another job that only talks about this PR, or that this PR only talks about, did not build it.
+            if builds_other_pr(claim_comments, pull, pr):
+                continue
+            if issue.get("state") == "closed":
+                try:
+                    began = began or first_commit_time(repo, pr, token)
+                except Refused as err:
+                    if fail_closed:
+                        raise Refused("Could not read when the work on PR #%d began (%s). Cannot prove who built it, so the "
+                                      "builder check fails closed. Nothing was posted. Retry later." % (pr, err))
+                if began and finished_before(issue, began):
+                    continue
         is_strict = num in strict
         is_job = num in ours  # its claim says who built what this PR brings in. Only a strict one proves this PR's job
         claim = claims[num] = {"seats": set(), "provs": set(), "models": set(), "person": False}
@@ -367,10 +384,26 @@ def builds_other_pr(comments, pull, pr):
     return names_other
 
 
-def finished_before(issue, pull):
-    """True when the job was closed before this PR opened, so this PR did not do it."""
-    closed, opened = parse_time(issue.get("closed_at")), parse_time(pull.get("created_at"))
-    return issue.get("state") == "closed" and bool(closed and opened) and closed < opened
+def finished_before(issue, began):
+    """True when this closed job was finished before the work on this PR began, so this PR did not do it."""
+    closed = parse_time(issue.get("closed_at"))
+    return bool(closed) and closed < began
+
+
+def first_commit_time(repo, pr, token):
+    """When the oldest commit of this PR was written. The PR itself can open long after the work on it is done."""
+    commits = plain_list("/repos/%s/pulls/%d/commits?" % (repo, pr), "this PR's commits", token)
+    times = []
+    for item in commits:
+        commit = item.get("commit") if isinstance(item, dict) else None
+        for who in ("author", "committer"):
+            person = commit.get(who) if isinstance(commit, dict) else None
+            times.append(parse_time(person.get("date")) if isinstance(person, dict) else None)
+    if not times or None in times:
+        raise Refused("GitHub sent a commit that could not be read")
+    if len(commits) >= MAX_PR_COMMITS:
+        return datetime.min.replace(tzinfo=timezone.utc)  # the oldest may be missing, so nothing was finished before it
+    return min(times)
 
 
 def goes_into_main_as_section(pull):
@@ -381,11 +414,11 @@ def goes_into_main_as_section(pull):
 def section_parts(repo, branch, jobs, token):
     """(the part PRs merged into this section branch, the finished sub-issues of the section and of its parts).
 
-    Nothing gets into a section branch without a PR, so the merged part PRs are the full list of what was built,
-    whatever the section PR's own text says. A section branch merged into this one brings its own parts along. A second
-    trip to main counts the first trip's parts again, which only asks for more. A part's jobs are read like the section
-    PR's own: what GitHub links to it, and what its body says. The sub-issues add people who claimed a part and handed
-    it on. An open one with no merged part PR is not in this section yet.
+    The merged part PRs say what was built, whatever the section PR's own text says. builder_info also counts the jobs
+    that the section PR's text names, for work that had no part PR of its own. A section branch merged into this one
+    brings its own parts along. A second trip to main counts the first trip's parts again, which only asks for more. A
+    part's jobs are read like the section PR's own: what GitHub links to it, and what its body says. The sub-issues add
+    people who claimed a part and handed it on. An open one with no merged part PR is not in this section yet.
     A record with a piece missing is refused, because skipping it would hide a builder.
     """
     parts, branches, parents = {}, [branch], sorted(jobs)
@@ -400,10 +433,9 @@ def section_parts(repo, branch, jobs, token):
                                     for line in (SEAT_LINE, PROVIDER_LINE, MODEL_LINE))
             own = set(linked_job_issues(repo, pull["number"], token)[0] or []) | set(job_refs(repo, body))
             parents.extend(sorted(own - set(parents)))
-            # Without its builder lines, any job that the part PR names may be its own.
-            named = own if seats and provs else own | set(issue_refs(repo, body))
+            # An issue that it only mentions says nothing about who built it, so such a part is refused without the lines.
             parts[pull["number"]] = {"number": pull["number"], "seats": seats, "provs": provs, "models": models,
-                                     "jobs": named}
+                                     "jobs": own}
             source = pull["head"]
             if source["ref"].startswith("section/") and source["ref"] not in branches and (
                     source["repo"] or {}).get("full_name", "").lower() == repo.lower():
@@ -457,8 +489,8 @@ def check_parts_known(pr, parts, claims):
             unknown.append("#%d" % part["number"])
     if unknown:
         raise Refused("Cannot tell who built part PR %s, which section PR #%d brings into main. Add the lines "
-                      "'Builder seat:', 'Builder provider:' and 'Builder model:' to its description, or name its job issue "
-                      "there. Nothing was posted." % (", ".join(sorted(unknown)), pr))
+                      "'Builder seat:', 'Builder provider:' and 'Builder model:' to its description, or link its job issue "
+                      "there with 'Fixes #N' or 'Part of #N'. Nothing was posted." % (", ".join(sorted(unknown)), pr))
 
 
 def list_files(repo, pr, token):

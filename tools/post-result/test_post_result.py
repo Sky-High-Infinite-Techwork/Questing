@@ -51,6 +51,7 @@ class FakeGitHub:
         self.phone_runs = [phone_run()]
         self.events, self.other_prs = [], []
         self.parts, self.subs = {}, {}  # merged part PRs by the branch they went into, and sub-issues by their parent
+        self.commits = [pr_commit("2026-12-27T09:00:00Z")]
         self.part_links = {}  # the jobs GitHub links to a part PR, by its number
         self.base = base
         self.files = files or []
@@ -69,6 +70,12 @@ class FakeGitHub:
         if hasattr(self, "links"):
             return self.links
         return [12] if 12 in self.issues else [1]
+
+    @staticmethod
+    def page(items, path):
+        """The page of 100 that the path asks for."""
+        end = 100 * int(re.search(r"&page=(\d+)$", path).group(1))
+        return list(items[end - 100:end])
 
     def __call__(self, method, path, token, body=None):
         if method == "POST" and path == "/graphql":
@@ -97,10 +104,14 @@ class FakeGitHub:
             return list(self.events)
         if method == "GET" and "/pulls?state=closed&base=" in path:
             branch = path.split("&base=")[1].split("&")[0].replace("%2F", "/")
-            return list(self.parts.get(branch, [])) if path.endswith("&page=1") else []
+            return self.page(self.parts.get(branch, []), path)
         if method == "GET" and "/sub_issues?" in path:
             subs = self.subs.get(int(path.split("/issues/")[1].split("/")[0]), [])
-            return list(subs) if path.endswith("&page=1") else []
+            if isinstance(subs, Exception):
+                raise subs
+            return self.page(subs, path)
+        if method == "GET" and "/pulls/24/commits?" in path:
+            return self.page(self.commits, path)
         if method == "GET" and "/pulls/" in path:
             return {"head": {"sha": self.head, "ref": self.branch, "label": "a:" + self.branch, "repo": {"id": 1}},
                     "created_at": "2026-12-27T10:00:00Z", "state": self.state, "merged": self.merged,
@@ -137,6 +148,10 @@ class FakeGitHub:
             return c
         raise AssertionError("unexpected call %s %s" % (method, path))
 
+
+
+def pr_commit(written, committed=None):
+    return {"commit": {"author": {"date": written}, "committer": {"date": committed or written}}}
 
 
 def graphql_response(closing=(), timeline=()):
@@ -2391,10 +2406,33 @@ class WhoBuiltIt(unittest.TestCase):
                      "Part of [the section](https://github.com/%s/issues/30)" % pr.DEFAULT_REPO,
                      "Fixes %s#30" % pr.DEFAULT_REPO):
             self.assertTrue(self.refuses_duet(self.talks_about(text)), text)
-        # Finished only after this PR opened, still open, or with no time to compare: it may be this PR's own job.
+        # Finished only after the work on this PR began, still open, or with no time to compare: it may be this PR's own job.
         self.assertTrue(self.refuses_duet(self.talks_about("See #30.", closed_at="2026-12-27T10:00:01Z")))
         self.assertTrue(self.refuses_duet(self.talks_about("See #30.", state="open", closed_at=None)))
         self.assertTrue(self.refuses_duet(self.talks_about("See #30.", closed_at=None)))
+
+    def test_a_job_that_closed_after_the_work_began_counts_even_if_this_pr_opened_later(self):
+        """This PR opened at 10:00 on Dec 27. #30 closed at 10:00 the day before."""
+        for commits, counts in (([pr_commit("2026-12-26T09:59:59Z")], True), ([pr_commit("2026-12-26T10:00:01Z")], False),
+                                ([pr_commit("2026-12-27T09:00:00Z"), pr_commit("2026-12-26T09:00:00Z")], True),
+                                ([pr_commit("2026-12-26T09:00:00Z", "2026-12-27T09:00:00Z")], True),
+                                ([pr_commit("2026-12-27T09:00:00Z")] * 100 + [pr_commit("2026-12-26T09:00:00Z")], True),
+                                # GitHub lists 250 at most, so the oldest may be missing.
+                                ([pr_commit("2026-12-27T09:00:00Z")] * 249, False), ([pr_commit("2026-12-27T09:00:00Z")] * 250, True)):
+            fake = self.talks_about("See #30.")
+            fake.commits = commits
+            self.assertEqual(self.refuses_duet(fake), counts, (len(commits), commits[-1]))
+
+    def test_commits_that_cannot_be_read_are_refused(self):
+        for commits in ([], [None], [{}], [{"commit": None}], [{"commit": {"author": None, "committer": None}}], [pr_commit("soon")]):
+            fake = self.talks_about("See #30.")
+            fake.commits = commits
+            code, _, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual((code, fake.posted), (1, []), commits)
+            self.assertIn("Could not read when the work on PR #24 began", err)
+
+    def test_a_job_that_was_opened_again_counts(self):
+        self.assertTrue(self.refuses_duet(self.talks_about("See #30.", state="open")))
 
     def test_a_part_of_the_linked_job_counts_even_when_finished(self):
         fake = self.talks_about("See #30.")
@@ -2425,10 +2463,46 @@ class WhoBuiltIt(unittest.TestCase):
         self.assertEqual(self.builders(self.section()), (["duet"], ["claude"]))
         self.assertEqual(self.builders(self.section(part_pr(40, built_by("dot", "gpt")))), self.BOTH)
         # The part PR has no builder lines, so the claim on the job that it names says it.
-        for text in ("Fixes #30", "Part of #30", "The job is #30."):
+        for text in ("Fixes #30", "Part of #30"):
             fake = self.section(part_pr(40, text), issues={30: {"labels": [], "state": "closed", "closed_at": "2026-12-26T10:00:00Z"}},
                                 claims={30: claim("dot", "gpt")})
             self.assertEqual(self.builders(fake), self.BOTH, text)
+
+    def test_a_finished_job_that_the_section_names_counts(self):
+        """Its work can be in the branch without a part PR, and it closed long before the section's PR opened."""
+        other_note = {"id": 9, "body": "[handoff]\nBranch or PR: PR #77", "author_association": "OWNER"}
+        for note in ([], [other_note]):
+            fake = self.section(issues={41: self.DONE}, claims={41: claim("dot", "gpt") + note},
+                                comments=self.passes(("dot-2", "gpt"), ("dot-3", "gpt")))
+            fake.body += "\nParts: #41"
+            self.assertEqual(self.builders(fake), self.BOTH)
+            self.assertEqual(self.not_covered(fake), [(r, "gpt") for r in pr.GATE_ROLES])
+            self.assertEqual(run(fake, *L("phone-check", "dot", "gpt"))[0], 1)
+
+    def test_a_mention_does_not_say_who_built_a_part(self):
+        fake = self.section(part_pr(40, "Like #30, a small fix."), issues={30: self.DONE}, claims={30: claim("duet", "claude")})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual((code, fake.posted), (1, []))
+        self.assertIn("Cannot tell who built part PR #40", err)
+
+    def test_more_than_a_hundred_parts_are_all_read(self):
+        own = [part_pr(n, built_by("duet", "claude")) for n in range(100, 200)]
+        self.assertEqual(self.builders(self.section(*own)), (["duet"], ["claude"]))
+        self.assertEqual(self.builders(self.section(*own, part_pr(40, built_by("dot", "gpt")))), self.BOTH)
+        fake = self.section(issues={30: self.DONE}, claims={30: claim("dot", "gpt")})
+        fake.subs[12] = [self.sub(n, state="open") for n in range(100, 200)] + [self.sub(30)]
+        self.assertEqual(self.builders(fake), self.BOTH)
+
+    def test_a_parts_claim_is_no_proof_of_the_sections_own_job(self):
+        fake = self.section(part_pr(40, "Fixes #30"), issues={30: self.DONE}, claims={12: [], 30: claim("dot", "gpt")})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual((code, fake.posted), (1, []))
+        self.assertIn("no linked job issue with a claim", err)
+
+    def test_a_part_job_that_does_not_exist_is_passed_over(self):
+        fake = self.section(part_pr(40, "Fixes #99\n" + built_by("dot", "gpt")))
+        fake.subs[99] = pr.Refused("GitHub said 404", 404)
+        self.assertEqual(self.builders(fake), self.BOTH)
 
     def test_a_part_that_was_never_merged_did_not_build_the_section(self):
         self.assertEqual(self.builders(self.section(part_pr(40, built_by("dot", "gpt"), merged=False))), (["duet"], ["claude"]))
