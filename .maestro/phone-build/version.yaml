@@ -1,13 +1,8 @@
-# Opens Profile and waits for the line that says which version the app is.
+# Waits on the welcome for the line that says which version the app is.
 appId: ${APP_ID}
 ---
-# The app is already open. This only brings it back in front of Maestro's own helper.
-- launchApp:
-    stopApp: false
-- runFlow: ../smoke/first-screen.yaml
-- tapOn:
-    text: "Profile"
-    retryTapIfNoChange: true
-- extendedWaitUntil:
-    visible: "${VERSION_LINE}"
-    timeout: 30000
+- runFlow: ../smoke/welcome.yaml
+# On a small phone the line is below the screen.
+- scrollUntilVisible:
+    element: "${VERSION_LINE}"
+    timeout: 60000

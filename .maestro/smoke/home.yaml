@@ -1,6 +1,14 @@
-# Waits for the first screen.
+# Waits for the four tabs, which someone who is signed in opens on.
 appId: ${APP_ID}
 ---
+# The app is already open. This only brings it back in front of Maestro's own helper.
 - launchApp:
     stopApp: false
-- runFlow: first-screen.yaml
+- extendedWaitUntil:
+    visible:
+      text: "Home"
+      selected: true
+    timeout: 60000
+- assertVisible: "Map"
+- assertVisible: "Quests"
+- assertVisible: "Profile"

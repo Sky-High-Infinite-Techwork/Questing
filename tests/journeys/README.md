@@ -39,7 +39,7 @@ await serverJourney("Pat posts a job", async ({ send }) => {
 });
 ```
 
-`send(name, input, { token, tap })` sends a real action over HTTP, with the headers the app sends. Give it a session `token` to be signed in. Give it a `tap` when the action changes something, because the server refuses it without one. Send the same `tap` again to try a repeat. `serverUrl` and `databaseUrl` are there for anything else. When a journey fails, it prints what the server printed.
+`send(name, input, { token, tap })` sends a real action over HTTP, with the headers the app sends. Give it a session `token` to be signed in. Give it a `tap` when the action changes something, because the server refuses it without one. Send the same `tap` again to try a repeat. `serverUrl` and `databaseUrl` are there for anything else. No real text is ever sent. `newestCode(textsFile, phone)` from `texts.ts` reads the code the server would have texted. When a journey fails, it prints what the server printed.
 
 ## Add a phone journey
 
@@ -71,9 +71,11 @@ appId: ${APP_ID}
 | Step | What it does |
 | --- | --- |
 | `openApp()`, `closeApp()` | Opens the app like a tap on its icon. Closes it fully |
-| `await taps(file)` | Runs one file of [Maestro](https://docs.maestro.dev) taps on the open app. The server keeps answering the app while they run. Each file takes a while to start, so use a few longer ones |
+| `installFresh()` | Puts the app on again with nothing saved, like on a new phone |
+| `await taps(file, values)` | Runs one file of [Maestro](https://docs.maestro.dev) taps on the open app. The file reads each value by its name, like `${CODE}`. The server keeps answering the app while they run. Each file takes a while to start, so use a few longer ones |
 | `await cutSignal()`, `await bringSignalBack()` | Nothing reaches the server until it is back |
 | `relay.loseNextReply()` | The server does the work, but the phone never hears back |
+| `relay.loseReplies(isOn)` | The same, for every send until you turn it off. Use this one when it must be a certain send, because the phone may ask again by itself. To turn it off in the middle of a file of taps, see `accounts/lost-answer.yaml` |
 | `relay.seen` | What the app tried to send so far: the method, the path and the app's commit. No bodies and no sign-in tokens. It doesn't prove the server answered |
 | `relay.buildAnswers` | Each good answer the server gave the app about its commit. Use it to prove the app really reached the server |
 | `setReduceMotion(isOn)` | For the next time the app opens. Every journey starts with it on |
@@ -84,9 +86,13 @@ appId: ${APP_ID}
 - The iPhone can lose the first tap after that. So make the first tap one that changes nothing, like the tab that is already open.
 - `retryTapIfNoChange: true` taps again when the screen stays the same. Use it only where a second tap is harmless, like a tab. Never use it on something that sends, because it could hide a button that sends twice.
 - The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey only shows that something moves if it turns that off, like `smoke/1-moves.phone.ts`. Then only look at the screen and don't tap: on Android each check of a moving screen takes about 20 seconds, and one tap took over 7 minutes.
+- Keep the files of taps few. Each one takes about a minute to start on the iPhone, on top of its taps. The iPhone's whole run stops at 75 minutes.
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
-- If your section changes the first screen a new phone shows, change `.maestro/smoke/first-screen.yaml`.
+- A clean app opens on the welcome. To start signed in, open the app and call `await logIn(phone, people.sam)` from `phone-log-in.ts`. It ends on Home.
+- Type with a plain `inputText`. Maestro sends the first letter and then the rest at once, like a very fast person, so it also shows that the app keeps every letter. A missing letter is a fault in the app: don't type slower or type it again.
+- The runs are public. The runner takes every texted code out of the log and the saved files, and drops the pictures Maestro took during taps that were given a code. It can't see a code in a picture you take, so never call `pictures` while a code is on the screen.
+- If your section changes the first screen a new phone shows, change `.maestro/smoke/welcome.yaml`.
 
 ## Add made-up rows
 
