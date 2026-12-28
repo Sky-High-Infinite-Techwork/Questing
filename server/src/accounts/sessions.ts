@@ -7,17 +7,27 @@ import type { FindPerson } from "../actions/handlers.ts";
 const day = 24 * 60 * 60_000;
 const longestUnused = 90 * day;
 
-/** The token goes to the phone once. Only its hash is stored, so the database cannot sign anyone in. */
+/**
+ * The token and the end key go to the phone once. Only their hashes are stored, so the database
+ * cannot sign anyone in or out. The end key can end this session and do nothing else.
+ */
 export async function startSession(
   tx: Prisma.TransactionClient,
   accountId: string,
   now: Date,
-): Promise<{ accountId: string; sessionToken: string }> {
-  const sessionToken = randomBytes(32).toString("base64url");
+): Promise<{ accountId: string; sessionToken: string; endKey: string }> {
+  const sessionToken = makeSecret();
+  const endKey = makeSecret();
   await tx.session.create({
-    data: { accountId, tokenHash: hash(sessionToken), createdAt: now, lastUsedAt: now },
+    data: {
+      accountId,
+      tokenHash: hashSecret(sessionToken),
+      endKeyHash: hashSecret(endKey),
+      createdAt: now,
+      lastUsedAt: now,
+    },
   });
-  return { accountId, sessionToken };
+  return { accountId, sessionToken, endKey };
 }
 
 /** A session ends when it is signed out, goes unused for 90 days, or its account is deleted. */
@@ -26,7 +36,7 @@ export function createFindPerson(db: PrismaClient, clock: () => Date): FindPerso
     const now = clock();
     const session = await db.session.findFirst({
       where: {
-        tokenHash: hash(sessionToken),
+        tokenHash: hashSecret(sessionToken),
         lastUsedAt: { gt: new Date(now.getTime() - longestUnused) },
         account: { deletedAt: null },
       },
@@ -41,7 +51,11 @@ export function createFindPerson(db: PrismaClient, clock: () => Date): FindPerso
   };
 }
 
-/** The token is long and random, so a fast hash is safe here. */
-function hash(sessionToken: string): string {
-  return createHash("sha256").update(sessionToken).digest("base64");
+function makeSecret(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+/** For tokens and end keys only. They are long and random, so a fast hash is safe here. */
+export function hashSecret(secret: string): string {
+  return createHash("sha256").update(secret).digest("base64");
 }
