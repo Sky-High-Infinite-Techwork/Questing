@@ -88,7 +88,7 @@ export const listOffers = defineAction({
 export const markOnMyWay = defineAction({
   input: oneQuest.extend({ from: position }),
   output: oneQuest.extend({ arrivesAt: moment }),
-  failures: ["quest_closed"],
+  failures: ["id_not_verified", "quest_closed"],
 });
 
 /** Checks the worker is there and starts the job. On a first-come quest this is the claim. */
