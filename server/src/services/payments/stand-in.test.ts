@@ -203,6 +203,42 @@ await test("a call made at the same moment waits until every control is in place
   assert.deepEqual(history(), [...before, "expired", "paid worker"]);
 });
 
+await test("a control added while a call is under way is left for the next call", async () => {
+  const memory = createMemoryLedger();
+  const controls: PaymentControl[] = [];
+  const slow = Promise.withResolvers<undefined>();
+  const started = Promise.withResolvers<undefined>();
+  let isSlow = false;
+  const ledger: Ledger = {
+    change: async (id, change) => {
+      if (isSlow) {
+        isSlow = false;
+        started.resolve(undefined);
+        await slow.promise;
+      }
+      return memory.change(id, change);
+    },
+  };
+  const payments = createTestPayments(ledger, () => controls.splice(0));
+  const first = await payments.hold("first", 100);
+  const second = await payments.hold("second", 100);
+  await payments.capture(first);
+  await payments.capture(second);
+
+  isSlow = true;
+  const underWay = payments.payout(first, "worker");
+  await started.promise;
+  controls.push({ do: "decline_next", call: "payout" });
+  const read = payments.readHold(second);
+  // Long enough for the read to take the control, if it could overtake.
+  await new Promise(setImmediate);
+  slow.resolve(undefined);
+  await underWay;
+  await read;
+  await assert.rejects(payments.payout(second, "worker"), refusal("declined"));
+  await payments.payout(second, "worker");
+});
+
 await test("a mistake stops a call made at the same moment too", async () => {
   const { payments, controls, history } = setUp();
   const id = await payments.hold("job", 290);
