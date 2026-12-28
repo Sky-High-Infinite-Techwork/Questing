@@ -15,8 +15,9 @@ const calls: Record<keyof Services["payments"], true> = {
 };
 
 /**
- * Each line is one control as JSON. A line counts once it has its line break, and is used once.
- * Only add lines: if used ones change or go, every call fails. Use a new file for each server,
+ * Each line is one control, just as JSON.stringify writes it. A line counts once it has its line
+ * break, and is used once. Only add lines: if used ones change or go, every call fails, but a file
+ * written again with exactly the used lines looks like nothing new. Use a new file for each server,
  * because the used lines are kept in memory and a new server would use them again.
  */
 export function takeFromFile(file: string): TakeControls {
@@ -45,7 +46,10 @@ async function readIfThere(file: string) {
 /** Stops on a line it doesn't know, so a typo can't make a journey pass without its failure. */
 function readControl(line: string): PaymentControl {
   const control: unknown = JSON.parse(line);
-  if (!isControl(control)) throw new Error("not a payments control: " + line);
+  // JSON.parse keeps only the last of two fields with one name. Written out again, the line differs.
+  if (!isControl(control) || JSON.stringify(control) !== line) {
+    throw new Error("not a payments control: " + line);
+  }
   return control;
 }
 
