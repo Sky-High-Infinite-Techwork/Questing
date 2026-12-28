@@ -1,4 +1,6 @@
 // Provider boundaries for server code. Callers receive only the slots they use.
+import type { ServiceTown } from "@questing/shared/service-area";
+
 export interface Services {
   /**
    * Holds a payment, then takes it or lets it go. Every call has one of three answers. It resolves
@@ -32,6 +34,22 @@ export interface Services {
   };
   sms: { sendCode(phone: string, code: string): Promise<void> };
   push: { send(person: string, message: string): Promise<void> };
+  email: {
+    /**
+     * Sends one email for each key. It resolves when the email was accepted, which doesn't mean it
+     * arrived. It rejects with an "invalid" ServiceRefusal for a blank key, or for a key that was used
+     * for a different email. Any other error is unclear: it may have been sent, so repeat the same
+     * call. A provider forgets a key after a day, so stop repeating before then.
+     */
+    send(key: string, message: Email): Promise<void>;
+  };
+  weather: {
+    /**
+     * The weather in a town right now. It goes by the town, never by where a person is. When it
+     * rejects, Home shows clear skies.
+     */
+    now(town: ServiceTown): Promise<Weather>;
+  };
   identity: {
     /**
      * Gives a page where the person can send their photos. Their newest check is opened again while
@@ -54,6 +72,16 @@ export interface Services {
   };
 }
 
+/** Plain text only. A file, such as a copy of someone's data, goes as a private link in the text. */
+export interface Email {
+  readonly to: string;
+  readonly subject: string;
+  readonly text: string;
+}
+
+/** The names the app's scenery uses. */
+export type Weather = "clear" | "cloudy" | "rain" | "snow";
+
 /** Points at one check. The photos and what they show stay with the provider that ran it. */
 interface IdCheck {
   readonly provider: string;
@@ -75,8 +103,9 @@ export type Hold = { readonly id: string; readonly cents: number } & (
 );
 
 /**
- * Why the payments service said a clear no. "invalid" is a mistake in our own code, such as an
- * unknown id, a changed amount or a second worker, so never repeat that call.
+ * Why a service said a clear no. "invalid" is a mistake in our own code, such as an unknown id, a
+ * changed amount or a second worker, so never repeat that call. The other reasons are only for
+ * payments.
  */
 export type RefusalReason = "declined" | "expired" | "released" | "captured" | "invalid";
 
