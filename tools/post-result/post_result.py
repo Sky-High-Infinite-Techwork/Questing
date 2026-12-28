@@ -240,14 +240,14 @@ def builder_info(repo, pr, token, fail_closed=True):
     strict = set(strict_linked or []) | set(strict_body_refs(repo, body))
     jobs = strict | set(job_refs(repo, body))
     named = set(issue_refs(repo, body))
-    parts, part_jobs, finished_parts = [], set(), set()
+    parts, part_jobs, finished_parts, tree = [], set(), set(), set()
     section = goes_into_main_as_section(pull)
     # A part can be finished long before its section's PR opens, and get there without a PR of its own. So every issue
     # the section names is a job of it, and its finished sub-issues are read like any other job's.
     roots = jobs | named if section else jobs
     if section:
         try:
-            parts, finished_parts = section_parts(repo, pull["head"]["ref"], roots, token)
+            parts, finished_parts, tree = section_parts(repo, pull["head"]["ref"], roots, token)
         except Refused as err:
             if fail_closed:
                 raise Refused("Could not read who built the parts of this section (%s). Cannot prove who built PR #%d, so "
@@ -293,7 +293,7 @@ def builder_info(repo, pr, token, fail_closed=True):
                 continue
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
-        if num not in ours and not is_part_of(issue, roots):
+        if num not in ours and not is_part_of(issue, roots | tree):
             # Another job that only talks about this PR, or that this PR only talks about, did not build it.
             names_other, noted = other_prs_in_notes(claim_comments, pull, pr)
             if names_other:
@@ -436,13 +436,15 @@ def is_branch(name):
 
 
 def section_parts(repo, branch, jobs, token):
-    """(the part PRs merged into this section branch, the finished sub-issues of these jobs and of its parts).
+    """(the part PRs merged into this section branch, the finished sub-issues below these jobs and its parts, every job seen).
 
     The merged part PRs say what was built, whatever the section PR's own text says. The jobs are the section's own and
     every other issue that its text names, for work that had no part PR of its own. A branch merged into this one brings
-    along the PRs that were merged into it. When it is a section branch, its PR's text is read the same way. A second trip to main counts the first trip's parts again, which only asks for more. A
-    part's jobs are read like the section PR's own: what GitHub links to it, and what its body says. The sub-issues add
-    people who claimed a part and handed it on. An open one with no merged part PR is not in this section yet.
+    along the PRs that were merged into it. When it is a section branch, its PR's text is read the same way. A second
+    trip to main counts the first trip's parts again, which only asks for more. A part's jobs are read like the section
+    PR's own: what GitHub links to it, and what its body says. The sub-issues add people who claimed a part and handed it
+    on. One that was opened again counts as finished, because the work it was closed for is still here. One that was never
+    finished and has no merged part PR is not in this section yet, but its own finished sub-issues can be.
     A record with a piece missing is refused, because skipping it would hide a builder.
     """
     parts, branches, parents = {}, [branch], sorted(jobs)
@@ -475,11 +477,13 @@ def section_parts(repo, branch, jobs, token):
                 continue  # no such issue. builder_info skips it the same way
             raise
         for sub in subs:
-            if sub_issue_repo(sub) == repo.lower() and sub["state"] == "closed":
+            if sub_issue_repo(sub) != repo.lower():
+                continue
+            if sub["state"] == "closed" or sub["state_reason"] == "reopened":
                 finished.add(sub["number"])
-                if sub["number"] not in parents:
-                    parents.append(sub["number"])
-    return list(parts.values()), finished
+            if sub["number"] not in parents:
+                parents.append(sub["number"])
+    return list(parts.values()), finished, set(parents)
 
 
 def check_part_pull(pull):
@@ -498,7 +502,8 @@ def check_part_pull(pull):
 def sub_issue_repo(sub):
     """The repo a sub-issue is in, as owner/name. Refuses one that GitHub gave without what section_parts decides on."""
     home = re.search(r"/repos/([^/]+/[^/]+)$", str(sub.get("repository_url"))) if isinstance(sub, dict) else None
-    if not home or type(sub.get("number")) is not int or sub.get("state") not in ("open", "closed"):
+    if (not home or type(sub.get("number")) is not int or sub.get("state") not in ("open", "closed")
+            or "state_reason" not in sub):
         raise Refused("GitHub sent a sub-issue that could not be read")
     return home.group(1).lower()
 

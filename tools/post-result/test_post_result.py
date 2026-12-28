@@ -2611,6 +2611,41 @@ class WhoBuiltIt(unittest.TestCase):
         fake.issues[42] = {"labels": [{"name": "who:human"}], "state": "closed"}
         self.assertIn("built by a person", run(fake, *L("critic", "friend", "human"))[2])
 
+    def test_a_finished_part_counts_whatever_state_the_job_above_it_is_in(self):
+        """#42 is a part of the section's job, and #43 a part of #42. No part PR brought #43 in."""
+        def tree(who, root, *above, claimed=43, leaf=("closed", "completed")):
+            inner = [part_pr(40, "Parts: #41\n" + built_by("duet", "claude"), ref="section/y")] if root == "nested" else []
+            fake = self.section(*inner, issues={n: self.DONE for n in (41, 42, 43)}, claims={claimed: claim(*who)})
+            if root == "named":
+                fake.body += "\nParts: #41"
+            fake.subs = {12 if root == "own" else 41: [self.sub(42, above[0], reason=above[1])],
+                         42: [self.sub(43, leaf[0], reason=leaf[1]), self.sub(42, "open"), self.sub(12, "open")]}
+            return fake
+        gpt, alone = ("dot", "gpt"), (["duet"], ["claude"])
+        for root in ("own", "named", "nested"):
+            for above in (("closed", "completed"), ("open", "reopened"), ("open", None)):
+                fake = tree(gpt, root, *above)
+                self.assertEqual(self.builders(fake), self.BOTH, (root, above))
+                fake.comments = self.passes(("dot-2", "gpt"), ("dot-3", "gpt"))
+                self.assertEqual(self.not_covered(fake), [(r, "gpt") for r in pr.GATE_ROLES])
+                fake.comments = []
+                for role in pr.GATE_ROLES:
+                    self.assertIn("Seat dot built PR", run(fake, *L(role, "dot", "gpt"))[2])
+                person = tree(("boss", "human"), root, *above)
+                self.assertIn("built by a person", run(person, *L("critic", "friend", "human"))[2])
+            # One that was opened again was finished once. One that never was is not in the section yet.
+            self.assertEqual(self.builders(tree(gpt, root, "open", None, leaf=("open", "reopened"))), self.BOTH, root)
+            self.assertEqual(self.builders(tree(gpt, root, "open", "reopened", claimed=42)), self.BOTH, root)
+            self.assertEqual(self.builders(tree(gpt, root, "open", None, leaf=("open", None))), alone, root)
+            self.assertEqual(self.builders(tree(gpt, root, "open", None, claimed=42)), alone, root)
+            # Unless it talks about this PR. Then its seat counts at any level, whatever its note says.
+            fake = tree(gpt, root, "open", None, leaf=("open", None))
+            fake.issues[43] = {"labels": [], "state": "open",
+                               "parent_issue_url": "https://api.github.com/repos/%s/issues/42" % pr.DEFAULT_REPO}
+            fake.issue_comments[43].append({"id": 9, "body": "Branch or PR: PR #20", "author_association": "OWNER"})
+            with mock.patch.object(pr, "linked_job_issues", lambda repo, num, token: ([12], [43]) if num == 24 else ([], [])):
+                self.assertEqual(self.builders(fake)[0], ["dot", "duet"], root)
+
     def test_a_mention_does_not_say_who_built_a_part(self):
         fake = self.section(part_pr(40, "Like #30, a small fix."), issues={30: self.DONE}, claims={30: claim("duet", "claude")})
         code, _, err = run(fake, *L("critic", "grok", "grok"))
@@ -2652,7 +2687,7 @@ class WhoBuiltIt(unittest.TestCase):
                                       ("closed", "someone/else", (["duet"], ["claude"]))):
             fake = self.section(issues={30: {"labels": [], "state": state, "closed_at": "2026-12-26T10:00:00Z"}},
                                 claims={30: claim("dot", "gpt")})
-            fake.subs[12] = [{"number": 30, "state": state, "repository_url": "https://api.github.com/repos/" + home}]
+            fake.subs[12] = [self.sub(30, state, home)]
             self.assertEqual(self.builders(fake), expected, (state, home))
 
     def test_only_a_section_going_into_main_reads_its_parts(self):
@@ -2673,8 +2708,8 @@ class WhoBuiltIt(unittest.TestCase):
 
     DONE = {"labels": [], "state": "closed", "closed_at": "2026-12-26T10:00:00Z"}
 
-    def sub(self, number, state="closed", home=pr.DEFAULT_REPO):
-        return {"number": number, "state": state, "repository_url": "https://api.github.com/repos/" + home}
+    def sub(self, number, state="closed", home=pr.DEFAULT_REPO, reason=None):
+        return {"number": number, "state": state, "state_reason": reason, "repository_url": "https://api.github.com/repos/" + home}
 
     def test_a_job_that_only_github_links_to_a_part_counts(self):
         fake = self.section(part_pr(40), issues={30: self.DONE}, claims={30: claim("dot", "gpt")})
@@ -2769,7 +2804,7 @@ class WhoBuiltIt(unittest.TestCase):
             code, _, err = run(fake, *L("critic", "grok", "grok"))
             self.assertEqual((code, fake.posted), (1, []), bad)
             self.assertIn("Could not read who built the parts", err)
-        for bad in (None, 30, without(sub, "number"), without(sub, "state"), without(sub, "repository_url"),
+        for bad in (None, 30, without(sub, "number"), without(sub, "state"), without(sub, "repository_url"), without(sub, "state_reason"),
                     dict(sub, number=None), dict(sub, state="done"), dict(sub, repository_url="somewhere")):
             fake = self.section(issues={30: self.DONE}, claims={30: claim("dot", "gpt")})
             fake.subs[12] = [bad]

@@ -5,6 +5,7 @@ import http.client
 import io
 import itertools
 import os
+import re
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -373,18 +374,22 @@ class SendTests(unittest.TestCase):
     def test_a_finished_part_of_a_job_that_the_section_names_counts_like_it_does_for_the_lease(self):
         class Nested(Board):
             def __call__(self, method, path, token, body=None):
-                if path.endswith("/issues/7") or path.endswith("/issues/8"):
+                if re.search("/issues/[789]$", path):
                     return {"number": int(path[-1]), "body": "", "labels": [], "state": "closed", "closed_at": ago(9000)}
                 if "/issues/7/sub_issues" in path:
-                    return [{"number": 8, "state": "closed", "repository_url": "https://api.github.com/repos/" + wake.pr.DEFAULT_REPO}]
-                if "/issues/7/comments" in path or "/issues/8/comments" in path:
+                    return [dict(sub, number=9, state="open", state_reason=middle)]
+                if "/issues/9/sub_issues" in path:
+                    return [dict(sub, number=8, state="closed", state_reason="completed")]
+                if re.search("/issues/[789]/comments", path):
                     return claim if "/issues/8/" in path and "page=1" in path else []
                 return super().__call__(method, path, token, body)
         claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}]
+        sub = {"repository_url": "https://api.github.com/repos/" + wake.pr.DEFAULT_REPO}
         lines = "Builder seat: duet\nBuilder provider: claude"
         part = {"number": 40, "merged_at": ago(90), "head": PART, "body": lines}
         inner = dict(part, body=lines + "\nParts: #7", head=dict(PART, ref="section/y"))
-        for parts, body in (([part], "Parts: #7"), ([inner], "")):  # or a section inside the section names it
+        # The section names it, or a section inside the section does. The job between them is open.
+        for parts, body, middle in (([part], "Parts: #7", None), ([part], "Parts: #7", "reopened"), ([inner], "", "reopened")):
             board = Nested(parts=parts, risky=True, labels=["wake:dot"], body=body)
             code, out = send(board)
             self.assertEqual(code, 0, out)
