@@ -123,12 +123,16 @@ await test("a line it doesn't know fails every call, so a typo can't hide", asyn
     { do: "go_down_next", call: ["hold"] },
     { do: "lose_next_reply", call: ["hold"] },
     { do: "repeat_error" },
+    { do: "repeat_error", key: 1 },
+    { do: "repeat_error", call: "hold" },
     { do: "expire", hold: 1 },
     { do: "decline_next", call: "hold", key: "job" },
   ];
-  for (const typo of typos) {
+  // The last field would win, so this one would quietly decline a capture.
+  const twice = '{"do":"decline_next","call":"hold","call":"capture"}';
+  for (const line of [...typos.map((typo) => JSON.stringify(typo)), twice]) {
     const { file, ledger, payments } = await setUpJourney(t);
-    await appendFile(file, JSON.stringify(typo) + "\n");
+    await appendFile(file, line + "\n");
     await assert.rejects(payments.hold("job", 100), /not a payments control/);
     await assert.rejects(payments.findHold("job"), /not a payments control/);
     assert.equal(await ledger.change("hold:job", (hold) => hold), null);
