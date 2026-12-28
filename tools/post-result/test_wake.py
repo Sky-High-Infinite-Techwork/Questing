@@ -844,6 +844,35 @@ class StatusTests(unittest.TestCase):
         self.assertIn("Declined", out)
         self.assertEqual(self.status(ask(3), comment("[Dot] No lease.", 2), lease("dot", 1))[0], 0)
 
+    def test_a_late_note_does_not_bring_a_dead_lease_back(self):
+        note = "[Dot] No lease or verdict."
+        dead = [lease("dot", 290), comment(note, 6)]
+        self.assertIn("Not asked", self.status(*dead)[1])
+        code, out = run(Board(dead), "status", "--pr", "28", "--to", "dot", "--roles", "critic")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(send(Board(dead))[0], 0)
+        alive = [lease("dot", 120)] + [comment(note, at) for at in (20, 95, 45, 70)]
+        code, out = self.status(*alive)
+        self.assertEqual(code, 0)
+        self.assertIn("Accepted: critic lease by dot", out)
+        self.assertEqual(send(Board(alive))[0], 1)
+
+    def test_a_lease_ends_one_second_after_30_minutes_without_a_note(self):
+        class Noon(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 27, 12, 0, 0, tzinfo=tz)
+
+        def at(made, time):
+            return dict(made, created_at="2026-12-27T%sZ" % time)
+
+        note = at(comment("[Dot] Still here."), "11:45:00")
+        with mock.patch.object(wake, "datetime", Noon), mock.patch.object(wake.pr, "datetime", Noon):
+            for taken, live in (("11:15:00", True), ("11:14:59", False)):
+                board = Board([at(lease("dot"), taken), note])
+                self.assertEqual(run(board, "status", "--pr", "28", "--to", "dot")[0], int(not live), taken)
+                self.assertEqual(send(board)[0], int(live), taken)
+
     def test_do_not_wait(self):
         for comments, says in (([], "Not asked"), ([ask(6)], "Not accepted"),
                                ([ask(60), lease("dot", 45)], "Not asked"),
