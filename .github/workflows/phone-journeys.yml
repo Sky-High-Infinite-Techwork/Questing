@@ -246,8 +246,9 @@ jobs:
           # of a processor busy. No journey gets a real push message.
           xcrun simctl spawn "$id" launchctl disable user/foreground/com.apple.apsd
           xcrun simctl spawn "$id" launchctl bootout user/foreground/com.apple.apsd
-          # The Mac doesn't need to index the files it just built.
-          sudo mdutil -a -i off
+          # The Mac doesn't need to index the files it just built. If a slow Mac can't turn that off, the
+          # journeys start anyway, because their own checks decide.
+          sudo mdutil -a -i off || echo '::notice::This Mac could not turn indexing off, so it may be slower.'
           # A new phone starts everything it comes with, about 25 widgets too, and a busy Mac loses taps. It calms
           # down by itself. The journeys start anyway after 5 minutes, because their own checks decide.
           for _ in {1..30}; do
