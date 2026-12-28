@@ -72,13 +72,15 @@ A final critic, shield or probe pass counts only when `--model` is one of its pr
 | openrouter | the models in `tools/openrouter-review/openrouter_review.py` |
 
 - Name the model that really did the check. If it wasn't a top model, do the check again on one. Never change only the name.
-- Sign only with a model that this exact run can show it used, such as its own session record. If the run can't show it, the seat says so, takes no lease and posts no result, and the place stays open.
-- For GPT, the top model set on the task that is running counts as that proof (Skyy, Dec 27, 2026). Check the setting before you sign. If it is anything else, or you can't see it, don't sign. A model named only in the prompt or the request is not proof.
-- Every GPT result has this line in its findings: `Model proof: Vin's task setting, GPT-6.3 Astra (accepted by Skyy, Dec 27, 2026).` A run that also has its own evidence of its model adds a second line, `Also shown by:` and what the evidence is. If the two disagree, don't sign.
+- Sign only with a model that this exact run can show it used, such as its own session record. A task's setting or prompt shows only which model was asked for. If the run can't show its model, the seat says so, takes no lease and posts no result, and the place stays open.
+- GPT is the one exception (Skyy, Dec 27, 2026). When a GPT run has no evidence of its own, the top model set on the task that is running counts as proof. A default or empty setting, another task's setting, or a model named only in the prompt or the request does not. If anything points to another model, don't sign.
+- Every GPT result says what its model really rests on, on one line in its findings:
+  - The task setting: `Model proof: Vin's task setting, GPT-6.3 Astra (accepted by Skyy, Dec 27, 2026).` Vin is the assistant that sets up GPT's tasks.
+  - Its own evidence: `Model proof:` and which record shows it. That is enough alone. Don't name a setting the run didn't use as its proof.
 - **The tool sees only the name.** It can't tell which model really ran.
 - A pass with another name, posted another way, holds no place. The gate says which pass it left out and why.
 - A fail counts from any model.
-- When a provider's top model changes, change its line in the list and in this table. That is a PR like any other. For OpenRouter, change its own list too. A test keeps the two the same.
+- When a provider's top model changes, change its line in the list and in this table. That is a PR like any other. For GPT, ask Skyy again whether the task setting still counts. For OpenRouter, change its own list too. A test keeps the two the same.
 
 A final probe pass must fill in these four lines in its findings, each with its answer on the same line:
 
