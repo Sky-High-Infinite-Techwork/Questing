@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 
 import { phones } from "../journeys/phones.ts";
 import { readSettings } from "./settings.ts";
+import { turnOnRoot } from "./simulated-root.ts";
 
 const [device, older, newer, proof] = parseArgs({ allowPositionals: true }).positionals;
 if (!device || !older || !newer || !proof) {
@@ -29,8 +30,7 @@ const waitForVersion = (version: string) => {
 };
 
 // Only a simulated phone allows this. It lets the run look inside the app's own folder.
-adb("root");
-adb("wait-for-device");
+await turnOnRoot(adb);
 phone.setReduceMotion(true);
 phones.android(device, older).installFresh();
 const olderBuild = installedBuild();
