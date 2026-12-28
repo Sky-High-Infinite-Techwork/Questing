@@ -214,6 +214,8 @@ class FakeGitHub:
         if "labels=pause-all" in path:
             return [{"number": n} for n in self.paused]
         if "/pulls?" in path:
+            if "state=closed" in path:
+                return []
             return self.pulls if "page=1" in path else []
         if "/issues?" in path and "labels=claimed" in path:
             return self.issues if "page=1" in path else []
@@ -226,7 +228,7 @@ class FakeGitHub:
             head.setdefault("ref", "work")
             head.setdefault("repo", {"full_name": dispatch.pr.DEFAULT_REPO, "id": 1})
             return dict(pull, labels=pull.get("labels") or [], changed_files=0, head=head,
-                        base=pull.get("base") or {"ref": "main"})
+                        base=pull.get("base") or {"ref": "main"}, merged_at=None)
         if "/issues/389/comments" in path:
             return self.comments.get(389, []) if "page=1" in path or "page=" not in path else []
         if path.endswith("/issues/389"):

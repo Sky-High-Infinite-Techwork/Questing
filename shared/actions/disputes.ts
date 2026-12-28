@@ -19,7 +19,11 @@ export const reportWish = z.enum([
   "just_tell_the_team",
 ]);
 
-/** A report about the work, a no-show or the pay opens a dispute, unless it is only to tell the team. */
+/**
+ * A report about the work, a no-show or the pay opens a dispute, unless it is only to tell the team.
+ * Those reports need a checked ID, and so does one about a person. Reporting a quest you can see for
+ * any other reason does not.
+ */
 export const reportProblem = defineAction({
   input: z
     .object({
@@ -35,7 +39,7 @@ export const reportProblem = defineAction({
       error: "Say which quest or person this is about.",
     }),
   output: z.object({ reportId: id, disputeId: id.nullable() }),
-  failures: ["file_missing"],
+  failures: ["id_not_verified", "file_missing"],
 });
 
 export const addEvidence = defineAction({

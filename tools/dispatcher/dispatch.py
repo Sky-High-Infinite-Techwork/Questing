@@ -53,11 +53,11 @@ def grok_capped(status_text):
 
 
 def builder_providers(body):
-    return [m.group(1).lower() for m in pr.PROVIDER_LINE.finditer(body or "")]
+    return sorted(pr.builder_names(body or "")[1])
 
 
 def builder_seats(body):
-    return [m.group(1).lower() for m in pr.SEAT_LINE.finditer(body or "")]
+    return sorted(pr.builder_names(body or "")[0])
 
 
 def is_risky(body):
