@@ -36,7 +36,7 @@ function readControl(line: string): PaymentControl {
 
 function isControl(value: unknown): value is PaymentControl {
   if (typeof value !== "object" || value === null || !("do" in value)) return false;
-  const call = "call" in value ? String(value.call) : "";
+  const call = "call" in value && typeof value.call === "string" ? value.call : "";
   switch (value.do) {
     case "decline_next":
       return ["hold", "capture", "payout"].includes(call);

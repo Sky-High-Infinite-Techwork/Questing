@@ -16,7 +16,8 @@ async function setUpJourney(t: TestContext) {
   const file = join(folder, "payments.jsonl");
   const settings = { QUESTING_SITE: "test", QUESTING_PAYMENTS_FILE: file };
   const ask = (control: PaymentControl) => appendFile(file, JSON.stringify(control) + "\n");
-  return { folder, file, ask, payments: choosePayments(settings, createMemoryLedger()) };
+  const ledger = createMemoryLedger();
+  return { folder, file, ask, ledger, payments: choosePayments(settings, ledger) };
 }
 
 await test("a test server with a ledger can take a pretend payment", async () => {
@@ -104,13 +105,17 @@ await test("a line it doesn't know fails every call, so a typo can't hide", asyn
     { do: "decline" },
     { do: "decline_next", call: "release" },
     { do: "lose_next_reply", call: "holds" },
+    { do: "decline_next", call: ["hold"] },
+    { do: "go_down_next", call: ["hold"] },
+    { do: "lose_next_reply", call: ["hold"] },
     { do: "repeat_error" },
     { do: "expire", hold: 1 },
   ];
   for (const typo of typos) {
-    const { file, payments } = await setUpJourney(t);
+    const { file, ledger, payments } = await setUpJourney(t);
     await appendFile(file, JSON.stringify(typo) + "\n");
     await assert.rejects(payments.hold("job", 100), /not a payments control/);
     await assert.rejects(payments.findHold("job"), /not a payments control/);
+    assert.equal(await ledger.change("hold:job", (hold) => hold), null);
   }
 });
