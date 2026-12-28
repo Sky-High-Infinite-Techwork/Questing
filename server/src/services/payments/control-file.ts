@@ -1,11 +1,24 @@
 // Lets a journey, which runs apart from the server, ask the pretend payments service to fail.
 import { readFile } from "node:fs/promises";
 
+import type { Services } from "../slots.ts";
 import type { PaymentControl, TakeControls } from "./stand-in.ts";
 
-const calls = ["hold", "capture", "release", "payout", "findHold", "readHold"];
+// The type check fails here when the service gets a call that this list lacks.
+const calls: Record<keyof Services["payments"], true> = {
+  hold: true,
+  capture: true,
+  release: true,
+  payout: true,
+  findHold: true,
+  readHold: true,
+};
 
-/** Each line is one control as JSON. A line counts once it has its line break, and is used once. */
+/**
+ * Each line is one control as JSON. A line counts once it has its line break, and is used once.
+ * Only add lines, and use a new file for each server: the place in the file is kept in memory, so
+ * a new server would use old lines again, and lines that replace used ones would be skipped.
+ */
 export function takeFromFile(file: string): TakeControls {
   let used = 0;
   return async () => {
@@ -36,13 +49,13 @@ function readControl(line: string): PaymentControl {
 
 function isControl(value: unknown): value is PaymentControl {
   if (typeof value !== "object" || value === null || !("do" in value)) return false;
-  const call = "call" in value ? String(value.call) : "";
+  const call = "call" in value && typeof value.call === "string" ? value.call : "";
   switch (value.do) {
     case "decline_next":
       return ["hold", "capture", "payout"].includes(call);
     case "go_down_next":
     case "lose_next_reply":
-      return calls.includes(call);
+      return Object.hasOwn(calls, call);
     case "repeat_error":
       return "key" in value && typeof value.key === "string";
     case "expire":

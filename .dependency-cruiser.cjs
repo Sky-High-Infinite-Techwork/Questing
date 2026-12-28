@@ -57,6 +57,13 @@ module.exports = {
       to: { path: "^server/src/services/payments/(stand-in|control-file)\\.ts$" },
     },
     {
+      name: "tests-folder-stays-in-tests",
+      comment: "tests/ holds the fakes. Only test files import it.",
+      severity: "error",
+      from: { path: "^(app|server|shared)/", pathNot: "\\.test\\.tsx?$" },
+      to: { path: "^tests/" },
+    },
+    {
       name: "no-unresolved",
       comment: "Every import must point at a real file or an installed package.",
       severity: "error",
