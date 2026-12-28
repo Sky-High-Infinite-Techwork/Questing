@@ -349,6 +349,22 @@ class SendTests(unittest.TestCase):
             self.assertEqual("use a fresh session" in text, name != "dot")
             self.assertTrue(text.endswith(wake.ask_marker("dot", HEAD)))
 
+    def test_a_job_the_pr_is_part_of_counts_like_it_does_for_the_lease(self):
+        class Two(Board):
+            def __call__(self, method, path, token, body=None):
+                if path.endswith("/issues/7"):
+                    return {"number": 7, "body": "", "labels": []}
+                if "/issues/7/comments" in path:
+                    return claim if "page=1" in path else []
+                return super().__call__(method, path, token, body)
+        claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: duet\nBuilder provider: claude\nBuilder model: x"}]
+        part = {"number": 40, "merged_at": ago(90), "head": {"ref": "part"}, "body": "Builder seat: dot\nBuilder provider: gpt"}
+        board = Two(parts=[part], risky=True, labels=["wake:dot"], body="Builder seat: dot\nBuilder provider: gpt\nPart of #7",
+                    claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x")
+        code, out = send(board)
+        self.assertEqual(code, 0, out)
+        self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
+
     def test_a_section_that_one_company_built_never_asks_that_company(self):
         self.refused(self.section(("dot", "gpt"), body="Builder seat: dot\nBuilder provider: gpt", claim="Builder seat: dot"),
                      "built this PR")

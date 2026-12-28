@@ -51,6 +51,7 @@ class FakeGitHub:
         self.phone_runs = [phone_run()]
         self.events, self.other_prs = [], []
         self.parts, self.subs = {}, {}  # merged part PRs by the branch they went into, and sub-issues by their parent
+        self.part_links = {}  # the jobs GitHub links to a part PR, by its number
         self.base = base
         self.files = files or []
         self.paused_issues = paused_issues or []
@@ -71,7 +72,8 @@ class FakeGitHub:
 
     def __call__(self, method, path, token, body=None):
         if method == "POST" and path == "/graphql":
-            links = self.graphql_links()
+            asked = body["variables"]["pr"]
+            links = self.graphql_links() if asked == 24 else self.part_links.get(asked, [])
             if isinstance(links, Exception):
                 raise links
             if links == "malformed":
@@ -2013,12 +2015,12 @@ class SectionIntoMain(unittest.TestCase):
     def test_a_list_that_is_missing_or_cut_short_is_never_ready(self):
         whole = {"/files": [{"filename": "docs/x.txt"}], "/check-runs": {"total_count": 2, "check_runs": PHONES},
                  "/workflows/": {"total_count": 1, "workflow_runs": [phone_run()]},
-                 "/pulls?": [other_pr("10:00:00", number=24)], "/issues/24/events": []}
+                 "/pulls?state=all": [other_pr("10:00:00", number=24)], "/issues/24/events": []}
         bad = {"/files": (None, [], {}, [{}], [{"filename": ""}]),
                "/check-runs": (None, {}, {"check_runs": PHONES}, {"total_count": 2}, {"total_count": 3, "check_runs": PHONES}),
                "/workflows/": (None, {}, {"total_count": 1, "workflow_runs": []}, {"total_count": 0, "workflow_runs": None},
                                {"total_count": 1, "workflow_runs": [None]}),
-               "/pulls?": (None, {}, [], [other_pr("09:00:00", "09:10:00")]), "/issues/24/events": (None, {})}
+               "/pulls?state=all": (None, {}, [], [other_pr("09:00:00", "09:10:00")]), "/issues/24/events": (None, {})}
         for branch in ("section/x", "work"):
             whole["/workflows/"]["workflow_runs"][0]["head_branch"] = branch
             for part, answers in bad.items():
@@ -2463,9 +2465,97 @@ class WhoBuiltIt(unittest.TestCase):
             self.assertEqual((code, fake.posted), (1, []), body)
             self.assertIn("Cannot tell who built part PR #40", err)
 
+    DONE = {"labels": [], "state": "closed", "closed_at": "2026-12-26T10:00:00Z"}
+
+    def sub(self, number, state="closed", home=pr.DEFAULT_REPO):
+        return {"number": number, "state": state, "repository_url": "https://api.github.com/repos/" + home}
+
+    def test_a_job_that_only_github_links_to_a_part_counts(self):
+        fake = self.section(part_pr(40), issues={30: self.DONE}, claims={30: claim("dot", "gpt")})
+        fake.part_links[40] = [30]
+        self.assertEqual(self.builders(fake), self.BOTH)
+        # It counts next to the builder lines in the part's text too.
+        fake.parts["section/x"][0]["body"] = built_by("duet", "claude")
+        self.assertEqual(self.builders(fake), self.BOTH)
+        # The seat that did that job can't check the section, and a fresh one of its company can.
+        self.assertEqual(run(fake, *L("critic", "dot", "gpt"))[0], 1)
+        self.assertEqual(run(fake, *L("critic", "dot-2", "gpt"))[0], 0)
+
+    def test_a_parts_links_that_cannot_be_read_are_refused(self):
+        fake = self.section(part_pr(40, built_by("dot", "gpt")))
+        fake.part_links[40] = pr.Refused("GitHub said 502", 502)
+        code, _, err = run(fake, *L("critic", "dot-2", "gpt"))
+        self.assertEqual((code, fake.posted), (1, []))
+        self.assertIn("Could not read who built the parts", err)
+
+    def test_the_finished_parts_of_a_parts_own_job_count(self):
+        """A section inside the section: its job #30 has the finished part #31, which has its own finished part #32."""
+        fake = self.section(part_pr(40, "Fixes #30\n" + built_by("duet", "claude"), ref="section/y"),
+                            issues={n: self.DONE for n in (30, 31, 32)}, claims={32: claim("dot", "gpt")})
+        fake.subs = {30: [self.sub(31)], 31: [self.sub(32), self.sub(30)]}
+        self.assertEqual(self.builders(fake), self.BOTH)
+        fake.subs[31] = [self.sub(32, state="open")]
+        self.assertEqual(self.builders(fake), (["duet"], ["claude"]))
+
+    def test_a_job_that_the_pr_is_part_of_brings_its_company_too(self):
+        fake = self.section(issues={30: self.DONE}, claims={30: claim("dot", "gpt")},
+                            comments=self.passes(("grok", "grok"), ("dot-2", "gpt")))
+        fake.body += "\nPart of #30"
+        self.assertEqual(self.builders(fake), self.BOTH)
+        fake.comments = self.passes(("dot-2", "gpt"), ("dot-3", "gpt"))
+        self.assertEqual(self.not_covered(fake), [(r, "gpt") for r in pr.GATE_ROLES])
+        # It is still no proof of the job this PR did.
+        fake.links, fake.body = [], "Part of #30\nRisky: yes"
+        self.assertIn("no linked job issue with a claim", run(fake, *L("critic", "grok", "grok"))[2])
+
     def test_a_person_can_have_built_a_part(self):
-        fake = self.section(part_pr(40, "Fixes #30"), issues={30: {"labels": [{"name": "who:human"}]}}, claims={30: []})
-        self.assertEqual(self.builders(fake), (["duet"], ["claude", "human"]))
+        person = {"labels": [{"name": "who:human"}], "state": "closed", "closed_at": "2026-12-26T10:00:00Z"}
+        named = self.section(part_pr(40, "Fixes #30"), issues={30: person}, claims={30: []})
+        finished = self.section(issues={30: person}, claims={30: []})
+        finished.subs[12] = [self.sub(30)]
+        for fake in (named, finished):
+            self.assertEqual(self.builders(fake), (["duet"], ["claude", "human"]))
+        # A part that says so in its own lines, or in the claim on its job, with a name.
+        body = self.section(part_pr(40, built_by("boss", "human")))
+        claimed = self.section(part_pr(40, "Fixes #30"), issues={30: self.DONE}, claims={30: claim("boss", "human")})
+        for fake in (named, finished, body, claimed):
+            code, _, err = run(fake, *L("critic", "friend", "human"))
+            self.assertEqual((code, fake.posted), (1, []))
+            self.assertIn("built by a person", err)
+            self.assertEqual(run(fake, *L("critic", "grok", "grok"))[0], 0)
+
+    def test_a_part_needs_more_than_its_own_word_that_a_nameless_person_built_it(self):
+        for claims in ({}, {30: [{"id": 1, "body": "Builder provider: human", "author_association": "OWNER"}]}):
+            fake = self.section(part_pr(40, "Fixes #30\nBuilder provider: human"), issues={30: {"labels": []}}, claims=claims)
+            code, _, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual((code, fake.posted), (1, []))
+            self.assertIn("Cannot tell who built part PR #40", err)
+
+    def test_a_part_record_with_a_piece_missing_is_refused(self):
+        """A record that can't be read must not make the list of builders shorter."""
+        def without(record, *keys):
+            return {k: v for k, v in record.items() if k not in keys}
+        part, sub = part_pr(40, built_by("dot", "gpt")), self.sub(30)
+        inner = part_pr(40, built_by("dot", "gpt"), ref="section/y")
+        for bad in (None, "40", without(part, "number"), without(part, "merged_at"), without(part, "head"), without(part, "body"),
+                    dict(part, number="40"), dict(part, merged_at=True), dict(part, merged_at="soon"), dict(part, body=7),
+                    dict(part, head={}), dict(part, head={"ref": None}), dict(inner, head={"ref": "section/y"}),
+                    dict(inner, head={"ref": "section/y", "repo": {}})):
+            fake = self.section(bad)
+            code, _, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual((code, fake.posted), (1, []), bad)
+            self.assertIn("Could not read who built the parts", err)
+        for bad in (None, 30, without(sub, "number"), without(sub, "state"), without(sub, "repository_url"),
+                    dict(sub, number=None), dict(sub, state="done"), dict(sub, repository_url="somewhere")):
+            fake = self.section(issues={30: self.DONE}, claims={30: claim("dot", "gpt")})
+            fake.subs[12] = [bad]
+            code, _, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual((code, fake.posted), (1, []), bad)
+            self.assertIn("Could not read who built the parts", err)
+        # GitHub gives no repository for a fork that was deleted, and no text for a PR without one.
+        fake = self.section(dict(inner, head={"ref": "section/y", "repo": None}),
+                            dict(part_pr(41, "", merged=False), body=None))
+        self.assertEqual(self.builders(fake), self.BOTH)
 
     def test_unreadable_parts_are_refused(self):
         for broken in ("/pulls?state=closed", "/sub_issues"):

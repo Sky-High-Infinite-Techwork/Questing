@@ -213,7 +213,7 @@ def builder_info(repo, pr, token, fail_closed=True):
     finished before this PR opened. A 'Builder seat:' line in the PR body can add a builder, but it
     is never proof on its own.
     A section going into main also counts everyone who built one of its parts. See section_parts.
-    where is "human claim" when a trusted human claim is the only builder evidence.
+    where is "human claim" when a person built this PR or a part of it, so no person may check it.
     """
     pull = get_pull(repo, pr, token)
     body = pull.get("body") or ""
@@ -286,8 +286,8 @@ def builder_info(repo, pr, token, fail_closed=True):
                 finished_before(issue, pull) or builds_other_pr(claim_comments, pull, pr)):
             continue  # another job that only talks about this PR, or that this PR only talks about, did not build it
         is_strict = num in strict
-        is_job = is_strict or num in part_jobs  # its claim says who built what this PR brings in
-        claim = claims[num] = {"seats": set(), "provs": set(), "models": set()}
+        is_job = num in ours  # its claim says who built what this PR brings in. Only a strict one proves this PR's job
+        claim = claims[num] = {"seats": set(), "provs": set(), "models": set(), "person": False}
         for label in labels:
             name = ((label.get("name") if isinstance(label, dict) else str(label)) or "").lower()
             if name in LABEL_SEATS:
@@ -300,14 +300,14 @@ def builder_info(repo, pr, token, fail_closed=True):
                 # Issue labels can only be set by collaborators, so this is a trusted actor's label.
                 provs.add("human")
                 claim["provs"].add("human")
-                human = True
+                claim["person"] = human = True
                 real = real or is_strict
         for c in claim_comments:
             text = c.get("body") or ""
             found = set(x.group(1).lower() for x in SEAT_LINE.finditer(text))
             claimed |= found
             seats |= found
-            if trusted(c) and found and (is_job or num in finished_parts):
+            if trusted(c) and found and is_job:
                 real = real or is_strict
                 claim["seats"] |= found
                 claim["provs"] |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(text))
@@ -322,6 +322,9 @@ def builder_info(repo, pr, token, fail_closed=True):
         raise Refused(NO_LINK_MESSAGE % pr)
     if fail_closed:
         check_parts_known(pr, parts, claims)
+        # A person who built a part may use another name now, so then no person checks the section.
+        human = human or any("human" in found["provs"] for found in
+                             parts + [claims[num] for num in part_jobs | finished_parts if num in claims])
     if fail_closed:
         seats = claimed | seats  # body lines can add a builder, but cannot replace the claim history
         where = "linked issue claim"
@@ -376,50 +379,81 @@ def goes_into_main_as_section(pull):
 
 
 def section_parts(repo, branch, jobs, token):
-    """(the part PRs merged into this section branch, the section's finished sub-issues).
+    """(the part PRs merged into this section branch, the finished sub-issues of the section and of its parts).
 
     Nothing gets into a section branch without a PR, so the merged part PRs are the full list of what was built,
     whatever the section PR's own text says. A section branch merged into this one brings its own parts along. A second
-    trip to main counts the first trip's parts again, which only asks for more. The sub-issues add people who
-    claimed a part and handed it on. An open one with no merged part PR is not in this section yet.
+    trip to main counts the first trip's parts again, which only asks for more. A part's jobs are read like the section
+    PR's own: what GitHub links to it, and what its body says. The sub-issues add people who claimed a part and handed
+    it on. An open one with no merged part PR is not in this section yet.
+    A record with a piece missing is refused, because skipping it would hide a builder.
     """
-    parts, branches = {}, [branch]
+    parts, branches, parents = {}, [branch], sorted(jobs)
     for name in branches:  # grows while it is read
         for pull in plain_list("/repos/%s/pulls?state=closed&base=%s&" % (repo, urllib.parse.quote(name, safe="")),
                                "the part PRs", token):
-            if not pull.get("merged_at") or pull["number"] in parts:
+            check_part_pull(pull)
+            if not pull["merged_at"] or pull["number"] in parts:
                 continue
-            body = pull.get("body") or ""
+            body = pull["body"] or ""
             seats, provs, models = (set(m.group(1).lower() for m in line.finditer(body))
                                     for line in (SEAT_LINE, PROVIDER_LINE, MODEL_LINE))
+            own = set(linked_job_issues(repo, pull["number"], token)[0] or []) | set(job_refs(repo, body))
+            parents.extend(sorted(own - set(parents)))
             # Without its builder lines, any job that the part PR names may be its own.
-            named = job_refs(repo, body) if seats and provs else issue_refs(repo, body)
+            named = own if seats and provs else own | set(issue_refs(repo, body))
             parts[pull["number"]] = {"number": pull["number"], "seats": seats, "provs": provs, "models": models,
-                                     "jobs": set(named)}
+                                     "jobs": named}
             source = pull["head"]
             if source["ref"].startswith("section/") and source["ref"] not in branches and (
-                    (source.get("repo") or {}).get("full_name") or "").lower() == repo.lower():
+                    source["repo"] or {}).get("full_name", "").lower() == repo.lower():
                 branches.append(source["ref"])
     finished = set()
-    for job in sorted(jobs):
+    for job in parents:  # grows while it is read
         try:
             subs = plain_list("/repos/%s/issues/%d/sub_issues?" % (repo, job), "the section's parts", token)
         except Refused as err:
             if err.status == 404:
                 continue  # no such issue. builder_info skips it the same way
             raise
-        finished |= {s["number"] for s in subs if s.get("state") == "closed"
-                     and (s.get("repository_url") or "").lower().endswith("/repos/" + repo.lower())}
+        for sub in subs:
+            if sub_issue_repo(sub) == repo.lower() and sub["state"] == "closed":
+                finished.add(sub["number"])
+                if sub["number"] not in parents:
+                    parents.append(sub["number"])
     return list(parts.values()), finished
 
 
+def check_part_pull(pull):
+    """Refuse a part PR that GitHub gave without what section_parts decides on."""
+    head = pull.get("head") if isinstance(pull, dict) else None
+    ok = (isinstance(head, dict) and isinstance(head.get("ref"), str) and type(pull.get("number")) is int
+          and "body" in pull and isinstance(pull["body"], (str, type(None))) and "merged_at" in pull
+          and (pull["merged_at"] is None or isinstance(pull["merged_at"], str) and parse_time(pull["merged_at"])))
+    if ok and head["ref"].startswith("section/"):  # GitHub gives null for a fork that was deleted
+        ok = "repo" in head and (head["repo"] is None or isinstance(head["repo"], dict)
+                                 and isinstance(head["repo"].get("full_name"), str))
+    if not ok:
+        raise Refused("GitHub sent a part PR that could not be read")
+
+
+def sub_issue_repo(sub):
+    """The repo a sub-issue is in, as owner/name. Refuses one that GitHub gave without what section_parts decides on."""
+    home = re.search(r"/repos/([^/]+/[^/]+)$", str(sub.get("repository_url"))) if isinstance(sub, dict) else None
+    if not home or type(sub.get("number")) is not int or sub.get("state") not in ("open", "closed"):
+        raise Refused("GitHub sent a sub-issue that could not be read")
+    return home.group(1).lower()
+
+
 def check_parts_known(pr, parts, claims):
-    """Refuse when a part PR says nowhere who built it, not even through the claim on its job."""
+    """Refuse when a part PR says nowhere who built it, not even through the claim on its job.
+
+    A part needs a company and a seat. Only the who:human label on its job stands in for the seat.
+    """
     unknown = []
     for part in parts:
         found = [part] + [claims[num] for num in part["jobs"] if num in claims]
-        provs = set().union(*(f["provs"] for f in found))
-        if not provs or not ("human" in provs or any(f["seats"] for f in found)):
+        if not (any(f["provs"] for f in found) and any(f["seats"] or f.get("person") for f in found)):
             unknown.append("#%d" % part["number"])
     if unknown:
         raise Refused("Cannot tell who built part PR %s, which section PR #%d brings into main. Add the lines "
