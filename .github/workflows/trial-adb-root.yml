@@ -47,55 +47,37 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd --name upgrade --package "$PHONE_SYSTEM" --device pixel > /dev/null
           adb version
-      - name: Start the phone again and again
+      - name: Turn root on and off, many times
         run: |
           set +e
           now() { date +%s.%3N; }
-          # When the phone itself says adbd stopped and started.
-          story() {
-            adb wait-for-device
-            echo "  props: $(adb shell 'getprop ro.boottime.adbd; getprop init.svc.adbd; getprop sys.usb.config; getprop persist.sys.usb.config; id -u; cat /proc/uptime; date +%s' | tr '\n' ' ')"
-            adb shell 'logcat -b all -d -v epoch' | grep -iE "adbd|sys\.usb\.config|AdbService|AdbDebuggingManager|UsbDeviceManager|boot_completed" | tail -60 | cut -c1-220 | sed 's/^/  phone: /'
-          }
-          for boot in $(seq 1 14); do
-            (( SECONDS > 1900 )) && break
-            kind=$([ $((boot % 3)) = 0 ] && echo watch || echo root)
-            pause=$([ $((boot % 2)) = 0 ] && echo 2 || echo 0.1)
-            echo "::group::boot $boot $kind pause=$pause"
-            nohup emulator -avd upgrade -wipe-data -no-window -gpu swangle_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
-            phone=$!
-            give_up_at=$((SECONDS + 300))
-            until [ "$(adb shell getprop sys.boot_completed 2> /dev/null)" = 1 ]; do
-              (( SECONDS > give_up_at )) && { echo "RESULT boot=$boot never-started"; break; }
-              sleep "$pause"
+          nohup emulator -avd upgrade -no-window -gpu swangle_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          until [ "$(adb shell getprop sys.boot_completed 2> /dev/null)" = 1 ]; do sleep 1; done
+          sleep 20
+          adb -s emulator-5554 logcat -G 4M
+          who() {
+            for i in $(seq 200); do
+              w=$(adb -s emulator-5554 shell id -u 2> /dev/null) && [ -n "$w" ] && { echo "$w"; return; }
+              sleep 0.1
             done
-            up=$(now)
-            (adb track-devices | while IFS= read -r line; do echo "$(now) $line"; done > "$RUNNER_TEMP/track") &
-            if [ "$kind" = root ]; then
-              said=$(adb -s emulator-5554 root 2>&1); code=$?
-              echo "RESULT boot=$boot kind=root pause=$pause code=$code up=$up done=$(now) said=$said"
-              if [ $code != 0 ]; then
-                for i in 1 2 3 4 5 6 7 8 9 10; do
-                  sleep 0.5; again=$(adb -s emulator-5554 root 2>&1); c=$?
-                  echo "RESULT boot=$boot again=$i code=$c at=$(now) said=$again"
-                  [ $c = 0 ] && break
-                done
-              fi
-              sleep 5
-            else
-              end=$((SECONDS + 40)); n=0; bad=0
-              while (( SECONDS < end )); do
-                n=$((n + 1)); said=$(adb -s emulator-5554 shell true 2>&1) || { bad=$((bad + 1)); echo "  lost at $(now): $said"; }
-                sleep 0.05
-              done
-              echo "RESULT boot=$boot kind=watch pause=$pause tries=$n lost=$bad up=$up"
+            echo nobody
+          }
+          # Machines 3 to 6 are kept busy, like just after a start.
+          if [ ${{ matrix.machine }} -gt 2 ]; then for i in $(seq 6); do (while :; do :; done) & done; fi
+          end=$((SECONDS + 900)); n=0; bad=0; quiet=0; wrong=0
+          while (( SECONDS < end )); do
+            n=$((n + 1))
+            adb -s emulator-5554 unroot > /dev/null 2>&1
+            before=$(who)
+            from=$(now); said=$(adb -s emulator-5554 root 2>&1); code=$?; to=$(now)
+            after=$(who)
+            [ -z "$said" ] && quiet=$((quiet + 1))
+            [ "$after" = 0 ] || { wrong=$((wrong + 1)); echo "NOT-ROOT n=$n before=$before code=$code said=$said after=$after"; }
+            if [ $code != 0 ]; then
+              bad=$((bad + 1))
+              echo "FAILED n=$n before=$before code=$code from=$from to=$to said=$said after=$after"
+              if [ $bad -le 3 ]; then adb -s emulator-5554 shell 'logcat -b all -d -v epoch' | grep -E "adbd restarting|Service 'adbd'|starting service 'adbd'|adbd started" | tail -5 | cut -c1-160; fi
             fi
-            sed 's/^/  host: /' "$RUNNER_TEMP/track"
-            story
-            echo "::endgroup::"
-            adb emu kill > /dev/null 2>&1
-            for i in $(seq 40); do kill -0 "$phone" 2> /dev/null || break; sleep 0.5; done
-            kill -9 "$phone" 2> /dev/null
-            adb kill-server; sleep 1
           done
+          echo "TOTAL machine=${{ matrix.machine }} tries=$n failed=$bad reply-lost=$quiet not-root-after=$wrong"
           exit 0
