@@ -1,6 +1,7 @@
 // What the action route and the jobs route share. A request started by one can be finished by the other.
 import { connectDatabase } from "../prisma/client.ts";
 import { createAccountActions } from "../src/accounts/actions.ts";
+import { createSignOutActions } from "../src/accounts/end-key/sign-out.ts";
 import { createIdActions } from "../src/accounts/id/actions.ts";
 import { createOnboardingActions } from "../src/accounts/onboarding.ts";
 import type { RegisteredActions } from "../src/actions/handlers.ts";
@@ -42,6 +43,7 @@ export const actions: RegisteredActions = {
   ...repeatActions(db),
   ...flagActions(flags),
   ...createAccountActions({ db, sms, clock }),
+  ...createSignOutActions(db),
   ...createOnboardingActions(db),
   ...createIdActions({ db, identity, clock }),
   // Each section that has files adds its rule for who may open them.
