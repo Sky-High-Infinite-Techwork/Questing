@@ -239,9 +239,12 @@ def builder_info(repo, pr, token, fail_closed=True):
     named = set(issue_refs(repo, body))
     parts, part_jobs, finished_parts = [], set(), set()
     section = goes_into_main_as_section(pull)
+    # A part can be finished long before its section's PR opens, and get there without a PR of its own. So every issue
+    # the section names is a job of it, and its finished sub-issues are read like any other job's.
+    roots = jobs | named if section else jobs
     if section:
         try:
-            parts, finished_parts = section_parts(repo, pull["head"]["ref"], jobs, token)
+            parts, finished_parts = section_parts(repo, pull["head"]["ref"], roots, token)
         except Refused as err:
             if fail_closed:
                 raise Refused("Could not read who built the parts of this section (%s). Cannot prove who built PR #%d, so "
@@ -251,9 +254,7 @@ def builder_info(repo, pr, token, fail_closed=True):
             seats |= part["seats"]
             provs |= part["provs"]
             models_found |= part["models"]
-    ours = jobs | part_jobs | finished_parts
-    if section:
-        ours |= named  # a part can be finished long before its section's PR opens, and get there without a PR of its own
+    ours = roots | part_jobs | finished_parts
     linked = sorted(ours | named | set(loose_linked))
     began = None
     claims = {}
@@ -289,7 +290,7 @@ def builder_info(repo, pr, token, fail_closed=True):
                 continue
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
-        if num not in ours and not is_part_of(issue, jobs):
+        if num not in ours and not is_part_of(issue, roots):
             # Another job that only talks about this PR, or that this PR only talks about, did not build it.
             if builds_other_pr(claim_comments, pull, pr):
                 continue
@@ -339,9 +340,9 @@ def builder_info(repo, pr, token, fail_closed=True):
         raise Refused(NO_LINK_MESSAGE % pr)
     if fail_closed:
         check_parts_known(pr, parts, claims)
-        # A person who built a part may use another name now, so then no person checks the section.
-        human = human or any("human" in found["provs"] for found in
-                             parts + [claims[num] for num in part_jobs | finished_parts if num in claims])
+        # A person who built any of a section may use another name now, so then no person checks it. provs holds what the
+        # section, its parts and the claims on all of its jobs say.
+        human = human or section and "human" in provs
     if fail_closed:
         seats = claimed | seats  # body lines can add a builder, but cannot replace the claim history
         where = "linked issue claim"
@@ -407,15 +408,22 @@ def first_commit_time(repo, pr, token):
 
 
 def goes_into_main_as_section(pull):
-    return ((pull.get("base") or {}).get("ref") == "main"
-            and ((pull.get("head") or {}).get("ref") or "").startswith("section/"))
+    """Refuses a PR that GitHub gave without its branches, because a section taken for another PR hides its builders."""
+    base, head = (pull[end].get("ref") if isinstance(pull.get(end), dict) else None for end in ("base", "head"))
+    if not is_branch(base) or not is_branch(head):
+        raise Refused("GitHub sent this PR without a branch name that could be read. Nothing was posted.")
+    return base == "main" and head.startswith("section/")
+
+
+def is_branch(name):
+    return isinstance(name, str) and bool(re.fullmatch(r"\S+", name))
 
 
 def section_parts(repo, branch, jobs, token):
-    """(the part PRs merged into this section branch, the finished sub-issues of the section and of its parts).
+    """(the part PRs merged into this section branch, the finished sub-issues of these jobs and of its parts).
 
-    The merged part PRs say what was built, whatever the section PR's own text says. builder_info also counts the jobs
-    that the section PR's text names, for work that had no part PR of its own. A section branch merged into this one
+    The merged part PRs say what was built, whatever the section PR's own text says. The jobs are the section's own and
+    every other issue that its text names, for work that had no part PR of its own. A section branch merged into this one
     brings its own parts along. A second trip to main counts the first trip's parts again, which only asks for more. A
     part's jobs are read like the section PR's own: what GitHub links to it, and what its body says. The sub-issues add
     people who claimed a part and handed it on. An open one with no merged part PR is not in this section yet.
@@ -459,12 +467,12 @@ def section_parts(repo, branch, jobs, token):
 def check_part_pull(pull):
     """Refuse a part PR that GitHub gave without what section_parts decides on."""
     head = pull.get("head") if isinstance(pull, dict) else None
-    ok = (isinstance(head, dict) and isinstance(head.get("ref"), str) and type(pull.get("number")) is int
+    ok = (isinstance(head, dict) and is_branch(head.get("ref")) and type(pull.get("number")) is int
           and "body" in pull and isinstance(pull["body"], (str, type(None))) and "merged_at" in pull
           and (pull["merged_at"] is None or isinstance(pull["merged_at"], str) and parse_time(pull["merged_at"])))
     if ok and head["ref"].startswith("section/"):  # GitHub gives null for a fork that was deleted
         ok = "repo" in head and (head["repo"] is None or isinstance(head["repo"], dict)
-                                 and isinstance(head["repo"].get("full_name"), str))
+                                 and re.fullmatch(r"[^/\s]+/[^/\s]+", str(head["repo"].get("full_name"))))
     if not ok:
         raise Refused("GitHub sent a part PR that could not be read")
 

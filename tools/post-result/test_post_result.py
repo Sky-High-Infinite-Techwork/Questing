@@ -2479,6 +2479,32 @@ class WhoBuiltIt(unittest.TestCase):
             self.assertEqual(self.not_covered(fake), [(r, "gpt") for r in pr.GATE_ROLES])
             self.assertEqual(run(fake, *L("phone-check", "dot", "gpt"))[0], 1)
 
+    def test_the_finished_parts_of_a_job_that_the_section_names_count(self):
+        """The section only names #41. Its finished part #42 has the finished part #43, and no part PR brought them in."""
+        def named(state="closed"):
+            fake = self.section(issues={n: self.DONE for n in (41, 42, 43)}, claims={43: claim("dot", "gpt")},
+                                comments=self.passes(("dot-2", "gpt"), ("dot-3", "gpt")))
+            fake.body += "\nParts: #41"
+            fake.subs = {41: [self.sub(42)], 42: [self.sub(43, state=state), self.sub(41)]}
+            return fake
+        self.assertEqual(self.builders(named()), self.BOTH)
+        self.assertEqual(self.not_covered(named()), [(r, "gpt") for r in pr.GATE_ROLES])
+        for role in ("critic", "phone-check"):
+            self.assertEqual(run(named(), *L(role, "dot", "gpt"))[0], 1, role)
+        self.assertEqual(self.builders(named("open")), (["duet"], ["claude"]))
+        # #44 is an open part of #41. It talks about this PR, but its note names the PR that did its work.
+        for parent, expected in ((41, ["dot", "duet"]), (99, ["duet"])):
+            fake = self.section(issues={41: self.DONE, 44: {"labels": [], "state": "open"}}, claims={
+                44: claim("dot", "gpt") + [{"id": 9, "body": "Branch or PR: PR #20", "author_association": "OWNER"}]})
+            fake.issues[44]["parent_issue_url"] = "https://api.github.com/repos/%s/issues/%d" % (pr.DEFAULT_REPO, parent)
+            fake.body += "\nParts: #41"
+            with mock.patch.object(pr, "linked_job_issues", lambda *_: ([12], [44])):
+                self.assertEqual(self.builders(fake)[0], expected, parent)
+        # Its claim is still no proof of the job this PR did.
+        fake = named()
+        fake.links, fake.body = [], "Parts: #41\nRisky: yes"
+        self.assertIn("no linked job issue with a claim", run(fake, *L("critic", "grok", "grok"))[2])
+
     def test_a_mention_does_not_say_who_built_a_part(self):
         fake = self.section(part_pr(40, "Like #30, a small fix."), issues={30: self.DONE}, claims={30: claim("duet", "claude")})
         code, _, err = run(fake, *L("critic", "grok", "grok"))
@@ -2592,7 +2618,13 @@ class WhoBuiltIt(unittest.TestCase):
         # A part that says so in its own lines, or in the claim on its job, with a name.
         body = self.section(part_pr(40, built_by("boss", "human")))
         claimed = self.section(part_pr(40, "Fixes #30"), issues={30: self.DONE}, claims={30: claim("boss", "human")})
-        for fake in (named, finished, body, claimed):
+        # No part PR brought #41 in: the section names it, or names the job that it is a part of. Or the section says it.
+        direct, nested, own = (self.section(issues={41: self.DONE, 42: self.DONE}, claims={41: claim("boss", "human")}) for _ in range(3))
+        direct.body += "\nParts: #41"
+        nested.body += "\nParts: #42"
+        nested.subs[42] = [self.sub(41)]
+        own.body += "\n" + built_by("boss", "human")
+        for fake in (named, finished, body, claimed, direct, nested, own):
             code, _, err = run(fake, *L("critic", "friend", "human"))
             self.assertEqual((code, fake.posted), (1, []))
             self.assertIn("built by a person", err)
@@ -2613,8 +2645,9 @@ class WhoBuiltIt(unittest.TestCase):
         inner = part_pr(40, built_by("dot", "gpt"), ref="section/y")
         for bad in (None, "40", without(part, "number"), without(part, "merged_at"), without(part, "head"), without(part, "body"),
                     dict(part, number="40"), dict(part, merged_at=True), dict(part, merged_at="soon"), dict(part, body=7),
-                    dict(part, head={}), dict(part, head={"ref": None}), dict(inner, head={"ref": "section/y"}),
-                    dict(inner, head={"ref": "section/y", "repo": {}})):
+                    dict(part, head={}), dict(part, head={"ref": None}), dict(part, head={"ref": ""}), dict(inner, head={"ref": "section/y"}),
+                    *(dict(inner, head={"ref": "section/y", "repo": repo})
+                      for repo in ({}, {"full_name": None}, {"full_name": ""}, {"full_name": "questing"}, {"full_name": "a/b/c"}))):
             fake = self.section(bad)
             code, _, err = run(fake, *L("critic", "grok", "grok"))
             self.assertEqual((code, fake.posted), (1, []), bad)
@@ -2630,6 +2663,24 @@ class WhoBuiltIt(unittest.TestCase):
         fake = self.section(dict(inner, head={"ref": "section/y", "repo": None}),
                             dict(part_pr(41, "", merged=False), body=None))
         self.assertEqual(self.builders(fake), self.BOTH)
+
+    def test_a_pr_without_its_branches_is_refused(self):
+        """It could be a section, so its builders are unknown."""
+        def broken(end, value):
+            fake = self.section(part_pr(40, built_by("dot", "gpt")))
+            def answer(method, path, token, body=None):
+                found = fake(method, path, token, body)
+                return dict(found, **{end: value}) if path.endswith("/pulls/24") else found
+            return fake, answer
+        for end in ("base", "head"):
+            for value in (None, "main", {}, {"ref": None}, {"ref": ""}, {"ref": " "}, {"ref": 7}):
+                if end == "head" and isinstance(value, dict):
+                    value = dict(value, sha=HEAD)
+                fake, pr.api = broken(end, value)
+                with self.assertRaises(pr.Refused, msg=(end, value)) as err:
+                    pr.builder_info(pr.DEFAULT_REPO, 24, "t")
+                self.assertIn("without a branch name", str(err.exception))
+                self.assertEqual(fake.posted, [])
 
     def test_unreadable_parts_are_refused(self):
         for broken in ("/pulls?state=closed", "/sub_issues"):

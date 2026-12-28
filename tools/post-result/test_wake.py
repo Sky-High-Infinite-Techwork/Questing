@@ -298,7 +298,7 @@ class SendTests(unittest.TestCase):
         board = Live(reviewed, labels=["wake:dot"], risky=True, checks=GREEN + failed)
         self.refused(board, "ended with failure", roles="probe")
         new = "b" * 40
-        board.pull["head"] = {"sha": new}
+        board.pull["head"] = dict(board.pull["head"], sha=new)
         board.checks = GREEN + PHONES
         self.refused(board, "not the head", round="2")
         self.assertEqual(send(board, sha=new, round="2")[0], 0)
@@ -361,6 +361,23 @@ class SendTests(unittest.TestCase):
         part = {"number": 40, "merged_at": ago(90), "head": {"ref": "part"}, "body": "Builder seat: dot\nBuilder provider: gpt"}
         board = Two(parts=[part], risky=True, labels=["wake:dot"], body="Builder seat: dot\nBuilder provider: gpt\nPart of #7",
                     claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x")
+        code, out = send(board)
+        self.assertEqual(code, 0, out)
+        self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
+
+    def test_a_finished_part_of_a_job_that_the_section_names_counts_like_it_does_for_the_lease(self):
+        class Nested(Board):
+            def __call__(self, method, path, token, body=None):
+                if path.endswith("/issues/7") or path.endswith("/issues/8"):
+                    return {"number": int(path[-1]), "body": "", "labels": [], "state": "closed", "closed_at": ago(9000)}
+                if "/issues/7/sub_issues" in path:
+                    return [{"number": 8, "state": "closed", "repository_url": "https://api.github.com/repos/" + wake.pr.DEFAULT_REPO}]
+                if "/issues/7/comments" in path or "/issues/8/comments" in path:
+                    return claim if "/issues/8/" in path and "page=1" in path else []
+                return super().__call__(method, path, token, body)
+        claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}]
+        part = {"number": 40, "merged_at": ago(90), "head": {"ref": "part"}, "body": "Builder seat: duet\nBuilder provider: claude"}
+        board = Nested(parts=[part], risky=True, labels=["wake:dot"], body="Parts: #7")
         code, out = send(board)
         self.assertEqual(code, 0, out)
         self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
