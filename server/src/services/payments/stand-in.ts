@@ -11,7 +11,8 @@ type Payments = Services["payments"];
  * turns, so one still waiting for its turn hasn't started. When a decline and a lost reply wait for
  * the same call, that one call uses both. When the test site starts its data over, the controls that
  * a running server still has are dropped. It has a control once a call has looked for new ones, even
- * a call that failed.
+ * a call that failed. A server that never reached its ledger can't tell old controls from new ones,
+ * so it drops what it finds and says so. Ask again once a call has worked.
  */
 export type PaymentControl =
   /** Say no to the next one that would have worked. A repeat of finished work is not declined. */
@@ -60,7 +61,8 @@ export function createTestPayments(
 
   /**
    * Takes the new controls while the round can't end, so we always know which round they are from.
-   * If nobody can say which round it is, they count as asked for in the last one we knew.
+   * If nobody can say which round it is, they count as asked for in the last one we knew. Without
+   * one they could be from before a wipe, so they are dropped and the call's error says so.
    */
   async function takeControlsOfRound() {
     let isKnown = false as boolean;
@@ -71,7 +73,13 @@ export function createTestPayments(
         waiting.push(...(await takeControls()));
       });
     } catch (error) {
-      if (!isKnown) waiting.push(...(await takeControls()));
+      if (isKnown) throw error;
+      const taken = await takeControls();
+      if (lastRound !== undefined) waiting.push(...taken);
+      else if (taken.length > 0) {
+        const dropped = `dropped ${String(taken.length)} payments control(s), because no round is known yet`;
+        throw new Error(dropped, { cause: error });
+      }
       throw error;
     }
   }

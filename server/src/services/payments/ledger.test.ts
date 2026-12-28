@@ -477,6 +477,39 @@ await withTestSite(async (db, connectAgain) => {
     assert.equal((await payments.readHold(id))?.state, "held");
   });
 
+  await test("a control nobody can tie to a round is dropped, and the call that took it says so", async () => {
+    const old: PaymentControl[] = [
+      { do: "expire", hold: "hold:first" },
+      { do: "expire", hold: "typo" },
+      { do: "decline_next", call: "hold" },
+      { do: "go_down_next", call: "hold" },
+      { do: "lose_next_reply", call: "hold" },
+      { do: "repeat_error", key: "first" },
+    ];
+    for (const [index, control] of old.entries()) {
+      await database.change("hold:first", () => held("hold:first"));
+      const { ledger, setDown } = losingAnswers();
+      // Nothing worked yet on this server, so it never knew a round.
+      await setDown(true);
+      const { controls, payments } = runningServer(ledger);
+      controls.push(control);
+      await assert.rejects(payments.findHold("first"), (error: Error) => {
+        assert.match(error.message, /dropped 1 payments control/);
+        assert.match(String(error.cause), /no connection/);
+        return true;
+      });
+      // Nothing is left to drop, so this is only the database's own error.
+      await assert.rejects(payments.findHold("first"), /no connection/);
+      await startRound(db, `first ${String(index)}`);
+      await setDown(false);
+      const id = await payments.hold("first", 100);
+      assert.equal((await payments.readHold(id))?.state, "held", control.do);
+
+      controls.push({ do: "decline_next", call: "capture" });
+      await assert.rejects(payments.capture(id), { reason: "declined" });
+    }
+  });
+
   await test("a new round waits while controls are taken, and then drops them", async () => {
     const resets: Promise<boolean>[] = [];
     let asked: PaymentControl[] = [];
