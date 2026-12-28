@@ -70,6 +70,25 @@ export interface Services {
      */
     forget(person: string): Promise<void>;
   };
+  /** The one private store for photos and videos. Nothing in it opens without a link from here. */
+  files: {
+    /**
+     * Gives a private link that takes one whole file under this key, and the headers to send with
+     * it. A second file under the same key is refused.
+     */
+    linkToSend(key: string, contentType: string, endsAt: Date): Promise<FileLink>;
+    /** Gives a private link that opens the file to anyone who has it, until it ends. */
+    linkToOpen(key: string, endsAt: Date): Promise<string>;
+    /** The whole file, or null when it isn't there. */
+    read(key: string): Promise<Uint8Array | null>;
+    /** Deleting one that isn't there does nothing. */
+    delete(key: string): Promise<void>;
+  };
+}
+
+interface FileLink {
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
 }
 
 /** Plain text only. A file, such as a copy of someone's data, goes as a private link in the text. */

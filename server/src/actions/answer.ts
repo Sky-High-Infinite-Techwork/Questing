@@ -1,19 +1,16 @@
 // Answers one action sent by the app. It checks who is asking and what they sent before any
 // section's code runs, and checks the answer before it leaves.
-import { constants } from "node:os";
-
 import { type Action, actionHeaders, type ActionResult } from "@questing/shared/action";
 import * as safety from "@questing/shared/actions/safety";
 import { isTooOld } from "@questing/shared/app-version";
 import { id, moment } from "@questing/shared/fields";
 
 import type { PrismaClient } from "../../prisma/generated/client.ts";
+import { describeSafely } from "./describe-safely.ts";
 import type { FindPerson, RegisteredAction, RegisteredActions } from "./handlers.ts";
 import { isCommon, refuse, statusOf } from "./refuse.ts";
 import { runOnce } from "./repeat/run-once.ts";
 import { runOutside } from "./repeat/run-outside.ts";
-
-const { errno } = constants;
 
 /** An old app must never stop someone from asking for help, or from signing out. */
 const answersAnyVersion = new Set(["signOut", ...Object.keys(safety)]);
@@ -93,7 +90,7 @@ async function runAction(
 }
 
 /** Keeps only what the contract lists, so a private field cannot slip out. */
-function checkResult(contract: Action, result: unknown): ActionResult<Action> {
+export function checkResult(contract: Action, result: unknown): ActionResult<Action> {
   if (typeof result === "object" && result !== null && "ok" in result) {
     if (result.ok === true && "data" in result) {
       return { ok: true, data: contract.output.parse(result.data) };
@@ -143,49 +140,4 @@ function respond(result: ActionResult<Action>): Response {
     status: result.ok ? 200 : statusOf(result.code),
     headers: { "Cache-Control": "no-store" },
   });
-}
-
-/** Error kinds and codes from our tools. Nothing else is logged, because it can hold what a person typed. */
-const knownErrors = new Set([
-  "Error",
-  "TypeError",
-  "RangeError",
-  "ReferenceError",
-  "SyntaxError",
-  "AbortError",
-  "TimeoutError",
-  "ZodError",
-  "PrismaClientInitializationError",
-  "PrismaClientKnownRequestError",
-  "PrismaClientUnknownRequestError",
-  "PrismaClientValidationError",
-]);
-
-function describeSafely(error: unknown): string {
-  if (!(error instanceof Error)) return "something other than an error was thrown";
-  const name = knownErrors.has(error.name) ? error.name : "unknown error";
-  const code = "code" in error && isKnownCode(error.code) ? ` ${error.code}` : "";
-  return [name + code, ...placesInServer(error)].join("\n  at ");
-}
-
-/** Prisma's codes, like P2002, and the system's, like ECONNREFUSED. */
-function isKnownCode(code: unknown): code is string {
-  return typeof code === "string" && (/^P\d{4}$/.test(code) || Object.hasOwn(errno, code));
-}
-
-/**
- * The file, line and column of each step inside the server's folder. A stack starts with the error's
- * message, so it is cut off first. When it cannot be found there, no places are logged.
- */
-function placesInServer({ stack = "", message }: Error): string[] {
-  const start = `${/^[^\n:]*: /.exec(stack)?.[0] ?? ""}${message}\n`;
-  if (message === "" || !stack.startsWith(start)) return [];
-  const folder = `${process.cwd()}/`;
-  return stack
-    .slice(start.length)
-    .split("\n")
-    .flatMap((line) => {
-      const place = /^ {4}at (?:.* \()?(?:file:\/\/)?(\/[\w./@[\]-]+:\d+:\d+)\)?$/.exec(line)?.[1];
-      return place?.startsWith(folder) ? [place.slice(folder.length)] : [];
-    });
 }
