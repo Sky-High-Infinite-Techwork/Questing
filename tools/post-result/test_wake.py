@@ -367,7 +367,7 @@ class SendTests(unittest.TestCase):
                 return super().__call__(method, path, token, body)
         claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: duet\nBuilder provider: claude\nBuilder model: x"}]
         part = {"number": 40, "merged_at": ago(90), "head": PART, "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}
-        board = Two(parts=[part], risky=True, labels=["wake:dot"], body="Builder seat: dot\nBuilder provider: gpt\nPart of #7",
+        board = Two(parts=[part], risky=True, labels=["wake:dot"], body="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x\nPart of #7",
                     claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x")
         code, out = send(board)
         self.assertEqual(code, 0, out)
@@ -400,7 +400,7 @@ class SendTests(unittest.TestCase):
             self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
 
     def test_a_section_that_one_company_built_never_asks_that_company(self):
-        self.refused(self.section(("dot", "gpt"), body="Builder seat: dot\nBuilder provider: gpt", claim="Builder seat: dot"),
+        self.refused(self.section(("dot", "gpt"), body="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x", claim="Builder seat: dot"),
                      "built this PR")
 
     def test_who_built_it_comes_from_the_job_claim_like_the_lease(self):

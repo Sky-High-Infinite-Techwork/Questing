@@ -237,7 +237,7 @@ def builder_info(repo, pr, token, fail_closed=True):
     jobs = strict | set(job_refs(repo, body))
     named = set(issue_refs(repo, body))
     parts, part_jobs, finished_parts, tree = [], set(), set(), set()
-    said = [("the text of PR #%d" % pr, body)]
+    texts, claim_texts = [("the text of PR #%d" % pr, body)], []
     # A part can be finished long before its section's PR opens, and get there without a PR of its own. So every issue
     # the section names is a job of it, and its finished sub-issues are read like any other job's. A plain PR that had
     # other PRs merged into its branch is read the same way.
@@ -255,7 +255,7 @@ def builder_info(repo, pr, token, fail_closed=True):
         part_jobs |= part["jobs"] | part["named"]
         seats |= part["seats"]
         provs |= part["provs"]
-        said.append(("the text of PR #%d" % part["number"], part["body"]))
+        texts.append(("the text of PR #%d" % part["number"], part["body"]))
         models_found |= part["models"]
     roots |= part_jobs
     ours = roots | finished_parts
@@ -325,7 +325,7 @@ def builder_info(repo, pr, token, fail_closed=True):
             claimed |= found
             seats |= found
             if trusted(c) and is_job and BUILDER_LINE.search(text):
-                said.append(("a claim on issue #%d" % num, text))
+                claim_texts.append(("a claim on issue #%d" % num, text))
                 real = real or is_strict and bool(found)
                 provs |= claim_provs
                 models_found |= claim_models
@@ -335,7 +335,7 @@ def builder_info(repo, pr, token, fail_closed=True):
     if fail_closed and not real:
         raise Refused(NO_LINK_MESSAGE % pr)
     if fail_closed:
-        check_builder_lines(said)
+        check_builder_lines(texts, claim_texts)
         check_parts_known(pr, parts)
         # A person who built any of a section may use another name now, so then no person checks it. provs holds what the
         # section, its parts and the claims on all of its jobs say.
@@ -528,8 +528,11 @@ def sub_issue_repo(sub):
 
 
 def check_parts_known(pr, parts):
-    """Refuse when a part PR doesn't say itself who built it. A claim on its job can be another builder's."""
-    unknown = sorted(part["number"] for part in parts if not (part["seats"] and part["provs"] and part["models"]))
+    """Refuse when a part PR has no builder lines of its own. A claim on its job can be another builder's.
+
+    check_builder_lines has already refused a part that has some of them but not all.
+    """
+    unknown = sorted(part["number"] for part in parts if not part["seats"])
     if unknown:
         raise Refused("Cannot tell who built PR %s, which PR #%d brings into main. Add the lines 'Builder seat:', "
                       "'Builder provider:' and 'Builder model:' to its description, naming who built it. Nothing was posted."
@@ -556,17 +559,14 @@ def builder_names(text):
     return seats, set(value.lower() for value in values["provider"] if value), models
 
 
-def check_builder_lines(said):
-    """Refuse builder lines that don't say in full who built it. said holds (where they stand, the text there).
+def check_builder_lines(texts, claims):
+    """Refuse builder lines that don't say in full who built it. Both lists hold (where they stand, the text there).
 
-    A text may name only a seat when another one says that seat's company and model too.
+    Every builder needs a seat, a provider and a model line in the same text. Only a claim may name a seat alone, when
+    another text says that seat's company and model too.
     """
     known = set()
-    for _, text in said:
-        values = builder_values(text)
-        if min(len(values["provider"]), len(values["model"])) >= len(values["seat"]):
-            known |= builder_names(text)[0]
-    for where, text in said:
+    for where, text in texts + claims:
         values = builder_values(text)
         for name, found in values.items():
             for value in found:
@@ -579,10 +579,21 @@ def check_builder_lines(said):
                 if name == "seat" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", value):
                     raise Refused("'Builder seat: %s' in %s is not one seat's name. Give each builder three lines of its own. "
                                   "Nothing was posted." % (value, where))
-        for name in ("provider", "model"):
-            if len(values[name]) < len(values["seat"]) and not builder_names(text)[0] <= known:
-                raise Refused("A builder in %s has no 'Builder %s:' line. Add it there, next to its 'Builder seat:' line. "
-                              "Nothing was posted." % (where, name))
+        if not missing_builder_lines(text):
+            known |= builder_names(text)[0]
+    for where, text in texts + claims:
+        missing = missing_builder_lines(text)
+        seats, provs, models = builder_names(text)
+        if missing and not ((where, text) in claims and not provs and not models and seats <= known):
+            raise Refused("A builder in %s has no 'Builder %s:' line. Give each builder a seat, a provider and a model line "
+                          "there. Nothing was posted." % (where, missing[0]))
+
+
+def missing_builder_lines(text):
+    """The kinds of builder line that a text has fewer of than another kind, so one of its builders lacks it."""
+    values = builder_values(text)
+    most = max(len(found) for found in values.values())
+    return [name for name, found in values.items() if len(found) < most]
 
 
 def list_files(repo, pr, token):

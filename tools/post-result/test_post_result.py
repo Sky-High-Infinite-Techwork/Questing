@@ -2885,6 +2885,36 @@ class WhoBuiltIt(unittest.TestCase):
         self.assertEqual(self.builders(self.plain(claims={12: short})), (["duet"], ["claude"]))
         self.assertEqual(run(self.plain(claimed=("dot", "gpt"), claims={12: short}), *L("critic", "grok", "grok"))[0], 1)
 
+    def test_a_pr_names_each_of_its_builders_in_full_whatever_a_claim_says(self):
+        """A claim on the part's job, or another PR, can name the same seat. That doesn't complete this PR's own text."""
+        duet, dot = built_by("duet", "claude"), built_by("dot", "gpt")
+        full = duet + "\n" + dot
+        for left_out in ("Builder seat: dot", "Builder provider: gpt", "Builder provider: gpt\nBuilder model: m",
+                         "Builder seat: dot\nBuilder provider: gpt"):
+            short = duet + "\n" + dot.replace(left_out, "")
+            told = "has no '%s:' line" % left_out.split(":")[0]
+            for body in (short, "\n".join(reversed(short.split("\n")))):
+                part = self.plain(part_pr(40, "Fixes #30\n" + body), part_pr(41, dot), issues={30: self.DONE},
+                                  claims={30: claim("dot", "gpt")})
+                own = self.plain(claims={12: claim("dot", "gpt")})
+                own.body += "\n" + body
+                for fake, where in ((part, "PR #40"), (own, "PR #24")):
+                    code, _, err = run(fake, *L("critic", "grok", "grok"))
+                    self.assertEqual((code, fake.posted), (1, []))
+                    self.assertIn("A builder in the text of %s %s" % (where, told), err)
+        # Nor when it says no more than the seat, which is enough in a claim.
+        fake = self.plain(part_pr(40, "Fixes #30\nBuilder seat: dot"), issues={30: self.DONE}, claims={30: claim("dot", "gpt")})
+        self.assertIn("A builder in the text of PR #40 has no", run(fake, *L("critic", "grok", "grok"))[2])
+        fake = self.plain(part_pr(40, "Fixes #30\n" + full), issues={30: self.DONE}, claims={30: claim("dot", "gpt")})
+        self.assertEqual(self.builders(fake), self.BOTH)
+
+    def test_a_claim_that_names_a_company_or_model_without_a_seat_is_refused(self):
+        for text in ("Builder provider: gpt", "Builder model: m", "Builder seat: duet\nBuilder model: m"):
+            odd = [{"id": 1, "body": text, "author_association": "OWNER"}]
+            fake = self.plain(claimed=("duet", "claude"), issues={30: self.DONE}, claims={30: odd})
+            fake.body += "\nFixes #30"
+            self.assertIn("A builder in a claim on issue #30 has no", run(fake, *L("critic", "grok", "grok"))[2], text)
+
     def test_a_branch_inside_the_branch_is_read_the_same_way_whatever_its_name(self):
         """#40 took the branch in, and its text names #30: a job with a finished part #31, done without a part PR."""
         duet = built_by("duet", "claude")
@@ -3016,7 +3046,7 @@ class WhoBuiltIt(unittest.TestCase):
             fake = self.section(part_pr(40, "Fixes #30\nBuilder provider: human"), issues={30: {"labels": []}}, claims=claims)
             code, _, err = run(fake, *L("critic", "grok", "grok"))
             self.assertEqual((code, fake.posted), (1, []))
-            self.assertIn("Cannot tell who built PR #40", err)
+            self.assertIn("the text of PR #40 has no 'Builder seat:' line", err)
 
     def test_a_part_record_with_a_piece_missing_is_refused(self):
         """A record that can't be read must not make the list of builders shorter."""
