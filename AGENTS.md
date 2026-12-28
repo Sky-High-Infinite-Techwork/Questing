@@ -27,7 +27,7 @@ Never send secrets, keys, tokens, .env files or private data to cheap-ask.
 Never use it for code review, security, merges, approvals or final decisions.
 If cheap-ask is not available (for example, no OPENROUTER_API_KEY), just do the job yourself.
 
-Shared skills live in `.agents/skills/`. Read `.agents/skills/README.md` before you make or change one.
+Shared skills live in `.agents/skills/`. Codex loads them from there, and Claude Code loads the same files through the links in `.claude/skills/`. Read `.agents/skills/README.md` before you make or change one.
 
 ## Teams, roles and results
 

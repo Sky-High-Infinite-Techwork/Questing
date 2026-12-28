@@ -71,7 +71,9 @@ def build_ask(a, phones=(), again_after=None):
         % (a.to, a.pr, a.to, SEATS[a.to]["provider"], roles, "" if len(a.roles) == 1 else "s", a.sha, a.round),
     ]
     lines += ["", "Take the leases, review this head, post each result with `tools/post-result/post_result.py`, "
-              "and stop. Do not merge. Asked by seat %s." % a.sender]
+              "and stop. Do not merge. Asked by seat %s." % a.sender,
+        "", "Follow the skill for each role asked above. They are listed in `.agents/skills/README.md`, under "
+        "'Which skill runs which pass'."]
     if phones:
         lines += ["", "Still running: %s. This PR can't merge until both simulated phones pass on this head. "
                   "Start now, don't wait for them." % " and ".join(phones)]

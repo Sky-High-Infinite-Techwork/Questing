@@ -22,10 +22,17 @@ One security result for the exact head SHA, from a seat other than the builder, 
    - Data: no private data, exact location or contact details leak to users who should not see them.
    - Unsafe patterns: raw HTML with user text, shell strings, unsafe database queries.
    - Workflows: least permissions, actions pinned, no secrets given to code from a PR or fork.
-   - Dependencies: new packages are known, maintained and have an allowed license.
+   - Dependencies: new packages are known, maintained and have an allowed license. If package.json or package-lock.json changed, follow [dependency-check](../dependency-check/SKILL.md).
+   - Payments, if touched: amounts and fees are worked out on the server, never taken from the app. Webhook calls are checked for a real signature. Doing the same call twice does not pay or refund twice. A failed or repeated step leaves no half-done money move.
+   - Sign-in and sessions, if touched: codes and tokens expire, are single use where meant, and are never logged. Signing out ends the session on the server.
+   - Injection: database queries use parameters, never joined strings. No eval or dynamic code from user text.
+   - Abuse: routes that send codes, email or texts, or cost money, have a rate limit.
+   - Privacy: logs, error messages and analytics carry no names, emails, phone numbers, exact location or tokens.
+   - If user-facing text changed, the wording rules in [compliance](../compliance/SKILL.md) step 5 hold. A break is a shield finding, because a compliance result is not required to merge.
    - No security check was weakened or skipped.
 6. Decide pass or fail. Name leftover risk even on a pass.
-7. Post the result with role shield. On any PR into main, add `--final`, or a pass is not posted and does not count.
+7. Speed: on a fix round, review only the changes since the head you last checked, plus the code they call. Re-check each earlier finding. If the new push only brings main in and the PR's own files are unchanged, re-check that the earlier findings are still fixed, then post again on the new head.
+8. Post the result with role shield. On any PR into main, add `--final`, or a pass is not posted and does not count.
 
 ## Example of good work
 

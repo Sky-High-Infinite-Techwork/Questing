@@ -27,7 +27,7 @@ Never send secrets, keys, tokens, .env files or private data to cheap-ask.
 Never use it for code review, security, merges, approvals or final decisions.
 If cheap-ask is not available (for example, no OPENROUTER_API_KEY), just do the job yourself.
 
-Shared skills live in `.agents/skills/<name>/SKILL.md`. Claude does not load this folder by itself, so check it for a skill that fits the job and follow it. Read `.agents/skills/README.md` before you make or change one.
+Shared skills live in `.agents/skills/<name>/SKILL.md`. Claude Code loads them through the links in `.claude/skills/`, which point to that folder. Edit the file in `.agents/skills/`, never a copy. Read `.agents/skills/README.md` before you make or change one.
 
 ## Teams, roles and results
 

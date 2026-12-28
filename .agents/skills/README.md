@@ -8,8 +8,27 @@ Each skill is a folder with one `SKILL.md` file:
 .agents/skills/<skill-name>/SKILL.md
 ```
 
-Codex finds skills here by itself. Claude Code does not scan this folder, so `CLAUDE.md` tells Claude to look here.
-Do not copy skills into `.claude/skills/`. Keep one copy, here, so the two tools never drift apart.
+Codex finds skills here by itself. Claude Code loads project skills from `.claude/skills/`, so each skill has a link there, `.claude/skills/<name>`, that points to its folder here. The links hold no text of their own.
+Do not copy skills into `.claude/skills/`. Keep one copy, here, so the tools never drift apart. When you add a skill, add its link too: `ln -s ../../.agents/skills/<name> .claude/skills/<name>`. When you remove one, remove its link.
+
+## Which skill runs which pass
+
+Each check or review pass has one skill. Change how a pass works by editing its skill, not by copying the rules into a prompt.
+
+- Soft checks and full checks: automatic, in `.github/workflows/`. A failure goes to [ci-failure-triage](ci-failure-triage/SKILL.md).
+- Simulated phones: automatic, in `.github/workflows/phone-journeys.yml`. A change to that file gets [phone-check](phone-check/SKILL.md).
+- Code review (critic): [code-review](code-review/SKILL.md).
+- Security review (shield): [security](security/SKILL.md), plus [dependency-check](dependency-check/SKILL.md) when packages change.
+- QA (probe): [qa](qa/SKILL.md), plus [accessibility-check](accessibility-check/SKILL.md) when screens change.
+- Licenses, privacy and wording: [compliance](compliance/SKILL.md).
+- Plan check on a section PR: [plan-check](plan-check/SKILL.md).
+- Backup review on OpenRouter: [openrouter-review](openrouter-review/SKILL.md).
+- Fix round after a fail: [fix-round](fix-round/SKILL.md).
+- Merge into main: [merge-gate](merge-gate/SKILL.md).
+- Main after merges, and once a day: [main-health-check](main-health-check/SKILL.md).
+- After a failure on main or a deploy: [incident-note](incident-note/SKILL.md).
+
+The audit of these passes is in [REVIEW-PASSES-AUDIT.md](REVIEW-PASSES-AUDIT.md).
 
 ## When to make a skill
 
