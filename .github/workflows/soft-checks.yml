@@ -67,6 +67,9 @@ jobs:
           if [ -d tools/stage-metrics ]; then
             python3 -m unittest discover -s tools/stage-metrics -p 'test_*.py' -v
           fi
+          if [ -d tools/daily-delay ]; then
+            python3 -m unittest discover -s tools/daily-delay -p 'test_*.py' -v
+          fi
       - name: Set up Node with dependency cache (when Foundation adds package.json)
         if: hashFiles('package.json') != '' && hashFiles('package-lock.json') != ''
         uses: actions/setup-node@v4
@@ -125,10 +128,10 @@ jobs:
             exit 0
           fi
           fail=0
-          # Python tests only run when unittest discovery finds them: test_*.py under tools/post-result, tools/openrouter-review or tools/stage-metrics.
+          # Python tests only run when unittest discovery finds them: test_*.py under tools/post-result, tools/openrouter-review, tools/stage-metrics or tools/daily-delay.
           is_test() { [[ "$1" =~ (^|/)(test_[^/]*\.py|[^/]*_test\.py|[^/]*\.(test|spec)\.[cm]?[jt]sx?)$ ]]; }
           runs_tests() {
-            [[ "$1" =~ ^tools/(post-result|openrouter-review|stage-metrics)/(.*/)?test_[^/]*\.py$ ]] || [[ "$1" =~ (^|/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$ ]]
+            [[ "$1" =~ ^tools/(post-result|openrouter-review|stage-metrics|daily-delay)/(.*/)?test_[^/]*\.py$ ]] || [[ "$1" =~ (^|/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$ ]]
           }
           while IFS=$'\t' read -r status p1 p2; do
             [ -z "$status" ] && continue
@@ -153,7 +156,7 @@ jobs:
             local ref="$1" tmp d n total=0
             tmp=$(mktemp -d)
             if [ -n "$ref" ]; then git archive "$ref" | tar -x -C "$tmp"; else git archive HEAD | tar -x -C "$tmp"; fi
-            for d in tools/post-result tools/openrouter-review tools/stage-metrics; do
+            for d in tools/post-result tools/openrouter-review tools/stage-metrics tools/daily-delay; do
               if [ -d "$tmp/$d" ]; then
                 if ! n=$(cd "$tmp" && python3 -c "import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1], pattern='test_*.py').countTestCases())" "$d" 2>/dev/null); then
                   echo "::error::Could not discover the Python tests in $d, so the test count is not proven." >&2
