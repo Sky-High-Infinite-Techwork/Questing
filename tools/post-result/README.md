@@ -72,7 +72,8 @@ A final critic, shield or probe pass counts only when `--model` is one of its pr
 | openrouter | the models in `tools/openrouter-review/openrouter_review.py` |
 
 - Name the model that really did the check. If it wasn't a top model, do the check again on one. Never change only the name.
-- Sign only with a model that this exact run can show it used, such as its own session record. A task's setting or prompt shows only which model was asked for. If the run can't show it, the seat says so, takes no lease and posts no result, and the place stays open.
+- Sign only with a model that this exact run can show it used, such as its own session record. If the run can't show it, the seat says so, takes no lease and posts no result, and the place stays open.
+- GPT is the one exception (Skyy, Dec 27, 2026). Its runs can't see which model ran, so the model set on its task counts as proof. Its result must say `Model from the task setting.` in its findings. If the task isn't set to the top model, or the run shows signs of another model, the line above applies. A model named only in the prompt or the request is not proof.
 - **The tool sees only the name.** It can't tell which model really ran.
 - A pass with another name, posted another way, holds no place. The gate says which pass it left out and why.
 - A fail counts from any model.
