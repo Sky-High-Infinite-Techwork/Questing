@@ -105,4 +105,4 @@ export async function seed(db: Database): Promise<void> {
 
 1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" are most likely GitHub's machine, not the app.
 2. The pictures, the taps' report, and the server, relay and phone logs are at the bottom of the run's page for 14 days.
-3. You may run it again once by hand. If it then passes, open an issue and mark the journey flaky. Never run it again until it is green.
+3. Find the cause. A rerun can help find the cause, but it never counts as a pass until the cause is proven. If the cause can't be proven, open a job, and hold the affected change until the cause is proven and the required checks pass. See "Fix the cause, not the symptom" in [START-HERE.md](../../START-HERE.md).

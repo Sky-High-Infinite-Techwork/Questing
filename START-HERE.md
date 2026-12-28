@@ -36,7 +36,7 @@ Rules:
 
 Skyy, Dec 22, 2026, 6:17 and 6:20 AM MT.
 
-- [PARTS.md](PARTS.md) lists every section and part, what each part is blocked by, and the files each part owns. It is a draft until Skyy reviews it.
+- [PARTS.md](PARTS.md) lists every section and part, what each part is blocked by, and the files each part owns. Skyy approved it with the GO on Dec 25, 2026.
 - Section 0, Foundation, merges first and alone. It sets up the repo, the database, the shared types, the app shell, tests and feature flags.
 - A section is one whole app section. One section is one issue and one branch, section/<short-name>.
 - Each part of a section is a sub-issue of the section issue. A part is what one seat claims.
@@ -46,7 +46,7 @@ Skyy, Dec 22, 2026, 6:17 and 6:20 AM MT.
 - Each part owns its own files, so parallel sessions do not edit the same files. If two ready parts must touch the same file, the orchestrator makes one blocked by the other.
 - A blocked part waits for its real blockers. It does not build early on guesses. Rare exception: a part that only touches the locked contract may start early. It still does not merge into main before its blockers.
 - The orchestrator keeps PARTS.md and the blocked-by links correct. Ranger (Grok) is the favorite orchestrator. Dot (GPT) and Duet (Claude) can do the same job from the repo alone. See the orchestrator skill in .agents/skills/orchestrator/.
-- No build issues are opened until Skyy says GO.
+- Skyy said GO on Dec 25, 2026, so build issues are open.
 
 ## Planning
 
@@ -139,7 +139,7 @@ A section branch that runs past 2 days is never abandoned. It goes to evaluation
 
 Questing is a phone app for finding paid work, or unpaid help, close to where you are. The dream is that a phone is enough to make money almost anywhere, even while traveling.
 Phase 1 is the launch version. It launches in a small local area first. The end goal is global.
-Right now Questing is in design. The product build stays on hold until Skyy says GO.
+Skyy said GO on Dec 25, 2026. Phase 1 is being built now.
 
 ## Where things live
 
@@ -147,6 +147,7 @@ In this public repo:
 - [README.md](README.md) is the short repo intro.
 - [COMPANY-GOAL.md](COMPANY-GOAL.md) is the goal every build follows.
 - [QUALITY.md](QUALITY.md) is the code quality guide: build steps, self-review and definition of done.
+- [FIX-THE-CAUSE.md](FIX-THE-CAUSE.md) is the playbook for serious, recurring or unclear failures. The short rule is under "Fix the cause, not the symptom" below.
 - [LESSONS.md](LESSONS.md) lists what checks and reviews found, and the guards made from them.
 - [PRE-BUILD.md](PRE-BUILD.md) has the safeguards in place before the first real build part: safe claiming, contract changes, test keys, usage limits and more.
 - [.agents/skills/README.md](.agents/skills/README.md) says where our own skills and downloaded skills live. The weekly [skills check](.agents/skills/skills-check/SKILL.md) keeps them short and current.
@@ -258,7 +259,7 @@ The repo is the boss. Nobody keeps the plan in chat memory. If one orchestrator 
 - Since Dec 25, 2026, each provider runs its own hourly heartbeat in its own cloud. See "Heartbeat" below. Nothing depends on Grok. Any of the three orchestrators can run the project.
 - People added to the repo can claim jobs and do them too.
 
-Until the build GO, jobs are design, docs and planning only. The build stays on hold until Skyy says GO.
+Skyy said GO on Dec 25, 2026, so jobs now include the product build.
 
 ## Who is who
 
@@ -432,6 +433,10 @@ If you notice you are low, or you are about to stop:
 2. Post: "[Grok] Releasing. Low on credit."
 3. Remove your owner label and claimed, and add ready.
 4. If you stop without warning, the stale rule lets another orchestrator pick the job up.
+
+## Fix the cause, not the symptom
+
+Fix the cause, not the symptom. First decide whether it's a bug, a broken check, or work waiting on something. Give it one owner and one issue. Contain harm first. Use evidence to find what triggered the failure and what let it through, then look for the same pattern across the app and build system. Never hide a failure with a retry, a longer wait or a skipped test. Hold the affected change until the cause is proven and the required checks pass. Prove the fix on the original path and keep a check that catches it next time. A green rerun can inform the investigation; it can't close it. Record what's fixed, what's unproven, and who acts next. For serious, recurring, or unclear failures, open [the full playbook](FIX-THE-CAUSE.md).
 
 ## Reviews and merges
 

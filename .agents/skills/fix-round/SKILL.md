@@ -14,7 +14,7 @@ Every must-fix finding is fixed in one push, or the PR is stopped after two roun
 1. The seat that built the part fixes it first. If that seat posts no update for 30 minutes, any free seat may take the fix round.
 2. A fix round may use a cheaper model.
 3. Collect every finding for this tip: failed checks, and fail results from critic, shield, probe and compliance.
-4. For each finding, fix the cause, not just the symptom. Add or restore a test that fails before the fix and passes after.
+4. For each finding, follow "Fix the cause, not the symptom" in START-HERE.md. Add or restore a test that fails before the fix and passes after.
 5. Never weaken or skip a test to get green.
    For each finding, add one lesson line to [LESSONS.md](../../../LESSONS.md) in the same PR: date, what, why it happened, root cause. See that file for the format.
 6. Before you push, run the pre-flight check in QUALITY.md again on the new commit.

@@ -32,6 +32,7 @@ When you think the work is done, run this before you call the PR ready. Full ste
 
 - Before you retry a failed command, change something. After 2 identical failures, log it and try another way.
 - Give long commands a time limit that stops only that command, for example `timeout 300 <command>`. Keep needed background servers running.
+- When anything breaks, follow "Fix the cause, not the symptom" in START-HERE.md.
 - When something fails, paste the exact error and what you expected. Never report done on an empty result.
 - Name screenshots by screen and mode, like `post-a-job-dark.png`. Only send images to vision models.
 

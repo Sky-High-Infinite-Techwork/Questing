@@ -118,7 +118,7 @@ Every builder seat, on every provider: Grok, Claude Duet and GPT Dot. Reviewers 
 - Cover the happy path, the edge cases from step 3, and the failure cases.
 - Watch each new test fail before the code makes it pass, or break the code on purpose once to see it fail. A test you never saw fail is not yet trusted.
 - Tests do not depend on real time, real randomness or the real network. Control them.
-- For every bug found, add a test that fails because of the bug, then fix it.
+- For every bug found, add a test that fails because of the bug, then fix it. Follow "Fix the cause, not the symptom" in [START-HERE.md](START-HERE.md).
 - Never skip, delete or weaken a test to make checks pass.
 - Coverage is a way to find gaps, not a target.
 
