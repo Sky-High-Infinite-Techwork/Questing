@@ -1,0 +1,101 @@
+# A trial, never merged: why does "adb root" sometimes fail with "closed" just after the phone starts?
+name: Trial adb root
+on:
+  pull_request:
+    branches:
+      - section/accounts
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6]
+    env:
+      PHONE_SYSTEM: system-images;android-36;google_apis;x86_64
+      EMULATOR_BUILD: '16970787'
+      EMULATOR_SHA256: a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26
+      ANDROID_AVD_HOME: /home/runner/.android/avd
+    steps:
+      - name: Turn on hardware speed-up
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin" | tr ':' '\n' >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: /usr/local/lib/android/sdk/system-images
+          key: phone-image-${{ env.PHONE_SYSTEM }}
+      - name: Make the phone, with the pinned emulator
+        run: |
+          sudo apt-get update -qq && sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq libpulse0 > /dev/null
+          (yes 2> /dev/null || true) | sdkmanager --licenses > /dev/null
+          sdkmanager --install emulator "$PHONE_SYSTEM" > /dev/null
+          zip="$RUNNER_TEMP/emulator.zip"
+          curl -sSfL --retry 3 -o "$zip" "https://dl.google.com/android/repository/emulator-linux_x64-$EMULATOR_BUILD.zip"
+          echo "$EMULATOR_SHA256  $zip" | sha256sum -c -
+          mv "$ANDROID_HOME/emulator/package.xml" "$RUNNER_TEMP"
+          rm -rf "$ANDROID_HOME/emulator"
+          unzip -q "$zip" -d "$ANDROID_HOME"
+          mv "$RUNNER_TEMP/package.xml" "$ANDROID_HOME/emulator"
+          rm "$zip"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --name upgrade --package "$PHONE_SYSTEM" --device pixel > /dev/null
+          adb version
+      - name: Start the phone again and again
+        run: |
+          set +e
+          now() { date +%s.%3N; }
+          # When the phone itself says adbd stopped and started.
+          story() {
+            adb wait-for-device
+            echo "  props: $(adb shell 'getprop ro.boottime.adbd; getprop init.svc.adbd; getprop sys.usb.config; getprop persist.sys.usb.config; id -u; cat /proc/uptime; date +%s' | tr '\n' ' ')"
+            adb shell 'logcat -b all -d -v epoch' | grep -iE "adbd|sys\.usb\.config|AdbService|AdbDebuggingManager|UsbDeviceManager|boot_completed" | tail -60 | cut -c1-220 | sed 's/^/  phone: /'
+          }
+          for boot in $(seq 1 14); do
+            (( SECONDS > 1900 )) && break
+            kind=$([ $((boot % 3)) = 0 ] && echo watch || echo root)
+            pause=$([ $((boot % 2)) = 0 ] && echo 2 || echo 0.1)
+            echo "::group::boot $boot $kind pause=$pause"
+            nohup emulator -avd upgrade -wipe-data -no-window -gpu swangle_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+            phone=$!
+            give_up_at=$((SECONDS + 300))
+            until [ "$(adb shell getprop sys.boot_completed 2> /dev/null)" = 1 ]; do
+              (( SECONDS > give_up_at )) && { echo "RESULT boot=$boot never-started"; break; }
+              sleep "$pause"
+            done
+            up=$(now)
+            (adb track-devices | while IFS= read -r line; do echo "$(now) $line"; done > "$RUNNER_TEMP/track") &
+            if [ "$kind" = root ]; then
+              said=$(adb -s emulator-5554 root 2>&1); code=$?
+              echo "RESULT boot=$boot kind=root pause=$pause code=$code up=$up done=$(now) said=$said"
+              if [ $code != 0 ]; then
+                for i in 1 2 3 4 5 6 7 8 9 10; do
+                  sleep 0.5; again=$(adb -s emulator-5554 root 2>&1); c=$?
+                  echo "RESULT boot=$boot again=$i code=$c at=$(now) said=$again"
+                  [ $c = 0 ] && break
+                done
+              fi
+              sleep 5
+            else
+              end=$((SECONDS + 40)); n=0; bad=0
+              while (( SECONDS < end )); do
+                n=$((n + 1)); said=$(adb -s emulator-5554 shell true 2>&1) || { bad=$((bad + 1)); echo "  lost at $(now): $said"; }
+                sleep 0.05
+              done
+              echo "RESULT boot=$boot kind=watch pause=$pause tries=$n lost=$bad up=$up"
+            fi
+            sed 's/^/  host: /' "$RUNNER_TEMP/track"
+            story
+            echo "::endgroup::"
+            adb emu kill > /dev/null 2>&1
+            for i in $(seq 40); do kill -0 "$phone" 2> /dev/null || break; sleep 0.5; done
+            kill -9 "$phone" 2> /dev/null
+            adb kill-server; sleep 1
+          done
+          exit 0
