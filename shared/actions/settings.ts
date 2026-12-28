@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { defineAction } from "../action.ts";
 import { checkStatus, colorMode, exportKind, palette } from "../choices.ts";
-import { cents, emergencyContact, id, travelRadius, words } from "../fields.ts";
+import { cents, emergencyContact, endKey, id, travelRadius, words } from "../fields.ts";
 
 /** Send only what changed. Null clears a field that can be empty. */
 export const updateProfile = defineAction({
@@ -70,8 +70,15 @@ export const requestDataExport = defineAction({
   failures: ["already_queued"],
 });
 
-/** Ends this device's session only. */
-export const signOut = defineAction({ input: z.object({}), output: z.object({}), failures: [] });
+/**
+ * Ends one session. With an end key, that is the key's own session, whoever is signed in by now, and
+ * no sign-in is needed. A used or unknown key gets the same answer. Without a key, it is this device's.
+ */
+export const signOut = defineAction({
+  input: z.object({ endKey: endKey.optional() }),
+  output: z.object({}),
+  failures: [],
+});
 
 /** Open jobs are canceled, never a reason to refuse. The portfolio is emailed first, if asked. */
 export const deleteAccount = defineAction({
