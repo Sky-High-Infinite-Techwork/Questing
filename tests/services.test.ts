@@ -2,7 +2,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { ServiceRefusal, type RefusalReason } from "../server/src/services/slots.ts";
 import { fakeServices } from "./services.ts";
+
+/** Checks for a clear no with this reason, not an error that leaves the outcome unclear. */
+function refusal(reason: RefusalReason) {
+  return (error: unknown) => {
+    assert.ok(error instanceof ServiceRefusal);
+    assert.equal(error.reason, reason);
+    return true;
+  };
+}
+
+/** The outage itself, which must never look like a clear no. */
+function outage(error: unknown) {
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /offline/);
+  assert.ok(!(error instanceof ServiceRefusal), "an outage is unclear, not a clear no");
+  return true;
+}
 
 await test("concurrent retries make one hold and only one payout", async () => {
   const {
@@ -66,6 +84,85 @@ await test("a hold retried after release rejects, and a new key starts a new hol
   await payments.capture(second);
   await payments.payout(second, "worker");
   assert.deepEqual(payouts, [{ id: second, worker: "worker", cents: 1200 }]);
+});
+
+await test("a lookup by key or id follows a hold to its end and changes nothing", async () => {
+  const {
+    services: { payments },
+    payouts,
+  } = fakeServices();
+  assert.equal(await payments.findHold("job"), null);
+  assert.equal(await payments.readHold("missing"), null);
+  const id = await payments.hold("job", 1200);
+  async function assertHold(expected: object) {
+    assert.deepEqual(await payments.findHold("job"), { id, cents: 1200, ...expected });
+    assert.deepEqual(await payments.readHold(id), { id, cents: 1200, ...expected });
+  }
+  await assertHold({ state: "held" });
+  await payments.capture(id);
+  await assertHold({ state: "captured", paidTo: null });
+  assert.equal(await payments.hold("job", 1200), id);
+  await assertHold({ state: "captured", paidTo: null });
+  await payments.payout(id, "worker");
+  await assertHold({ state: "captured", paidTo: "worker" });
+  assert.equal(payouts.length, 1);
+
+  const other = await payments.hold("other", 100);
+  await payments.release(other);
+  assert.deepEqual(await payments.findHold("other"), { id: other, cents: 100, state: "released" });
+  assert.equal(await payments.findHold("third"), null);
+});
+
+await test("changing what a lookup gave back can't pay a second worker", async () => {
+  const {
+    services: { payments },
+    payouts,
+  } = fakeServices();
+  const id = await payments.hold("job", 1200);
+  await payments.capture(id);
+  await payments.payout(id, "worker");
+  const paid = { id, cents: 1200, state: "captured", paidTo: "worker" };
+
+  for (const look of [() => payments.findHold("job"), () => payments.readHold(id)]) {
+    const hold = await look();
+    assert.ok(hold);
+    Object.assign(hold, { cents: 1, paidTo: null });
+    assert.deepEqual(await look(), paid);
+    await assert.rejects(payments.payout(id, "other"), refusal("invalid"));
+  }
+  assert.deepEqual(payouts, [{ id, worker: "worker", cents: 1200 }]);
+});
+
+await test("a clear no gives its reason and changes nothing", async () => {
+  const {
+    services: { payments },
+    payouts,
+  } = fakeServices();
+  const held = await payments.hold("held", 100);
+  const released = await payments.hold("released", 100);
+  await payments.release(released);
+  const captured = await payments.hold("captured", 100);
+  await payments.capture(captured);
+  const readAll = () => Promise.all([held, released, captured].map((id) => payments.readHold(id)));
+  const before = await readAll();
+
+  await assert.rejects(payments.hold(" ", 100), refusal("invalid"));
+  await assert.rejects(payments.hold("new", 0.5), refusal("invalid"));
+  await assert.rejects(payments.hold("held", 200), refusal("invalid"));
+  await assert.rejects(payments.hold("released", 100), refusal("released"));
+  await assert.rejects(payments.capture(released), refusal("released"));
+  await assert.rejects(payments.capture("missing"), refusal("invalid"));
+  await assert.rejects(payments.release(captured), refusal("captured"));
+  await assert.rejects(payments.release("missing"), refusal("invalid"));
+  await assert.rejects(payments.payout(held, "worker"), refusal("invalid"));
+  await assert.rejects(payments.payout(captured, " "), refusal("invalid"));
+  assert.equal(await payments.findHold("new"), null);
+  assert.deepEqual(await readAll(), before);
+  assert.deepEqual(payouts, []);
+
+  await payments.payout(captured, "worker");
+  await assert.rejects(payments.payout(captured, "other"), refusal("invalid"));
+  assert.equal(payouts.length, 1);
 });
 
 await test("an ID check is opened again until it ends, always on a fresh page", async () => {
@@ -178,7 +275,9 @@ await test("outages reject without effects and recovery allows a retry", async (
   const id = await services.payments.hold("job", 100);
   await services.payments.capture(id);
   offline.add("payments").add("sms").add("push").add("identity");
-  await assert.rejects(services.payments.payout(id, "worker"), /offline/);
+  await assert.rejects(services.payments.payout(id, "worker"), outage);
+  await assert.rejects(services.payments.findHold("job"), outage);
+  await assert.rejects(services.payments.readHold(id), outage);
   await assert.rejects(services.sms.sendCode("phone", "sample"), /offline/);
   await assert.rejects(services.push.send("person", "Hello"), /offline/);
   await assert.rejects(services.identity.openPage("person"), /offline/);

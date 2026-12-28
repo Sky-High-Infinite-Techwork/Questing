@@ -2,13 +2,21 @@
 import { z } from "zod";
 
 import { defineAction } from "../action.ts";
-import { emergencyContact, id, moment, travelRadius, usPhone, words } from "../fields.ts";
+import { emergencyContact, endKey, id, moment, travelRadius, usPhone, words } from "../fields.ts";
 
 const newPerson = z.object({ firstName: words(50), lastName: words(50), phone: usPhone });
 const code = z.string().regex(/^\d{6}$/);
 const codeSent = z.object({ expiresAt: moment });
-/** The token is the device's proof of being signed in. Only the phone's secure store keeps it. */
-const signedIn = z.object({ accountId: id, sessionToken: z.string().min(1) });
+const signedIn = z.object({
+  accountId: id,
+  /** The device's proof of being signed in. Only the phone's secure store keeps it. */
+  sessionToken: z.string().min(1),
+  /**
+   * Can end this sign-in and do nothing else. After signing out with no signal, the phone keeps only
+   * this, and sends it to signOut later. Missing only from a server older than the key.
+   */
+  endKey: endKey.optional(),
+});
 
 /** Texts a code to a new number. No account exists until the code matches. */
 export const requestSignUpCode = defineAction({
