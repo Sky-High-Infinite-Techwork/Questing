@@ -470,7 +470,8 @@ class SendTests(unittest.TestCase):
             for first, other in ((1, "6"), (6, "1")):
                 for dry in (False, True):
                     with self.subTest(to=to, first=first, dry=dry):
-                        board = Live([ask(76, to=to, number=first)], labels=["wake:dot", "wake:duet"])
+                        board = Live([ask(76, to=to, number=first)], labels=["wake:dot", "wake:duet"],
+                                     **(DOT_BUILT if to == "duet" else {}))
                         args = ["send", "--pr", "28", "--sha", HEAD, "--to", to, "--from", sender, "--round", other,
                                 "--details", "New step"] + ["--dry-run"] * dry
                         code, out = run(board, *args)
@@ -479,7 +480,8 @@ class SendTests(unittest.TestCase):
                         self.assertEqual(board.changes, [])
 
     def test_the_round_can_differ_on_another_head_or_for_another_seat(self):
-        for other in (ask(200, sha="b" * 40), ask(200, to="grok"), ask(200, who="NONE")):
+        for other in (ask(200, sha="b" * 40), ask(200, to="grok"), ask(200, who="NONE"),
+                      comment(BY_HAND, 200)):
             code, out = send(Live([other], labels=["wake:dot"]), round="2")
             self.assertEqual(code, 0, out)
 

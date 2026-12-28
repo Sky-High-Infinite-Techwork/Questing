@@ -89,12 +89,17 @@ def build_ask(a, phones=(), again_after=None):
     return "\n".join(lines)
 
 
+def tool_asks(comments, seat, sha):
+    """This tool's asks to the seat on this head, oldest first, as GitHub lists them. A quote of an ask starts with
+    something else, so it does not count."""
+    return [c for c in comments if (c.get("body") or "").startswith("[wake %s]" % seat)
+            and ask_marker(seat, sha) in c["body"].splitlines()]
+
+
 def asked_round(comments, seat, sha):
     """The round of this tool's first ask to the seat on this head, or None. A round belongs to a head, so every later
     ask on the same head must repeat it. A higher one would use up a round that no fix was pushed for."""
-    asks = [c for c in comments if (c.get("body") or "").startswith("[wake %s]" % seat)
-            and ask_marker(seat, sha) in c["body"].splitlines()]
-    for c in sorted(asks, key=lambda c: c.get("created_at") or ""):
+    for c in tool_asks(comments, seat, sha):
         found = re.search(r" Head %s\. Round (\d+)\. " % sha, c["body"].splitlines()[0])
         if found:
             return int(found.group(1))
@@ -113,10 +118,7 @@ class Asks:
         found = []
         # The label going on is what starts duet, so an ask without it has started nobody.
         if seat != "duet" or label_is_on(pull, seat):
-            # A quote of an ask starts with something else, so it does not count.
-            found = [pr.parse_time(c.get("created_at")) for c in comments
-                     if (c.get("body") or "").startswith("[wake %s]" % seat)
-                     and ask_marker(seat, sha) in c["body"].splitlines()]
+            found = [pr.parse_time(c.get("created_at")) for c in tool_asks(comments, seat, sha)]
         found = sorted(t for t in found if t and not (answered_at and t <= answered_at))
         self.at, self.count, self.declined, self.waiting = None, len(found), False, False
         if not found:
