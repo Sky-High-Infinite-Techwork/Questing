@@ -309,6 +309,8 @@ class ModelChoiceTests(unittest.TestCase):
         for model, _, _ in tool.MODELS:
             self.assertTrue(tool.board.outside_model(tool.seat_for(model), model))
             self.assertFalse(tool.openrouter.is_excluded(model))
+        # Its final passes count only while the board lists the same models.
+        self.assertEqual({m[0] for m in tool.MODELS}, set(tool.board.FINAL_MODELS["openrouter"]))
 
 
 SECTION = 37  # the ordinary section every job here is under, unless a test says otherwise

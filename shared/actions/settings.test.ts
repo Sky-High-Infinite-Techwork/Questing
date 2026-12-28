@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { deleteAccount, startBackgroundCheck, updateProfile } from "./settings.ts";
+import { deleteAccount, signOut, startBackgroundCheck, updateProfile } from "./settings.ts";
 
 test("a profile change sends only what changed", () => {
   assert.deepEqual(updateProfile.input.parse({ largerText: true }), { largerText: true });
@@ -48,4 +48,14 @@ test("an account is only deleted when the person confirms", () => {
 
 test("nothing about a person's jobs can stop them deleting their account", () => {
   assert.deepEqual(deleteAccount.failures, []);
+});
+
+test("signing out takes an end key or nothing, and its answer says nothing", () => {
+  assert.deepEqual(signOut.input.parse({}), {});
+  assert.deepEqual(signOut.input.parse({ endKey: "key" }), { endKey: "key" });
+  // An empty key must not pass as no key, or it would end the sign-in in use.
+  assert.equal(signOut.input.safeParse({ endKey: "" }).success, false);
+  assert.equal(signOut.input.safeParse({ endKey: null }).success, false);
+  assert.deepEqual(signOut.output.parse({ accountId: "someone" }), {});
+  assert.deepEqual(signOut.failures, []);
 });

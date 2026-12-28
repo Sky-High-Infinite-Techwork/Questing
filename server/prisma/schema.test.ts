@@ -77,6 +77,16 @@ test("a new paid quest is open, with its money and times unchanged", async () =>
   assert.deepEqual(saved.startsAt, noon);
 });
 
+test("many sessions can have no end key, and no two can share one", async () => {
+  const accountId = await addPerson();
+  const signIn = (changes: { endKeyHash?: string } = {}) =>
+    db.session.create({ data: { accountId, tokenHash: randomUUID(), ...changes } });
+  assert.equal((await signIn()).endKeyHash, null);
+  await signIn();
+  await signIn({ endKeyHash: "hash" });
+  await assert.rejects(signIn({ endKeyHash: "hash" }), { code: "P2002" });
+});
+
 test("a help request has no pay", async () => {
   const { id } = await addQuest({ kind: "help", payCents: null, payUnit: null });
   assert.ok(id);
