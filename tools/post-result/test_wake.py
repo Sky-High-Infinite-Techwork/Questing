@@ -54,10 +54,11 @@ class Board:
     """A fake GitHub that remembers every change, in order."""
 
     def __init__(self, comments=(), labels=(), checks=GREEN, base="main", draft=False, state="open", paused=(),
-                 body="Builder seat: duet\nBuilder provider: claude", claim="Builder seat: duet", risky=False):
+                 body="Builder seat: duet\nBuilder provider: claude", claim="Builder seat: duet", risky=False, parts=None):
+        self.parts = parts or []
         self.claims = [comment("[claim]\n" + claim)] if claim else []
         self.comments, self.checks, self.paused, self.changes = list(comments), checks, paused, []
-        self.pull = {"head": {"sha": HEAD}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft,
+        self.pull = {"head": {"sha": HEAD, "ref": "section/x" if parts else "work"}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft,
                      "body": body + ("\nRisky: yes" if risky else "") + "\n\nFixes #5",
                      "labels": [{"name": n} for n in labels]}
 
@@ -75,7 +76,9 @@ class Board:
             return self.claims
         if path.endswith("/issues/5"):
             return {"number": 5, "body": "", "labels": []}
-        if "/timeline" in path or "/files" in path:
+        if "/pulls?state=closed&base=section%2Fx&" in path:
+            return self.parts
+        if "/timeline" in path or "/sub_issues" in path or "/files" in path:
             return []
         if "/comments" in path:
             return self.comments
@@ -330,8 +333,28 @@ class SendTests(unittest.TestCase):
         self.refused(Board(paused=[9]), "pause-all")
         self.refused(Board(body="Builder seat: dot-2"), "built this PR")
 
+    def section(self, *built, **more):
+        """A risky section with one merged part PR for each (seat, provider), and duet's own claim on the section."""
+        parts = [{"number": 40 + n, "merged_at": ago(90), "head": {"ref": "part"},
+                  "body": "Builder seat: %s\nBuilder provider: %s\nBuilder model: x" % who} for n, who in enumerate(built)]
+        return Board(parts=parts, risky=True, labels=["wake:dot"], **more)
+
+    def test_a_section_with_a_part_by_the_seat_asks_a_fresh_session_under_its_own_name(self):
+        for built, name in ((("dot", "gpt"),), "dot-2"), ((("dot", "gpt"), ("dot-2", "gpt")), "dot-3"), ((("grok", "grok"),), "dot"):
+            board = self.section(("duet", "claude"), *built)
+            code, out = send(board)
+            self.assertEqual(code, 0, out)
+            text = board.changes[-1][2]["body"]
+            self.assertTrue(text.startswith("[wake dot] Please review PR #28 as seat %s, provider gpt," % name), text)
+            self.assertEqual("use a fresh session" in text, name != "dot")
+            self.assertTrue(text.endswith(wake.ask_marker("dot", HEAD)))
+
+    def test_a_section_that_one_company_built_never_asks_that_company(self):
+        self.refused(self.section(("dot", "gpt"), body="Builder seat: dot\nBuilder provider: gpt", claim="Builder seat: dot"),
+                     "built this PR")
+
     def test_who_built_it_comes_from_the_job_claim_like_the_lease(self):
-        self.refused(Board(claim="Builder seat: dot"), "built PR #28")
+        self.refused(Board(claim="Builder seat: dot"), "built this PR")
         self.refused(Board(claim="Builder seat: dot-2"), "built this PR")
         self.refused(Board(claim=None), "Nothing was posted")
 

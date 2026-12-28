@@ -50,6 +50,7 @@ class FakeGitHub:
         self.checks = checks
         self.phone_runs = [phone_run()]
         self.events, self.other_prs = [], []
+        self.parts, self.subs = {}, {}  # merged part PRs by the branch they went into, and sub-issues by their parent
         self.base = base
         self.files = files or []
         self.paused_issues = paused_issues or []
@@ -92,6 +93,12 @@ class FakeGitHub:
             return [other_pr("10:00:00", number=24)] + self.other_prs
         if method == "GET" and re.search(r"/issues/24/events\?per_page=100&page=1$", path):
             return list(self.events)
+        if method == "GET" and "/pulls?state=closed&base=" in path:
+            branch = path.split("&base=")[1].split("&")[0].replace("%2F", "/")
+            return list(self.parts.get(branch, [])) if path.endswith("&page=1") else []
+        if method == "GET" and "/sub_issues?" in path:
+            subs = self.subs.get(int(path.split("/issues/")[1].split("/")[0]), [])
+            return list(subs) if path.endswith("&page=1") else []
         if method == "GET" and "/pulls/" in path:
             return {"head": {"sha": self.head, "ref": self.branch, "label": "a:" + self.branch, "repo": {"id": 1}},
                     "created_at": "2026-12-27T10:00:00Z", "state": self.state, "merged": self.merged,
@@ -642,7 +649,7 @@ class Tests(unittest.TestCase):
     def test_a_pass_by_a_weaker_model_holds_no_place(self):
         """Posted without the script. The gate names it and says why, and its seat can post a real one."""
         for risky in ("no", "yes"):
-            for provider, model, good in self.MODELS[:-3]:
+            for provider, model, good in self.MODELS:
                 with self.subTest(risky=risky, provider=provider, model=model):
                     cs = [result_comment(10 + i, role, HEAD, "claude-3", "claude", "pass")
                           for i, role in enumerate(pr.GATE_ROLES) if risky == "yes"]
@@ -2344,6 +2351,179 @@ class OtherPullRequests(unittest.TestCase):
             names = re.findall(r'(?m)^run-name: "(.*)"$', f.read())
         pull = "${{ github.event.pull_request.%s }}"
         self.assertEqual(names, [pr.PHONE_RUN_TITLE.replace("%d", "%s") % (pull % "number", pull % "base.ref")])
+
+
+def claim(seat, provider, assoc="OWNER"):
+    return [{"id": 1, "body": "Builder seat: %s\nBuilder provider: %s\nBuilder model: m" % (seat, provider),
+             "author_association": assoc}]
+
+
+def part_pr(number, body="", merged=True, ref="part", home=pr.DEFAULT_REPO):
+    return {"number": number, "body": body, "merged_at": "2026-12-26T10:00:00Z" if merged else None,
+            "head": {"ref": ref, "repo": {"full_name": home}}}
+
+
+def built_by(seat, provider):
+    return "Builder seat: %s\nBuilder provider: %s\nBuilder model: m" % (seat, provider)
+
+
+class WhoBuiltIt(unittest.TestCase):
+    """Issue 265: a job this PR only talks about. Issue 267: the parts of a section."""
+
+    def talks_about(self, text, state="closed", closed_at="2026-12-26T10:00:00Z"):
+        """GPT's risky PR for #12. Its body also has the text, and #30 is a job that Claude's seat did."""
+        return FakeGitHub(body="Fixes #12\n%s\n%s\nRisky: yes" % (text, built_by("dot", "gpt")),
+                          issues={12: {"labels": []}, 30: {"labels": [], "state": state, "closed_at": closed_at}},
+                          issue_comments={12: claim("dot", "gpt"), 30: claim("duet", "claude")})
+
+    def refuses_duet(self, fake):
+        code, out, err = run(fake, *L("critic", "duet", "claude"))
+        return bool(code)
+
+    def test_a_finished_job_that_the_pr_only_names_did_not_build_it(self):
+        for text in ("See #30.", "Like in #30", "https://github.com/%s/issues/30" % pr.DEFAULT_REPO, "[the fix](#30)", "GH-30"):
+            self.assertFalse(self.refuses_duet(self.talks_about(text)), text)
+
+    def test_a_named_job_that_may_be_this_prs_still_counts(self):
+        for text in ("Fixes #30", "closes: #30", "Resolved GH-30", "Part of #30", "**Part of** #30", "Part of issue #30",
+                     "Part of [the section](https://github.com/%s/issues/30)" % pr.DEFAULT_REPO,
+                     "Fixes %s#30" % pr.DEFAULT_REPO):
+            self.assertTrue(self.refuses_duet(self.talks_about(text)), text)
+        # Finished only after this PR opened, still open, or with no time to compare: it may be this PR's own job.
+        self.assertTrue(self.refuses_duet(self.talks_about("See #30.", closed_at="2026-12-27T10:00:01Z")))
+        self.assertTrue(self.refuses_duet(self.talks_about("See #30.", state="open", closed_at=None)))
+        self.assertTrue(self.refuses_duet(self.talks_about("See #30.", closed_at=None)))
+
+    def test_a_part_of_the_linked_job_counts_even_when_finished(self):
+        fake = self.talks_about("See #30.")
+        fake.issues[30]["parent_issue_url"] = "https://api.github.com/repos/%s/issues/12" % pr.DEFAULT_REPO
+        self.assertTrue(self.refuses_duet(fake))
+
+    def test_another_repos_issue_with_the_same_number_is_not_a_job(self):
+        for text in ("See vercel/next.js#30", "Fixes vercel/next.js#30", "[#30](https://github.com/vercel/next.js/issues/30)",
+                     "Part of [#30](https://github.com/vercel/next.js/issues/30)"):
+            self.assertFalse(self.refuses_duet(self.talks_about(text, state="open", closed_at=None)), text)
+
+    def section(self, *parts, comments=(), claimed=("duet", "claude"), issues=None, claims=None):
+        """Section PR #24 for #12, claimed by one seat, with these part PRs already in its branch."""
+        fake = FakeGitHub(branch="section/x", comments=comments, body="Fixes #12\n%s\nRisky: yes" % built_by(*claimed),
+                          issues={12: {"labels": []}, **(issues or {})},
+                          issue_comments={12: claim(*claimed), **(claims or {})})
+        fake.parts["section/x"] = list(parts)
+        return fake
+
+    def builders(self, fake):
+        pr.api = fake
+        seats, provs = pr.builder_info(pr.DEFAULT_REPO, 24, "t")[:2]
+        return sorted(seats), sorted(provs)
+
+    BOTH = (["dot", "duet"], ["claude", "gpt"])
+
+    def test_a_section_counts_who_built_its_parts(self):
+        self.assertEqual(self.builders(self.section()), (["duet"], ["claude"]))
+        self.assertEqual(self.builders(self.section(part_pr(40, built_by("dot", "gpt")))), self.BOTH)
+        # The part PR has no builder lines, so the claim on the job that it names says it.
+        for text in ("Fixes #30", "Part of #30", "The job is #30."):
+            fake = self.section(part_pr(40, text), issues={30: {"labels": [], "state": "closed", "closed_at": "2026-12-26T10:00:00Z"}},
+                                claims={30: claim("dot", "gpt")})
+            self.assertEqual(self.builders(fake), self.BOTH, text)
+
+    def test_a_part_that_was_never_merged_did_not_build_the_section(self):
+        self.assertEqual(self.builders(self.section(part_pr(40, built_by("dot", "gpt"), merged=False))), (["duet"], ["claude"]))
+
+    def test_a_section_merged_into_this_one_brings_its_builders(self):
+        fake = self.section(part_pr(40, built_by("duet", "claude"), ref="section/y"))
+        fake.parts["section/y"] = [part_pr(41, built_by("dot", "gpt")), part_pr(42, built_by("duet", "claude"), ref="section/x")]
+        self.assertEqual(self.builders(fake), self.BOTH)
+        # A fork can call its branch anything.
+        fake.parts["section/x"][0]["head"]["repo"]["full_name"] = "someone/else"
+        self.assertEqual(self.builders(fake), (["duet"], ["claude"]))
+
+    def test_a_finished_part_issue_counts_and_an_open_one_does_not(self):
+        for state, home, expected in (("closed", pr.DEFAULT_REPO, self.BOTH), ("open", pr.DEFAULT_REPO, (["duet"], ["claude"])),
+                                      ("closed", "someone/else", (["duet"], ["claude"]))):
+            fake = self.section(issues={30: {"labels": [], "state": state, "closed_at": "2026-12-26T10:00:00Z"}},
+                                claims={30: claim("dot", "gpt")})
+            fake.subs[12] = [{"number": 30, "state": state, "repository_url": "https://api.github.com/repos/" + home}]
+            self.assertEqual(self.builders(fake), expected, (state, home))
+
+    def test_only_a_section_going_into_main_reads_its_parts(self):
+        fake = self.section(part_pr(40, built_by("dot", "gpt")))
+        fake.branch = "work"
+        fake.parts["work"] = fake.parts["section/x"]
+        self.assertEqual(self.builders(fake), (["duet"], ["claude"]))
+        fake.branch, fake.base = "section/x", "section/z"
+        self.assertEqual(self.builders(fake), (["duet"], ["claude"]))
+
+    def test_a_part_that_says_nowhere_who_built_it_is_refused(self):
+        for body, claims in (("", {}), ("Fixes #30", {}), ("Builder seat: dot", {}), ("Builder provider: gpt", {}),
+                             ("Fixes #30", {30: claim("dot", "gpt", assoc="NONE")})):
+            fake = self.section(part_pr(40, body), issues={30: {"labels": []}}, claims=claims)
+            code, _, err = run(fake, *L("critic", "dot-2", "gpt"))
+            self.assertEqual((code, fake.posted), (1, []), body)
+            self.assertIn("Cannot tell who built part PR #40", err)
+
+    def test_a_person_can_have_built_a_part(self):
+        fake = self.section(part_pr(40, "Fixes #30"), issues={30: {"labels": [{"name": "who:human"}]}}, claims={30: []})
+        self.assertEqual(self.builders(fake), (["duet"], ["claude", "human"]))
+
+    def test_unreadable_parts_are_refused(self):
+        for broken in ("/pulls?state=closed", "/sub_issues"):
+            for answer in ("error", "not a list"):
+                fake = self.section(part_pr(40, built_by("dot", "gpt")))
+
+                def api(method, path, token, body=None, fake=fake):
+                    if broken in path:
+                        if answer == "error":
+                            raise pr.Refused("GitHub said 502", 502)
+                        return {}
+                    return fake(method, path, token, body)
+
+                code, _, err = run(api, *L("critic", "dot-2", "gpt"))
+                self.assertEqual((code, fake.posted), (1, []), broken)
+                self.assertIn("Could not read who built the parts", err)
+
+    def not_covered(self, fake):
+        """What the gate says no reviewer from another company has checked, by role."""
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        return re.findall(r"risky \((\w+)\).*Not covered yet: what (.*) built", out)
+
+    def passes(self, *who):
+        return [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
+                for n, (seat, provider) in enumerate(who, 1) for i, role in enumerate(pr.GATE_ROLES)]
+
+    def test_two_companies_built_it_so_fresh_seats_of_both_can_check_it(self):
+        part = part_pr(40, built_by("dot", "gpt"))
+        for who, left in (((("duet-26", "claude"), ("dot-2", "gpt")), None),
+                          ((("duet-26", "claude"), ("duet-27", "claude")), "claude"),
+                          ((("dot-2", "gpt"), ("dot-3", "gpt")), "gpt"),
+                          ((("grok", "grok"), ("duet-26", "claude")), None),
+                          ((("boss", "human"), ("duet-26", "claude")), None)):
+            fake = self.section(part, comments=self.passes(*who))
+            self.assertEqual(self.not_covered(fake), [(r, left) for r in pr.GATE_ROLES] if left else [], who)
+        for seat, provider in (("dot", "gpt"), ("duet", "claude")):
+            self.assertEqual(run(self.section(part), *L("critic", seat, provider))[0], 1, seat)
+        for seat, provider in (("dot-2", "gpt"), ("duet-26", "claude")):
+            code, _, err = run(self.section(part), *L("critic", seat, provider))
+            self.assertEqual(code, 0, err)
+
+    def test_a_third_review_must_cover_what_is_left(self):
+        part = part_pr(40, built_by("dot", "gpt"))
+        two = self.passes(("duet-26", "claude"), ("duet-27", "claude"))
+        code, _, err = run(self.section(part, comments=two), *L("critic", "duet-28", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("another company than claude", err)
+        code, _, err = run(self.section(part, comments=two), *L("critic", "dot-2", "gpt"))
+        self.assertEqual(code, 0, err)
+        both = self.passes(("duet-26", "claude"), ("dot-2", "gpt"))
+        self.assertEqual(run(self.section(part, comments=both), *L("critic", "grok", "grok"))[0], 1)
+
+    def test_one_company_built_every_part_so_it_still_needs_another(self):
+        part = part_pr(40, built_by("duet-3", "claude"))
+        own = self.passes(("duet-26", "claude"), ("duet-27", "claude"))
+        self.assertEqual(self.not_covered(self.section(part, comments=own)), [(r, "claude") for r in pr.GATE_ROLES])
+        mixed = self.passes(("duet-26", "claude"), ("dot", "gpt"))
+        self.assertEqual(self.not_covered(self.section(part, comments=mixed)), [])
 
 
 if __name__ == "__main__":
