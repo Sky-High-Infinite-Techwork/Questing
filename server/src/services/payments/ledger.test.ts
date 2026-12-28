@@ -6,7 +6,8 @@ import { withTestSite } from "../../../../tests/payments-ledger.ts";
 import { startRound } from "../../../deploy/test/test-data.ts";
 import type { Hold } from "../slots.ts";
 import { createDatabaseLedger } from "./database-ledger.ts";
-import { createMemoryLedger, type Ledger } from "./ledger.ts";
+import { createMemoryLedger, MaybeSaved, type Ledger } from "./ledger.ts";
+import { createTestPayments, type PaymentControl } from "./stand-in.ts";
 
 const held = (id: string, cents = 100): Hold => ({ id, cents, state: "held" });
 const read = (ledger: Ledger, id: string) => ledger.change(id, (hold) => hold);
@@ -74,28 +75,121 @@ await withTestSite(async (db, connectAgain) => {
     });
   }
 
-  await test("a save whose answer got lost still counts as saved", async () => {
-    let losesNext = false;
+  /**
+   * The same database, but its next transaction loses its answer after `then` has run. With
+   * undoNext, that transaction is undone first.
+   */
+  function losingAnswers() {
     const transaction = db.$transaction.bind(db);
-    const losingAnswers = new Proxy(db, {
+    let then: (() => Promise<unknown>) | null = null;
+    let undo = false;
+    let down = false;
+    const client = new Proxy(db, {
       get(target, name): unknown {
-        if (name !== "$transaction" || !losesNext) return Reflect.get(target, name);
-        losesNext = false;
+        if (name !== "$transaction") return Reflect.get(target, name);
         return async (...args: Parameters<typeof transaction>) => {
-          await transaction(...args);
+          if (down) throw new Error("no connection");
+          const next = then;
+          then = null;
+          if (!next) return transaction(...args);
+          const [work, options] = args;
+          const undoes = undo;
+          undo = false;
+          const ended = transaction(async (tx) => {
+            await work(tx);
+            if (undoes) throw new Error("undone");
+          }, options);
+          await (undoes ? assert.rejects(ended, /undone/) : ended);
+          await next();
           throw new Error("connection lost");
         };
       },
     });
-    const ledger = createDatabaseLedger(losingAnswers);
-    losesNext = true;
+    return {
+      ledger: createDatabaseLedger(client),
+      loseNext: (afterSave: () => Promise<unknown> = () => Promise.resolve()) => {
+        then = afterSave;
+      },
+      undoNext: () => {
+        undo = true;
+      },
+      setDown: (now: boolean) => {
+        down = now;
+        return Promise.resolve();
+      },
+    };
+  }
+
+  await test("a save whose answer got lost still counts as saved", async () => {
+    const { ledger, loseNext } = losingAnswers();
+    loseNext();
     assert.deepEqual(await ledger.change("lost", () => held("lost")), held("lost"));
-    assert.equal(losesNext, false);
     assert.deepEqual(await read(database, "lost"), held("lost"));
 
     // Nothing was saved, so there is nothing to find and the error is told.
-    losesNext = true;
+    loseNext();
     await assert.rejects(read(ledger, "nobody"), /connection lost/);
+  });
+
+  await test("it still counts when another server changed the hold before we looked", async () => {
+    const { ledger, loseNext } = losingAnswers();
+    const captured: Hold = { id: "passed on", cents: 100, state: "captured", paidTo: null };
+    const paid: Hold = { ...captured, paidTo: "worker" };
+    await database.change("passed on", () => held("passed on"));
+    loseNext(() => database.change("passed on", () => paid));
+    let runs = 0;
+    const capture = () => {
+      runs += 1;
+      return captured;
+    };
+    assert.deepEqual(await ledger.change("passed on", capture), captured);
+    assert.equal(runs, 1);
+    assert.deepEqual(await read(database, "passed on"), paid);
+  });
+
+  await test("when the database can't be asked, a save is told as unknown until it can", async () => {
+    const { ledger, loseNext, setDown } = losingAnswers();
+    loseNext(() => setDown(true));
+    const error: unknown = await ledger
+      .change("unknown", () => held("unknown"))
+      .catch((thrown: unknown) => thrown);
+    assert.ok(error instanceof MaybeSaved);
+    await assert.rejects(error.wasSaved(), /no connection/);
+    await setDown(false);
+    assert.equal(await error.wasSaved(), true);
+  });
+
+  await test("a save that was undone is not counted, even when the hold looks the same since", async () => {
+    const { ledger, loseNext, undoNext, setDown } = losingAnswers();
+    const makeSame = () => database.change("undone", () => held("undone"));
+    undoNext();
+    loseNext(makeSame);
+    await assert.rejects(
+      ledger.change("undone", () => held("undone")),
+      /connection lost/,
+    );
+    undoNext();
+    loseNext(() => setDown(true));
+    const error: unknown = await ledger
+      .change("undone", () => held("undone", 200))
+      .catch((thrown: unknown) => thrown);
+    await setDown(false);
+    assert.ok(error instanceof MaybeSaved);
+    assert.equal(await error.wasSaved(), false);
+  });
+
+  await test("a decline that was saved without an answer declines only that hold", async () => {
+    const { ledger, loseNext, setDown } = losingAnswers();
+    const controls: PaymentControl[] = [{ do: "decline_next", call: "hold" }];
+    const payments = createTestPayments(ledger, () => controls.splice(0));
+    // Nothing goes wrong until the hold itself, because taking this control asks no ledger.
+    loseNext(() => setDown(true));
+    await assert.rejects(payments.hold("first", 100), MaybeSaved);
+    await assert.rejects(payments.hold("second", 100), /no connection/);
+    await setDown(false);
+    const second = await payments.hold("second", 100);
+    assert.equal((await payments.readHold(second))?.state, "held");
+    await assert.rejects(payments.hold("first", 100), { reason: "declined" });
   });
 
   await test("a save that failed is told, and the hold is as it was", async () => {

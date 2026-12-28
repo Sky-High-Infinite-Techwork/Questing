@@ -1,13 +1,13 @@
 // The pretend payments service, and the controls that make it fail. No real money ever moves here.
 import { ServiceRefusal, type Hold, type Services } from "../slots.ts";
-import type { Ledger } from "./ledger.ts";
+import { MaybeSaved, type Ledger } from "./ledger.ts";
 
 type Payments = Services["payments"];
 
 /**
  * What a test can ask for. Each one counts for calls that start after it, and is used once, except
  * repeat_error, which lasts. One that couldn't do its job, because the ledger failed, waits for
- * the next call. Calls take turns, so one still waiting for its turn hasn't started. When a decline
+ * the next call. If nobody can say whether it did, the next call finds that out first. Calls take turns, so one still waiting for its turn hasn't started. When a decline
  * and a lost reply wait for the same call, that one call uses both.
  */
 export type PaymentControl =
@@ -30,13 +30,26 @@ export function createTestPayments(
   takeControls: TakeControls = () => [],
 ): Payments {
   const waiting: PaymentControl[] = [];
+  // Controls taken by a call that may or may not have been saved.
+  const unsure: { control: PaymentControl; wasSaved: () => Promise<boolean> }[] = [];
   // Once a control names a hold that isn't there, every call fails, so a typo can't hide.
   let mistake: Error | null = null;
 
   let lastTurn: Promise<unknown> = Promise.resolve();
 
+  /** Puts back a control whose call failed, unless its work was saved after all. */
+  function putBack(control: PaymentControl, error: unknown) {
+    if (error instanceof MaybeSaved) unsure.push({ control, wasSaved: error.wasSaved });
+    else waiting.push(control);
+  }
+
   /** Takes the new controls and ends holds. If the ledger fails, the next call tries again. */
   async function takeIn() {
+    for (let next = unsure[0]; next; next = unsure[0]) {
+      const used = await next.wasSaved();
+      unsure.shift();
+      if (!used) waiting.push(next.control);
+    }
     waiting.push(...(await takeControls()));
     for (;;) {
       const next = waiting.find((control) => control.do === "expire");
@@ -70,7 +83,7 @@ export function createTestPayments(
         }),
       );
     } catch (error) {
-      if (taken && !(error instanceof ServiceRefusal)) waiting.push(taken);
+      if (taken && !(error instanceof ServiceRefusal)) putBack(taken, error);
       throw error;
     }
   }
@@ -93,7 +106,7 @@ export function createTestPayments(
     } catch (error) {
       // A lost no looks the same as a lost yes. After any other error there is no answer to lose.
       if (!(error instanceof ServiceRefusal)) {
-        waiting.push(loss);
+        putBack(loss, error);
         throw error;
       }
     }
