@@ -1,4 +1,4 @@
-// Exercise the four provider slots without real deliveries or charges.
+// Exercise the provider slots without real deliveries or charges.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -254,11 +254,44 @@ await test("forgetting a person deletes all their ID checks and nobody else's", 
   assert.equal(await identity.newestCheck("person"), null);
 });
 
-await test("separate fixtures never share messages, ID checks or holds", async () => {
+await test("one key sends one email, however often it is repeated", async () => {
+  const {
+    services: { email },
+    emails,
+  } = fakeServices();
+  const message = { to: "person@example.com", subject: "Your copy", text: "Here is the link." };
+  await Promise.all([email.send("copy", message), email.send("copy", { ...message })]);
+  assert.deepEqual(emails, [{ key: "copy", ...message }]);
+
+  for (const change of [{ to: "other@example.com" }, { subject: "New" }, { text: "New" }]) {
+    await assert.rejects(email.send("copy", { ...message, ...change }), refusal("invalid"));
+  }
+  await assert.rejects(email.send(" ", message), refusal("invalid"));
+  assert.equal(emails.length, 1);
+
+  await email.send("copy again", message);
+  assert.deepEqual(
+    emails.map(({ key }) => key),
+    ["copy", "copy again"],
+  );
+});
+
+await test("each town has its own weather, and it can change", async () => {
+  const { services, weather } = fakeServices();
+  weather.set("Afton", "snow");
+  assert.equal(await services.weather.now("Afton"), "snow");
+  assert.equal(await services.weather.now("Thayne"), "clear");
+  weather.set("Afton", "rain");
+  assert.equal(await services.weather.now("Afton"), "rain");
+});
+
+await test("separate fixtures never share messages, weather, ID checks or holds", async () => {
   const a = fakeServices();
   const b = fakeServices();
   await a.services.sms.sendCode("phone", "sample");
   await a.services.push.send("person", "New offer");
+  await a.services.email.send("key", { to: "person@example.com", subject: "Hi", text: "Hello" });
+  a.weather.set("Afton", "snow");
   assert.deepEqual(a.texts, [{ phone: "phone", code: "sample" }]);
   assert.deepEqual(a.notifications, [{ person: "person", message: "New offer" }]);
   await a.services.identity.openPage("person");
@@ -266,25 +299,32 @@ await test("separate fixtures never share messages, ID checks or holds", async (
   assert.equal(await b.services.identity.newestCheck("person"), null);
   assert.deepEqual(b.texts, []);
   assert.deepEqual(b.notifications, []);
+  assert.deepEqual(b.emails, []);
+  assert.equal(await b.services.weather.now("Afton"), "clear");
   const id = await a.services.payments.hold("job", 100);
   await assert.rejects(b.services.payments.capture(id), /unknown/);
 });
 
 await test("outages reject without effects and recovery allows a retry", async () => {
-  const { services, offline, idChecks, texts, notifications, payouts } = fakeServices();
+  const { services, offline, idChecks, texts, notifications, emails, payouts } = fakeServices();
   const id = await services.payments.hold("job", 100);
   await services.payments.capture(id);
-  offline.add("payments").add("sms").add("push").add("identity");
+  offline.add("payments").add("sms").add("push").add("email").add("weather").add("identity");
   await assert.rejects(services.payments.payout(id, "worker"), outage);
   await assert.rejects(services.payments.findHold("job"), outage);
   await assert.rejects(services.payments.readHold(id), outage);
   await assert.rejects(services.sms.sendCode("phone", "sample"), /offline/);
   await assert.rejects(services.push.send("person", "Hello"), /offline/);
+  const message = { to: "person@example.com", subject: "Hi", text: "Hello" };
+  await assert.rejects(services.email.send("key", message), outage);
+  await assert.rejects(services.weather.now("Afton"), outage);
   await assert.rejects(services.identity.openPage("person"), /offline/);
   await assert.rejects(services.identity.newestCheck("person"), /offline/);
   assert.equal(idChecks.size, 0);
-  assert.deepEqual([texts, notifications, payouts], [[], [], []]);
+  assert.deepEqual([texts, notifications, emails, payouts], [[], [], [], []]);
   offline.clear();
+  await services.email.send("key", message);
+  assert.deepEqual(emails, [{ key: "key", ...message }]);
   await services.payments.payout(id, "worker");
   assert.equal(payouts.length, 1);
 });
