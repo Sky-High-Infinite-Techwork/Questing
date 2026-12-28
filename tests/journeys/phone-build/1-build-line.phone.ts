@@ -1,4 +1,4 @@
-// The line on Profile says the app and the server are the same version, says so when there is no
+// The line on the welcome says the app and the server are the same version, says so when there is no
 // signal, and puts itself right when the signal is back.
 import type { PhoneJourney } from "../phone-journey.ts";
 

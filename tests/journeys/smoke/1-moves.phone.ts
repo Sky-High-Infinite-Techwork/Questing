@@ -3,9 +3,12 @@
 import assert from "node:assert/strict";
 
 import type { PhoneJourney } from "../phone-journey.ts";
+import { logIn } from "../phone-log-in.ts";
+import { people } from "../seed/world.ts";
 
 export const journey: PhoneJourney = async (phone) => {
   phone.openApp();
+  await logIn(phone, people.sam);
   await phone.taps("smoke/home.yaml");
   const still = await phone.watchForMovement("still");
   assert.ok(still.includes(false), "Home moved with Reduce Motion on.");
