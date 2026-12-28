@@ -197,6 +197,14 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
       ({ status, said } = await start());
     }
     hasHelper = true;
+    // Trial for issue 427: when Maestro tapped, so it can be laid beside what the app felt.
+    for (const log of globSync("**/maestro.log", { cwd: out })) {
+      const lines = readFileSync(join(out, log), "utf8").split("\n");
+      const about =
+        /Launching app|Try tapping|changed in the UI|Retrying|Not found|COMPLETED|FAILED/;
+      for (const line of lines.filter((words) => about.test(words)))
+        console.info(`maestro ${hideCodes(line, codes()).slice(0, 200)}`);
+    }
     if (status !== 0) {
       printLogs(out);
       printWhatHappened(out, relay.seen.slice(askedBefore), phone);

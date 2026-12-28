@@ -3,6 +3,8 @@
 import Constants from "expo-constants";
 import { AppState } from "react-native";
 
+import { note } from "./trace";
+
 const { commit, serverUrl } = Constants.expoConfig?.extra as { commit: string; serverUrl: string };
 
 function askForCommit() {
@@ -12,5 +14,6 @@ function askForCommit() {
 
 askForCommit();
 AppState.addEventListener("change", (state) => {
+  note(`app is ${state}`);
   if (state === "active") askForCommit();
 });

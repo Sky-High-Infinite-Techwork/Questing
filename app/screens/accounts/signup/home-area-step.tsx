@@ -3,6 +3,7 @@ import { serviceTowns } from "@questing/shared/service-area";
 import { useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
+import { note } from "../../../journey/trace";
 import { TabIcon } from "../../../shell/tab-icons";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
@@ -137,11 +138,13 @@ function NotThereYet({ joinWaitlist, onBack }: { joinWaitlist: JoinWaitlist; onB
   const isSending = useRef(false);
 
   async function join() {
+    note(isSending.current ? "join ignored, already sending" : "join");
     if (isSending.current) return;
     isSending.current = true;
     setNotice(null);
     setProgress("sending");
     const answer = await joinWaitlist({ town: ELSEWHERE });
+    note(`join answer: ${answer.ok ? "ok" : answer.code}`);
     isSending.current = false;
     setProgress(answer.ok ? "joined" : "not joined");
     if (!answer.ok) setNotice(problem(answer));

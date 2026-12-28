@@ -1,0 +1,24 @@
+# Gets to "That didn't send", from the town step or from a round that failed.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Step . of ."
+- runFlow:
+    when:
+      visible: "I live in Lincoln County"
+    commands:
+      - tapOn: "I live in Lincoln County"
+      - extendedWaitUntil:
+          visible: 'Where do you live\?'
+          timeout: 20000
+- scrollUntilVisible:
+    element: "I live somewhere else"
+- tapOn: "I live somewhere else"
+- extendedWaitUntil:
+    visible: "We’re not there yet"
+    timeout: 20000
+- tapOn: "Join the waitlist"
+- extendedWaitUntil:
+    visible: "That didn.t send.*"
+    timeout: 60000

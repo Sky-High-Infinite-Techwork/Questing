@@ -72,6 +72,7 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
     const header = incoming.headers["x-questing-app-commit"];
     const appCommit = typeof header === "string" ? header : undefined;
     seen.push({ method, path, appCommit });
+    console.info(`${new Date().toISOString()} relay: ${method} ${path}`);
     const losesReply = losesNextReply || losesReplies;
     losesNextReply = false;
 
@@ -117,6 +118,11 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
       // "localhost" on a phone can mean either address.
       for (const host of ["127.0.0.1", "::1"]) {
         const server = createServer(pass).listen(port, host);
+        server.on("connection", ({ remotePort }) => {
+          console.info(
+            `${new Date().toISOString()} relay: connection ${String(remotePort)} on ${host}`,
+          );
+        });
         try {
           await once(server, "listening");
           servers.push(server);

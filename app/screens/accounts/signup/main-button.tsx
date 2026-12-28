@@ -1,6 +1,7 @@
 // The buttons on the sign-up screens: the big one, and a quieter one beside it.
 import { Pressable, StyleSheet } from "react-native";
 
+import { note } from "../../../journey/trace";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 
@@ -19,7 +20,16 @@ export function MainButton({ label, onPress, isReady = true, isBusy = false }: P
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ busy: isBusy }}
-      onPress={onPress}
+      onPressIn={() => {
+        note(`press in: ${label}`);
+      }}
+      onPressOut={() => {
+        note(`press out: ${label}`);
+      }}
+      onPress={() => {
+        note(`press: ${label}`);
+        onPress();
+      }}
       style={({ pressed }) => [
         styles.button,
         isBright ? mainButton : { backgroundColor: colors.disabled },

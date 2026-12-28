@@ -9,6 +9,7 @@ import {
 import { appVersion } from "@questing/shared/app-version";
 import Constants from "expo-constants";
 
+import { note } from "../journey/trace";
 import { contracts, type ActionName, type ContractOf } from "./contracts";
 
 /** No answer came back. The server may still have done it, so an action must be safe to repeat. */
@@ -112,9 +113,14 @@ async function post(
     timer.abort();
   }, longestWaitMs);
   try {
+    note(`fetch ${url}`);
     const response = await fetch(url, { method: "POST", headers, body, signal: timer.signal });
+    note(`fetch answered ${String(response.status)}`);
     return { body: await response.text() };
-  } catch {
+  } catch (error) {
+    note(
+      `fetch failed: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`,
+    );
     return null;
   } finally {
     clearTimeout(timeout);

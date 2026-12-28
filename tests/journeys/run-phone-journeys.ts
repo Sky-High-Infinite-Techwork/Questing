@@ -33,7 +33,7 @@ function busiest(): string {
   return `This machine's load: ${load.join(" ")}. Busiest: ${names.join(", ") || "nothing"}`;
 }
 
-const files = globSync("*/*.phone.ts", { cwd: import.meta.dirname }).sort();
+const files = globSync("trial/*.phone.ts", { cwd: import.meta.dirname }).sort();
 if (files.length === 0) throw new Error("No phone journeys were found, so nothing was proven.");
 console.info(`Phone journeys on ${kind}:\n${files.map((file) => `- ${file}`).join("\n")}`);
 

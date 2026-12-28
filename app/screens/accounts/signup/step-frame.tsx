@@ -17,6 +17,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { note } from "../../../journey/trace";
 import { useSpring } from "../../../theme/motion";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
@@ -87,6 +88,12 @@ export function StepFrame(props: Props) {
   return (
     <KeyboardAvoidingView
       behavior="padding"
+      onTouchStartCapture={({ nativeEvent }) => {
+        note(`touch at ${String(nativeEvent.pageX)},${String(nativeEvent.pageY)}`);
+      }}
+      onTouchCancelCapture={() => {
+        note("touch cancelled");
+      }}
       style={[styles.screen, { backgroundColor: colors.background, paddingTop: top + 4 }]}
     >
       <View style={styles.top}>
