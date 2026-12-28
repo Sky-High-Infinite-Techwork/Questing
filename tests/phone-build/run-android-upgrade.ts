@@ -15,9 +15,9 @@ if (!device || !older || !newer || !proof) {
 }
 const { id, commit, buildNumber } = readSettings(process.env);
 const phone = phones.android(device, newer);
-const run = (program: string, ...words: string[]) =>
-  execFileSync(program, words, { encoding: "utf8", timeout: 180_000 });
-const adb = (...words: string[]) => run("adb", "-s", device, ...words);
+const run = (program: string, words: string[], timeout = 180_000) =>
+  execFileSync(program, words, { encoding: "utf8", timeout });
+const adb = (...words: string[]) => run("adb", ["-s", device, ...words]);
 const installedBuild = () =>
   Number(/versionCode=(\d+)/.exec(adb("shell", "dumpsys", "package", id))?.[1]);
 const waitForVersion = (version: string) => {
@@ -30,9 +30,7 @@ const waitForVersion = (version: string) => {
 };
 
 // Only a simulated phone allows this. It lets the run look inside the app's own folder.
-await turnOnRoot((words, timeout) =>
-  execFileSync("adb", ["-s", device, ...words], { encoding: "utf8", timeout }),
-);
+await turnOnRoot((words, timeout) => run("adb", ["-s", device, ...words], timeout));
 phone.setReduceMotion(true);
 phones.android(device, older).installFresh();
 const olderBuild = installedBuild();
