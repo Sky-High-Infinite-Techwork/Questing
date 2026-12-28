@@ -1,0 +1,697 @@
+"""Offline tests for wake.py. Run: python3 tools/post-result/test_wake.py"""
+import argparse
+import contextlib
+import http.client
+import io
+import itertools
+import os
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+from urllib.error import HTTPError, URLError
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wake  # noqa: E402
+
+HEAD = "a" * 40
+
+
+def ago(minutes):
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+GREEN = [{"name": n, "status": "completed", "conclusion": "success"} for n in ("soft-checks", "full-checks")]
+PHONES = [{"name": n, "status": "in_progress", "conclusion": None} for n in wake.pr.PHONE_CHECKS]
+IDS = itertools.count(1)
+
+
+def comment(body, minutes_ago=0, who="MEMBER"):
+    return {"id": next(IDS), "body": body, "author_association": who, "created_at": ago(minutes_ago)}
+
+
+def lease(seat, minutes_ago=0):
+    return comment("%s\nSeat: %s\nProvider: gpt" % (wake.pr.lease_marker("critic", HEAD), seat), minutes_ago)
+
+
+def result(seat, minutes_ago=60, role="critic"):
+    return comment("%s\nSeat: %s\nProvider: gpt\nModel: gpt-6\nVerdict: pass\nFinal: yes\n"
+                   "Full checks: green\nPath: the whole one\nErrors tried: two\nNot tested: nothing" %
+                   (wake.pr.result_marker(role, HEAD, seat), seat), minutes_ago)
+
+
+DOT_BUILT = {"body": "Builder seat: dot", "claim": "Builder seat: dot"}
+BY_HAND = "[wake dot] Please review PR #28 as seat dot, provider gpt, for the critic role. Head %s. Round 1." % HEAD
+
+
+def ask(minutes_ago=0, to="dot", sha=HEAD, who="MEMBER"):
+    """An ask that this tool wrote."""
+    fields = dict(pr=28, to=to, sender="grok", sha=sha, round=1, roles=["critic"], details=None)
+    return comment(wake.build_ask(argparse.Namespace(**fields)), minutes_ago, who)
+
+
+class Board:
+    """A fake GitHub that remembers every change, in order."""
+
+    def __init__(self, comments=(), labels=(), checks=GREEN, base="main", draft=False, state="open", paused=(),
+                 body="Builder seat: duet\nBuilder provider: claude", claim="Builder seat: duet", risky=False):
+        self.claims = [comment("[claim]\n" + claim)] if claim else []
+        self.comments, self.checks, self.paused, self.changes = list(comments), checks, paused, []
+        self.pull = {"head": {"sha": HEAD}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft,
+                     "body": body + ("\nRisky: yes" if risky else "") + "\n\nFixes #5",
+                     "labels": [{"name": n} for n in labels]}
+
+    def __call__(self, method, path, token, body=None):
+        if path == "/graphql":
+            raise wake.pr.Refused("blocked", status=403)
+        if method != "GET":
+            self.changes.append((method, path.split("/issues/28/")[1], body))
+            return {"html_url": "https://example.test/1", "id": 2}
+        if "labels=pause-all" in path:
+            return [{"number": n} for n in self.paused]
+        if "/check-runs" in path:
+            return {"total_count": len(self.checks), "check_runs": self.checks}
+        if "/issues/5/comments" in path:
+            return self.claims
+        if path.endswith("/issues/5"):
+            return {"number": 5, "body": "", "labels": []}
+        if "/timeline" in path or "/files" in path:
+            return []
+        if "/comments" in path:
+            return self.comments
+        if path.endswith("/pulls/28"):
+            return self.pull
+        raise AssertionError("unexpected call " + path)
+
+
+class Live(Board):
+    """A board where changes stick, and one chosen step breaks once: (step, error, whether it went through anyway)."""
+    fail = None
+
+    def __call__(self, method, path, token, body=None):
+        if method == "GET" or path == "/graphql":
+            return super().__call__(method, path, token, body)
+        broken = self.fail if self.fail and self.fail[0] == len(self.changes) else None
+        if broken:
+            self.fail = None
+        if not broken or broken[2]:
+            answer = super().__call__(method, path, token, body)
+            if path.endswith("/comments"):
+                self.comments.append(comment(body["body"]))
+            elif method == "DELETE":
+                self.pull["labels"] = [n for n in self.pull["labels"] if n["name"] != "wake:duet"]
+            else:
+                self.pull["labels"] = self.pull["labels"] + [{"name": n} for n in body["labels"]]
+        if broken:
+            raise broken[1]
+        return answer
+
+
+def run(board, *args):
+    out = io.StringIO()
+    with mock.patch.object(wake.pr, "api", board), mock.patch.object(wake.pr, "get_token", lambda: "t"), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        try:
+            code = wake.main(list(args))
+        except SystemExit as stop:  # argparse
+            code = stop.code
+    return code, out.getvalue()
+
+
+def send(board, to="dot", sender="duet", **more):
+    fields = dict({"pr": "28", "sha": HEAD, "to": to, "from": sender, "round": "1"}, **more)
+    args = [x for k, v in fields.items() if v is not None for x in ("--" + k, v)]
+    return run(board, "send", *args)
+
+
+class SendTests(unittest.TestCase):
+    def refused(self, board, says, **more):
+        code, out = send(board, **more)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn(says, out)
+        self.assertEqual(board.changes, [])
+
+    def refused_again(self, board, **more):
+        board.changes = []
+        self.refused(board, "was already asked", **more)
+
+    def test_dot_gets_the_label_first_then_a_complete_ask(self):
+        board = Board()
+        self.assertEqual(send(board)[0], 0)
+        self.assertEqual([c[1] for c in board.changes], ["labels", "comments"])
+        first = board.changes[1][2]["body"].split("\n")[0]
+        for part in ("[wake dot]", "PR #28", "critic, shield and probe roles", "Head " + HEAD, "Round 1.", "green"):
+            self.assertIn(part, first)
+
+    def test_dot_label_already_on_is_left_alone(self):
+        board = Board(labels=["wake:dot"])
+        self.assertEqual(send(board)[0], 0)
+        self.assertEqual([c[1] for c in board.changes], ["comments"])
+
+    def test_duet_gets_the_ask_first_and_a_fresh_label(self):
+        board = Board(labels=["wake:duet"], **DOT_BUILT)
+        self.assertEqual(send(board, to="duet", sender="dot")[0], 0)
+        self.assertEqual([c[:2] for c in board.changes],
+                         [("DELETE", "labels/wake%3Aduet"), ("POST", "comments"), ("POST", "labels")])
+
+    def test_a_failed_step_is_reported_and_a_retry_finishes_the_job(self):
+        """Break each step in turn, both when GitHub refuses it and when it goes through but the answer is lost."""
+        for to, labels in (("duet", ["wake:duet"]), ("duet", []), ("dot", []), ("grok", [])):
+            sender, built = ("dot", DOT_BUILT) if to == "duet" else ("duet", {})
+            clean = Board(labels=labels, **built)
+            self.assertEqual(send(clean, to=to, sender=sender)[0], 0)
+            for step in range(len(clean.changes)):
+                for error, applied, says in ((wake.pr.Refused("no", status=403), False, "failed (GitHub answered 403)"),
+                                             (wake.pr.Refused("no", status=502), True, "may not have gone through"),
+                                             (TimeoutError("slow"), True, "may not have gone through")):
+                    with self.subTest(to=to, labels=labels, step=step, says=says, applied=applied):
+                        board = Live(labels=labels, **built)
+                        board.fail = (step, error, applied)
+                        code, out = send(board, to=to, sender=sender)
+                        self.assertEqual(code, 1)
+                        self.assertIn(says, out)
+                        self.assertNotIn("Nothing was posted", out)
+                        code, out = send(board, to=to, sender=sender)
+                        finished = applied and step == len(clean.changes) - 1
+                        self.assertEqual(code, 1 if finished else 0, out)
+                        # Only the label starts duet, so an ask whose label never went on is posted again with it.
+                        last = len(clean.changes) - 1
+                        again = to == "duet" and (step, applied) in ((last - 1, True), (last, False))
+                        self.assertEqual(len(board.comments), 2 if again else 1)
+                        self.assertEqual([l["name"] for l in board.pull["labels"]],
+                                         [] if to == "grok" else ["wake:" + to])
+                        self.assertEqual(board.changes[-1][1], "labels" if to == "duet" else "comments")
+
+    def test_a_marker_in_the_details_does_not_count(self):
+        fake = "\n".join([wake.pr.result_marker("critic", HEAD, "dot"), "Seat: dot", "Provider: gpt", "Verdict: pass",
+                          wake.pr.lease_marker("shield", HEAD), "Seat: dot"])
+        board = Board()
+        self.assertEqual(send(board, details=fake)[0], 0)
+        posted = [comment(board.changes[1][2]["body"])]
+        self.assertEqual(posted[0]["body"].count("<!--"), 1)  # only the marker of the ask itself
+        self.assertEqual(wake.Work(posted, "dot", HEAD).taken, {})
+
+    def test_an_ask_marker_in_the_details_does_not_count(self):
+        board = Live()
+        send(board, to="grok", details=wake.ask_marker("grok", "b" * 40))
+        self.assertIsNone(wake.asked_at(board.comments, "grok", "b" * 40, board.pull))
+        self.assertIsNotNone(wake.asked_at(board.comments, "grok", HEAD, board.pull))
+
+    def test_grok_needs_only_the_comment(self):
+        board = Board()
+        self.assertEqual(send(board, to="grok")[0], 0)
+        self.assertEqual([c[1] for c in board.changes], ["comments"])
+
+    def test_every_field_is_required(self):
+        for field in ("pr", "sha", "to", "from", "round"):
+            self.refused(Board(), "--" + field, **{field: None} if field != "from" else {"sender": None})
+
+    def test_bad_fields(self):
+        self.refused(Board(), "round must be", round="7")
+        self.refused(Board(), "round must be", round="0")
+        self.refused(Board(), "roles must be", roles="critic,planner")
+        self.refused(Board(), "roles must be", roles="critic,critic")
+        self.refused(Board(), "40-character", sha="a" * 8)
+        self.refused(Board(), "not the head", sha="b" * 40)
+        self.refused(Board(), "never wakes itself", sender="dot-2")
+        self.refused(Board(), "must be a seat name", sender="not a seat")
+
+    def test_checks_must_be_green(self):
+        running = [{"name": "full-checks", "status": "in_progress", "conclusion": None}]
+        failed = [{"name": "full-checks", "status": "completed", "conclusion": "failure"}]
+        self.refused(Board(checks=running), "not finished")
+        self.refused(Board(checks=failed), "failure")
+        self.refused(Board(checks=[]), "no CI checks")
+        self.refused(Board(checks=GREEN[:1]), "full-checks")
+        self.refused(Board(checks=GREEN[1:]), "soft-checks")
+        self.refused(Board(checks=[dict(GREEN[0], conclusion="skipped"), GREEN[1]]), "soft-checks")
+        self.assertEqual(send(Board(), round="6")[0], 0)
+
+    def test_the_ask_does_not_wait_for_running_phones_and_says_so(self):
+        """One phone, both, or one queued: the first line is the same as with everything green, and one ask goes out."""
+        green = Live()
+        send(green)
+        first = green.comments[0]["body"].split("\n")[0]
+        for running in (PHONES, PHONES[:1], PHONES[1:], [dict(PHONES[0], status="queued"), PHONES[1]]):
+            with self.subTest(running):
+                done = [dict(p, status="completed", conclusion="success") for p in PHONES if p["name"] not in
+                        [r["name"] for r in running]]
+                board = Live(checks=GREEN + running + done)
+                self.assertEqual(send(board)[0], 0)
+                self.assertEqual([c[1] for c in board.changes], ["labels", "comments"])
+                body = board.comments[0]["body"]
+                self.assertEqual(body.split("\n")[0], first)
+                self.assertIn("Still running: %s. This PR can't merge until both simulated phones pass on this head."
+                              % " and ".join(r["name"] for r in running), body)
+                self.assertIn("Hold only the probe result until both have passed,", body)
+                self.assertTrue(body.endswith(wake.ask_marker("dot", HEAD)))
+                self.refused_again(board)
+
+    def test_a_finished_or_skipped_phone_leaves_the_ask_as_it_was(self):
+        green = Live()
+        send(green)
+        for end in ("success", "skipped"):
+            board = Live(checks=GREEN + [dict(p, status="completed", conclusion=end) for p in PHONES])
+            self.assertEqual(send(board)[0], 0)
+            self.assertEqual(board.comments[0]["body"], green.comments[0]["body"])
+
+    def test_a_failed_phone_stops_the_ask_even_while_the_other_runs(self):
+        for end in ("failure", "cancelled", "timed_out"):
+            for bad in (0, 1):
+                ended = dict(PHONES[bad], status="completed", conclusion=end)
+                self.refused(Board(checks=GREEN + [ended, PHONES[1 - bad]]), "ended with " + end)
+
+    def test_only_the_two_phones_may_still_run(self):
+        for name in ("soft-checks", "full-checks", "phone-journeys-needed", "phone-journeys-iphone-2", "other"):
+            others = [c for c in GREEN if c["name"] != name]
+            running = {"name": name, "status": "in_progress", "conclusion": None}
+            self.refused(Board(checks=others + PHONES + [running]), name + " (not finished)")
+        self.refused(Board(checks=GREEN[:1] + PHONES), "not finished")
+        self.refused(Board(checks=GREEN[1:] + PHONES), "not finished")
+        self.refused(Board(checks=[dict(GREEN[0], conclusion="skipped"), GREEN[1]] + PHONES), "soft-checks")
+
+    def test_the_probe_alone_waits_for_the_phones(self):
+        """Its result needs both phones, so an ask before that would wake a seat for nothing."""
+        self.refused(Board(checks=GREEN + PHONES), "phone-journeys-iphone (not finished)", roles="probe")
+        board = Live(checks=GREEN + PHONES)
+        self.assertEqual(send(board, roles="critic,shield")[0], 0)
+        self.assertIn("Still running", board.comments[0]["body"])
+        self.assertNotIn("probe", board.comments[0]["body"])
+
+    def test_after_early_reviews_a_rerun_phone_needs_only_the_missing_probe(self):
+        """The seat posted critic and shield while the phones ran, and its probe lease ran out."""
+        done = [ask(50), result("dot", 45), result("dot", 45, "shield")]
+        passed = [dict(p, status="completed", conclusion="success") for p in PHONES]
+        board = Live(done, labels=["wake:dot"], risky=True, checks=GREEN + passed)
+        self.refused(board, "already has this head")
+        self.assertEqual(send(board, roles="probe")[0], 0)
+        self.assertNotIn("Still running", board.comments[-1]["body"])
+        self.refused_again(board, roles="probe")
+
+    def test_a_fix_after_early_reviews_is_asked_for_again(self):
+        """A phone failed after the reviews. The old head can't be asked for again, and the new head can, once."""
+        reviewed = [ask(50)] + [result("dot", 45, role) for role in ("critic", "shield")]
+        failed = [dict(PHONES[0], status="completed", conclusion="failure")]
+        board = Live(reviewed, labels=["wake:dot"], risky=True, checks=GREEN + failed)
+        self.refused(board, "ended with failure", roles="probe")
+        new = "b" * 40
+        board.pull["head"] = {"sha": new}
+        board.checks = GREEN + PHONES
+        self.refused(board, "not the head", round="2")
+        self.assertEqual(send(board, sha=new, round="2")[0], 0)
+        self.assertIn("critic, shield and probe roles, marked final. Head %s. Round 2." % new,
+                      board.comments[-1]["body"])
+        self.refused_again(board, sha=new, round="2")
+
+    def test_phones_that_finish_between_two_reads_do_not_lose_the_ask(self):
+        class Finishes(Live):
+            def __call__(self, method, path, token, body=None):
+                answer = super().__call__(method, path, token, body)
+                if "/check-runs" in path:
+                    self.checks = GREEN + [dict(p, status="completed", conclusion="success") for p in PHONES]
+                return answer
+        board = Finishes(checks=GREEN + PHONES)
+        self.assertEqual(send(board)[0], 0)
+        self.assertNotIn("Still running", board.comments[0]["body"])
+
+    def test_a_push_during_the_checks_stops_the_ask(self):
+        class Moves(Board):
+            def __call__(self, method, path, token, body=None):
+                answer = super().__call__(method, path, token, body)
+                if "/check-runs" in path:
+                    self.pull["head"] = {"sha": "b" * 40}
+                return answer
+        self.refused(Moves(), "not the head")
+
+    def test_a_pr_that_can_not_be_reviewed(self):
+        self.refused(Board(draft=True), "draft")
+        self.refused(Board(state="closed"), "not open")
+        self.refused(Board(base="section/accounts"), "part PR")
+        self.refused(Board(paused=[9]), "pause-all")
+        self.refused(Board(body="Builder seat: dot-2"), "built this PR")
+
+    def test_who_built_it_comes_from_the_job_claim_like_the_lease(self):
+        self.refused(Board(claim="Builder seat: dot"), "built PR #28")
+        self.refused(Board(claim="Builder seat: dot-2"), "built this PR")
+        self.refused(Board(claim=None), "Nothing was posted")
+
+    def test_one_checker_does_not_fill_both_places_on_a_risky_pr(self):
+        one = [lease("duet-5")]
+        two = one + [lease("grok")]
+        self.assertEqual(send(Board(one, risky=True))[0], 0)
+        self.refused(Board(two, risky=True), "every critic place on this head is taken (duet-5, grok)")
+        self.assertEqual(send(Board(two, risky=True), roles="shield,probe")[0], 0)
+        self.refused(Board(one), "every critic place on this head is taken (duet-5)")
+        shield = [dict(c, body=c["body"].replace("role=critic", "role=shield")) for c in two]
+        self.refused(Board(shield, risky=True), "every shield place on this head is taken")
+
+    def test_a_result_fills_the_only_place_after_its_lease_ran_out(self):
+        self.refused(Board([result("duet-5")]), "already has 1 critic result")
+        self.assertEqual(send(Board([result("duet-5")], risky=True))[0], 0)
+
+    def test_an_empty_answer_is_a_named_step(self):
+        class Empty(Board):
+            def __call__(self, method, path, token, body=None):
+                answer = super().__call__(method, path, token, body)
+                return None if method == "POST" else answer
+        code, out = send(Empty(), to="grok")
+        self.assertEqual(code, 1)
+        self.assertIn("Posting the ask may not have gone through", out)
+
+    def test_an_empty_answer_for_the_pr_posts_nothing(self):
+        class Empty(Board):
+            def __call__(self, method, path, token, body=None):
+                return None if path.endswith("/pulls/28") else super().__call__(method, path, token, body)
+        self.refused(Empty(), "empty answer")
+        code, out = run(Empty(), "status", "--pr", "28", "--to", "dot")
+        self.assertEqual(code, 1)
+        self.assertIn("empty answer", out)
+
+    def test_a_failed_head_is_not_reviewed_again(self):
+        failed = result("duet-5")
+        failed["body"] = failed["body"].replace("Verdict: pass", "Verdict: fail")
+        self.refused(Board([failed], risky=True), "Review the fix on a new head")
+
+    def test_no_second_ask_for_the_same_head(self):
+        self.refused(Board([ask(90)], labels=["wake:dot"]), "was already asked")
+        self.refused(Board([lease("dot")]), "already has this head")
+        self.refused(Board([result("dot-2")]), "already has this head")
+
+    def test_only_a_waiting_ask_from_this_tool_blocks(self):
+        quoted = comment("This did not work:\n" + ask()["body"])
+        misplaced = comment(BY_HAND + " " + wake.ask_marker("dot", HEAD))
+        for old in (comment(BY_HAND), quoted, misplaced, ask(sha="b" * 40), ask(to="grok"), ask(who="NONE")):
+            for labels in ([], ["wake:dot"]):
+                with self.subTest(old["body"], labels=labels):
+                    self.assertEqual(send(Board([old], labels=labels))[0], 0)
+
+    def test_an_old_hand_written_ask_does_not_stop_a_retry(self):
+        """Round 6 of PR 157: the hand-written ask came before the label, so it had started nobody."""
+        for to, sender, built, step in (("dot", "duet", {}, 1), ("duet", "dot", DOT_BUILT, 1)):
+            with self.subTest(to=to):
+                by_hand = BY_HAND.replace("dot", to)
+                board = Live([comment(by_hand, 10)], **built)
+                board.fail = (step, wake.pr.Refused("no", status=403), False)
+                self.assertEqual(send(board, to=to, sender=sender)[0], 1)
+                self.assertEqual(send(board, to=to, sender=sender)[0], 0)
+                self.assertEqual(board.changes[-1][1], "labels" if to == "duet" else "comments")
+                self.refused_again(board, to=to, sender=sender)
+
+    def test_an_ask_to_duet_waits_only_while_its_label_is_on(self):
+        """The label going on starts duet, and duet takes it off once it has a lease."""
+        off, on = Live([ask(9, to="duet")], **DOT_BUILT), Board([ask(9, to="duet")], labels=["wake:duet"], **DOT_BUILT)
+        self.refused(on, "was already asked", to="duet", sender="dot")
+        self.assertEqual(run(off, "status", "--pr", "28", "--to", "duet")[0], 1)
+        self.assertEqual(send(off, to="duet", sender="dot")[0], 0)
+        code, out = run(off, "status", "--pr", "28", "--to", "duet")
+        self.assertEqual((code, out[:8]), (0, "Starting"))
+
+    def test_a_hand_written_ask_to_duet_costs_at_most_one_extra_wake(self):
+        by_hand = comment(BY_HAND.replace("dot", "duet").replace("gpt", "claude"), 3)
+        board = Live([by_hand], labels=["wake:duet"], **DOT_BUILT)
+        self.assertEqual(send(board, to="duet", sender="dot")[0], 0)
+        self.assertEqual([c[0] for c in board.changes], ["DELETE", "POST", "POST"])
+        self.refused_again(board, to="duet", sender="dot")
+
+    def test_an_ask_to_dot_waits_even_when_its_label_is_off(self):
+        self.refused(Board([ask(9)]), "was already asked")
+
+    def test_a_role_the_seat_left_can_be_asked_for_again_but_only_once(self):
+        """Dot posted one of three results on PR 157, and its other leases ran out."""
+        board = Live([ask(70), lease("dot", 65), result("dot")], labels=["wake:dot"], risky=True)
+        self.refused(board, "critic result by dot")
+        self.assertEqual(send(board, roles="shield,probe")[0], 0)
+        self.assertEqual([c[1] for c in board.changes], ["comments"])
+        board.changes = []
+        self.refused(board, "was already asked", roles="shield,probe")
+        self.refused(board, "was already asked", roles="probe")
+
+    def test_a_seat_that_is_still_working_is_left_alone(self):
+        for busy in ([lease("dot", 20)], [lease("dot", 40), result("dot", 3)]):
+            self.refused(Board([ask(50)] + busy, risky=True), "still working", roles="shield,probe")
+
+    def test_sending_twice_never_wakes_twice(self):
+        for old, labels, to in itertools.product(range(4), ([], ["wake:dot", "wake:duet"]), sorted(wake.SEATS)):
+            comments = [[], [comment(BY_HAND.replace("dot", to), 50)], [ask(50, to), lease(to, 45)],
+                        [ask(50, to), result(to, 40)]][old]
+            with self.subTest(to=to, labels=labels, old=old):
+                built = DOT_BUILT if to == "duet" else {}
+                board = Live(comments, labels=labels, risky=True, **built)
+                sender = "dot" if to == "duet" else "duet"
+                self.assertEqual(send(board, to=to, sender=sender, roles="shield,probe")[0], 0)
+                board.changes = []
+                self.refused(board, "was already asked", to=to, sender=sender, roles="shield,probe")
+
+    def test_a_lost_connection_while_reading_posts_nothing(self):
+        for error in (TimeoutError("slow"), http.client.IncompleteRead(b"")):
+            class Lost(Board):
+                def __call__(self, method, path, token, body=None):
+                    if "/issues/28/comments" in path:
+                        raise error
+                    return super().__call__(method, path, token, body)
+            self.refused(Lost(), "lost the connection")
+
+    def test_dry_run_posts_nothing(self):
+        board = Board()
+        code, out = run(board, "send", "--pr", "28", "--sha", HEAD, "--to", "dot", "--from", "duet", "--round", "2",
+                        "--details", "Only the README moved.", "--dry-run")
+        self.assertEqual((code, board.changes), (0, []))
+        self.assertIn("Round 2.", out)
+        self.assertIn("Only the README moved.", out)
+
+
+class WaitTests(unittest.TestCase):
+    def setUp(self):
+        self.board = Live(checks=[], paused=[])
+        self.elapsed = 0
+        self.sleeps = []
+        self.clock = mock.Mock()
+        self.clock.monotonic.side_effect = lambda: self.elapsed
+        # Keep every wait offline, including paths expected to stop immediately.
+        patch = mock.patch.object(wake, "time", self.clock, create=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def wait(self, advance=None, *extra):
+        def tick(seconds):
+            self.sleeps.append(seconds)
+            self.elapsed += seconds
+            if advance:
+                advance()
+        self.clock.sleep.side_effect = tick
+        return run(self.board, "send", "--wait", "--pr", "28", "--sha", HEAD, "--to", "dot", "--from", "duet",
+                   "--round", "6", *extra)
+
+    def stops(self, reason, advance=None):
+        code, out = self.wait(advance)
+        self.assertEqual(code, 1, out)
+        self.assertIn(reason, out)
+        self.assertEqual(self.board.changes, [])
+
+    def test_waits_for_both_checks_then_sends_one_marked_ask(self):
+        checks = iter([GREEN[1:], GREEN[:1], GREEN + [{"name": "other", "status": "queued"}], GREEN])
+        code, out = self.wait(lambda: setattr(self.board, "checks", next(checks)))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.sleeps), 4)
+        self.assertEqual([c[1] for c in self.board.changes], ["labels", "comments"])
+        body = self.board.comments[0]["body"]
+        self.assertIn("Round 6.", body)
+        self.assertTrue(body.endswith(wake.ask_marker("dot", HEAD)))
+
+    def test_failure_stops_even_while_another_check_runs(self):
+        self.board.checks = [{"status": "in_progress"}, dict(GREEN[1], conclusion="failure")]
+        self.stops("full-checks")
+        self.assertFalse(self.sleeps)
+
+    def test_the_review_gate_job_is_not_waited_for(self):
+        for job in ({"status": "in_progress"}, {"status": "completed", "conclusion": "failure"}):
+            with self.subTest(job):
+                self.board.checks, self.board.changes = GREEN + [dict(job, name="review-gate-run")], []
+                self.board.comments = []
+                code, out = self.wait()
+                self.assertEqual(code, 0, out)
+                self.assertFalse(self.sleeps)
+
+    def test_required_check_skipped_is_not_success(self):
+        self.board.checks = [GREEN[0], dict(GREEN[1], conclusion="skipped")]
+        self.stops("skipped")
+        self.assertFalse(self.sleeps)
+
+    def test_a_push_stops_the_wait(self):
+        self.stops("not the head", lambda: self.board.pull["head"].update(sha="b" * 40))
+        self.assertEqual(len(self.sleeps), 1)
+
+    def test_asks_when_soft_and_full_pass_and_does_not_wait_for_the_phones(self):
+        self.board.checks = [GREEN[0], dict(GREEN[1], status="in_progress", conclusion=None)] + PHONES
+
+        def finish_full():
+            if self.elapsed >= 4 * 60:
+                self.board.checks = GREEN + PHONES
+
+        code, out = self.wait(finish_full)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.elapsed, 4 * 60)
+        self.assertEqual([c[1] for c in self.board.changes], ["labels", "comments"])
+        self.assertIn("Still running: phone-journeys-iphone and phone-journeys-android.",
+                      self.board.comments[0]["body"])
+
+    def test_a_phone_that_fails_during_the_wait_stops_it(self):
+        self.board.checks = GREEN[:1] + PHONES
+        failed = dict(PHONES[1], status="completed", conclusion="failure")
+        self.stops("phone-journeys-android ended with failure",
+                   lambda: setattr(self.board, "checks", GREEN[:1] + [PHONES[0], failed]))
+        self.assertEqual(len(self.sleeps), 1)
+
+    def test_the_probe_alone_waits_27_minutes_for_a_phone_then_asks_once(self):
+        phone = dict(PHONES[0])
+        self.board.checks = GREEN + [phone]
+
+        def finish_phone():
+            if self.elapsed >= 27 * 60:
+                phone.update(status="completed", conclusion="success")
+
+        code, out = self.wait(finish_phone, "--roles", "probe")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.elapsed, 27 * 60)
+        self.assertEqual([c[1] for c in self.board.changes], ["labels", "comments"])
+        self.assertTrue(self.board.comments[0]["body"].endswith(wake.ask_marker("dot", HEAD)))
+
+    def test_failure_on_second_page_stops_the_wait(self):
+        board = self.board
+
+        def pages(method, path, token, body=None):
+            if "/check-runs" in path:
+                if path.endswith("&page=1"):
+                    return {"total_count": 101, "check_runs": GREEN * 50}
+                self.assertTrue(path.endswith("&page=2"), path)
+                return {"total_count": 101, "check_runs": [dict(GREEN[0], name="phone", conclusion="failure")]}
+            return board(method, path, token, body)
+
+        with mock.patch.object(self, "board", pages):
+            code, out = self.wait()
+        self.assertEqual(code, 1, out)
+        self.assertIn("Check phone ended with failure", out)
+        self.assertFalse(self.sleeps)
+        self.assertFalse(board.changes)
+
+    def test_timeout_during_final_head_read_stops_before_writing(self):
+        self.board.checks = GREEN
+        check = wake.pr.check_head
+        reads = 0
+
+        def slow_head(*args):
+            nonlocal reads
+            check(*args)
+            reads += 1
+            if reads == 3:  # poll, eligibility, then the last read before posting
+                self.elapsed = 3600
+
+        with mock.patch.object(wake.pr, "check_head", slow_head):
+            self.stops("Timed out")
+
+    def test_timeout_stops_without_writes(self):
+        self.stops("Timed out")
+        self.assertEqual(self.elapsed, 3600)
+
+    def test_late_green_is_too_late(self):
+        def late():
+            self.elapsed = 3601
+            self.board.checks = GREEN
+        self.stops("Timed out", late)
+
+    def test_checks_for_a_new_marked_ask_after_waiting(self):
+        def asked():
+            self.board.comments.append(ask())
+            self.board.checks = GREEN
+        self.stops("already asked", asked)
+
+    def test_pause_during_wait_stops_the_command(self):
+        self.stops("pause-all", lambda: self.board.paused.append(3))
+
+    def test_recovers_from_lost_reads(self):
+        board = self.board
+        errors = iter([http.client.IncompleteRead(b""), TimeoutError(), wake.pr.Refused("offline", status=503)])
+        def flaky(method, path, token, body=None):
+            if "/check-runs" in path:
+                err = next(errors, None)
+                if err:
+                    raise err
+            return board(method, path, token, body)
+        board.checks = GREEN
+        self.board = flaky
+        code, out = self.wait(None, "--dry-run")
+        self.assertEqual((code, len(self.sleeps), board.changes), (0, 3, []), out)
+        self.assertIn("Dry run", out)
+
+    def test_wrapped_connection_error_retries_but_permission_denial_stops(self):
+        board, api = self.board, wake.pr.api
+        def offline(method, path, token, body=None):
+            if "labels=pause-all" in path:
+                return api(method, path, token, body)
+            return board(method, path, token, body)
+        self.board = offline
+        errors = [URLError("disconnected"), HTTPError("url", 403, "forbidden", {}, None)]
+        with mock.patch("urllib.request.urlopen", side_effect=errors):
+            code, out = self.wait()
+        self.assertEqual(code, 1, out)
+        self.assertIn("403", out)
+        self.assertEqual(len(self.sleeps), 1)
+        self.assertFalse(board.changes)
+
+    def test_lost_write_is_never_retried(self):
+        self.board.checks = GREEN
+        self.board.fail = (1, TimeoutError(), True)
+        code, out = self.wait()
+        self.assertEqual(code, 1)
+        self.assertIn("Posting the ask may not have gone through", out)
+        self.assertEqual(len(self.board.comments), 1)
+        self.assertFalse(self.sleeps)
+
+
+class StatusTests(unittest.TestCase):
+    def status(self, *comments, **more):
+        roles = ("--roles", more["roles"]) if more else ()
+        return run(Board(comments, labels=["wake:dot"], risky=True), "status", "--pr", "28", "--to", "dot", *roles)
+
+    def test_accepted(self):
+        for taken in (lease("dot"), lease("dot-2"), result("dot", 2)):
+            code, out = self.status(ask(40), taken)
+            self.assertEqual(code, 0)
+            self.assertIn("Accepted: critic", out)
+            self.assertIn("Not taken yet: shield, probe.", out)
+        done = [result("dot", 30, role) for role in ("critic", "shield", "probe")]
+        self.assertEqual(self.status(ask(40), *done), (0, "Accepted: critic result by dot, shield result by "
+                                                                "dot, probe result by dot on aaaaaaaa.\n"))
+        self.assertEqual(self.status(ask(40), done[0], roles="critic")[0], 0)
+
+    def test_a_seat_that_left_some_roles_is_not_waited_for(self):
+        part = [ask(60), result("dot", 40)]
+        code, out = self.status(*part)
+        self.assertEqual(code, 1)
+        self.assertIn("Partly done: critic result by dot on aaaaaaaa. Not taken: shield, probe.", out)
+        self.assertIn("Not asked", out)
+        self.assertEqual(self.status(*part, ask(2))[0], 0)
+        self.assertEqual(self.status(*part, ask(6))[0], 1)
+
+    def test_grok_needs_no_label(self):
+        self.assertEqual(run(Board([ask(2, to="grok")]), "status", "--pr", "28", "--to", "grok")[0], 0)
+
+    def test_just_asked(self):
+        code, out = self.status(ask(2))
+        self.assertEqual(code, 0)
+        self.assertIn("Starting", out)
+
+    def test_do_not_wait(self):
+        for comments, says in (([], "Not asked"), ([ask(6)], "Not accepted"),
+                               ([ask(60), lease("dot", 45)], "Not asked"),
+                               ([ask(6), lease("grok")], "Not accepted"),
+                               ([ask(1, who="NONE")], "Not asked"),
+                               ([ask(6), dict(lease("dot"), author_association="NONE")], "Not accepted"),
+                               ([comment(BY_HAND, 1)], "Not asked"), ([ask(1, sha="b" * 40)], "Not asked")):
+            code, out = self.status(*comments)
+            self.assertEqual(code, 1)
+            self.assertIn(says, out)
+
+
+if __name__ == "__main__":
+    unittest.main()

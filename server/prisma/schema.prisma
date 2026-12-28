@@ -83,6 +83,7 @@ model Account {
   offlineAreas     OfflineArea[]
   safetyAlerts     SafetyAlert[]
   dataExports      DataExport[]
+  actionRequests   ActionRequest[]
 }
 
 /// Everything personal about an account. Deleting the account deletes this row.
@@ -408,15 +409,20 @@ model Shift {
 
 /// A file in the one private store. The owner and the quest decide who may open it.
 model StoredFile {
-  id          String   @id @default(uuid()) @db.Uuid
-  ownerId     String   @db.Uuid
-  owner       Account  @relation(fields: [ownerId], references: [id])
-  questId     String?  @db.Uuid
-  quest       Quest?   @relation(fields: [questId], references: [id])
-  storageKey  String   @unique
+  id          String    @id @default(uuid()) @db.Uuid
+  ownerId     String    @db.Uuid
+  owner       Account   @relation(fields: [ownerId], references: [id])
+  questId     String?   @db.Uuid
+  quest       Quest?    @relation(fields: [questId], references: [id])
+  storageKey  String    @unique
   contentType String
   sizeBytes   Int
-  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  /// Set once the server checked the stored file itself: its real type, its exact size, and that no
+  /// hidden details are left in it. Until then nobody can open or use it.
+  arrivedAt   DateTime? @db.Timestamptz(3)
+  /// Set when something first uses it. One that nothing used is deleted after 7 days.
+  usedAt      DateTime? @db.Timestamptz(3)
 
   proof             Proof?
   receiptFor        MaterialsItem?   @relation("receiptFile")
@@ -428,6 +434,18 @@ model StoredFile {
 
   @@index([ownerId])
   @@index([questId])
+}
+
+/// The test site's stand-in for the private store. The live site never uses it.
+model StandInFile {
+  /// The same as storageKey.
+  key         String   @id
+  /// Signs this file's links, so nobody can make one or change when it ends.
+  linkSecret  Bytes
+  contentType String
+  /// Null until the whole file is here.
+  content     Bytes?
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
 }
 
 model Proof {
@@ -877,10 +895,13 @@ model Notification {
   questId    String?   @db.Uuid
   quest      Quest?    @relation(fields: [questId], references: [id])
   kind       String
+  /// Names the one thing that happened. Many people can hear of it, and each of them only once.
+  eventKey   String
   newestLine String
   readAt     DateTime? @db.Timestamptz(3)
   createdAt  DateTime  @default(now()) @db.Timestamptz(3)
 
+  @@unique([accountId, eventKey])
   @@index([accountId, createdAt])
 }
 
@@ -963,4 +984,58 @@ model ProviderSwitch {
   slot      String   @id
   provider  String
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
+}
+
+// ---------- Safe repeats ----------
+
+/// One tap that changes something, by the id the phone gave it, so a repeat gets the first answer.
+/// Kept 90 days, which is longer than a phone keeps trying. Deleting an account deletes its rows.
+model ActionRequest {
+  accountId      String    @db.Uuid
+  account        Account   @relation(fields: [accountId], references: [id])
+  requestId      String    @db.Uuid
+  /// Null only when the person took the request back before it ever ran.
+  action         String?
+  /// The same id with another input is refused. Null together with action.
+  inputHash      String?
+  /// What the app was told. Null while an outside service has not answered for sure.
+  answer         Json?
+  happenedAt     DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  /// The next four are only for a request that calls an outside service, and only until it is answered.
+  input          Json?
+  /// Which run is working on it, and until when. Only that run may finish it.
+  leaseId        String?   @db.Uuid
+  leaseUntil     DateTime? @db.Timestamptz(3)
+  unclearAnswers Int       @default(0)
+
+  @@id([accountId, requestId])
+  @@index([createdAt])
+  @@index([leaseUntil])
+}
+
+// ---------- Timed work ----------
+
+/// Something the server does later, such as sending a push. It is deleted once it is done.
+/// The kind and the key say what to do. Everything else is read again when it runs, so no job
+/// acts on old facts and none holds anything personal.
+model Job {
+  id             String    @id @default(uuid()) @db.Uuid
+  kind           String
+  /// What it is about, like a notification's id.
+  key            String
+  /// When to run it, or to try it again.
+  runAt          DateTime  @db.Timestamptz(3)
+  /// How often it was started since it was last scheduled.
+  attempts       Int       @default(0)
+  /// True when it was scheduled after its last start, so the run going on now must not be its last.
+  scheduledAgain Boolean   @default(false)
+  /// Which run has it, and until when. After that, another run may take it.
+  leaseId        String?   @db.Uuid
+  leaseUntil     DateTime? @db.Timestamptz(3)
+  /// Set when it failed too often. It stays, but never runs until it is scheduled again.
+  stuckAt        DateTime? @db.Timestamptz(3)
+
+  @@unique([kind, key])
+  @@index([runAt])
 }

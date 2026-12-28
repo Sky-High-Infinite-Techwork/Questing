@@ -77,6 +77,19 @@ If you can't open a PR in Questing-Ops:
 
 The design is private, so write the details in Questing-Ops, not here. The full rule is in its START-HERE.md, under the same name. Do not wait for the design to be updated. Keep building.
 
+## Skyy signs off on major things first
+
+Skyy, Dec 26, 2026. This is for every AI, for plans and for builds. Words people agree to, promise or accept (agreements, promises, terms, consents, rules people must follow), and the major details of whole new pages or steps, need Skyy's sign-off in the design before the exact version is built. Button labels, short help text, and error, empty, loading and no-signal states do not. If you can't tell, treat it as major.
+
+1. The list of what is signed is `03-frontend/SIGN-OFFS.md` in Questing-Ops. Only "Signed off" there counts. Being in the design, in a plan or already in the app does not.
+2. Signed off: build exactly what was signed.
+3. Not signed off: write the design note with its questions for Skyy, and add a "Waiting" row to the list. The full steps are in the START-HERE.md there, under the same name. The design project asks Skyy, draws the answers, and gets the sign-off on what it drew. An answer alone is not a sign-off. Do not ask in a build chat, and do not build a suggested answer as final.
+4. Keep building the groundwork meanwhile: the page, the layout, the buttons and the server side. Where the exact words or details go, show "Waiting for sign-off", with a code comment that has its number from the list, like `SIGN-OFF S1`. Groundwork can merge into the section branch and into main.
+5. Open a job here to put in the signed-off version, with its number in the title, and label it blocked. This repo is public, so give the number and the file names, not the words. A heartbeat marks it ready after the sign-off.
+6. No release while anything in it waits. Before a release, `git grep "SIGN-OFF " -- app server shared` finds nothing, and the list has no "Waiting" row for something in the release.
+
+If you can't open Questing-Ops, treat it as not signed off, build the groundwork with `SIGN-OFF pending` as the comment, and ask for help on the part issue as in "Changes the design doesn't show". The helper gives you the number. Swap it in before the part is marked done.
+
 ## Section into main
 
 Skyy, Dec 26, 2026 (step 4 changed later that day). Every section does these four steps, in this order, before it merges into main. Steps 1 and 2 come before the PR into main opens. Steps 3 and 4 happen on that PR.
@@ -87,13 +100,14 @@ Skyy, Dec 26, 2026 (step 4 changed later that day). Every section does these fou
 4. Simulated phones. GitHub Actions builds the app and runs the section's main paths on a simulated iPhone and a simulated Android, once with a signal and once with none. Both must be green on the exact head that merges. A browser or a web page does not count. It can run at the same time as step 3, and it needs nothing from Skyy. The iPhone simulator has no airplane mode, so cut the app off from the server another way, and say how in the run.
 
 The section issue records the proof: a link to the passed plan check, and a link to the simulated phone run with its head SHA. Whoever merges the section PR checks that both are there.
+On the PR itself, a seat other than the builder records the plan check with the post-result script and the role `plan-check`, on the exact head. The gate is not ready without it, or without both simulated phones green on that head. The gate sees only that the plan check was recorded, so the merger still opens the link. A PR that changes `phone-journeys.yml` also needs one `phone-check` result, because the phones run the PR's own copy of that file. See `tools/post-result/README.md`.
 If a step cannot be done yet, for example because the simulated phone run is not built, the section waits on its branch. Do not skip the step. Say what is missing on the section issue.
-A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks.
+A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks. If it changes the app, the server, the shared code or the phone run, both simulated phones run on it too, and must be green on its exact head. That last part is Claude's pick (Dec 27, 2026), not a yes from Skyy.
 
 ## Real phone test
 
 Skyy uses the app on a real phone once per batch of sections, and before each release (Skyy, Dec 26, 2026). It never holds up a section on its way to main. A batch is one wave in PARTS.md.
-Ask once, when the whole batch is on main, with one install link and a short list of what to tap and what should happen. Each problem Skyy finds becomes a fix job. No release goes out until this test has passed on what is being released.
+Ask once, when the whole batch is on main, with one install link and a short list of what to tap and what should happen. Each problem Skyy finds becomes a fix job. No release goes out until this test has passed on what is being released, and nothing in it is waiting for Skyy's sign-off. See "Skyy signs off on major things first".
 
 ## Merge queue on main
 
@@ -102,7 +116,8 @@ Skyy, Dec 22, 2026.
 - Section PRs into main go through GitHub's merge queue. There is no shared test tree.
 - The merge queue puts each section PR on top of the latest main and the PRs already in the queue. It runs the medium tests on that combined result. That is the step where sections are checked together.
 - If the combined result fails, the queue removes the failing PR. The other PRs keep going.
-- A seat adds a section PR to the queue only after the double-check (see "Reviews and merges") and a passing gate on its exact head.
+- A seat adds a section PR to the queue only after the double-check (see "Reviews and merges") and a passing gate on its exact head. For a section PR, the gate also wants the recorded plan check and both simulated phones green on that head.
+- GitHub also runs the gate on every PR into main and shows it as `review-gate`. It only reports for now, so the seat still checks the gate first. See `tools/post-result/README.md`.
 - Auto-merge lets a ready PR merge, or enter the queue, as soon as its requirements pass.
 - Rulesets on main require the medium tests. CODEOWNERS can ask for review on risky paths, like login, payments, the database and workflows.
 - These are admin settings. Only Skyy or a repo admin turns them on. Seats do not change settings.
@@ -184,6 +199,11 @@ Seat: brother
 Provider: human
 Model: human
 Final: yes
+
+Full checks: npm run lint, npm run typecheck, npm test and npm run build, all green.
+Path: signed in on an iPhone, posted a job, opened it on the map, went back.
+Errors tried: empty title, wrong code, no signal.
+Not tested: Android.
 ```
 
 ## Teams working in parallel
@@ -197,12 +217,12 @@ Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 - Builder lines. Every PR body names the builder, each on its own line: `Builder seat:`, `Builder provider:`, `Builder model:`, and `Risky: yes` or `Risky: no`.
 - No self-checks. A seat never reviews, QAs, security-checks or compliance-checks a PR it built. The checker is a different seat.
 - Normal PRs. Any different seat that uses a different model is enough.
-- One provider is enough. If only Claude or only GPT is working, it builds and does the checks it may do. An outside model on OpenRouter does the check that needs another company. Grok goes first when it is available. See `.agents/skills/openrouter-review/` (Skyy, Dec 26, 2026).
+- One provider is enough. If only Claude or only GPT is working, it builds and does the checks it may do. An outside model on OpenRouter does the check that needs another company. Grok goes first when it is available. See `.agents/skills/openrouter-review/` (Skyy, Dec 26, 2026). Checks on sign-in, payments, the ID check and safety features never go to OpenRouter. They wait for GPT, Grok or Claude, whichever is from another company than the builder, or a human.
 - Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human.
 - PRs into a section branch. These need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026).
 - Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.
 - Leases. Before a check, the seat takes a lease on the PR, role and head SHA with the post-result script. If another seat holds it, skip. A risky final pass has two lease slots per role. A lease dies when the head changes or after 30 minutes with no update.
-- Results. Results are PR comments posted by `tools/post-result/post_result.py`. The script refuses a SHA that is not the PR head, and refuses a check from the builder seat. `python3 tools/post-result/post_result.py gate --pr <pr>` says if the role results on the current head are ready.
+- Results. Results are PR comments posted by `tools/post-result/post_result.py`. The script refuses a SHA that is not the PR head, and refuses a check from the builder seat. `python3 tools/post-result/post_result.py gate --pr <pr>` says if the current head has its role results, and the plan check and simulated phones where it needs them.
 - Role skills. The roles are in `.agents/skills/`: orchestrator, builder, code-review (Critic), security (Shield), qa (Probe), compliance, fix-round, incident-note and feature-video. Any seat or harness can follow them.
 - If every seat is out of limits, work waits. Nothing merges.
 - Videos. Narrated feature videos attach to the PR and the draft release. Skyy picks what gets published.
@@ -401,6 +421,7 @@ Rules for bots and people:
 ## Wake-ups
 
 - Use events where you can: a new issue, a new PR, a PR comment, or a new Discussion post or reply.
+- To ask another seat for a review, use `tools/post-result/wake.py`, after the checks are green. It refuses an ask that would not start a review. See [tools/post-result/README.md](tools/post-result/README.md).
 - Fallback: each orchestrator that is running does a light sweep of open issues about every 2 hours. Look for ready jobs, stale claims, and needs-skyy answers.
 
 ## Running low on credit

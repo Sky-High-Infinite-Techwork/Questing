@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "post-result")]
 
+import limits  # noqa: E402
 import openrouter_review as tool  # noqa: E402
 import sandbox  # noqa: E402
 import test_post_result as github  # noqa: E402
@@ -51,8 +53,12 @@ def call(name, **fields):
     return {"id": name, "function": {"name": name, "arguments": json.dumps(fields)}}
 
 
-def verdict(role, result="pass", problems=()):
-    return call("submit", role=role, verdict=result, summary="Checked it.", not_checked="nothing", problems=list(problems))
+def verdict(role, result="pass", problems=(), **changes):
+    fields = dict(role=role, verdict=result, summary="Checked it.", not_checked="nothing", problems=list(problems),
+                  full_checks="", path="", errors_tried="")
+    if role == "probe":
+        fields.update(full_checks="npm test, green.", path="Opened it\nand sent it.", errors_tried="No signal.")
+    return call("submit", **dict(fields, **changes))
 
 
 PROBLEM = {"file": "app.py", "line": 2, "problem": "Wrong.", "to_pass": "Fix it."}
@@ -144,6 +150,33 @@ class ResultTests(unittest.TestCase):
         self.assertIn("ran python3 -m unittest", json.dumps(model.sent[1]))  # the answer arrived before the verdict
         self.assertIn("Now do the shield role", json.dumps(model.sent[2]))
 
+    def test_a_probe_pass_must_say_what_it_ran(self):
+        for field in ("full_checks", "path", "errors_tried", "not_checked"):
+            for bare in (" ", "none", "n/a"):
+                with self.subTest(field, bare=bare), self.assertRaises(tool.Stopped):
+                    talk(Model(PROOF, [verdict("probe", **{field: bare})]), roles=["probe"])
+        with self.assertRaises(tool.Stopped):  # said in the summary, which is not where it goes
+            talk(Model(PROOF, [verdict("probe", path="", summary="Fine.\nPath: opened it.")]), roles=["probe"])
+        model = Model(PROOF, [verdict("probe", path="n/a")], [verdict("probe")])  # told what is missing, then it answers
+        notes = talk(model, roles=["probe"]).results["probe"]["notes"]
+        self.assertIn("or why they do not apply: Path.", json.dumps(model.sent[2]))
+        self.assertIn("\nFull checks: npm test, green.\nPath: Opened it and sent it.\nErrors tried: No signal.\n"
+                      "Not tested: nothing\n", notes)
+        failed = talk(Model([verdict("probe", "fail", [PROBLEM], path="", full_checks="")]), roles=["probe"])
+        self.assertEqual(failed.results["probe"]["verdict"], "fail")
+
+    def test_the_probe_lines_can_be_left_out_of_everything_but_a_probe_pass(self):
+        old = dict(summary="Checked it.", not_checked="nothing")
+        for role in ROLES:
+            with self.subTest(role):
+                fail = call("submit", role=role, verdict="fail", problems=[PROBLEM], **old)
+                self.assertEqual(talk(Model([fail]), roles=[role]).results[role]["verdict"], "fail")
+        passed = call("submit", role="critic", verdict="pass", problems=[], **old)
+        self.assertTrue(talk(Model(PROOF, [passed]), roles=["critic"]).results)
+        model = Model(PROOF, [call("submit", role="probe", verdict="pass", problems=[], **old)], [verdict("probe")])
+        self.assertTrue(talk(model, roles=["probe"]).results)
+        self.assertIn("apply: Full checks, Path, Errors tried.", json.dumps(model.sent[2]))
+
     def test_a_role_is_only_decided_after_its_own_checklist(self):
         model = Model(PROOF, *[[verdict(role)] for role in ("shield", "probe", "critic", "probe", "shield", "probe")])
         work = talk(model, roles=ROLES)
@@ -173,7 +206,8 @@ class ResultTests(unittest.TestCase):
             self.assertEqual(work.unread, {("app.py", 1)}, page)
 
     def test_every_field_must_have_its_own_type(self):
-        fine = dict(role="critic", verdict="fail", summary="s", not_checked="n", problems=[PROBLEM])
+        fine = dict(role="critic", verdict="fail", summary="s", not_checked="n", problems=[PROBLEM],
+                    full_checks="", path="", errors_tried="")
         for change in ({"problems": "x"}, {"problems": ["x"]}, {"problems": [dict(PROBLEM, line=2.0)]}, {"summary": None},
                        {"problems": [{"file": "app.py"}]}, {"extra": 1}):
             work = tool.Review(FakeBox(), KIMI, 1, 1, ["critic"], 1)
@@ -277,39 +311,57 @@ class ModelChoiceTests(unittest.TestCase):
             self.assertFalse(tool.openrouter.is_excluded(model))
 
 
+SECTION = 37  # the ordinary section every job here is under, unless a test says otherwise
+PARENT = "https://api.github.com/repos/%s/issues/%%d" % tool.board.DEFAULT_REPO
+
+
 class PullRequest(github.FakeGitHub):
     """A risky section PR into main, built by one company, already passed by a second seat of that company."""
 
     def __init__(self, provider, native_pass=True):
         body = "Fixes #12\nBuilder seat: builder-1\nBuilder provider: %s\nBuilder model: big\nRisky: yes" % provider
         passes = [github.result_comment(i, role, HEAD, "checker-2", provider, "pass") for i, role in enumerate(ROLES)]
-        super().__init__(body=body, comments=passes if native_pass else [], issues={12: {"title": "Job", "labels": []}},
+        # What the gate also wants on a section PR. It is always here, so these tests turn on the reviews alone.
+        plan = github.result_comment(20, "plan-check", HEAD, "checker-2", provider, "pass", final=False, notes=github.PLAN)
+        super().__init__(body=body, comments=[plan] + (passes if native_pass else []), checks=github.PHONES, issues={12: {"title": "Job", "labels": []}},
                          issue_comments={12: [{"id": 1, "body": body, "author_association": "OWNER"}]})
         self.source, self.private = tool.board.DEFAULT_REPO, False
+        self.title, self.branch, self.files, self.unlisted = "Change", "section/offline-maps", ["app/look/sun.ts"], 0
 
     def __call__(self, method, path, token, body=None):
         if path == "/repos/" + tool.board.DEFAULT_REPO:
             return {"private": self.private}
-        answer = super().__call__(method, path, token, body)
+        if path.endswith("/issues/%d" % SECTION):
+            return {"number": SECTION, "title": "Section: offline-maps", "body": "Only the section says this.", "labels": []}
+        try:
+            answer = super().__call__(method, path, token, body)
+        except github.pr.Refused as err:  # that file loads its own copy of post_result
+            raise tool.board.Refused(str(err), status=404 if str(err) == "404" else None)
+        if method == "GET" and re.search(r"/issues/\d+$", path):
+            answer = {"number": int(path.rsplit("/", 1)[1]), "parent_issue_url": PARENT % SECTION, **answer}
         if method == "GET" and "/pulls/" in path and "/files" not in path:
-            answer["title"] = "Change"
-            answer["head"]["repo"] = {"full_name": self.source}
+            answer["title"], answer["changed_files"] = self.title, len(self.files) + self.unlisted
+            answer["head"]["ref"] = self.branch
+            answer["head"]["repo"] = {"id": 1, "full_name": self.source}
         return answer
 
 
 class WholeRunTests(unittest.TestCase):
     """The real lease, result and gate code, with GitHub, the box and the model faked."""
 
-    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None):
-        self.box = FakeBox()
+    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None, moved=(), line="+moved", final=True):
+        self.box, self.asked = FakeBox(), []  # what was asked of OpenRouter before the review itself
+        self.box.diffs.update({path: line + "\n" for path in moved})
         out = io.StringIO()
+        ordinary = re.compile(limits.ORDINARY.pattern + r"|app\.py")  # the stand-in box's one ordinary file
         with mock.patch.object(tool.board, "api", fake), mock.patch.object(tool.board, "get_token", lambda: "t"), \
-                mock.patch.object(tool.openrouter, "zdr_list", lambda: [endpoint(KIMI)]), \
+                mock.patch.object(tool.openrouter, "zdr_list", lambda: self.asked.append("models") or [endpoint(KIMI)]), \
                 mock.patch.object(tool.openrouter, "http_json", model), \
+                mock.patch.object(limits, "ORDINARY", ordinary), \
                 mock.patch.object(tool, "Sandbox", lambda *_: self.box), \
-                mock.patch.object(tool, "money_left", lambda: credit), mock.patch.object(tool, "check_own_copy", own_copy), \
+                mock.patch.object(tool, "money_left", lambda: self.asked.append("credit") or credit), mock.patch.object(tool, "check_own_copy", own_copy), \
                 mock.patch.object(tool.time, "sleep"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            code = tool.main(["--pr", "24", "--final", "--post"])
+            code = tool.main(["--pr", "24", "--post"] + ["--final"] * final)
             gate = tool.board.main(["gate", "--pr", "24"])
         return code, gate, out.getvalue()
 
@@ -317,13 +369,24 @@ class WholeRunTests(unittest.TestCase):
         for only in ("claude", "gpt"):
             with self.subTest(only + " only"):
                 fake = PullRequest(only)
-                code, gate, out = self.run_tool(fake, Model(*full_review()))
+                model = Model(*full_review())
+                code, gate, out = self.run_tool(fake, model)
                 self.assertEqual((code, gate), (0, 0), out)
                 self.assertTrue(self.box.closed)
+                self.assertNotIn("Only the section says this", str(model.sent))  # read here, never sent
+
+    def test_a_run_whose_passes_would_not_count_stops_before_it_costs_anything(self):
+        fake, model = PullRequest("claude"), Model(*full_review())
+        code, _, out = self.run_tool(fake, model, final=False)
+        self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
+        self.assertIn("Add --final", out)
 
     def test_openrouter_alone_is_not_two_checkers(self):
-        code, gate, _ = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
+        code, gate, out = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
         self.assertEqual((code, gate), (0, 1))
+        self.assertIn("- critic: needs 2 pass", out)
+        self.assertNotIn("- phones:", out)
+        self.assertNotIn("- plan-check:", out)
 
     def test_a_failed_role_is_posted_and_closes_the_gate(self):
         turns = [PROOF, [verdict("critic", "fail", [PROBLEM])], [verdict("shield")], [verdict("probe")]]
@@ -373,6 +436,80 @@ class WholeRunTests(unittest.TestCase):
             self.assertEqual(self.run_tool(fake, model)[0], 1)
             self.assertEqual((model.sent, fake.posted), ([], []))
 
+    def test_sensitive_changes_are_refused_before_anything_is_sent(self):
+        cases = {
+            "a file": dict(files=["app/look/sun.ts", "server/src/accounts/codes.ts"]),
+            "the section": dict(branch="section/payments-a"),
+            "the title": dict(title="Contract change: the ID check opens a page"),
+            "the job": dict(issues={12: {"title": "safety-sos Y1: alerts", "labels": []}}),
+            "a job only GitHub links": dict(links=[13], issues={12: {"title": "Job", "labels": []}, 13: {"title": "accounts A3", "labels": []}}),
+            "a job that mentions it": dict(issues={12: {"title": "Job", "labels": []}, 13: {"title": "Card hold", "labels": []}},
+                                           body="Fixes #12\nPart of #13"),
+            "a job named the GitHub way": dict(issues={12: {"title": "Job", "labels": []}, 13: {"title": "Card hold", "labels": []}},
+                                               body="Fixes #12\nPart of GH-13"),
+            "a job named by its path": dict(issues={12: {"title": "Job", "labels": []}, 13: {"title": "Card hold", "labels": []}},
+                                            body="Fixes #12\nPart of /issues/13"),
+            "the job's section": dict(issues={12: {"title": "Part 1", "parent_issue_url": PARENT % 14, "labels": []},
+                                              14: {"title": "payments-services part A", "labels": []}}),
+            "the section's text": dict(issues={12: {"title": "Part 1", "parent_issue_url": PARENT % 14, "labels": []},
+                                               14: {"title": "Finishing touches", "body": "Release the card hold.", "labels": []}}),
+            "a job with no section": dict(issues={12: {"title": "Job", "parent_issue_url": None, "labels": []}}),
+            "a section in another repo": dict(issues={12: {"title": "Job", "labels": [],
+                                                           "parent_issue_url": "https://api.github.com/repos/docs/example/issues/%d" % SECTION}}),
+            "a section that is a pull request": dict(issues={12: {"title": "Job", "parent_issue_url": PARENT % 14, "labels": []},
+                                                             14: {"title": "Look", "pull_request": {}, "labels": []}}),
+            "a section that can't be read": dict(issues={12: {"title": "Job", "parent_issue_url": PARENT % 99, "labels": []}}),
+            "no job at all": dict(links=[], body="A change with no job."),
+            "only a job that is another's": dict(
+                links=[], body="See #13", issues={13: {"title": "Look", "labels": []}},
+                issue_comments={13: [{"id": 2, "body": "Branch or PR: PR #99", "author_association": "OWNER"}]}),
+            "only a mention": dict(links=[], body="See #13", issues={13: {"title": "Look", "labels": []}}),
+            "only another repo's job": dict(links=[], body="See docs/example#12"),
+            "the description": dict(body="Fixes #12\nBuilder seat: builder-1\nAlso changes how people sign in."),
+            "the job's text": dict(issues={12: {"title": "Job", "body": "Release the card hold.", "labels": []}}),
+            "a file nobody listed": dict(files=["server/src/new-thing/a.ts"]),
+            "files GitHub left out": dict(unlisted=1),
+            "no files": dict(files=[]),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                fake, model = PullRequest("claude"), Model(*full_review())
+                vars(fake).update(change)
+                code, _, out = self.run_tool(fake, model)
+                self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
+                self.assertIn("never go to OpenRouter. GPT, Grok or Claude can check it", out)
+                self.assertIn("Nothing was sent", out)
+                self.assertNotRegex(out.split("Nothing was sent")[0], "Skyy|human")  # it must not send anyone to a person who doesn't review code
+
+    def test_a_sensitive_file_seen_only_in_the_exact_version_is_refused(self):
+        fake, model = PullRequest("claude"), Model(*full_review())  # GitHub names only the new place of a moved file
+        code, _, out = self.run_tool(fake, model, moved=["app/session/sign-in.ts"])
+        self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []))
+        self.assertIn("touches sign-in (app/session/sign-in.ts)", out)
+        self.assertTrue(self.box.closed)
+
+    def test_a_sensitive_rule_inside_an_ordinary_file_is_refused(self):
+        fake, model = PullRequest("claude"), Model(*full_review())
+        code, _, out = self.run_tool(fake, model, moved=["app/screens/map/list.ts"], line='-  if (!isIdVerified) return refuse("x");')
+        self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []))
+        self.assertIn("touches the ID check (a changed line in app/screens/map/list.ts)", out)
+        self.assertTrue(self.box.closed)
+
+    def test_a_job_of_another_pull_request_does_not_block_this_one(self):
+        fake = PullRequest("claude")
+        fake.issues[13] = {"title": "payments P1", "labels": []}
+        fake.issue_comments[13] = [{"id": 2, "body": "Handoff note\nBranch or PR: PR #99", "author_association": "OWNER"}]
+        fake.body += "\nSee #13 and #404"
+        code, _, out = self.run_tool(fake, Model(*full_review()))
+        self.assertEqual((code, self.asked), (0, ["credit", "models"]), out)
+
+    def test_jobs_that_cannot_be_read_end_the_review(self):
+        for links in (tool.board.Refused("HTTP 500"), "malformed"):
+            fake, model = PullRequest("claude"), Model(*full_review())
+            fake.links = links
+            code, _, out = self.run_tool(fake, model)
+            self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
+
     def test_a_second_outside_check_never_starts(self):
         busy = github.lease_comment(50, "critic", HEAD, "openrouter-minimax", "openrouter")
         done = github.result_comment(51, "probe", HEAD, "openrouter-minimax", "openrouter", "pass", model=MINIMAX)
@@ -395,6 +532,85 @@ class WholeRunTests(unittest.TestCase):
             code, _, out = self.run_tool(fake, model, **case)
             self.assertEqual((code, model.sent, fake.posted), (1, [], []))
             self.assertIn("No result: ", out)
+
+
+class LimitTests(unittest.TestCase):
+    def test_each_area_is_named(self):
+        for area, names in {
+                "sign-in": ["server/src/accounts/codes.ts", "app/session/phone-store.ts", "app/screens/posting/signIn.tsx",
+                            "server/src/services/sms/texts.ts", "section/accounts", "Fix log-out", "server/src/posting/auth.ts",
+                            "shared/actions/settings.ts", "Keep people logged in", "Signed-in people", "tests/journeys/posting/authorize.ts"],
+                "payments": ["server/src/services/payments/hold.ts", "app/screens/pay/tip.tsx", "shared/actions/pay.ts",
+                             "section/hiring", "Release the card hold", "server/src/posting/stripe.ts", "PayButton.tsx",
+                             "Tipping", "app/screens/posting/hired.tsx"],
+                "the ID check": ["app/screens/accounts/id/start.tsx", "server/src/services/identity.ts", "section/id-check",
+                                 "Contract change: the ID check opens a page and gives a reason", "app/ui/idCheck.tsx"],
+                "safety features": ["shared/actions/safety.ts", "app/screens/safety/sos.tsx", "section/safety-sos",
+                                    "Silent panic button", "app/screens/chat/report-sheet.tsx", "app/ui/SOSButton.tsx",
+                                    "app/screens/chat/blocklist.ts", "Unsafe job", "section/disputes-and-admin"],
+        }.items():
+            for name in names:
+                with self.subTest(name):
+                    self.assertEqual(limits.area_of(name), area)
+                    for refused in (limits.refusal(["app/look/sun.ts"], [name]), limits.refusal(["app/look/sun.ts", name], [])):
+                        self.assertIn("touches %s (%s)" % (area, name), refused)
+
+    def test_the_pull_request_that_got_through_is_refused(self):  # PR 156, Dec 26, 2026
+        files = ["server/src/services/slots.ts", "shared/actions/accounts.ts", "tests/services.test.ts", "tests/services.ts"]
+        self.assertIn("the ID check", limits.refusal(files, ["Contract change: the ID check opens a page and gives a reason"]))
+        for path in files:  # any one of its files is enough
+            self.assertIn("never go to OpenRouter", limits.refusal([path], ["Change", "claude/x", "main"]))
+
+    def test_places_that_mix_areas_are_refused_as_unclear(self):
+        for path in ("server/prisma/schema.prisma", "server/prisma/migrations/1_x/migration.sql", "package-lock.json",
+                     "server/app/actions/[name]/route.ts", "server/src/actions/handlers.ts", "app/App.tsx",
+                     "app/shell/front-door.tsx", "app/store/open.ts", "server/src/live/cancel/cancel.ts",
+                     "shared/actions/live.ts", "server/src/live/done/refuse.ts", "shared/actions/posting.ts", "tools/cheap-ask/x.py",
+                     "server/src/posting/post.ts", "server/src/search/query.ts", "server/src/chat/send.ts", "app/ui/field.tsx",
+                     "app/screens/profile/me.tsx", "app/screens/posting/form.tsx", "tests/database.ts", "PARTS.md", "START-HERE.md", "shared/job-types.ts",
+                     "shared/fields.ts",
+                     ".github/workflows/full-checks.yml", "tools/openrouter-review/limits.py",
+                     "tools/post-result/post_result.py", "x/app/look/sun.ts", "app/look", ""):
+            with self.subTest(path):
+                self.assertIn("can't tell", limits.refusal(["app/look/sun.ts", path], ["Change"]))
+        self.assertIn("no changed files", limits.refusal([], ["Change"]))
+
+    def test_ordinary_work_still_gets_its_backup_check(self):
+        files = ["app/look/sun.ts", "app/theme/colors.test.ts", "app/screens/map/list/list.tsx", "app/offline/refresh.ts",
+                 "server/maps/build.ts", "shared/actions/maps.ts", "shared/job-suggestions.ts", "tools/stage-metrics/bench.py",
+                 "tests/journeys/offline-maps/roads.phone.ts", "LESSONS.md"]
+        names = ["Section offline-maps: saved roads", "section/offline-maps", "main", "offline-maps O1: Download this area"]
+        self.assertIsNone(limits.refusal(files, names))
+        ordinary = '+  who: "signed_in", pay: pay.nullable(), // a double tap is safe\n+ idVerifiedOnly: false, status: "dispute"\n+Blocked by: Foundation.'
+        self.assertIsNone(limits.code_refusal({"server/src/posting/post.ts": ordinary + "\n isIdVerified is not a changed line"}))
+
+    def test_descriptions_get_every_word_that_titles_and_lines_get(self):
+        for area, lines in {"sign-in": ["Keep people logged in", "How people sign in", "An OTP by text", "the login page"],
+                            "payments": ["Tipping", "Moves a payment", "The wallet", "Billing"],
+                            "the ID check": ["After the ID check", "KYC", "needsBackgroundCheck"],
+                            "safety features": ["Opens a dispute", "isBlocked", "Report this job"]}.items():
+            for line in lines:
+                with self.subTest(line):
+                    self.assertIn("touches %s (a line in job #7)" % area, limits.text_refusal({"job #7": "Fine.\n- %s." % line}))
+
+    def test_our_own_footer_is_not_a_description(self):
+        plain = '<!-- claude-projects-attribution: {"github_login":"SkyyPlayz"} -->\n[thread](https://claude.ai/code/project/chan_1?thread=c)' \
+                "\nA poster can add photos.\nhttps://claude.ai/code/session_01ab"
+        self.assertIsNone(limits.text_refusal({"its description": plain, "job #7": None}))
+        self.assertIn("sign-in", limits.text_refusal({"its description": "<!-- changes the login page -->"}))
+
+    def test_changed_lines_name_their_area(self):
+        for area, lines in {"the ID check": ['"id_not_verified",', "await isIdVerified(person)", "services.identity.openPage()", "needsBackgroundCheck(kind)"],
+                            "payments": ["services.payments.hold(cents)", "import Stripe from 'stripe'", "refundPoster()"],
+                            "safety features": ["openDispute(quest)", 'return refuse("blocked");', "emergencyContact", "const safetyCheck = 1;",
+                                                # posting's own block rules, as they are written in checks.ts and visibility.ts
+                                                "blocking: { none: { blockedId: posterId } },", "blockedBy: { none: { blockerId: posterId } },",
+                                                "const isBlocked = await", 'OR (b."blockerId" = ${me})', 'b."blockedId" = q."posterId"'],
+                            "sign-in": ["findPerson(sessionToken)", "password: words(80)", 'who: "anyone",', "who: 'anyone',"]}.items():
+            for line in lines:
+                for sign in "+-":
+                    with self.subTest(sign + line):
+                        self.assertIn("touches %s (a changed line in a.ts)" % area, limits.code_refusal({"a.ts": sign + line}))
 
 
 class MoneyTests(unittest.TestCase):

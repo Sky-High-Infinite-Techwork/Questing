@@ -1,6 +1,7 @@
 // The one address the app sends actions to: POST /actions/<name>.
 import { connectDatabase } from "../../../prisma/client.ts";
 import { answerAction, type ActionSetup } from "../../../src/actions/answer.ts";
+import { repeatActions } from "../../../src/actions/repeat/take-back.ts";
 import { createPostingActions } from "../../../src/posting/actions.ts";
 
 const clock = () => new Date();
@@ -9,9 +10,11 @@ const db = connectDatabase(process.env.DATABASE_URL ?? "");
 
 const setup: ActionSetup = {
   // Each section adds its registered actions here.
-  actions: { ...createPostingActions({ db, clock }) },
+  actions: { ...repeatActions(db), ...createPostingActions({ db, clock }) },
   // Accounts replaces this with the real session lookup. Until then no one is signed in.
   findPerson: () => Promise.resolve(null),
+  db,
+  clock,
 };
 
 export async function POST(

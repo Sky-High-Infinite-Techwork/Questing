@@ -9,6 +9,14 @@ python3 tools/openrouter-review/openrouter_review.py --pr 113 --final --post   #
 
 Options: `--roles critic,shield,probe`, `--model`, `--max-price` (dollars, default 2.00).
 
+## What it refuses to check
+
+Sign-in, payments, the ID check and safety features. GPT, Grok or Claude checks those, whichever is from another company than the builder, or a human. The script stops before it asks OpenRouter anything, even for the price, and before it takes a lease. It refuses everything except a change where every file is on the short `ORDINARY` list in `limits.py`: how the app looks, the map and its tiles, plain lists, and the lessons. Posting, chat, profiles and most other sections are not on it, because they hold ID, block, dispute or pay rules. So this backup is for a small part of the work, on purpose.
+
+As a second net, it also refuses when a branch, title, job, section, description or changed line names one of the four areas, or when the pull request has no confirmed job (a "Fixes #12" line or GitHub's own link), or that job is not under a section issue. The section's description is checked too. These can only add a refusal. There is no option to skip it. To add a place to the list, open a PR that another seat checks.
+
+The rule is about what gets checked, not what gets read. While it checks an ordinary change, the model may open other files in this public repo for context.
+
 ## How it works
 
 1. It stops if an outside model already checked this version, or is checking it. Then it picks the best one that is up and stores nothing. Each maker is one seat, like `openrouter-moonshotai`. Claude, GPT, Grok and Google models are never used.
@@ -20,6 +28,7 @@ Options: `--roles critic,shield,probe`, `--model`, `--max-price` (dollars, defau
 ## What never becomes a pass
 
 - A changed file the model did not open (for a lock file, the script's list of every package that changed), or a review where no command worked.
+- A probe that does not say which full checks it ran, the path it used, the errors it tried and what it did not test, or why one does not apply. The script checks that these are filled in, not that they are true. The commands it saw are listed below them.
 - A verdict sent in the same message as its proof, or before that role's checklist was shown.
 - An answer from another model, a refused call, the money or time limit, or a review that stops early.
 - A head that moved during the review, a fork, or a reviewer that differs from the one on `main`.
