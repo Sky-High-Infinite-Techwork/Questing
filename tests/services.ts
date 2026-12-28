@@ -1,10 +1,14 @@
 // One isolated provider set per test. Only the test gets the controls and receipts.
+import type { ServiceTown } from "@questing/shared/service-area";
+
 import { createTestTexts, type Text } from "../server/src/services/sms/texts.ts";
 import {
   ServiceRefusal,
+  type Email,
   type Hold,
   type IdCheckResult,
   type Services,
+  type Weather,
 } from "../server/src/services/slots.ts";
 
 type FakeIdCheck = {
@@ -23,6 +27,9 @@ export function fakeServices() {
   const texts: Text[] = [];
   const sms = createTestTexts((text) => void texts.push(text));
   const notifications: { person: string; message: string }[] = [];
+  const emails: (Email & { key: string })[] = [];
+  // Set a town's weather here. Every other town is clear.
+  const weather = new Map<ServiceTown, Weather>();
   const payouts: { id: string; worker: string; cents: number }[] = [];
   const holds = new Map<string, Hold>();
 
@@ -106,6 +113,20 @@ export function fakeServices() {
           notifications.push({ person, message });
         }),
     },
+    email: {
+      send: (key, { to, subject, text }) =>
+        call("email", () => {
+          if (!key.trim()) throw invalid("missing email key");
+          const sent = emails.find((email) => email.key === key);
+          if (!sent) emails.push({ key, to, subject, text });
+          else if (sent.to !== to || sent.subject !== subject || sent.text !== text) {
+            throw invalid("email changed");
+          }
+        }),
+    },
+    weather: {
+      now: (town) => call("weather", () => weather.get(town) ?? "clear"),
+    },
     identity: {
       openPage: (person) =>
         call("identity", () => {
@@ -137,5 +158,5 @@ export function fakeServices() {
         }),
     },
   };
-  return { services, offline, idChecks, texts, notifications, payouts };
+  return { services, offline, idChecks, texts, notifications, emails, weather, payouts };
 }
