@@ -2,7 +2,7 @@
 
 The list of Questing Phase 1 sections and parts, and the order they can be built in.
 
-Status: draft, first pass. Skyy reviews it before GO. No build issues are opened until Skyy says GO.
+Status: approved. Skyy approved it with the GO on Dec 25, 2026, and the build issues are open.
 
 The orchestrator keeps this file and the "blocked by" links on the issues correct. See [the orchestrator skill](.agents/skills/orchestrator/SKILL.md). How parts are claimed, built and merged is in [START-HERE.md](START-HERE.md).
 
