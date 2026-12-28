@@ -30,7 +30,9 @@ const waitForVersion = (version: string) => {
 };
 
 // Only a simulated phone allows this. It lets the run look inside the app's own folder.
-await turnOnRoot(adb);
+await turnOnRoot((words, timeout) =>
+  execFileSync("adb", ["-s", device, ...words], { encoding: "utf8", timeout }),
+);
 phone.setReduceMotion(true);
 phones.android(device, older).installFresh();
 const olderBuild = installedBuild();

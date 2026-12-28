@@ -1,6 +1,7 @@
 import { setTimeout as wait } from "node:timers/promises";
 
-type Adb = (...words: string[]) => string;
+/** Runs one adb command, and gives up on it after `timeout` milliseconds. */
+type Adb = (words: string[], timeout: number) => string;
 const wordsOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
@@ -10,27 +11,37 @@ const wordsOf = (error: unknown) => (error instanceof Error ? error.message : St
  * stop. When the stop wins, adb says "unable to connect for root: closed" although root is on
  * (121 of 2,646 tries, pull request 377). So the answer isn't the proof. The phone's own user
  * number is: 0 means root.
+ *
+ * One deadline covers it all. adb blocks this program, so each command gets only the time that is
+ * left, and an answer that comes after the deadline doesn't count.
  */
-export async function turnOnRoot(adb: Adb, latestMs = 60_000, betweenMs = 500) {
+export async function turnOnRoot(
+  adb: Adb,
+  limit = 60_000,
+  now = Date.now,
+  pause: (ms: number) => Promise<unknown> = wait,
+) {
+  const deadline = now() + limit;
+  const ask = (...words: string[]) => adb(words, Math.max(1, deadline - now()));
   let answer: string;
   try {
-    answer = adb("root");
+    answer = ask("root");
   } catch (error) {
     answer = wordsOf(error);
     if (!answer.includes("unable to connect for root: closed")) throw error;
   }
-  const latest = Date.now() + latestMs;
-  for (;;) {
-    let user: string;
+  let user = "not asked, no time was left";
+  while (now() < deadline) {
     try {
-      user = adb("shell", "id", "-u").trim();
+      user = ask("shell", "id", "-u").trim();
     } catch (error) {
       user = wordsOf(error); // The phone is away for a moment while its service starts again.
     }
-    if (user === "0") return;
-    if (Date.now() >= latest) {
-      throw new Error(`The phone didn't turn on root. adb said: ${answer}. Its user: ${user}`);
-    }
-    await wait(betweenMs);
+    if (user === "0" && now() < deadline) return;
+    await pause(Math.min(500, Math.max(0, deadline - now())));
   }
+  throw new Error(
+    `The phone didn't turn on root in ${String(limit / 1000)} seconds. ` +
+      `adb said: ${answer}. Its user: ${user}`,
+  );
 }
