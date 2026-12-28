@@ -1,0 +1,80 @@
+# A one-time measurement for #241, taken off this branch once it has run. Never for main.
+# It makes the iPhone app three times the way main does, then three times with PR 324's reuse, on one Mac.
+name: Speed bench
+on:
+  push:
+    branches: [claude/project-thread-dl52ch]
+    paths: [.github/workflows/speed-bench.yml]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  BEFORE: d3a538542293fbe47681e1efd25a4a0fde487227
+  AFTER: a2df83a8f354e30fa364fe6cd39c69f5988e45ba
+  APP_ID: com.skyhighinfinitetechwork.questing.test
+  QUESTING_APP: test
+  QUESTING_SERVER_URL: http://localhost:4310
+  EXPO_PUBLIC_QUESTING_JOURNEY: '1'
+  EXPO_NO_TELEMETRY: '1'
+jobs:
+  bench:
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.AFTER }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+          cache: npm
+      - name: The two commits need the same packages
+        run: git diff --exit-code "$BEFORE" "$AFTER" -- package-lock.json app shared && npm ci --no-audit --no-fund
+      - name: Write the one command that both commits run
+        run: |
+          cp tools/stage-metrics/bench.py "$RUNNER_TEMP/bench.py"
+          cat > "$RUNNER_TEMP/make-iphone-app.sh" <<'SH'
+          #!/usr/bin/env bash
+          # Makes this commit's iPhone app the way its own phone run does.
+          set -euo pipefail
+          exec >> "$RUNNER_TEMP/make.log" 2>&1
+          export QUESTING_COMMIT=$(git rev-parse HEAD)
+          rm -rf "$RUNNER_TEMP/phone-app"
+          if [ -f tests/journeys/refresh-iphone-app.sh ]; then
+            tar -xzf "$RUNNER_TEMP/phone-app.tar.gz" -C "$RUNNER_TEMP"
+            tests/journeys/refresh-iphone-app.sh "$RUNNER_TEMP/phone-app"
+          else
+            rm -rf app/ios "$RUNNER_TEMP/build"
+            (cd app && npx expo prebuild --platform ios --no-install && cd ios && pod install)
+            cd app/ios
+            workspace=$(ls -d ./*.xcworkspace)
+            xcodebuild -workspace "$workspace" -scheme "$(basename "$workspace" .xcworkspace)" \
+              -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO build
+            mkdir "$RUNNER_TEMP/phone-app"
+            cp -R "$RUNNER_TEMP"/build/Build/Products/Release-iphonesimulator/*.app Pods/hermes-engine/destroot/bin/hermesc "$RUNNER_TEMP/phone-app"
+            cd "$GITHUB_WORKSPACE" && git checkout -q -- app  # in case making the project changed a tracked file
+          fi
+          test -s "$(ls -d "$RUNNER_TEMP"/phone-app/*.app)/main.jsbundle"
+          SH
+          chmod +x "$RUNNER_TEMP/make-iphone-app.sh"
+      - name: Before, three times
+        run: |
+          git checkout -q "$BEFORE"
+          python3 "$RUNNER_TEMP/bench.py" run --label before --cmd '"$RUNNER_TEMP/make-iphone-app.sh"' --runs 3 --no-warmup --timeout 1500 --out "$RUNNER_TEMP/before.json" || { git status --short; exit 1; }
+          tar -czf "$RUNNER_TEMP/phone-app.tar.gz" -C "$RUNNER_TEMP" phone-app
+      - name: After, three times
+        run: |
+          git checkout -q "$AFTER"
+          python3 "$RUNNER_TEMP/bench.py" run --label after --cmd '"$RUNNER_TEMP/make-iphone-app.sh"' --runs 3 --no-warmup --timeout 1500 --out "$RUNNER_TEMP/after.json"
+      - name: Compare
+        run: python3 "$RUNNER_TEMP/bench.py" compare --before "$RUNNER_TEMP/before.json" --after "$RUNNER_TEMP/after.json" --sha "$AFTER" | tee "$GITHUB_STEP_SUMMARY"
+      - name: Show the end of the build log
+        if: failure()
+        run: tail -80 "$RUNNER_TEMP/make.log"
