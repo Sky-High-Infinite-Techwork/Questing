@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { connectDatabase } from "../../../server/prisma/client.ts";
 import { startPostgres } from "../postgres.ts";
 import { type Database, people, quests } from "../seed/world.ts";
+import { waitUntil } from "../wait.ts";
 import { deploy, hostSettings, type Settings, withSite } from "./setup.ts";
 
 // Built from pieces, so no scanner mistakes it for a real key.
@@ -36,11 +37,16 @@ await test("the test site deploys, restarts, starts over once, and refuses unsaf
     assert.deepEqual(await everything(db), first, "deploying again changes nothing");
 
     await db.quest.update({ where: { id: quests.paid }, data: { status: "canceled" } });
+    // The stand-in keeps files for 7 days, so only timed work takes this one away.
+    const oldFile = { key: "old", linkSecret: new Uint8Array(32), contentType: "image/jpeg" };
     const changed = await everything(db);
     for (const start of ["first", "again"]) {
+      await db.job.deleteMany();
+      await db.standInFile.create({ data: { ...oldFile, createdAt: new Date("2026-01-01") } });
       await withSite(settings, async (url) => {
         const { commit } = (await (await fetch(`${url}/build`)).json()) as { commit: string };
         assert.equal(commit, settings.RENDER_GIT_COMMIT, `the ${start} start`);
+        await waitUntil("the timed work", 30_000, async () => !(await db.standInFile.count()));
       });
     }
     assert.deepEqual(await everything(db), changed, "a restart keeps the data");
@@ -81,10 +87,11 @@ async function paidQuest(db: Database): Promise<string | undefined> {
   return (await db.quest.findUnique({ where: { id: quests.paid } }))?.status;
 }
 
-/** Every table with every row, the test site's own and Prisma's included. */
+/** Every table with every row, the test site's own and Prisma's included. Only the timed jobs are left out. */
 function everything(db: Database): Promise<{ name: string; rows: string }[]> {
   return db.$queryRaw`
     SELECT format('%I.%I', schemaname, tablename) AS name,
       query_to_xml(format('SELECT * FROM %I.%I', schemaname, tablename), true, false, '')::text AS rows
-    FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY name`;
+    FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+      AND tablename <> 'Job' ORDER BY name`;
 }

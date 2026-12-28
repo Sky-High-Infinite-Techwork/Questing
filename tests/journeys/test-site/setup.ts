@@ -47,6 +47,7 @@ export function hostSettings(databaseUrl: string, changes: Settings = {}): Setti
     DATABASE_URL: databaseUrl,
     TEST_INBOX_PASSWORD: "a-made-up-password",
     RENDER_GIT_COMMIT: "3f786850e387550fdab836ed7e6dc881de23001b",
+    RENDER_EXTERNAL_URL: "https://questing-test.example",
     ...changes,
   };
 }
@@ -89,9 +90,9 @@ export async function withSite(
 ): Promise<void> {
   const port = String(await freePort());
   let log = "";
-  // Its own process group, so stopping it also stops what npm started.
+  // Its own process group, so stopping it also stops what it started.
   // Only this machine may reach it. Some locked-down machines hang on Next's default, every address.
-  const command = `${readSetup().startCommand} -- --hostname 127.0.0.1`;
+  const command = `${readSetup().startCommand} --hostname 127.0.0.1`;
   const site = spawn("sh", ["-c", command], {
     cwd: repo,
     env: { ...settings, NODE_ENV: "production", PORT: port },
