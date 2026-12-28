@@ -27,7 +27,8 @@ export function useView(weather: Weather, isPaused: boolean): ValleyView {
   }, [colorMode, now, palette, weather]);
 }
 
-function useNow(isPaused: boolean): Date {
+/** The time, kept right while the screen is in sight. */
+export function useNow(isPaused: boolean): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     if (isPaused) return;

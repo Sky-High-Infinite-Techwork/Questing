@@ -43,6 +43,17 @@ def is_seat(name, seat):
     return bool(re.match(re.escape(seat) + r"(-\d+)?$", (name or "").lower()))
 
 
+def seat_to_ask(to, builders, section):
+    """The name the woken seat signs with. When its company built a part of a section with other companies, a fresh
+    session of it can still check their parts, under a name that built nothing, like dot-2."""
+    seats, provs = builders[0], builders[1]
+    if not any(is_seat(b, to) for b in seats):
+        return to
+    if not section or not provs - {SEATS[to]["provider"]}:
+        raise pr.Refused("seat %s built this PR, so it can't review it." % to)
+    return next(name for name in ("%s-%d" % (to, n) for n in range(2, len(seats) + 3)) if name not in seats)
+
+
 def roles_list(text):
     roles = [r.strip().lower() for r in text.split(",") if r.strip()]
     unknown = [r for r in roles if r not in pr.CHECK_ROLES]
@@ -62,16 +73,20 @@ def ask_marker(seat, sha):
     return "<!-- questing-wake seat=%s sha=%s -->" % (seat, sha)
 
 
-def build_ask(a, phones=(), again_after=None):
-    """phones: the simulated phones that are still running. again_after: when the ask before this one went out."""
+def build_ask(a, phones=(), again_after=None, sign_as=None):
+    """phones: the simulated phones that are still running. again_after: when the ask before this one went out. sign_as:
+    the seat name to use, when it isn't the usual one."""
     roles = a.roles[0] if len(a.roles) == 1 else ", ".join(a.roles[:-1]) + " and " + a.roles[-1]
     lines = [
         "[wake %s] Please review PR #%d as seat %s, provider %s, for the %s role%s, marked final. "
         "Head %s. Round %d. Soft and full checks are green on this head."
-        % (a.to, a.pr, a.to, SEATS[a.to]["provider"], roles, "" if len(a.roles) == 1 else "s", a.sha, a.round),
+        % (a.to, a.pr, sign_as or a.to, SEATS[a.to]["provider"], roles, "" if len(a.roles) == 1 else "s", a.sha, a.round),
     ]
     lines += ["", "Take the leases, review this head, post each result with `tools/post-result/post_result.py`, "
               "and stop. Do not merge. Asked by seat %s." % a.sender]
+    if sign_as and sign_as != a.to:
+        lines += ["", "Seat %s built a part of this section, so use a fresh session that built none of it, and sign every "
+                  "lease and result as %s. Say so in each result." % (a.to, sign_as)]
     if phones:
         lines += ["", "Still running: %s. This PR can't merge until both simulated phones pass on this head. "
                   "Start now, don't wait for them." % " and ".join(phones)]
@@ -272,12 +287,11 @@ def do_send(a, token):
     deadline = wait_for_checks(a, token) if a.wait else None
     pull = reviewable_pull(a, token)
     # The same proof of who built it that the lease needs, so nobody is asked for a review they can't take.
-    seat = argparse.Namespace(repo=a.repo, pr=a.pr, sha=a.sha, seat=a.to, provider=SEATS[a.to]["provider"])
+    builders = pr.builder_info(a.repo, a.pr, token)
+    seat = argparse.Namespace(repo=a.repo, pr=a.pr, sha=a.sha, seat=seat_to_ask(a.to, builders, pr.goes_into_main_as_section(pull)),
+                              provider=SEATS[a.to]["provider"])
     seat.role = a.roles[0]
     pr.check_not_builder(seat, token)
-    builders = pr.builder_info(a.repo, a.pr, token)
-    if any(is_seat(b, a.to) for b in builders[0]):
-        raise pr.Refused("seat %s built this PR, so it can't review it." % a.to)
     problems = pr.ci_problems(a.repo, a.sha, token, base="main", label="checks")
     if not problems and not passed(a, "soft-checks", token):  # ci_problems needs only full-checks, the ask names both
         problems = ["checks: soft-checks did not run and pass on this head"]
@@ -324,7 +338,8 @@ def do_send(a, token):
             raise pr.Refused("every %s place on this head is taken (%s)." % (seat.role, ", ".join(
                 str(l["seat"]) for l in held)))
 
-    label, on, body = SEATS[a.to]["label"], label_is_on(pull, a.to), build_ask(a, phones, asks.at)
+    label, on = SEATS[a.to]["label"], label_is_on(pull, a.to)
+    body = build_ask(a, phones, again_after=asks.at, sign_as=seat.seat)
     if deadline is not None:
         time_left(deadline)
     if a.dry_run:

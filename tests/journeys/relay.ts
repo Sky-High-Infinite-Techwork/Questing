@@ -6,6 +6,12 @@ import { createServer, request, type RequestListener, type Server } from "node:h
 /** Built into the app before anything starts, so it can't be a free port. */
 export const relayPort = 4310;
 
+/**
+ * Ask this of the relay to turn off `loseReplies` from inside a file of taps. Starting another file takes
+ * about a minute on the iPhone, and a sign-in code can be sent again for only two.
+ */
+export const stopLosingPath = "/relay/stop-losing-replies";
+
 /** What one request was. No bodies and no sign-in tokens are kept. */
 interface Seen {
   readonly method: string;
@@ -30,6 +36,11 @@ export interface Relay {
   readonly close: () => Promise<void>;
   /** The server does the work, but the phone never hears back. */
   readonly loseNextReply: () => void;
+  /**
+   * Loses every reply until it is turned off. On a phone this is the sure one, because the phone may
+   * ask again by itself, and the app asks for the server's commit at any time.
+   */
+  readonly loseReplies: (isOn: boolean) => void;
 }
 
 function commitIn(text: string): string | undefined {
@@ -45,6 +56,7 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
   const seen: Seen[] = [];
   const buildAnswers: BuildAnswer[] = [];
   let losesNextReply = false;
+  let losesReplies = false;
   let servers: Server[] = [];
 
   const pass: RequestListener = (incoming, reply) => {
@@ -52,10 +64,15 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
     // The server must not squeeze its answers, so the relay can read them.
     const headers = { ...incoming.headers, "accept-encoding": "identity" };
     const path = url.split("?")[0] ?? url;
+    if (path === stopLosingPath) {
+      losesReplies = false;
+      reply.writeHead(204).end();
+      return;
+    }
     const header = incoming.headers["x-questing-app-commit"];
     const appCommit = typeof header === "string" ? header : undefined;
     seen.push({ method, path, appCommit });
-    const losesReply = losesNextReply;
+    const losesReply = losesNextReply || losesReplies;
     losesNextReply = false;
 
     const outgoing = request(new URL(url, serverUrl), { method, headers }, (answer) => {
@@ -94,6 +111,7 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
     buildAnswers,
     close,
     loseNextReply: () => (losesNextReply = true),
+    loseReplies: (isOn) => (losesReplies = isOn),
     open: async () => {
       if (servers.length > 0) return;
       // "localhost" on a phone can mean either address.

@@ -1,0 +1,9 @@
+# Waits for the welcome, the first screen a new phone shows.
+appId: ${APP_ID}
+---
+# The app is already open. This only brings it back in front of Maestro's own helper.
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: "Find paid jobs and help requests near you.*"
+    timeout: 60000

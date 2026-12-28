@@ -3,11 +3,27 @@ import type { Hold } from "../slots.ts";
 
 export interface Ledger {
   /**
-   * Saves what `change` makes of one hold, while nobody else can touch it, and gives back what is
-   * saved now. `change` runs once and gets null for a hold that isn't there. If it throws, nothing
-   * is saved and this rejects with the same error.
+   * Saves what `change` makes of one hold, while nobody else can touch it, and gives that back.
+   * `change` gets null for a hold that isn't there, and saves nothing when it gives back null.
+   *
+   * - `change` runs at most once for each call, so a ledger never tries it again. If it throws,
+   *   nothing is saved and this rejects with the same error.
+   * - Rejecting means nothing was saved. Otherwise a failure a test asked for could happen twice.
+   *   The one exception is MaybeSaved, for when nobody can say yet.
+   * - Every call ends, by itself or at a time limit, because the next payments call waits for it.
+   * - `change` must not call payments. That call would wait for this one forever.
    */
   change(id: string, change: (hold: Hold | null) => Hold | null): Promise<Hold | null>;
+}
+
+/** The change was made, but the ledger can't be reached to say whether it was saved. */
+export class MaybeSaved extends Error {
+  /** Asks again. Rejects while there is still no way to know. */
+  readonly wasSaved: () => Promise<boolean>;
+  constructor(wasSaved: () => Promise<boolean>, cause: unknown) {
+    super("the ledger can't say whether this was saved", { cause });
+    this.wasSaved = wasSaved;
+  }
 }
 
 /** Forgets everything when the server stops. */
