@@ -415,7 +415,7 @@ def linked_jobs(pull, pr, token):
         try:
             issue = board.api("GET", "/repos/%s/issues/%d" % (REPO, number), token)
         except board.Refused as err:
-            if number not in sure and (err.status == 404 or str(err) == "404"):
+            if number not in sure and board.is_gone(err):
                 continue  # a number in the text that is no job
             raise
         if "pull_request" in issue or (

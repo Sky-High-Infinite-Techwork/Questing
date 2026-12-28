@@ -58,11 +58,11 @@ class Board:
     """A fake GitHub that remembers every change, in order."""
 
     def __init__(self, comments=(), labels=(), checks=GREEN, base="main", draft=False, state="open", paused=(),
-                 body="Builder seat: duet\nBuilder provider: claude", claim="Builder seat: duet", risky=False, parts=None):
+                 body="Builder seat: duet\nBuilder provider: claude", claim="Builder seat: duet", risky=False, parts=None, branch=None):
         self.parts = parts or []
         self.claims = [comment("[claim]\n" + claim)] if claim else []
         self.comments, self.checks, self.paused, self.changes = list(comments), checks, paused, []
-        self.pull = {"head": {"sha": HEAD, "ref": "section/x" if parts else "work"}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft,
+        self.pull = {"head": {"sha": HEAD, "ref": branch or ("section/x" if parts else "work")}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft,
                      "body": body + ("\nRisky: yes" if risky else "") + "\n\nFixes #5",
                      "labels": [{"name": n} for n in labels]}
 
@@ -80,7 +80,7 @@ class Board:
             return self.claims
         if path.endswith("/issues/5"):
             return {"number": 5, "body": "", "labels": []}
-        if "/pulls?state=closed&base=section%2Fx&" in path:
+        if "/pulls?state=closed&base=%s&" % self.pull["head"]["ref"].replace("/", "%2F") in path:
             return self.parts
         if "/pulls?state=closed&base=" in path:
             return []
@@ -328,7 +328,7 @@ class SendTests(unittest.TestCase):
             def __call__(self, method, path, token, body=None):
                 answer = super().__call__(method, path, token, body)
                 if "/check-runs" in path:
-                    self.pull["head"] = {"sha": "b" * 40}
+                    self.pull["head"] = dict(self.pull["head"], sha="b" * 40)
                 return answer
         self.refused(Moves(), "not the head")
 
@@ -346,8 +346,10 @@ class SendTests(unittest.TestCase):
         return Board(parts=parts, risky=True, labels=["wake:dot"], **more)
 
     def test_a_section_with_a_part_by_the_seat_asks_a_fresh_session_under_its_own_name(self):
-        for built, name in ((("dot", "gpt"),), "dot-2"), ((("dot", "gpt"), ("dot-2", "gpt")), "dot-3"), ((("grok", "grok"),), "dot"):
-            board = self.section(("duet", "claude"), *built)
+        cases = ((("dot", "gpt"),), "dot-2"), ((("dot", "gpt"), ("dot-2", "gpt")), "dot-3"), ((("grok", "grok"),), "dot")
+        # A plain branch that had PRs merged into it is asked for the same way.
+        for (built, name), branch in [(case, branch) for case in cases for branch in ("section/x", "work")]:
+            board = self.section(("duet", "claude"), *built, branch=branch)
             code, out = send(board)
             self.assertEqual(code, 0, out)
             text = board.changes[-1][2]["body"]
@@ -364,7 +366,7 @@ class SendTests(unittest.TestCase):
                     return claim if "page=1" in path else []
                 return super().__call__(method, path, token, body)
         claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: duet\nBuilder provider: claude\nBuilder model: x"}]
-        part = {"number": 40, "merged_at": ago(90), "head": PART, "body": "Builder seat: dot\nBuilder provider: gpt"}
+        part = {"number": 40, "merged_at": ago(90), "head": PART, "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}
         board = Two(parts=[part], risky=True, labels=["wake:dot"], body="Builder seat: dot\nBuilder provider: gpt\nPart of #7",
                     claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x")
         code, out = send(board)
@@ -385,7 +387,7 @@ class SendTests(unittest.TestCase):
                 return super().__call__(method, path, token, body)
         claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}]
         sub = {"repository_url": "https://api.github.com/repos/" + wake.pr.DEFAULT_REPO}
-        lines = "Builder seat: duet\nBuilder provider: claude"
+        lines = "Builder seat: duet\nBuilder provider: claude\nBuilder model: x"
         part = {"number": 40, "merged_at": ago(90), "head": PART, "body": lines}
         inner = dict(part, body=lines + "\nParts: #7", head=dict(PART, ref="section/y"))
         # The section names it, or a section inside the section does. The state of the job between them doesn't matter.
