@@ -2431,6 +2431,22 @@ class WhoBuiltIt(unittest.TestCase):
         # This PR goes into the same section branch as the PR that finished the job.
         self.assertFalse(counts(self.merged_pr(into="section/x"), base="section/x"))
 
+    def test_a_finished_job_whose_note_names_its_merged_pr_without_the_word_pr(self):
+        """What happened on PR #237: the job's work was in a section branch, and its note said '#228 and #232, both merged'."""
+        def counts(note, other, assoc="OWNER"):
+            fake = self.talks_about("See #30.")
+            fake.merged_prs = {20: other}
+            fake.issue_comments[30].append({"id": 9, "body": note, "author_association": assoc})
+            return self.refuses_duet(fake)
+        note, right = "Branch or PR: #19 and #20, both merged.", self.merged_pr(into="section/x")
+        self.assertFalse(counts(note, right))
+        self.assertTrue(counts(note, right, assoc="NONE"))
+        for wrong in ("Branch or PR: #19, merged.", "Branch or PR: work, after #20.", "Next step: #20.", "Branch or PR: #20 and #24.",
+                      "Branch or PR: #200.", "Branch or PR: other/repo#20.", "Branch or PR: #20.\nBranch or PR: #24."):
+            self.assertTrue(counts(wrong, right), wrong)
+        for wrong in (self.merged_pr(at=None, into="section/x"), self.merged_pr("See #30", into="section/x")):
+            self.assertTrue(counts(note, wrong), wrong)
+
     def test_a_finished_jobs_history_that_cannot_be_read_is_refused(self):
         half = self.merged_pr()
         del half["merged_at"]

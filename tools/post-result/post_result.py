@@ -294,11 +294,12 @@ def builder_info(repo, pr, token, fail_closed=True):
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
         if num not in ours and not is_part_of(issue, roots):
             # Another job that only talks about this PR, or that this PR only talks about, did not build it.
-            if builds_other_pr(claim_comments, pull, pr):
+            names_other, noted = other_prs_in_notes(claim_comments, pull, pr)
+            if names_other:
                 continue
             if issue.get("state") == "closed":
                 try:
-                    if done_by_other_pr(repo, num, pull, token):
+                    if done_by_other_pr(repo, num, pull, noted, token):
                         continue
                 except Refused as err:
                     if fail_closed:
@@ -371,29 +372,39 @@ def is_part_of(issue, jobs):
     return bool(parent) and int(parent.group(1)) in jobs
 
 
-def builds_other_pr(comments, pull, pr):
-    """True only when a trusted handoff note's 'Branch or PR:' line names another PR, and no such line may mean this one.
+def other_prs_in_notes(comments, pull, pr):
+    """(True when a trusted handoff note's 'Branch or PR:' line names another PR, every number on those lines).
 
-    An unclear or missing note gives False, so the job still counts as a builder.
+    (False, no numbers) when any such line may mean this PR. A number without the word PR may be an issue, so it is no
+    proof on its own. An unclear or missing note gives False, so the job still counts as a builder.
     """
     this_pr = r"\b%d\b" % pr
     branch = (pull.get("head") or {}).get("ref")
     if branch:
         this_pr += r"|(?<![\w/-])%s(?![\w/-])" % re.escape(branch)
-    names_other = False
+    names_other, numbers = False, set()
     for c in comments:
         for line in NOTE_PR_LINE.findall(c["body"]):
             line = NOTE_WAITS_FOR.sub("", line)
             if re.search(this_pr, line, re.I):
-                return False
-            names_other = names_other or (trusted(c) and bool(NOTE_PR_NAME.search(line)))
-    return names_other
+                return False, set()
+            if trusted(c):
+                names_other = names_other or bool(NOTE_PR_NAME.search(line))
+                numbers |= {int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", line)}
+    return names_other, numbers
 
 
-def done_by_other_pr(repo, num, pull, token):
+def builds_other_pr(comments, pull, pr):
+    """True when a trusted handoff note says that this job is another PR's. The OpenRouter reviewer asks this too."""
+    return other_prs_in_notes(comments, pull, pr)[0]
+
+
+def done_by_other_pr(repo, num, pull, noted, token):
     """True only when another PR that says 'Fixes #num' is merged into main, or into the branch this PR goes into.
 
-    Then this job's work got there without this PR. Its dates prove nothing, because squashed work gets new ones.
+    Then this job's work got there without this PR. Its dates prove nothing, because squashed work gets new ones. A PR
+    merged into any other branch counts only when the job's own handoff note names it (noted), because this PR may be
+    what carries that branch's work along.
     """
     for event in plain_list("/repos/%s/issues/%d/timeline?" % (repo, num), "what happened to this issue", token):
         try:
@@ -404,7 +415,7 @@ def done_by_other_pr(repo, num, pull, token):
                     or other["repository"]["full_name"].lower() != repo.lower()):
                 continue
             found = get_pull(repo, other["number"], token)
-            if found["merged_at"] and found["base"]["ref"] in ("main", pull["base"]["ref"]):
+            if found["merged_at"] and (found["base"]["ref"] in ("main", pull["base"]["ref"]) or found["number"] in noted):
                 return True
         except (KeyError, TypeError, ValueError, AttributeError):
             raise Refused("GitHub sent an answer that could not be read")
