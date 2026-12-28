@@ -1,0 +1,53 @@
+// Lets a journey, which runs apart from the server, ask the pretend payments service to fail.
+import { readFile } from "node:fs/promises";
+
+import type { PaymentControl, TakeControls } from "./stand-in.ts";
+
+const calls = ["hold", "capture", "release", "payout", "findHold", "readHold"];
+
+/** Each line is one control as JSON. A line counts once it has its line break, and is used once. */
+export function takeFromFile(file: string): TakeControls {
+  let used = 0;
+  return async () => {
+    const lines = (await readIfThere(file)).split("\n").slice(0, -1);
+    // Two calls can read the file at once. Nothing waits from here on, so each line goes to one.
+    const controls = lines.slice(used).map(readControl);
+    used = Math.max(used, lines.length);
+    return controls;
+  };
+}
+
+/** The journey makes the file when it first needs it. */
+async function readIfThere(file: string) {
+  try {
+    return await readFile(file, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return "";
+    throw error;
+  }
+}
+
+/** Stops on a line it doesn't know, so a typo can't make a journey pass without its failure. */
+function readControl(line: string): PaymentControl {
+  const control: unknown = JSON.parse(line);
+  if (!isControl(control)) throw new Error("not a payments control: " + line);
+  return control;
+}
+
+function isControl(value: unknown): value is PaymentControl {
+  if (typeof value !== "object" || value === null || !("do" in value)) return false;
+  const call = "call" in value ? String(value.call) : "";
+  switch (value.do) {
+    case "decline_next":
+      return ["hold", "capture", "payout"].includes(call);
+    case "go_down_next":
+    case "lose_next_reply":
+      return calls.includes(call);
+    case "repeat_error":
+      return "key" in value && typeof value.key === "string";
+    case "expire":
+      return "hold" in value && typeof value.hold === "string";
+    default:
+      return false;
+  }
+}
