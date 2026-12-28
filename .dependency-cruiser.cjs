@@ -49,6 +49,14 @@ module.exports = {
       },
     },
     {
+      name: "payments-controls-stay-in-tests",
+      comment:
+        "Only tests can make the pretend payments service fail. The rest uses choosePayments.",
+      severity: "error",
+      from: { path: "^(app|server|shared)/", pathNot: "^server/src/services/payments/" },
+      to: { path: "^server/src/services/payments/(stand-in|control-file)\\.ts$" },
+    },
+    {
       name: "no-unresolved",
       comment: "Every import must point at a real file or an installed package.",
       severity: "error",
