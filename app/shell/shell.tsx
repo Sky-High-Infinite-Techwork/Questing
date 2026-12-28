@@ -9,9 +9,11 @@ import {
 } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { StatusBar } from "expo-status-bar";
-import { ScrollView } from "react-native";
+import type { ReactNode } from "react";
+import { ScrollView, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { BuildLine } from "../build-info/build-line";
 import { SkyScreen, skyWords } from "../look/sky-screen";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
@@ -56,7 +58,7 @@ function Tabs() {
       <Tab.Screen name="Home" component={HomeComingSoon} />
       <Tab.Screen name="Map" component={ComingSoon} />
       <Tab.Screen name="Quests" component={ComingSoon} />
-      <Tab.Screen name="Profile" component={ComingSoon} />
+      <Tab.Screen name="Profile" component={ProfileComingSoon} />
     </Tab.Navigator>
   );
 }
@@ -87,12 +89,13 @@ function HomeComingSoon() {
 }
 
 /** Holds a tab's place until its section builds the real screen. */
-function ComingSoon() {
+function ComingSoon({ children }: { children?: ReactNode }) {
   const { top } = useSafeAreaInsets();
   const dockSpace = useDockSpace();
   return (
     <ScrollView
       contentContainerStyle={{
+        flexGrow: 1,
         paddingTop: top + 16,
         paddingBottom: dockSpace,
         paddingHorizontal: 18,
@@ -103,6 +106,18 @@ function ComingSoon() {
         {useRoute().name}
       </Text>
       <Text color="muted">Coming soon.</Text>
+      {children}
     </ScrollView>
+  );
+}
+
+/** The build line stays here until settings-help puts it on Help. */
+function ProfileComingSoon() {
+  return (
+    <ComingSoon>
+      <View style={{ marginTop: "auto" }}>
+        <BuildLine />
+      </View>
+    </ComingSoon>
   );
 }

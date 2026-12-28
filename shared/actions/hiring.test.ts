@@ -34,3 +34,11 @@ test("offers are sorted by top rated unless the poster picks another way", () =>
 test("starting a quest needs to know where the worker is", () => {
   assert.equal(startQuest.input.safeParse({ questId }).success, false);
 });
+
+test("an app from before readings can still send a start, but a broken reading is refused", () => {
+  const at = { latitude: 42.7, longitude: -111 };
+  const reading = { ...at, accuracyMeters: 8, readAt: "2027-01-04T19:00:00Z" };
+  assert.deepEqual(startQuest.input.parse({ questId, at }), { questId, at });
+  assert.deepEqual(startQuest.input.parse({ questId, at, reading }).reading, reading);
+  assert.equal(startQuest.input.safeParse({ questId, at, reading: at }).success, false);
+});

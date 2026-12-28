@@ -100,8 +100,9 @@ Skyy, Dec 26, 2026 (step 4 changed later that day). Every section does these fou
 4. Simulated phones. GitHub Actions builds the app and runs the section's main paths on a simulated iPhone and a simulated Android, once with a signal and once with none. Both must be green on the exact head that merges. A browser or a web page does not count. It can run at the same time as step 3, and it needs nothing from Skyy. The iPhone simulator has no airplane mode, so cut the app off from the server another way, and say how in the run.
 
 The section issue records the proof: a link to the passed plan check, and a link to the simulated phone run with its head SHA. Whoever merges the section PR checks that both are there.
+On the PR itself, a seat other than the builder records the plan check with the post-result script and the role `plan-check`, on the exact head. The gate is not ready without it, or without both simulated phones green on that head. The gate sees only that the plan check was recorded, so the merger still opens the link. A PR that changes `phone-journeys.yml` also needs one `phone-check` result, because the phones run the PR's own copy of that file. See `tools/post-result/README.md`.
 If a step cannot be done yet, for example because the simulated phone run is not built, the section waits on its branch. Do not skip the step. Say what is missing on the section issue.
-A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks.
+A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks. If it changes the app, the server, the shared code or the phone run, both simulated phones run on it too, and must be green on its exact head. That last part is Claude's pick (Dec 27, 2026), not a yes from Skyy.
 
 ## Real phone test
 
@@ -115,7 +116,8 @@ Skyy, Dec 22, 2026.
 - Section PRs into main go through GitHub's merge queue. There is no shared test tree.
 - The merge queue puts each section PR on top of the latest main and the PRs already in the queue. It runs the medium tests on that combined result. That is the step where sections are checked together.
 - If the combined result fails, the queue removes the failing PR. The other PRs keep going.
-- A seat adds a section PR to the queue only after the double-check (see "Reviews and merges") and a passing gate on its exact head.
+- A seat adds a section PR to the queue only after the double-check (see "Reviews and merges") and a passing gate on its exact head. For a section PR, the gate also wants the recorded plan check and both simulated phones green on that head.
+- GitHub also runs the gate on every PR into main and shows it as `review-gate`. It only reports for now, so the seat still checks the gate first. See `tools/post-result/README.md`.
 - Auto-merge lets a ready PR merge, or enter the queue, as soon as its requirements pass.
 - Rulesets on main require the medium tests. CODEOWNERS can ask for review on risky paths, like login, payments, the database and workflows.
 - These are admin settings. Only Skyy or a repo admin turns them on. Seats do not change settings.
@@ -197,6 +199,11 @@ Seat: brother
 Provider: human
 Model: human
 Final: yes
+
+Full checks: npm run lint, npm run typecheck, npm test and npm run build, all green.
+Path: signed in on an iPhone, posted a job, opened it on the map, went back.
+Errors tried: empty title, wrong code, no signal.
+Not tested: Android.
 ```
 
 ## Teams working in parallel
@@ -215,7 +222,7 @@ Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 - PRs into a section branch. These need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026).
 - Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.
 - Leases. Before a check, the seat takes a lease on the PR, role and head SHA with the post-result script. If another seat holds it, skip. A risky final pass has two lease slots per role. A lease dies when the head changes or after 30 minutes with no update.
-- Results. Results are PR comments posted by `tools/post-result/post_result.py`. The script refuses a SHA that is not the PR head, and refuses a check from the builder seat. `python3 tools/post-result/post_result.py gate --pr <pr>` says if the role results on the current head are ready.
+- Results. Results are PR comments posted by `tools/post-result/post_result.py`. The script refuses a SHA that is not the PR head, and refuses a check from the builder seat. `python3 tools/post-result/post_result.py gate --pr <pr>` says if the current head has its role results, and the plan check and simulated phones where it needs them.
 - Role skills. The roles are in `.agents/skills/`: orchestrator, builder, code-review (Critic), security (Shield), qa (Probe), compliance, fix-round, incident-note and feature-video. Any seat or harness can follow them.
 - If every seat is out of limits, work waits. Nothing merges.
 - Videos. Narrated feature videos attach to the PR and the draft release. Skyy picks what gets published.

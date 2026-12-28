@@ -25,7 +25,7 @@ One security result for the exact head SHA, from a seat other than the builder, 
    - Dependencies: new packages are known, maintained and have an allowed license.
    - No security check was weakened or skipped.
 6. Decide pass or fail. Name leftover risk even on a pass.
-7. Post the result with role shield. Add `--final` if this is the big final pass on the section-to-main PR.
+7. Post the result with role shield. On any PR into main, add `--final`, or a pass is not posted and does not count.
 
 ## Example of good work
 
@@ -110,7 +110,7 @@ Write your findings to a markdown file. Then post them:
 python3 tools/post-result/post_result.py result --pr <pr> --role shield --sha <sha> --seat <your seat> --provider <your provider> --model <your model> --verdict <pass|fail> --file findings.md
 ```
 
-Add `--final` when this is the big final pass on the section-to-main PR.
+Add `--final` on every PR into main, once you have done the full check. A pass there does not count without it.
 The result always names the model used, so anyone can check it.
 The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head.
 It refuses a check from the seat that built the PR. On a normal PR, it refuses a check that used the builder's model.

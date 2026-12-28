@@ -53,8 +53,12 @@ def call(name, **fields):
     return {"id": name, "function": {"name": name, "arguments": json.dumps(fields)}}
 
 
-def verdict(role, result="pass", problems=()):
-    return call("submit", role=role, verdict=result, summary="Checked it.", not_checked="nothing", problems=list(problems))
+def verdict(role, result="pass", problems=(), **changes):
+    fields = dict(role=role, verdict=result, summary="Checked it.", not_checked="nothing", problems=list(problems),
+                  full_checks="", path="", errors_tried="")
+    if role == "probe":
+        fields.update(full_checks="npm test, green.", path="Opened it\nand sent it.", errors_tried="No signal.")
+    return call("submit", **dict(fields, **changes))
 
 
 PROBLEM = {"file": "app.py", "line": 2, "problem": "Wrong.", "to_pass": "Fix it."}
@@ -146,6 +150,33 @@ class ResultTests(unittest.TestCase):
         self.assertIn("ran python3 -m unittest", json.dumps(model.sent[1]))  # the answer arrived before the verdict
         self.assertIn("Now do the shield role", json.dumps(model.sent[2]))
 
+    def test_a_probe_pass_must_say_what_it_ran(self):
+        for field in ("full_checks", "path", "errors_tried", "not_checked"):
+            for bare in (" ", "none", "n/a"):
+                with self.subTest(field, bare=bare), self.assertRaises(tool.Stopped):
+                    talk(Model(PROOF, [verdict("probe", **{field: bare})]), roles=["probe"])
+        with self.assertRaises(tool.Stopped):  # said in the summary, which is not where it goes
+            talk(Model(PROOF, [verdict("probe", path="", summary="Fine.\nPath: opened it.")]), roles=["probe"])
+        model = Model(PROOF, [verdict("probe", path="n/a")], [verdict("probe")])  # told what is missing, then it answers
+        notes = talk(model, roles=["probe"]).results["probe"]["notes"]
+        self.assertIn("or why they do not apply: Path.", json.dumps(model.sent[2]))
+        self.assertIn("\nFull checks: npm test, green.\nPath: Opened it and sent it.\nErrors tried: No signal.\n"
+                      "Not tested: nothing\n", notes)
+        failed = talk(Model([verdict("probe", "fail", [PROBLEM], path="", full_checks="")]), roles=["probe"])
+        self.assertEqual(failed.results["probe"]["verdict"], "fail")
+
+    def test_the_probe_lines_can_be_left_out_of_everything_but_a_probe_pass(self):
+        old = dict(summary="Checked it.", not_checked="nothing")
+        for role in ROLES:
+            with self.subTest(role):
+                fail = call("submit", role=role, verdict="fail", problems=[PROBLEM], **old)
+                self.assertEqual(talk(Model([fail]), roles=[role]).results[role]["verdict"], "fail")
+        passed = call("submit", role="critic", verdict="pass", problems=[], **old)
+        self.assertTrue(talk(Model(PROOF, [passed]), roles=["critic"]).results)
+        model = Model(PROOF, [call("submit", role="probe", verdict="pass", problems=[], **old)], [verdict("probe")])
+        self.assertTrue(talk(model, roles=["probe"]).results)
+        self.assertIn("apply: Full checks, Path, Errors tried.", json.dumps(model.sent[2]))
+
     def test_a_role_is_only_decided_after_its_own_checklist(self):
         model = Model(PROOF, *[[verdict(role)] for role in ("shield", "probe", "critic", "probe", "shield", "probe")])
         work = talk(model, roles=ROLES)
@@ -175,7 +206,8 @@ class ResultTests(unittest.TestCase):
             self.assertEqual(work.unread, {("app.py", 1)}, page)
 
     def test_every_field_must_have_its_own_type(self):
-        fine = dict(role="critic", verdict="fail", summary="s", not_checked="n", problems=[PROBLEM])
+        fine = dict(role="critic", verdict="fail", summary="s", not_checked="n", problems=[PROBLEM],
+                    full_checks="", path="", errors_tried="")
         for change in ({"problems": "x"}, {"problems": ["x"]}, {"problems": [dict(PROBLEM, line=2.0)]}, {"summary": None},
                        {"problems": [{"file": "app.py"}]}, {"extra": 1}):
             work = tool.Review(FakeBox(), KIMI, 1, 1, ["critic"], 1)
@@ -289,7 +321,9 @@ class PullRequest(github.FakeGitHub):
     def __init__(self, provider, native_pass=True):
         body = "Fixes #12\nBuilder seat: builder-1\nBuilder provider: %s\nBuilder model: big\nRisky: yes" % provider
         passes = [github.result_comment(i, role, HEAD, "checker-2", provider, "pass") for i, role in enumerate(ROLES)]
-        super().__init__(body=body, comments=passes if native_pass else [], issues={12: {"title": "Job", "labels": []}},
+        # What the gate also wants on a section PR. It is always here, so these tests turn on the reviews alone.
+        plan = github.result_comment(20, "plan-check", HEAD, "checker-2", provider, "pass", final=False, notes=github.PLAN)
+        super().__init__(body=body, comments=[plan] + (passes if native_pass else []), checks=github.PHONES, issues={12: {"title": "Job", "labels": []}},
                          issue_comments={12: [{"id": 1, "body": body, "author_association": "OWNER"}]})
         self.source, self.private = tool.board.DEFAULT_REPO, False
         self.title, self.branch, self.files, self.unlisted = "Change", "section/offline-maps", ["app/look/sun.ts"], 0
@@ -308,14 +342,14 @@ class PullRequest(github.FakeGitHub):
         if method == "GET" and "/pulls/" in path and "/files" not in path:
             answer["title"], answer["changed_files"] = self.title, len(self.files) + self.unlisted
             answer["head"]["ref"] = self.branch
-            answer["head"]["repo"] = {"full_name": self.source}
+            answer["head"]["repo"] = {"id": 1, "full_name": self.source}
         return answer
 
 
 class WholeRunTests(unittest.TestCase):
     """The real lease, result and gate code, with GitHub, the box and the model faked."""
 
-    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None, moved=(), line="+moved"):
+    def run_tool(self, fake, model, credit=5.0, own_copy=lambda: None, moved=(), line="+moved", final=True):
         self.box, self.asked = FakeBox(), []  # what was asked of OpenRouter before the review itself
         self.box.diffs.update({path: line + "\n" for path in moved})
         out = io.StringIO()
@@ -327,7 +361,7 @@ class WholeRunTests(unittest.TestCase):
                 mock.patch.object(tool, "Sandbox", lambda *_: self.box), \
                 mock.patch.object(tool, "money_left", lambda: self.asked.append("credit") or credit), mock.patch.object(tool, "check_own_copy", own_copy), \
                 mock.patch.object(tool.time, "sleep"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            code = tool.main(["--pr", "24", "--final", "--post"])
+            code = tool.main(["--pr", "24", "--post"] + ["--final"] * final)
             gate = tool.board.main(["gate", "--pr", "24"])
         return code, gate, out.getvalue()
 
@@ -341,9 +375,18 @@ class WholeRunTests(unittest.TestCase):
                 self.assertTrue(self.box.closed)
                 self.assertNotIn("Only the section says this", str(model.sent))  # read here, never sent
 
+    def test_a_run_whose_passes_would_not_count_stops_before_it_costs_anything(self):
+        fake, model = PullRequest("claude"), Model(*full_review())
+        code, _, out = self.run_tool(fake, model, final=False)
+        self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
+        self.assertIn("Add --final", out)
+
     def test_openrouter_alone_is_not_two_checkers(self):
-        code, gate, _ = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
+        code, gate, out = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
         self.assertEqual((code, gate), (0, 1))
+        self.assertIn("- critic: needs 2 pass", out)
+        self.assertNotIn("- phones:", out)
+        self.assertNotIn("- plan-check:", out)
 
     def test_a_failed_role_is_posted_and_closes_the_gate(self):
         turns = [PROOF, [verdict("critic", "fail", [PROBLEM])], [verdict("shield")], [verdict("probe")]]

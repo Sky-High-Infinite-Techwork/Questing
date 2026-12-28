@@ -6,6 +6,9 @@ export const id = z.uuid();
 /** A moment in UTC, like 2027-01-04T19:00:00Z. There is no year 0, and the database refuses it. */
 export const moment = z.iso.datetime().refine((written) => !written.startsWith("0000"));
 
+/** Ends the one session it was made with. The server makes it, and stores only its hash. */
+export const endKey = z.string().min(1).max(200);
+
 /** Money is whole cents. The cap is what the database column holds. */
 export const cents = z.int32().min(0);
 
@@ -29,6 +32,14 @@ export const usPhone = z
 export const position = z.object({
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
+});
+
+/** Where the phone was, once, when someone tapped something that needs it. */
+export const reading = position.extend({
+  /** The phone is this close to the point, or closer. */
+  accuracyMeters: z.number().min(0),
+  /** By the phone's clock. */
+  readAt: moment,
 });
 
 /** The grid that hides a job's exact spot. One step is up to about 0.7 miles. */

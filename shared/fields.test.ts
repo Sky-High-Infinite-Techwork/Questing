@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cents, jobPlace, moment, travelRadius, usPhone, words } from "./fields.ts";
+import { cents, jobPlace, moment, reading, travelRadius, usPhone, words } from "./fields.ts";
 
 test("a US number comes out the same however it was typed", () => {
   for (const typed of ["(307) 555-0100", "307.555.0100", "+1 307 555 0100", "13075550100"]) {
@@ -60,4 +60,25 @@ test("a place must be on the map", () => {
   assert.equal(jobPlace.safeParse(place).success, true);
   assert.equal(jobPlace.safeParse({ ...place, latitude: 91 }).success, false);
   assert.equal(jobPlace.safeParse({ ...place, state: "Wyoming" }).success, false);
+});
+
+test("a reading says where, how exact and when", () => {
+  const read = {
+    latitude: 42.7,
+    longitude: -111,
+    accuracyMeters: 8.5,
+    readAt: "2027-01-04T19:00:00.000Z",
+  };
+  assert.deepEqual(reading.parse(read), read);
+  for (const wrong of [
+    { latitude: 91 },
+    { accuracyMeters: -1 },
+    { accuracyMeters: Infinity },
+    { accuracyMeters: null },
+    { readAt: undefined },
+    { readAt: "2027-01-04T12:00:00-07:00" },
+  ]) {
+    const changed = { ...read, ...wrong };
+    assert.equal(reading.safeParse(changed).success, false, JSON.stringify(wrong));
+  }
 });

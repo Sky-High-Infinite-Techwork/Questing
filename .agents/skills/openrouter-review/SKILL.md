@@ -45,6 +45,6 @@ On a version of PR #115 with a known bug, the reviewer failed it and named the r
 ## How to check the result
 
 - The results say `Provider: openrouter`, name the model, and list the commands the script saw it run.
-- Read "Not checked". This reviewer reads code and runs tests. It cannot judge how a screen looks, so a section with screens also needs the other seat to look at them.
+- Read "Not checked", which the probe calls "Not tested". This reviewer reads code and runs tests. It cannot judge how a screen looks, so a section with screens also needs the other seat to look at them.
 
 More detail is in [tools/openrouter-review/README.md](../../../tools/openrouter-review/README.md).
