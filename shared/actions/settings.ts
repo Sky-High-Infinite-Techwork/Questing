@@ -42,7 +42,7 @@ export const removeTool = defineAction({ input: tool, output: tool, failures: ["
 export const setBlocked = defineAction({
   input: z.object({ personId: id, blocked: z.boolean() }),
   output: z.object({ personId: id, blocked: z.boolean() }),
-  failures: ["is_yourself"],
+  failures: ["id_not_verified", "is_yourself"],
 });
 
 /** The worker and the poster each have their own say. The item shows only while both allow it. */

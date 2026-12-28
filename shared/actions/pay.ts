@@ -57,7 +57,7 @@ export const ratePerson = defineAction({
 export const setUpPayouts = defineAction({
   input: z.object({}),
   output: z.object({ setupUrl: z.url({ protocol: /^https$/ }) }),
-  failures: ["provider_unavailable"],
+  failures: ["id_not_verified", "provider_unavailable"],
 });
 
 export const setPayoutSpeed = defineAction({
