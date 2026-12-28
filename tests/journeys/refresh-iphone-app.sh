@@ -22,5 +22,12 @@ CONFIGURATION=Release PLATFORM_NAME=iphonesimulator \
 rm "$folder/main.jsbundle"
 
 node "$root/node_modules/expo-constants/scripts/getAppConfig.js" "$PWD" "$app/EXConstants.bundle" ios false production
-build_number=$(node --print "JSON.parse(fs.readFileSync(process.argv[1], 'utf8')).ios.buildNumber" "$app/EXConstants.bundle/app.config")
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$app/Info.plist"
+setting() { node --print "JSON.parse(fs.readFileSync(process.argv[1], 'utf8')).$1" "$app/EXConstants.bundle/app.config"; }
+version=$(setting version)
+build_number=$(setting ios.buildNumber)
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion $build_number" "$app/Info.plist"
+
+# The old signature no longer fits. The new one keeps the app's rights, because the phone's secure store needs them.
+if [ -d "$app/EXConstants.bundle/_CodeSignature" ]; then codesign --force --sign - "$app/EXConstants.bundle"; fi
+codesign --force --sign - --preserve-metadata=identifier,entitlements,flags "$app"
+codesign --verify --deep --strict "$app"

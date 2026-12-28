@@ -66,6 +66,15 @@ NOTE_PR_LINE = re.compile(r"^[\s>#*-]*branch(?: or pr)?[\s*]*:.*", re.I | re.M)
 NOTE_WAITS_FOR = re.compile(r"\b(?:depends on|blocked by|waits? for|after|before)\s+(?:PR\s*)?#?\d+", re.I)
 NOTE_PR_NAME = re.compile(r"/pull/\d+|\bPRs?\s*#?\d+", re.I)
 FINAL_ROLES = ("critic", "shield", "probe")
+# The top models. A final critic, shield or probe pass counts only when it names one of its provider's, in full. This
+# proves the name, not which model really ran. Change a line here when a provider's top model changes.
+FINAL_MODELS = {
+    "claude": ("claude-fable-5-2",),
+    "gpt": ("gpt-6.3-astra",),
+    "grok": ("grok-4.7",),
+    "human": ("human",),
+    "openrouter": ("moonshotai/kimi-k3.1-pro", "minimax/minimax-m4", "z-ai/glm-5.4"),  # as in openrouter_review.py
+}
 # What a final probe pass must fill in, one line each. This proves the lines are there, not that the work was done.
 PROBE_LINES = ("Full checks", "Path", "Errors tried", "Not tested")
 # Checks that one seat records once, on a risky PR too.
@@ -194,15 +203,22 @@ def base_ref(repo, pr, token):
     return (pull.get("base") or {}).get("ref") or ""
 
 
+BY_A_PERSON = ("human claim", "human claim on a part")  # what builder_info says when a person built some of it
+
+
 def builder_info(repo, pr, token, fail_closed=True):
     """(seats, providers, where) that built this PR.
 
-    The exclusion set is every seat named in a claim on any candidate job issue: GitHub's
-    closing and connected issues, this repo's #N or /issues/N refs in the PR body, and issues that
-    mention the PR. A mention is skipped only when that job is not a part (sub-issue) of a linked
-    job and its handoff note names a different PR. A 'Builder seat:' line in the PR body can add
-    a builder, but it is never proof on its own.
-    where is "human claim" when a trusted human claim is the only builder evidence.
+    The exclusion set is every seat named in a claim on a job this PR did: GitHub's closing and
+    connected issues, and the ones the PR body says it finishes or is part of. Any other issue of this
+    repo that the body names, or that mentions the PR, counts too, unless it is clearly another job:
+    not a part (sub-issue) of a linked job, and its handoff note names a different PR or another merged
+    PR finished it. A 'Builder seat:' line in the PR body can add a builder,
+    but it is never proof on its own.
+    A section going into main also counts everyone who built one of its parts, and every issue that
+    its body names. See section_parts.
+    where is "human claim" when a person did the job this PR finishes, and "human claim on a part" when a person built
+    something else in it. Either way no person may check it. Only the first explains a missing seat or model.
     """
     pull = get_pull(repo, pr, token)
     body = pull.get("body") or ""
@@ -222,13 +238,32 @@ def builder_info(repo, pr, token, fail_closed=True):
             raise
         strict_linked, loose_linked = [], []
     strict = set(strict_linked or []) | set(strict_body_refs(repo, body))
-    named = strict | set(body_issue_refs(body))
-    jobs = named if strict_linked is None else strict  # without GitHub's own list, any issue the body names may be a job
-    linked = sorted(named | set(loose_linked))
+    jobs = strict | set(job_refs(repo, body))
+    named = set(issue_refs(repo, body))
+    parts, part_jobs, finished_parts, tree = [], set(), set(), set()
+    section = goes_into_main_as_section(pull)
+    # A part can be finished long before its section's PR opens, and get there without a PR of its own. So every issue
+    # the section names is a job of it, and its finished sub-issues are read like any other job's.
+    roots = jobs | named if section else jobs
+    if section:
+        try:
+            parts, finished_parts, tree = section_parts(repo, pull["head"]["ref"], roots, token)
+        except Refused as err:
+            if fail_closed:
+                raise Refused("Could not read who built the parts of this section (%s). Cannot prove who built PR #%d, so "
+                              "the builder check fails closed. Nothing was posted. Retry later." % (err, pr))
+        for part in parts:
+            part_jobs |= part["jobs"] | part["named"]
+            seats |= part["seats"]
+            provs |= part["provs"]
+            models_found |= part["models"]
+    roots |= part_jobs
+    ours = roots | finished_parts
+    linked = sorted(ours | named | set(loose_linked))
+    claims = {}
     claimed = set()
-    human = False
+    human = human_part = False
     real = False
-    bot_claim = False
     for num in linked:
         try:
             issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
@@ -258,30 +293,50 @@ def builder_info(repo, pr, token, fail_closed=True):
                 continue
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
-        if num not in named and not is_part_of(issue, jobs) and builds_other_pr(claim_comments, pull, pr):
-            continue  # another job that only talks about this PR did not build it
+        if num not in ours and not is_part_of(issue, roots | tree):
+            # Another job that only talks about this PR, or that this PR only talks about, did not build it.
+            names_other, noted = other_prs_in_notes(claim_comments, pull, pr)
+            if names_other:
+                continue
+            if issue.get("state") == "closed":
+                try:
+                    if done_by_other_pr(repo, num, pull, noted, token):
+                        continue
+                except Refused as err:
+                    if fail_closed:
+                        raise Refused("Could not read which PR finished issue #%d (%s). Cannot prove who built PR #%d, so the "
+                                      "builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
         is_strict = num in strict
+        is_job = num in ours  # its claim says who built what this PR brings in. Only a strict one proves this PR's job
+        claim = claims[num] = {"seats": set(), "provs": set(), "models": set(), "person": False}
         for label in labels:
             name = ((label.get("name") if isinstance(label, dict) else str(label)) or "").lower()
             if name in LABEL_SEATS:
                 claimed.add(LABEL_SEATS[name][0])
                 seats.add(LABEL_SEATS[name][0])
                 provs.add(LABEL_SEATS[name][1])
-            if name == "who:human" and is_strict:
+                claim["seats"].add(LABEL_SEATS[name][0])
+                claim["provs"].add(LABEL_SEATS[name][1])
+            if name == "who:human" and is_job:
                 # Issue labels can only be set by collaborators, so this is a trusted actor's label.
                 provs.add("human")
-                human = True
-                real = True
+                claim["provs"].add("human")
+                claim["person"] = True
+                human = human or is_strict
+                human_part = True
+                real = real or is_strict
         for c in claim_comments:
             text = c.get("body") or ""
             found = set(x.group(1).lower() for x in SEAT_LINE.finditer(text))
             claimed |= found
             seats |= found
-            if trusted(c) and is_strict and found:
-                real = True
-                bot_claim = True
-                provs |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(text))
-                models_found |= set(x.group(1).lower() for x in MODEL_LINE.finditer(text))
+            if trusted(c) and found and is_job:
+                real = real or is_strict
+                claim["seats"] |= found
+                claim["provs"] |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(text))
+                claim["models"] |= set(x.group(1).lower() for x in MODEL_LINE.finditer(text))
+                provs |= claim["provs"]
+                models_found |= claim["models"]
         issue_text = issue.get("body") or ""
         found = set(x.group(1).lower() for x in SEAT_LINE.finditer(issue_text))
         claimed |= found
@@ -289,10 +344,17 @@ def builder_info(repo, pr, token, fail_closed=True):
     if fail_closed and not real:
         raise Refused(NO_LINK_MESSAGE % pr)
     if fail_closed:
+        check_parts_known(pr, parts, claims)
+        # A person who built any of a section may use another name now, so then no person checks it. provs holds what the
+        # section, its parts and the claims on all of its jobs say.
+        human_part = human_part or section and "human" in provs
+    if fail_closed:
         seats = claimed | seats  # body lines can add a builder, but cannot replace the claim history
         where = "linked issue claim"
         if human:
             where = "human claim"
+        elif human_part:
+            where = "human claim on a part"
     if risky is not True and base_ref(repo, pr, token) == "main":
         try:
             files = list_files(repo, pr, token)
@@ -311,23 +373,155 @@ def is_part_of(issue, jobs):
     return bool(parent) and int(parent.group(1)) in jobs
 
 
-def builds_other_pr(comments, pull, pr):
-    """True only when a trusted handoff note's 'Branch or PR:' line names another PR, and no such line may mean this one.
+def other_prs_in_notes(comments, pull, pr):
+    """(True when a trusted handoff note's 'Branch or PR:' line names another PR, every number on those lines).
 
-    An unclear or missing note gives False, so the job still counts as a builder.
+    (False, no numbers) when any such line may mean this PR. A number without the word PR may be an issue, so it is no
+    proof on its own. An unclear or missing note gives False, so the job still counts as a builder.
     """
     this_pr = r"\b%d\b" % pr
     branch = (pull.get("head") or {}).get("ref")
     if branch:
         this_pr += r"|(?<![\w/-])%s(?![\w/-])" % re.escape(branch)
-    names_other = False
+    names_other, numbers = False, set()
     for c in comments:
         for line in NOTE_PR_LINE.findall(c["body"]):
             line = NOTE_WAITS_FOR.sub("", line)
             if re.search(this_pr, line, re.I):
-                return False
-            names_other = names_other or (trusted(c) and bool(NOTE_PR_NAME.search(line)))
-    return names_other
+                return False, set()
+            if trusted(c):
+                names_other = names_other or bool(NOTE_PR_NAME.search(line))
+                numbers |= {int(n) for n in re.findall(r"(?<![\w/])#(\d+)\b", line)}
+    return names_other, numbers
+
+
+def builds_other_pr(comments, pull, pr):
+    """True when a trusted handoff note says that this job is another PR's. The OpenRouter reviewer asks this too."""
+    return other_prs_in_notes(comments, pull, pr)[0]
+
+
+def done_by_other_pr(repo, num, pull, noted, token):
+    """True only when another PR that says 'Fixes #num' is merged into main, or into the branch this PR goes into.
+
+    Then this job's work got there without this PR. Its dates prove nothing, because squashed work gets new ones. A PR
+    merged into any other branch counts only when the job's own handoff note names it (noted), because this PR may be
+    what carries that branch's work along.
+    """
+    for event in plain_list("/repos/%s/issues/%d/timeline?" % (repo, num), "what happened to this issue", token):
+        try:
+            if event["event"] != "cross-referenced":
+                continue
+            other = event["source"]["issue"]
+            if ("pull_request" not in other or num not in strict_body_refs(repo, other["body"])
+                    or other["repository"]["full_name"].lower() != repo.lower()):
+                continue
+            found = get_pull(repo, other["number"], token)
+            if found["merged_at"] and (found["base"]["ref"] in ("main", pull["base"]["ref"]) or found["number"] in noted):
+                return True
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise Refused("GitHub sent an answer that could not be read")
+    return False
+
+
+def goes_into_main_as_section(pull):
+    """Refuses a PR that GitHub gave without its branches, because a section taken for another PR hides its builders."""
+    base, head = (pull[end].get("ref") if isinstance(pull.get(end), dict) else None for end in ("base", "head"))
+    if not is_branch(base) or not is_branch(head):
+        raise Refused("GitHub sent this PR without a branch name that could be read. Nothing was posted.")
+    return base == "main" and head.startswith("section/")
+
+
+def is_branch(name):
+    return isinstance(name, str) and bool(re.fullmatch(r"\S+", name))
+
+
+def section_parts(repo, branch, jobs, token):
+    """(the part PRs merged into this section branch, the finished sub-issues below these jobs and its parts, every job seen).
+
+    The merged part PRs say what was built, whatever the section PR's own text says. The jobs are the section's own and
+    every other issue that its text names, for work that had no part PR of its own. A branch merged into this one brings
+    along the PRs that were merged into it. When it is a section branch, its PR's text is read the same way. A second
+    trip to main counts the first trip's parts again, which only asks for more. A part's jobs are read like the section
+    PR's own: what GitHub links to it, and what its body says. The sub-issues add people who claimed a part and handed it
+    on. One that was opened again counts as finished, because the work it was closed for is still here. One that was never
+    finished and has no merged part PR is not in this section yet, but its own finished sub-issues can be.
+    A record with a piece missing is refused, because skipping it would hide a builder.
+    """
+    parts, branches, parents = {}, [branch], sorted(jobs)
+    for name in branches:  # grows while it is read
+        for pull in plain_list("/repos/%s/pulls?state=closed&base=%s&" % (repo, urllib.parse.quote(name, safe="")),
+                               "the part PRs", token):
+            check_part_pull(pull)
+            if not pull["merged_at"] or pull["number"] in parts:
+                continue
+            body = pull["body"] or ""
+            seats, provs, models = (set(m.group(1).lower() for m in line.finditer(body))
+                                    for line in (SEAT_LINE, PROVIDER_LINE, MODEL_LINE))
+            own = set(linked_job_issues(repo, pull["number"], token)[0] or []) | set(job_refs(repo, body))
+            source = pull["head"]
+            here = (source["repo"] or {}).get("full_name", "").lower() == repo.lower()
+            # Main's own history is not a part, and its builders were checked on the way there.
+            if here and source["ref"] != "main" and source["ref"] not in branches:
+                branches.append(source["ref"])
+            named = set(issue_refs(repo, body)) if here and source["ref"].startswith("section/") else set()
+            parents.extend(sorted((own | named) - set(parents)))
+            # An issue that it only mentions says nothing about who built it, so such a part is refused without the lines.
+            parts[pull["number"]] = {"number": pull["number"], "seats": seats, "provs": provs, "models": models,
+                                     "jobs": own, "named": named}
+    finished = set()
+    for job in parents:  # grows while it is read
+        try:
+            subs = plain_list("/repos/%s/issues/%d/sub_issues?" % (repo, job), "the section's parts", token)
+        except Refused as err:
+            if err.status == 404:
+                continue  # no such issue. builder_info skips it the same way
+            raise
+        for sub in subs:
+            if sub_issue_repo(sub) != repo.lower():
+                continue
+            if sub["state"] == "closed" or sub["state_reason"] == "reopened":
+                finished.add(sub["number"])
+            if sub["number"] not in parents:
+                parents.append(sub["number"])
+    return list(parts.values()), finished, set(parents)
+
+
+def check_part_pull(pull):
+    """Refuse a part PR that GitHub gave without what section_parts decides on."""
+    head = pull.get("head") if isinstance(pull, dict) else None
+    ok = (isinstance(head, dict) and is_branch(head.get("ref")) and type(pull.get("number")) is int
+          and "body" in pull and isinstance(pull["body"], (str, type(None))) and "merged_at" in pull
+          and (pull["merged_at"] is None or isinstance(pull["merged_at"], str) and parse_time(pull["merged_at"])))
+    if ok:  # GitHub gives null for a fork that was deleted
+        ok = "repo" in head and (head["repo"] is None or isinstance(head["repo"], dict)
+                                 and re.fullmatch(r"[^/\s]+/[^/\s]+", str(head["repo"].get("full_name"))))
+    if not ok:
+        raise Refused("GitHub sent a part PR that could not be read")
+
+
+def sub_issue_repo(sub):
+    """The repo a sub-issue is in, as owner/name. Refuses one that GitHub gave without what section_parts decides on."""
+    home = re.search(r"/repos/([^/]+/[^/]+)$", str(sub.get("repository_url"))) if isinstance(sub, dict) else None
+    if (not home or type(sub.get("number")) is not int or sub.get("state") not in ("open", "closed")
+            or "state_reason" not in sub):
+        raise Refused("GitHub sent a sub-issue that could not be read")
+    return home.group(1).lower()
+
+
+def check_parts_known(pr, parts, claims):
+    """Refuse when a part PR says nowhere who built it, not even through the claim on its job.
+
+    A part needs a company and a seat. Only the who:human label on its job stands in for the seat.
+    """
+    unknown = []
+    for part in parts:
+        found = [part] + [claims[num] for num in part["jobs"] if num in claims]
+        if not (any(f["provs"] for f in found) and any(f["seats"] or f.get("person") for f in found)):
+            unknown.append("#%d" % part["number"])
+    if unknown:
+        raise Refused("Cannot tell who built part PR %s, which section PR #%d brings into main. Add the lines "
+                      "'Builder seat:', 'Builder provider:' and 'Builder model:' to its description, or link its job issue "
+                      "there with 'Fixes #N' or 'Part of #N'. Nothing was posted." % (", ".join(sorted(unknown)), pr))
 
 
 def list_files(repo, pr, token):
@@ -347,7 +541,7 @@ def check_not_builder(a, token):
     if not seats and where != "human claim":
         raise Refused("Cannot tell which seat built PR #%d from the claim history of its linked job issue. "
                       "A 'Builder seat:' line in the PR body is not proof on its own. Nothing was posted." % a.pr)
-    if where == "human claim" and (a.provider or "").lower() == "human":
+    if where in BY_A_PERSON and (a.provider or "").lower() == "human":
         raise Refused("PR #%d was built by a person, and the gate cannot tell which person. "
                       "Only a bot seat may check it. Nothing was posted." % a.pr)
     if a.seat in seats:
@@ -366,6 +560,14 @@ def result_marker(role, sha, seat):
 def field(body, name):
     m = re.search(r"^%s:\s*(\S+)" % name, body, re.M)
     return m.group(1).lower() if m else None
+
+
+def result_text(body):
+    """What a result says to the people who read it. A hidden comment proves nothing, so it is taken out. What follows one
+    that spans lines stays on its own line. A fail is read as it is, because it blocks wherever it stands."""
+    if field(body, "Verdict") == "fail":
+        return body
+    return re.sub(r"<!--.*?(-->|\Z)", lambda m: "\n" * (len(m.group().splitlines()) > 1), body, flags=re.S)
 
 
 def leases_for(comments, role, sha):
@@ -416,9 +618,19 @@ def outside_model(seat, model):
     return bool(m) and m.group(1) in OUTSIDE_MAKERS and seat == "openrouter-" + m.group(1)
 
 
+def not_top_model(provider, model):
+    """Why a final pass by this model does not count. Empty when it is one of its provider's top models."""
+    allowed = FINAL_MODELS.get(provider, ())
+    if model in allowed:
+        return ""
+    return "a final pass needs a top model named in full (for %s: %s), and it names %s" % (
+        provider, " or ".join(allowed) or "none", model[:60] or "none")
+
+
 def left_out(role, body):
     """The lines a final probe pass, a plan-check pass or a phone-check pass did not fill in. Empty for every other
     result: a fail blocks whatever it says."""
+    body = result_text(body)
     lines = {"plan-check": PLAN_LINES, "phone-check": PHONE_LINES,
              "probe": PROBE_LINES if field(body, "Final") == "yes" else ()}.get(role, ())
     if field(body, "Verdict") != "pass":
@@ -427,15 +639,14 @@ def left_out(role, body):
     for name in lines:
         # A bullet, a number, a heading, bold or code marks are fine. The answer must be on the same line, or an empty
         # line would borrow the next one.
-        label = r"[ \t>*_`#+-]*(?:\d+[.)])?[ \t*_`]*%s[ \t*_`]*:(.*)" % name
-        answers = [m.group(1) for m in (re.match(label, line, re.I) for line in body.splitlines()) if m]
-        # Hidden comments, and an example like <what you ran> on its own, are not answers.
-        seen = [re.sub(r"<!--.*?(-->|$)", "", answer) for answer in answers]
+        label = r"[ \t>*_`#+-]*(?:\d+[.)][ \t*_`]*)?%s[ \t*_`]*:(.*)" % name
+        seen = [m.group(1) for m in (re.match(label, line, re.I) for line in body.splitlines()) if m]
         if name in PLAN_LINES:
             if not any(PLAN_LINK.search(answer) for answer in seen):
                 missing.append(name)
             continue
-        said = ["" if re.fullmatch(r"[\W_]*<[^<>]*>[\W_]*", answer) else re.sub(r"[\W_]+", " ", answer).strip().lower()
+        # An example like <what you ran> on its own is not an answer.
+        said = ["" if re.fullmatch(r"[\W_]*<(?=[^<>]*[^\W_])[^<>]*>[\W_]*", answer) else re.sub(r"[\W_]+", " ", answer).strip().lower()
                 for answer in seen]
         if all(answer in UNFILLED and (name, answer) != ("Not tested", "nothing") for answer in said):
             missing.append(name)
@@ -446,11 +657,27 @@ def result_prefix(role, sha):
     return "<!-- questing-result role=%s sha=%s seat=" % (role, sha)
 
 
-def thin_passes(comments, role, sha):
-    """(seat, the lines left out) for each pass on this head that does not count, because it leaves lines out."""
+def why_incomplete(role, body):
+    """Why this pass counts for nothing as it was posted. Empty when it is complete, and for a fail, which always blocks."""
+    body = result_text(body)
+    if not field(body, "Verdict"):
+        return "it shows no verdict"
+    if role in FINAL_ROLES and field(body, "Verdict") == "pass" and field(body, "Final") != "yes":
+        return "it is not marked final"
+    if role in FINAL_ROLES and field(body, "Verdict") == "pass":
+        named = re.search(r"^Model:[ \t]*(.*)", body, re.M)  # the whole line, so nothing after the name goes unseen
+        weak = not_top_model(field(body, "Provider"), named.group(1).strip().lower() if named else "")
+        if weak:
+            return weak
+    missing = left_out(role, body)
+    return "it leaves out: " + ", ".join(missing) if missing else ""
+
+
+def incomplete_passes(comments, role, sha):
+    """(seat, why) for each pass on this head that does not count, because of how it was posted."""
     bodies = [c.get("body") or "" for c in comments]
-    return [(field(body, "Seat"), left_out(role, body)) for body in bodies
-            if result_prefix(role, sha) in body and left_out(role, body)]
+    return [(field(body, "Seat"), why_incomplete(role, body)) for body in bodies
+            if result_prefix(role, sha) in body and why_incomplete(role, body)]
 
 
 def results_for(comments, role, sha):
@@ -459,11 +686,12 @@ def results_for(comments, role, sha):
     for c in comments:
         body = c.get("body") or ""
         if prefix in body:
+            body = result_text(body)
             if (field(body, "Provider") == "openrouter" and field(body, "Verdict") == "pass"
                     and not outside_model(field(body, "Seat"), field(body, "Model"))):
                 continue  # a pass that does not prove who made the model counts for nothing
-            if left_out(role, body):
-                continue  # nor does a pass that leaves out a line it must fill in. Its seat may post again
+            if why_incomplete(role, body):
+                continue  # nor does a pass that is not final, or hides or leaves out a line. It holds no place, and its seat may post again
             found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
                           "verdict": field(body, "Verdict"), "model": field(body, "Model"),
                           "final": (field(body, "Final") or "no") == "yes"})
@@ -536,12 +764,15 @@ def check_pause_all(repo, token):
         raise Refused("Kill switch active: pause-all is set on %s. No seat claims, pushes, or merges until Skyy removes it." % refs)
 
 
-def independent_provider(provider, builders):
-    return provider in PROVIDERS and (provider == "human" or provider not in builders)
+def unchecked_companies(passes, builders):
+    """The companies whose work no passing reviewer from another company, or person, has checked.
 
-
-def needs_final(role, passes):
-    return role in FINAL_ROLES and not any(r["final"] for r in passes)
+    One company built it all: that takes one reviewer from outside it. Several companies built parts: together the
+    reviewers must cover every part, so a fresh GPT seat covers what Claude built, and a fresh Claude seat what GPT built.
+    Two reviewers from the same company never cover that company's own part.
+    """
+    reviewers = {r["provider"] for r in passes if r["provider"] in PROVIDERS}
+    return sorted(b for b in builders if not any(r == "human" or r != b for r in reviewers))
 
 
 def places(seats):
@@ -557,7 +788,7 @@ def why_not_counted(role, result, builders, risky):
         return ""
     if result["seat"] in seats:
         return "seat"
-    if where == "human claim" and result["provider"] == "human":
+    if where in BY_A_PERSON and result["provider"] == "human":
         return "person"
     if (not risky or role in SINGLE_ROLES) and result["model"] in models:
         return "model"
@@ -575,6 +806,14 @@ def check_model(a, builders, risky):
     if a.model.split()[0] in models:  # the gate reads the first word
         raise Refused("Model %s built PR #%d. The %s must use a different model. Nothing was posted."
                       % (a.model, a.pr, a.role))
+
+
+def check_top_model(a):
+    """Refuse a final check by a model that is not on the list, where the gate would not count its pass."""
+    weak = not_top_model(a.provider, a.model) if a.role in FINAL_ROLES else ""
+    if weak:
+        raise Refused("For this %s, %s. Name the model that really did the check. If it was not a top model, the check "
+                      "must be done again on one. Nothing was posted." % (a.role, weak))
 
 
 def review_slots(a, comments, builders, risky, posting=False):
@@ -619,16 +858,13 @@ def review_slots(a, comments, builders, risky, posting=False):
     if places(finished) < limit:
         return active, limit - places(finished)
 
-    # A third review is only useful if it can supply all missing evidence.
+    # A third review is only useful if it covers a company's work that nobody outside it has checked yet.
     passes = [r for r in counted if r["verdict"] == "pass" and r["seat"]]
-    missing_provider = not any(independent_provider(r["provider"], providers) for r in passes)
-    missing_final = needs_final(a.role, passes)
-    if not (missing_provider or missing_final):
+    left = unchecked_companies(passes, providers)
+    if not left:
         raise Refused(full)
-    if missing_provider and not independent_provider(a.provider, providers):
-        raise Refused("This role needs a checker from another company or a human.")
-    if posting and a.verdict == "pass" and missing_final and not a.final:
-        raise Refused("This role needs a final review. Run the full check before using --final.")
+    if unchecked_companies([{"provider": a.provider}], left):
+        raise Refused("This role needs a checker from another company than %s, or a human." % " and ".join(left))
     return active, 1
 
 
@@ -637,9 +873,12 @@ def do_lease(a, token):
     check_head(a.repo, a.pr, a.sha, token)
     check_not_builder(a, token)
     builders = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
-    risky = bool(builders[3]) and base_ref(a.repo, a.pr, token) == "main"
+    into_main = base_ref(a.repo, a.pr, token) == "main"
+    risky = bool(builders[3]) and into_main
     if a.model:
         check_model(a, builders, risky)
+        if into_main:
+            check_top_model(a)
     comments = list_comments(a.repo, a.pr, token)
     existing, limit = review_slots(a, comments, builders, risky)
     if any(l["seat"] == a.seat for l in existing[:limit]):
@@ -682,7 +921,8 @@ def do_result(a, token):
     if not a.model:
         raise Refused("--model is required for a result, so the model used can be checked. Nothing was posted.")
     builders = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
-    risky = bool(builders[3]) and base_ref(a.repo, a.pr, token) == "main"
+    into_main = base_ref(a.repo, a.pr, token) == "main"
+    risky = bool(builders[3]) and into_main
     check_model(a, builders, risky)
     comments = list_comments(a.repo, a.pr, token)
     leases, limit = review_slots(a, comments, builders, risky, posting=True)
@@ -699,6 +939,11 @@ def do_result(a, token):
     elif a.notes:
         notes = a.notes
     body = build_result(a.role, a.sha, a.seat, a.provider, a.verdict, notes, a.pr, a.model, a.final)
+    if into_main and a.role in FINAL_ROLES and a.verdict == "pass" and not a.final:
+        raise Refused("On a PR into main, a %s pass counts only when it is final. Do the full check, then add --final. "
+                      "Nothing was posted." % a.role)
+    if a.verdict == "pass" and a.final:
+        check_top_model(a)
     missing = left_out(a.role, body)
     if missing and a.role == "plan-check":
         raise Refused("A plan-check pass must link the plan's passed check, on one line: 'Plan check: <link>'. The link "
@@ -738,7 +983,11 @@ def label_names(item):
 
 
 LOCAL_REF_RE = re.compile(
-    r"(?:(?<![\w/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b)|(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))", re.I)
+    r"(?:(?<![\w/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b)|(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))"
+    r"|(?:\bGH-(\d+)\b)", re.I)
+# GitHub's own closing words, and "Part of", which is how a part PR names its job here.
+JOB_REF_RE = re.compile(r"\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|part\s+of(?:\s+issue)?)\b[\s:*_]*"
+                        r"((?:https://github\.com/|GH-|[\w.-]+/[\w.-]+#|#)[\w./-]*)", re.I)
 
 
 LINKED_ISSUES_QUERY = """query($owner: String!, $name: String!, $pr: Int!, $closingAfter: String, $timelineAfter: String) {
@@ -891,11 +1140,25 @@ def strict_body_refs(repo, body):
 
 
 def body_issue_refs(body):
-    """Candidate issue numbers named in the PR body. Over-matching is safe: extra candidates only exclude more seats."""
+    """Every number in the PR body that may be an issue, in any repo. For openrouter_review.py, which keeps more PRs back when in doubt."""
     nums = set()
     for m in BODY_CANDIDATE_RE.finditer(body or ""):
         nums.add(int(m.group(1)))
     return sorted(nums)
+
+
+MARKDOWN_LINK = re.compile(r"\[[^\]\n]*\]\(\s*<?([^\s)>]+)[^)\n]*\)")
+
+
+def issue_refs(repo, body):
+    """Issues of this repo that a PR body names in any way. A link counts by where it goes, not by its text."""
+    return local_issue_refs(repo, MARKDOWN_LINK.sub(r" \1 ", body or ""))
+
+
+def job_refs(repo, body):
+    """Issues of this repo that a PR body says it finishes, or is part of. They can't be passed over as another job."""
+    refs = (m.group(1) for m in JOB_REF_RE.finditer(MARKDOWN_LINK.sub(r" \1 ", body or "")))
+    return sorted(set(n for ref in refs for n in local_issue_refs(repo, ref)))
 
 
 def local_issue_refs(repo, body):
@@ -903,7 +1166,7 @@ def local_issue_refs(repo, body):
     nums = set()
     for m in LOCAL_REF_RE.finditer(body or ""):
         owner_repo = m.group(1) or m.group(3)
-        num = m.group(2) or m.group(4)
+        num = m.group(2) or m.group(4) or m.group(5)
         if owner_repo and owner_repo.lower() != repo.lower():
             continue
         nums.add(int(num))
@@ -1177,7 +1440,7 @@ def look_at_gate(a, token):
     sha = pull["head"]["sha"].lower()
     base = (pull.get("base") or {}).get("ref") or ""
     into_main = base == "main"
-    from_section = into_main and ((pull.get("head") or {}).get("ref") or "").startswith("section/")
+    from_section = goes_into_main_as_section(pull)
     problems_base = []
     if not into_main and not base.startswith("section/"):
         problems_base.append("unsupported base %s: only PRs into main or section/** are gated here" % (base or "unknown"))
@@ -1224,15 +1487,12 @@ def look_at_gate(a, token):
                 state += " (OpenRouter seats count as one. The other must be a native seat or a person)"
             if any(r["verdict"] == "same-model" for r in res):
                 state += " (a pass used the builder's model, which does not count here)"
-        elif into_main and needs_final(role, passes):
-            state = "needs a final big pass (Final: yes)"
         if role in required_roles:
-            for seat, missing in thin_passes(comments, role, sha):
-                thin = "the %s by %s does not count, because it leaves out: %s" % (
-                    "final pass" if role in FINAL_ROLES else "pass", seat, ", ".join(missing))
-                print("%s: %s" % (role, thin))
+            for seat, why in incomplete_passes(comments, role, sha):
+                skipped = "the pass by %s does not count, because %s" % (seat, why)
+                print("%s: %s" % (role, skipped))
                 if state != "ok":
-                    state += "; " + thin
+                    state += "; " + skipped
         if role in required_roles and state != "ok":
             problems.append("%s: %s" % (role, state))
         if role == "compliance" and fails:
@@ -1256,9 +1516,10 @@ def look_at_gate(a, token):
         else:
             for role in GATE_ROLES:
                 passes = role_passes.get(role, [])
-                ok_provider = any(independent_provider(r["provider"], provs) for r in passes)
-                if passes and not ok_provider:
-                    problems.append("risky (%s): at least one passing reviewer must be from a different company than the builder, or a human" % role)
+                left = unchecked_companies(passes, provs)
+                if passes and left:
+                    problems.append("risky (%s): at least one passing reviewer must be from a different company than the "
+                                    "builder, or a human. Not covered yet: what %s built" % (role, " and ".join(left)))
     if into_main:
         needed = phones_needed(files, from_section)
         phones = phone_problems(a.repo, pull, a.pr, token, needed)
@@ -1307,8 +1568,9 @@ def main(argv=None):
     p.add_argument("--sha", help="full 40-character head SHA you worked on")
     p.add_argument("--seat", help="your seat name, one per agent or person, like claude-2 or brother")
     p.add_argument("--provider", choices=PROVIDERS, help="claude, gpt, grok, human or openrouter")
-    p.add_argument("--model", help="the model you used, like opus or gpt-top. Use 'human' if you are a person")
-    p.add_argument("--final", action="store_true", help="this is the final big pass before merging to main")
+    p.add_argument("--model", help="the model you used, in full, like claude-fable-5-2. A final check needs a top model. "
+                   "Use 'human' if you are a person")
+    p.add_argument("--final", action="store_true", help="this is the full check of a PR into main. A critic, shield or probe pass there needs it")
     p.add_argument("--verdict", choices=VERDICTS, help="required for result")
     p.add_argument("--file", help="markdown file with the findings, added under the result")
     p.add_argument("--notes", help="short findings text, if there is no file")

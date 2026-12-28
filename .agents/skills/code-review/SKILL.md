@@ -29,7 +29,7 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    - The PR has the pre-flight check proof on its exact head SHA.
 6. Decide pass or fail. A fail lists every must-fix finding at once, so one fix round can cover them.
    If a finding is new or repeats, note it so the fixer can add it to [LESSONS.md](../../../LESSONS.md).
-7. Post the result with role critic. Add `--final` if this is the big final pass on the section-to-main PR.
+7. Post the result with role critic. On any PR into main, add `--final`, or a pass is not posted and does not count.
 
 ## Example of good work
 
@@ -51,7 +51,7 @@ Final: yes
 
 - The result names the full head SHA, and that SHA was the head when it was posted.
 - The result names a seat other than the builder, and the model used.
-- The big final pass on the section-to-main PR says Final: yes.
+- On a PR into main, every critic, shield and probe pass says Final: yes.
 - Every fail finding has a file and line, and says what must be true to pass.
 
 ## Separate trees, fail and fix fast
@@ -69,7 +69,7 @@ Work only stops if every seat is out of limits. Even then nothing merges. The wo
 The seat that built a PR never reviews it, QAs it, security-checks it or compliance-checks it.
 The checker must be a different seat from the builder.
 - Normal PR: any different seat that uses a different model is enough.
-- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. For example, if Claude built it, a GPT, Grok or human checker must pass.
+- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
@@ -115,7 +115,7 @@ Write your findings to a markdown file. Then post them:
 python3 tools/post-result/post_result.py result --pr <pr> --role critic --sha <sha> --seat <your seat> --provider <your provider> --model <your model> --verdict <pass|fail> --file findings.md
 ```
 
-Add `--final` when this is the big final pass on the section-to-main PR.
+Add `--final` on every PR into main, once you have done the full check. A pass there does not count without it.
 The result always names the model used, so anyone can check it.
 The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head.
 It refuses a check from the seat that built the PR. On a normal PR, it refuses a check that used the builder's model.
