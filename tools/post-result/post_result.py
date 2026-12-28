@@ -46,6 +46,7 @@ VERDICTS = ("pass", "fail")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SETTLE_SECONDS = 10
 LEASE_MINUTES = 30
+LEASE_LIFE = timedelta(minutes=LEASE_MINUTES)
 # Only comments from these author associations count as leases, results or claims.
 # Anyone can comment on a public repo, so comments from outside accounts are ignored.
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
@@ -653,26 +654,27 @@ def leases_for(comments, role, sha):
     return found
 
 
+def last_update(lease, comments):
+    """When the lease's seat last kept it alive, or None if the lease has no readable time.
+    An update is a later trusted comment on the PR whose first line starts with [<seat>]. It counts only within
+    LEASE_MINUTES of the lease or of the last update that counted, so a late note never brings a dead lease back."""
+    last = parse_time(lease["at"])
+    if last is None or not lease["seat"]:
+        return last
+    tag = "[%s]" % lease["seat"]
+    times = [parse_time(c.get("created_at")) for c in comments if (c.get("body") or "").lstrip().lower().startswith(tag)]
+    for at in sorted(t for t in times if t and t > last):
+        if at - last > LEASE_LIFE:
+            break
+        last = at
+    return last
+
+
 def live_leases(comments, role, sha):
-    """Leases that are not dead. A lease dies after LEASE_MINUTES with no update from its seat.
-    An update is a later trusted comment on the PR whose first line starts with [<seat>]."""
-    leases = leases_for(comments, role, sha)
+    """Leases that are not dead. A lease dies after LEASE_MINUTES with no update from its seat, and stays dead."""
     now = datetime.now(timezone.utc)
-    live = []
-    for l in leases:
-        last = parse_time(l["at"])
-        if last is None:
-            live.append(l)
-            continue
-        for c in comments:
-            body = (c.get("body") or "").lstrip()
-            if l["seat"] and body.lower().startswith("[%s]" % l["seat"]):
-                t = parse_time(c.get("created_at"))
-                if t and t > last:
-                    last = t
-        if (now - last).total_seconds() <= LEASE_MINUTES * 60:
-            live.append(l)
-    return live
+    updated = [(lease, last_update(lease, comments)) for lease in leases_for(comments, role, sha)]
+    return [lease for lease, last in updated if last is None or now - last <= LEASE_LIFE]
 
 
 def parse_time(value):
