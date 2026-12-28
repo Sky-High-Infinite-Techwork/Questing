@@ -41,7 +41,7 @@ def result(seat, minutes_ago=60, role="critic"):
                    (wake.pr.result_marker(role, HEAD, seat), seat), minutes_ago)
 
 
-DOT_BUILT = {"body": "Builder seat: dot", "claim": "Builder seat: dot"}
+DOT_BUILT = {"body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x", "claim": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}
 BY_HAND = "[wake dot] Please review PR #28 as seat dot, provider gpt, for the critic role. Head %s. Round 1." % HEAD
 
 
@@ -58,7 +58,7 @@ class Board:
     """A fake GitHub that remembers every change, in order."""
 
     def __init__(self, comments=(), labels=(), checks=GREEN, base="main", draft=False, state="open", paused=(),
-                 body="Builder seat: duet\nBuilder provider: claude", claim="Builder seat: duet", risky=False, parts=None, branch=None):
+                 body="Builder seat: duet\nBuilder provider: claude\nBuilder model: x", claim="Builder seat: duet\nBuilder provider: claude\nBuilder model: x", risky=False, parts=None, branch=None):
         self.parts = parts or []
         self.claims = [comment("[claim]\n" + claim)] if claim else []
         self.comments, self.checks, self.paused, self.changes = list(comments), checks, paused, []
@@ -337,7 +337,7 @@ class SendTests(unittest.TestCase):
         self.refused(Board(state="closed"), "not open")
         self.refused(Board(base="section/accounts"), "part PR")
         self.refused(Board(paused=[9]), "pause-all")
-        self.refused(Board(body="Builder seat: dot-2"), "built this PR")
+        self.refused(Board(body="Builder seat: dot-2\nBuilder provider: gpt\nBuilder model: x"), "built this PR")
 
     def section(self, *built, **more):
         """A risky section with one merged part PR for each (seat, provider), and duet's own claim on the section."""
@@ -404,8 +404,8 @@ class SendTests(unittest.TestCase):
                      "built this PR")
 
     def test_who_built_it_comes_from_the_job_claim_like_the_lease(self):
-        self.refused(Board(claim="Builder seat: dot"), "built this PR")
-        self.refused(Board(claim="Builder seat: dot-2"), "built this PR")
+        self.refused(Board(claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"), "built this PR")
+        self.refused(Board(claim="Builder seat: dot-2\nBuilder provider: gpt\nBuilder model: x"), "built this PR")
         self.refused(Board(claim=None), "Nothing was posted")
 
     def test_one_checker_does_not_fill_both_places_on_a_risky_pr(self):

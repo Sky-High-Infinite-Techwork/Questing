@@ -58,10 +58,8 @@ RISKY_PATHS = re.compile(
 # Roles that check someone else's work. The team that built the PR may never post these.
 CHECK_ROLES = ("critic", "shield", "probe", "compliance", "plan-check", "phone-check")
 LABEL_SEATS = {"orch:grok": ("grok", "grok"), "orch:duet": ("duet", "claude"), "orch:dot": ("dot", "gpt")}
-SEAT_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -](?:seat|team)\s*:\s*\**\s*([A-Za-z0-9][A-Za-z0-9-]*)", re.I | re.M)
-PROVIDER_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]provider\s*:\s*\**\s*([A-Za-z]+)", re.I | re.M)
-RISKY_LINE = re.compile(r"^\s*(?:[-*]\s*)?risky\s*:\s*\**\s*(yes|no)\b", re.I | re.M)
-MODEL_LINE = re.compile(r"^\s*(?:[-*]\s*)?builder[ -]model\s*:\s*\**\s*(\S+)", re.I | re.M)
+BUILDER_LINE = re.compile(r"^[ \t]*(?:[-*][ \t]*)?[*_`]*builder[ -](seat|team|provider|model)[ \t*_`]*:(.*)$", re.I | re.M)
+RISKY_LINE = re.compile(r"^[ \t]*(?:[-*][ \t]*)?risky[ \t]*:[ \t]*\**[ \t]*(yes|no)\b", re.I | re.M)
 NOTE_PR_LINE = re.compile(r"^[\s>#*-]*branch(?: or pr)?[\s*]*:.*", re.I | re.M)
 NOTE_WAITS_FOR = re.compile(r"\b(?:depends on|blocked by|waits? for|after|before)\s+(?:PR\s*)?#?\d+", re.I)
 NOTE_PR_NAME = re.compile(r"/pull/\d+|\bPRs?\s*#?\d+", re.I)
@@ -222,9 +220,7 @@ def builder_info(repo, pr, token, fail_closed=True):
     """
     pull = get_pull(repo, pr, token)
     body = pull.get("body") or ""
-    seats = set(m.group(1).lower() for m in SEAT_LINE.finditer(body))
-    provs = set(m.group(1).lower() for m in PROVIDER_LINE.finditer(body))
-    models = set(m.group(1).lower() for m in MODEL_LINE.finditer(body))
+    seats, provs, models = builder_names(body)
     risky = None
     m = RISKY_LINE.search(body)
     if m:
@@ -241,7 +237,7 @@ def builder_info(repo, pr, token, fail_closed=True):
     jobs = strict | set(job_refs(repo, body))
     named = set(issue_refs(repo, body))
     parts, part_jobs, finished_parts, tree = [], set(), set(), set()
-    said = [("the text of PR #%d" % pr, provs.copy())]
+    said = [("the text of PR #%d" % pr, body)]
     # A part can be finished long before its section's PR opens, and get there without a PR of its own. So every issue
     # the section names is a job of it, and its finished sub-issues are read like any other job's. A plain PR that had
     # other PRs merged into its branch is read the same way.
@@ -259,12 +255,11 @@ def builder_info(repo, pr, token, fail_closed=True):
         part_jobs |= part["jobs"] | part["named"]
         seats |= part["seats"]
         provs |= part["provs"]
-        said.append(("the text of PR #%d" % part["number"], part["provs"]))
+        said.append(("the text of PR #%d" % part["number"], part["body"]))
         models_found |= part["models"]
     roots |= part_jobs
     ours = roots | finished_parts
     linked = sorted(ours | named | set(loose_linked))
-    claims = {}
     claimed = set()
     human = human_part = False
     real = False
@@ -312,40 +307,35 @@ def builder_info(repo, pr, token, fail_closed=True):
                                       "builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
         is_strict = num in strict
         is_job = num in ours  # its claim says who built what this PR brings in. Only a strict one proves this PR's job
-        claim = claims[num] = {"provs": set(), "models": set()}
         for label in labels:
             name = ((label.get("name") if isinstance(label, dict) else str(label)) or "").lower()
             if name in LABEL_SEATS:
                 claimed.add(LABEL_SEATS[name][0])
                 seats.add(LABEL_SEATS[name][0])
                 provs.add(LABEL_SEATS[name][1])
-                claim["provs"].add(LABEL_SEATS[name][1])
             if name == "who:human" and is_job:
                 # Issue labels can only be set by collaborators, so this is a trusted actor's label.
                 provs.add("human")
-                claim["provs"].add("human")
                 human = human or is_strict
                 human_part = True
                 real = real or is_strict
         for c in claim_comments:
             text = c.get("body") or ""
-            found = set(x.group(1).lower() for x in SEAT_LINE.finditer(text))
+            found, claim_provs, claim_models = builder_names(text)
             claimed |= found
             seats |= found
-            if trusted(c) and found and is_job:
-                real = real or is_strict
-                claim["provs"] |= set(x.group(1).lower() for x in PROVIDER_LINE.finditer(text))
-                claim["models"] |= set(x.group(1).lower() for x in MODEL_LINE.finditer(text))
-                provs |= claim["provs"]
-                models_found |= claim["models"]
-        issue_text = issue.get("body") or ""
-        found = set(x.group(1).lower() for x in SEAT_LINE.finditer(issue_text))
+            if trusted(c) and is_job and BUILDER_LINE.search(text):
+                said.append(("a claim on issue #%d" % num, text))
+                real = real or is_strict and bool(found)
+                provs |= claim_provs
+                models_found |= claim_models
+        found = builder_names(issue.get("body") or "")[0]
         claimed |= found
         seats |= found
     if fail_closed and not real:
         raise Refused(NO_LINK_MESSAGE % pr)
     if fail_closed:
-        check_companies(said + [("a claim on issue #%d" % num, claims[num]["provs"]) for num in sorted(claims)])
+        check_builder_lines(said)
         check_parts_known(pr, parts)
         # A person who built any of a section may use another name now, so then no person checks it. provs holds what the
         # section, its parts and the claims on all of its jobs say.
@@ -465,30 +455,37 @@ def section_parts(repo, branch, jobs, token):
 
     The merged part PRs say what was built, whatever the section PR's own text says. The jobs are the section's own and
     every other issue that its text names, for work that had no part PR of its own. A branch merged into this one brings
-    along the PRs that were merged into it. When it is a section branch, its PR's text is read the same way. A second
+    along the PRs that were merged into it. When there are any, or it is a section, its PR's text is read the same way. A second
     trip to main counts the first trip's parts again, which only asks for more. A part's jobs are read like the section
     PR's own: what GitHub links to it, and what its body says. The sub-issues add people who claimed a part and handed it
     on. One that was opened again counts as finished, because the work it was closed for is still here. One that was never
     finished and has no merged part PR is not in this section yet, but its own finished sub-issues can be.
     A record with a piece missing is refused, because skipping it would hide a builder.
     """
-    parts, branches, parents = {}, [branch], sorted(jobs)
+    parts, branches, parents, merged = {}, [branch], sorted(jobs), {}
+
+    def brought(name):
+        if name not in merged:
+            merged[name] = [pull for pull in merged_into(repo, name, token) if pull["merged_at"]]
+        return merged[name]
+
     for name in branches:  # grows while it is read
-        for pull in merged_into(repo, name, token):
-            if not pull["merged_at"] or pull["number"] in parts:
+        for pull in brought(name):
+            if pull["number"] in parts:
                 continue
             body = pull["body"] or ""
-            seats, provs, models = (set(m.group(1).lower() for m in line.finditer(body))
-                                    for line in (SEAT_LINE, PROVIDER_LINE, MODEL_LINE))
+            seats, provs, models = builder_names(body)
             own = set(linked_job_issues(repo, pull["number"], token)[0] or []) | set(job_refs(repo, body))
             source = pull["head"]
             here = (source["repo"] or {}).get("full_name", "").lower() == repo.lower()
             # Main's own history is not a part, and its builders were checked on the way there.
-            if here and source["ref"] != "main" and source["ref"] not in branches:
+            here = here and source["ref"] != "main"
+            if here and source["ref"] not in branches:
                 branches.append(source["ref"])
-            named = set(issue_refs(repo, body)) if here and source["ref"].startswith("section/") else set()
+            carries = here and (source["ref"].startswith("section/") or bool(brought(source["ref"])))
+            named = set(issue_refs(repo, body)) if carries else set()
             parents.extend(sorted((own | named) - set(parents)))
-            parts[pull["number"]] = {"number": pull["number"], "seats": seats, "provs": provs, "models": models,
+            parts[pull["number"]] = {"number": pull["number"], "seats": seats, "provs": provs, "models": models, "body": body,
                                      "jobs": own, "named": named}
     finished = set()
     for job in parents:  # grows while it is read
@@ -539,13 +536,53 @@ def check_parts_known(pr, parts):
                       % (", ".join("#%d" % n for n in unknown), pr))
 
 
-def check_companies(said):
-    """Refuse a builder's company that is not on the list. said holds (where it stands, the names there)."""
-    for where, names in said:
-        wrong = sorted(names - set(PROVIDERS))
-        if wrong:
-            raise Refused("'Builder provider: %s' in %s is not a company this tool knows. Change it to one of these: %s. "
-                          "Nothing was posted." % (wrong[0], where, ", ".join(PROVIDERS)))
+def builder_values(text):
+    """What each builder line says, in full: {"seat": [...], "provider": [...], "model": [...]}. An empty line gives ""."""
+    values = {"seat": [], "provider": [], "model": []}
+    for name, value in BUILDER_LINE.findall(text):
+        values[name.lower().replace("team", "seat")].append(value.strip(" \t\r*_`"))
+    return values
+
+
+def builder_names(text):
+    """(seats, providers, models) that a text names, in lower case.
+
+    Every word of a seat or model line counts, so a second name on it is never lost. check_builder_lines refuses the
+    lines that cannot be read as they should.
+    """
+    values = builder_values(text)
+    seats, models = (set(word.lower() for value in values[name] for word in re.findall(pattern, value))
+                     for name, pattern in (("seat", r"[A-Za-z0-9][A-Za-z0-9-]*"), ("model", r"[A-Za-z0-9][\w.:/-]*")))
+    return seats, set(value.lower() for value in values["provider"] if value), models
+
+
+def check_builder_lines(said):
+    """Refuse builder lines that don't say in full who built it. said holds (where they stand, the text there).
+
+    A text may name only a seat when another one says that seat's company and model too.
+    """
+    known = set()
+    for _, text in said:
+        values = builder_values(text)
+        if min(len(values["provider"]), len(values["model"])) >= len(values["seat"]):
+            known |= builder_names(text)[0]
+    for where, text in said:
+        values = builder_values(text)
+        for name, found in values.items():
+            for value in found:
+                if " ".join(re.findall(r"[a-z0-9]+", value.lower())) in UNFILLED or value.startswith("<"):
+                    raise Refused("'Builder %s:' in %s is not filled in. Write it on the same line. Nothing was posted."
+                                  % (name, where))
+                if name == "provider" and value.lower() not in PROVIDERS:
+                    raise Refused("'Builder provider: %s' in %s is not a company this tool knows. Change it to one of these: "
+                                  "%s. Nothing was posted." % (value, where, ", ".join(PROVIDERS)))
+                if name == "seat" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", value):
+                    raise Refused("'Builder seat: %s' in %s is not one seat's name. Give each builder three lines of its own. "
+                                  "Nothing was posted." % (value, where))
+        for name in ("provider", "model"):
+            if len(values[name]) < len(values["seat"]) and not builder_names(text)[0] <= known:
+                raise Refused("A builder in %s has no 'Builder %s:' line. Add it there, next to its 'Builder seat:' line. "
+                              "Nothing was posted." % (where, name))
 
 
 def list_files(repo, pr, token):
