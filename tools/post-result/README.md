@@ -6,7 +6,7 @@ Any seat can run it from a normal terminal: a Grok, Claude or GPT agent, or a pe
 
 ## Who counts
 
-Only comments from repo owners, members and collaborators count as leases, results or claims. Comments from other accounts on this public repo are ignored. A lease dies after 30 minutes unless its seat posts an update: a PR comment whose first line starts with its seat in brackets, like `[claude-2]`.
+Only comments from repo owners, members and collaborators count as leases, results or claims. Comments from other accounts on this public repo are ignored. A lease dies after 30 minutes unless its seat posts an update: a PR comment whose first line starts with its seat in brackets, like `[claude-2]`. Each update must come within 30 minutes of the lease or of the last update that counted. A later one does not bring a dead lease back, so the seat takes a new lease.
 
 ## What it refuses
 
@@ -154,7 +154,7 @@ Add `--dry-run` to check and print without posting.
 
 `gate_check.py` runs the gate check on GitHub and posts the answer as the `review-gate` status on the PR's head. `.github/workflows/review-gate.yml` starts it, always from main's copy. It never runs code from a PR.
 
-It only reports for now. It is not a required check, so a red `review-gate` does not stop a merge yet. Run the gate check yourself before you queue a PR, as before.
+It is a required check on `main`, so a PR into main can't merge until `review-gate` is green. It does not cover section branches. Run the gate check yourself before you queue a PR, as before.
 
 - **success**: the reviews are in on this exact commit, and the simulated phones passed if it needs them.
 - **failure**: something is missing. The text says what.
