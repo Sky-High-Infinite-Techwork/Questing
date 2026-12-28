@@ -136,6 +136,7 @@ export function fakeServices() {
 function noteEachPayout(payouts: { id: string; worker: string; cents: number }[]): Ledger {
   const ledger = createMemoryLedger();
   return {
+    ...ledger,
     change: (id, change) =>
       ledger.change(id, (before, round) => {
         const after = change(before, round);

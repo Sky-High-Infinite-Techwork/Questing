@@ -64,7 +64,7 @@ export function createTestPayments(
    */
   async function takeControlsOfRound() {
     arrived.push(...(await takeControls()));
-    const round = await ledger.round?.();
+    const round = await ledger.round();
     if (lastRound !== undefined && round !== lastRound) {
       waiting.length = 0;
       unsure.length = 0;

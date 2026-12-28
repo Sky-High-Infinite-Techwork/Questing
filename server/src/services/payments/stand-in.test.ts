@@ -15,12 +15,13 @@ function setUp(slowHold?: string) {
   const saves: Hold[] = [];
   const saved = newLedger();
   const ledger: Ledger = {
+    ...saved,
     // Answers late, like a database, so calls made together overlap.
     change: async (id, change) => {
       await new Promise(setImmediate);
       if (id === slowHold) await new Promise(setImmediate);
-      return saved.change(id, (before) => {
-        const after = change(before);
+      return saved.change(id, (before, round) => {
+        const after = change(before, round);
         if (after && after !== before) saves.push(after);
         return after;
       });
@@ -212,6 +213,7 @@ await test("a control added while a call is under way is left for the next call"
   const started = Promise.withResolvers<undefined>();
   let isSlow = false;
   const ledger: Ledger = {
+    ...saved,
     change: async (id, change) => {
       if (isSlow) {
         isSlow = false;
@@ -259,6 +261,7 @@ await test("controls still count when the ledger fails while one is put in place
   const controls: PaymentControl[] = [];
   let isDown = false;
   const ledger: Ledger = {
+    ...saved,
     change: async (id, change) => {
       if (isDown) throw new Error("ledger is down");
       return saved.change(id, change);
@@ -280,10 +283,11 @@ await test("a control that a failing save got in the way of works on the next tr
   const controls: PaymentControl[] = [];
   let failsNext = false;
   const ledger: Ledger = {
+    ...saved,
     // Fails at the save, after the change was worked out, so nothing is saved.
     change: (id, change) =>
-      saved.change(id, (before) => {
-        const after = change(before);
+      saved.change(id, (before, round) => {
+        const after = change(before, round);
         if (failsNext) {
           failsNext = false;
           throw new Error("save failed");
@@ -413,11 +417,14 @@ for (const isSaved of [true, false]) {
     const wasSaved = () =>
       isDown ? Promise.reject(new Error("ledger is down")) : Promise.resolve(isSaved);
     const ledger: Ledger = {
+      ...saved,
       change: async (id, change) => {
         if (!losesNext) return saved.change(id, change);
         losesNext = false;
         isDown = true;
-        await (isSaved ? saved.change(id, change) : change(await saved.change(id, (hold) => hold)));
+        await (isSaved
+          ? saved.change(id, change)
+          : change(await saved.change(id, (hold) => hold), await saved.round()));
         throw new MaybeSaved(wasSaved, new Error("connection lost"));
       },
     };

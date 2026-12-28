@@ -41,6 +41,10 @@ await test("every server but a test one with a ledger refuses all payments", asy
       isLedgerUsed = true;
       return Promise.resolve(held);
     },
+    round: () => {
+      isLedgerUsed = true;
+      return Promise.resolve("only");
+    },
   };
   const refusals = {
     "no setting": choosePayments({}),

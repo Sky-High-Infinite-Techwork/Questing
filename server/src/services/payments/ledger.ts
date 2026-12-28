@@ -16,10 +16,13 @@ export interface Ledger {
    */
   change(
     id: string,
-    change: (hold: Hold | null, round: string | undefined) => Hold | null,
+    change: (hold: Hold | null, round: string) => Hold | null,
   ): Promise<Hold | null>;
-  /** Differs each time the holds were wiped. Left out when only a restart can wipe them. */
-  round?(): Promise<string>;
+  /**
+   * Differs each time the holds were wiped. A ledger around another one must pass this on too. If
+   * the two ways of giving the round didn't agree, a payments call would start over forever.
+   */
+  round(): Promise<string>;
 }
 
 /** The change was made, but the ledger can't be reached to say whether it was saved. */
@@ -32,18 +35,20 @@ export class MaybeSaved extends Error {
   }
 }
 
-/** Forgets everything when the server stops. */
+/** Forgets everything when the server stops. Only that wipes it, so its round never ends. */
 export function createMemoryLedger(): Ledger {
   const holds = new Map<string, Hold>();
+  const round = "only";
   return {
     // Nothing waits between the read and the save, so two calls can't mix. What goes in and out is
     // a copy, so a caller can't change a saved hold.
     change: (id, change) =>
       new Promise((resolve) => {
         const saved = holds.get(id);
-        const hold = change(saved ? { ...saved } : null, undefined);
+        const hold = change(saved ? { ...saved } : null, round);
         if (hold) holds.set(id, { ...hold });
         resolve(hold);
       }),
+    round: () => Promise.resolve(round),
   };
 }

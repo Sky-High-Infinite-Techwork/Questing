@@ -309,7 +309,7 @@ await withTestSite(async (db, connectAgain) => {
     });
     assert.equal(await reset, true);
     await change;
-    assert.equal(told, await database.round?.());
+    assert.equal(told, await database.round());
     await db.$executeRaw`DROP TRIGGER gate ON test_site.wipe_round`;
   });
 
@@ -413,11 +413,11 @@ await withTestSite(async (db, connectAgain) => {
     const server = runningServer({
       ...database,
       round: async () => {
-        const round = await database.round?.();
+        const round = await database.round();
         const next = wipe;
         wipe = null;
         await next?.();
-        return round ?? "";
+        return round;
       },
     });
     return {
