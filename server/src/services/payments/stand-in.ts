@@ -10,7 +10,8 @@ type Payments = Services["payments"];
  * the next call. If nobody can say whether it did, the next call finds that out first. Calls take
  * turns, so one still waiting for its turn hasn't started. When a decline and a lost reply wait for
  * the same call, that one call uses both. When the test site starts its data over, the controls that
- * a running server still has are dropped.
+ * a running server still has are dropped. It has a control once a call has looked for new ones, even
+ * a call that failed.
  */
 export type PaymentControl =
   /** Say no to the next one that would have worked. A repeat of finished work is not declined. */
@@ -38,9 +39,8 @@ export function createTestPayments(
   if (process.env.QUESTING_SITE !== "test") {
     throw new Error("Pretend payments only work on a test site");
   }
+  // All from the last round we knew.
   const waiting: PaymentControl[] = [];
-  // Controls taken before we know which round it is.
-  const arrived: PaymentControl[] = [];
   // Controls taken by a call that may or may not have been saved.
   const unsure: { control: PaymentControl; wasSaved: () => Promise<boolean> }[] = [];
   // Once a control names a hold that isn't there, every call fails, so a typo can't hide. A new
@@ -59,12 +59,25 @@ export function createTestPayments(
   }
 
   /**
-   * Takes the new controls, and drops the older ones if the holds were wiped since. The round is
-   * asked for last. So if a wipe comes later, everything we have is from before it.
+   * Takes the new controls while the round can't end, so we always know which round they are from.
+   * If nobody can say which round it is, they count as asked for in the last one we knew.
    */
   async function takeControlsOfRound() {
-    arrived.push(...(await takeControls()));
-    const round = await ledger.round();
+    let isKnown = false as boolean;
+    try {
+      await ledger.duringRound(async (round) => {
+        isKnown = true;
+        enterRound(round);
+        waiting.push(...(await takeControls()));
+      });
+    } catch (error) {
+      if (!isKnown) waiting.push(...(await takeControls()));
+      throw error;
+    }
+  }
+
+  /** Drops everything we have if the holds were wiped since the last round we knew. */
+  function enterRound(round: string) {
     if (lastRound !== undefined && round !== lastRound) {
       waiting.length = 0;
       unsure.length = 0;
@@ -72,7 +85,6 @@ export function createTestPayments(
       justWiped = true;
     }
     lastRound = round;
-    waiting.push(...arrived.splice(0));
   }
 
   /** Changes a hold, unless the holds were wiped after we took the controls for this call. */

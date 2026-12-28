@@ -41,7 +41,12 @@ export function createDatabaseLedger(db: PrismaClient): Ledger {
         throw error;
       }
     },
-    round: () => readRound(db),
+    duringRound: (work) =>
+      inTransaction(db, async (tx) => {
+        // Every reader of the holds takes this lock, and a wipe waits for it.
+        await tx.$executeRaw`LOCK TABLE test_site.holds IN ACCESS SHARE MODE`;
+        return work(await readRound(tx));
+      }),
   };
 
   /**
@@ -65,8 +70,8 @@ async function waitForTurn(tx: Prisma.TransactionClient, id: string) {
 }
 
 /** Postgres's own mark on the row, because the same round can be asked for twice. */
-async function readRound(from: PrismaClient | Prisma.TransactionClient) {
-  const [row] = await from.$queryRaw<{ round: string }[]>`
+async function readRound(tx: Prisma.TransactionClient) {
+  const [row] = await tx.$queryRaw<{ round: string }[]>`
     SELECT xmin::text AS round FROM test_site.wipe_round`;
   if (!row) throw new Error("the test site has no round yet");
   return row.round;

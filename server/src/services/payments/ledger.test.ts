@@ -134,6 +134,18 @@ await withTestSite(async (db, connectAgain) => {
     };
   }
 
+  /** Payments that decline the next hold, and lose the answer of that save and then the database. */
+  function losingDecline() {
+    const { ledger, loseNext, setDown } = losingAnswers();
+    const controls: PaymentControl[] = [{ do: "decline_next", call: "hold" }];
+    const payments = createTestPayments(ledger, () => {
+      // Taking the controls asks the ledger too, so the next one after this is the save.
+      if (controls.length > 0) loseNext(() => setDown(true));
+      return controls.splice(0);
+    });
+    return { payments, setDown };
+  }
+
   await test("a save whose answer got lost still counts as saved", async () => {
     const { ledger, loseNext } = losingAnswers();
     loseNext();
@@ -230,11 +242,7 @@ await withTestSite(async (db, connectAgain) => {
   });
 
   await test("a decline that was saved without an answer declines only that hold", async () => {
-    const { ledger, loseNext, setDown } = losingAnswers();
-    const controls: PaymentControl[] = [{ do: "decline_next", call: "hold" }];
-    const payments = createTestPayments(ledger, () => controls.splice(0));
-    // Nothing goes wrong until the hold itself, because taking this control asks no ledger.
-    loseNext(() => setDown(true));
+    const { payments, setDown } = losingDecline();
     await assert.rejects(payments.hold("first", 100), MaybeSaved);
     await assert.rejects(payments.hold("second", 100), /no connection/);
     await setDown(false);
@@ -309,7 +317,7 @@ await withTestSite(async (db, connectAgain) => {
     });
     assert.equal(await reset, true);
     await change;
-    assert.equal(told, await database.round());
+    assert.equal(told, await database.duringRound((round) => Promise.resolve(round)));
     await db.$executeRaw`DROP TRIGGER gate ON test_site.wipe_round`;
   });
 
@@ -396,10 +404,7 @@ await withTestSite(async (db, connectAgain) => {
   });
 
   await test("a new round forgets a decline that nobody could say was saved", async () => {
-    const { ledger, loseNext, setDown } = losingAnswers();
-    const { controls, payments } = runningServer(ledger);
-    controls.push({ do: "decline_next", call: "hold" });
-    loseNext(() => setDown(true));
+    const { payments, setDown } = losingDecline();
     await assert.rejects(payments.hold("first", 100), MaybeSaved);
     await setDown(false);
     await startRound(db, "8");
@@ -412,12 +417,12 @@ await withTestSite(async (db, connectAgain) => {
     let wipe: (() => Promise<unknown>) | null = null;
     const server = runningServer({
       ...database,
-      round: async () => {
-        const round = await database.round();
+      duringRound: async (work) => {
+        const result = await database.duringRound(work);
         const next = wipe;
         wipe = null;
         await next?.();
-        return round;
+        return result;
       },
     });
     return {
@@ -451,5 +456,43 @@ await withTestSite(async (db, connectAgain) => {
       controls.push({ do: "decline_next", call: "hold" });
     });
     await assert.rejects(payments.hold("after", 100), { reason: "declined" });
+  });
+
+  await test("a control from a call that couldn't tell the round only counts in the round before", async () => {
+    const { ledger, setDown } = losingAnswers();
+    const { controls, payments } = runningServer(ledger);
+    const askWhileDown = async () => {
+      controls.push({ do: "decline_next", call: "hold" });
+      await setDown(true);
+      await assert.rejects(payments.findHold("job"), /no connection/);
+      await setDown(false);
+    };
+    assert.equal(await payments.findHold("job"), null);
+    await askWhileDown();
+    await assert.rejects(payments.hold("same round", 100), { reason: "declined" });
+
+    await askWhileDown();
+    await startRound(db, "13");
+    const id = await payments.hold("job", 100);
+    assert.equal((await payments.readHold(id))?.state, "held");
+  });
+
+  await test("a new round waits while controls are taken, and then drops them", async () => {
+    const resets: Promise<boolean>[] = [];
+    let asked: PaymentControl[] = [];
+    const payments = createTestPayments(database, async () => {
+      const taken = asked;
+      asked = [];
+      if (taken.length > 0) {
+        resets.push(startRound(connectAgain(), "14"));
+        await waitUntilStuck(1);
+      }
+      return taken;
+    });
+    assert.equal(await payments.findHold("taking"), null);
+    asked = [{ do: "decline_next", call: "hold" }];
+    const id = await payments.hold("taking", 100);
+    assert.deepEqual(await Promise.all(resets), [true]);
+    assert.equal((await payments.readHold(id))?.state, "held");
   });
 });

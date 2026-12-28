@@ -12,21 +12,23 @@ import { createTestPayments } from "./stand-in.ts";
 const tooLong = 16_000;
 
 /**
- * Stands between the server and its database. The first connection that sends these words, or the
- * first of all when there are none, never gets an answer again. Neither side is told.
+ * Stands between the server and its database. The first connection that sends all of these words, in
+ * this order, never gets an answer again. With no words that is the first of all. Neither side is told.
  */
-async function startRelay(database: URL, silentAt: string | null) {
+async function startRelay(database: URL, silentAt: readonly string[]) {
   const sockets = new Set<Socket>();
   let wentSilent = false;
   const relay = createServer((server) => {
     const postgres = connect(Number(database.port), database.hostname);
     let isSilent = false;
+    let heard = 0;
     for (const socket of [server, postgres]) {
       sockets.add(socket);
       socket.on("error", () => undefined);
     }
     server.on("data", (data) => {
-      if (!wentSilent && (silentAt === null || data.includes(silentAt))) {
+      while (heard < silentAt.length && data.includes(silentAt[heard] ?? "")) heard += 1;
+      if (!wentSilent && heard === silentAt.length) {
         wentSilent = isSilent = true;
       }
       postgres.write(data);
@@ -53,12 +55,13 @@ async function startRelay(database: URL, silentAt: string | null) {
 await withTestSite(async (db, connectAgain, url) => {
   const saved = createTestPayments(createDatabaseLedger(db));
 
-  const moments: [string, string | null, "fails" | "works"][] = [
-    ["while it connects", null, "fails"],
-    ["before a payment", "BEGIN", "fails"],
-    ["in the middle of a payment", "pg_advisory_xact_lock", "fails"],
+  const moments: [string, string[], "fails" | "works"][] = [
+    ["while it connects", [], "fails"],
+    ["before a payment", ["BEGIN"], "fails"],
+    ["in the middle of a payment", ["pg_advisory_xact_lock"], "fails"],
+    ["after it took its controls", ["wipe_round", "COMMIT\0"], "fails"],
     // The hold was saved, so the payment must find that out and not say that it failed.
-    ["right after it was told to save", "COMMIT\0", "works"],
+    ["right after it was told to save", ["INTO test_site.holds", "COMMIT\0"], "works"],
   ];
 
   await test("a silent database", { concurrency: true }, async (t) => {

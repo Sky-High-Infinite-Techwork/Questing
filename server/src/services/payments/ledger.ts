@@ -19,10 +19,13 @@ export interface Ledger {
     change: (hold: Hold | null, round: string) => Hold | null,
   ): Promise<Hold | null>;
   /**
-   * Differs each time the holds were wiped. A ledger around another one must pass this on too. If
-   * the two ways of giving the round didn't agree, a payments call would start over forever.
+   * Runs `work` while the round can't end, so keep it short. The round differs each time the holds
+   * were wiped. `work` runs at most once, and not at all if nobody can say which round it is.
+   *
+   * A ledger around another one must pass this on too. If it gave another round than `change`, a
+   * payments call would start over forever.
    */
-  round(): Promise<string>;
+  duringRound<T>(work: (round: string) => Promise<T>): Promise<T>;
 }
 
 /** The change was made, but the ledger can't be reached to say whether it was saved. */
@@ -49,6 +52,6 @@ export function createMemoryLedger(): Ledger {
         if (hold) holds.set(id, { ...hold });
         resolve(hold);
       }),
-    round: () => Promise.resolve(round),
+    duringRound: (work) => work(round),
   };
 }

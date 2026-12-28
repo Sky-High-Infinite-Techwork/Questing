@@ -424,7 +424,9 @@ for (const isSaved of [true, false]) {
         isDown = true;
         await (isSaved
           ? saved.change(id, change)
-          : change(await saved.change(id, (hold) => hold), await saved.round()));
+          : saved.duringRound(async (round) =>
+              change(await saved.change(id, (hold) => hold), round),
+            ));
         throw new MaybeSaved(wasSaved, new Error("connection lost"));
       },
     };
