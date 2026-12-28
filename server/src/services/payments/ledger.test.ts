@@ -1,6 +1,7 @@
 // Both ledgers keep the promises in ledger.ts, and the one in the database lasts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 
 import { withTestSite } from "../../../../tests/payments-ledger.ts";
 import { startRound } from "../../../deploy/test/test-data.ts";
@@ -75,6 +76,18 @@ await withTestSite(async (db, connectAgain) => {
     });
   }
 
+  /** Until this many of the database's calls are waiting for another one. */
+  async function waitUntilStuck(calls: number) {
+    const start = Date.now();
+    while (Date.now() - start < 4_000) {
+      const [row] = await db.$queryRaw<{ stuck: number }[]>`
+        SELECT count(*)::int AS stuck FROM pg_locks WHERE NOT granted`;
+      if (row?.stuck === calls) return;
+      await setTimeout(10);
+    }
+    throw new Error(`never saw ${String(calls)} waiting`);
+  }
+
   /**
    * The same database, but its next transaction loses its answer after `then` has run. With
    * undoNext, that transaction is undone first.
@@ -147,6 +160,32 @@ await withTestSite(async (db, connectAgain) => {
     assert.deepEqual(await read(database, "passed on"), paid);
   });
 
+  await test("a save that is still going when its answer is lost is waited for", async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const written = Promise.withResolvers<undefined>();
+    let saving: Promise<unknown> | undefined;
+    const transaction = db.$transaction.bind(db);
+    const client = new Proxy(db, {
+      get(target, name): unknown {
+        if (name !== "$transaction" || saving) return Reflect.get(target, name);
+        return async (...[work, options]: Parameters<typeof transaction>) => {
+          saving = transaction(async (tx) => {
+            await work(tx);
+            written.resolve(undefined);
+            await gate.promise;
+          }, options);
+          await written.promise;
+          throw new Error("connection lost");
+        };
+      },
+    });
+    const answer = createDatabaseLedger(client).change("going", () => held("going"));
+    await Promise.race([answer.catch(() => null), waitUntilStuck(1)]);
+    gate.resolve(undefined);
+    await saving;
+    assert.deepEqual(await answer, held("going"));
+  });
+
   await test("when the database can't be asked, a save is told as unknown until it can", async () => {
     const { ledger, loseNext, setDown } = losingAnswers();
     loseNext(() => setDown(true));
@@ -216,5 +255,27 @@ await withTestSite(async (db, connectAgain) => {
     assert.deepEqual(await read(database, "lasting"), held("lasting"));
     await startRound(db, "2");
     assert.equal(await read(database, "lasting"), null);
+  });
+
+  await test("a new round also clears a hold that a payment is in the middle of changing", async () => {
+    await database.change("midway", () => held("midway"));
+    // Stops the payment between reading its hold and writing it, until the gate opens.
+    await db.$executeRaw`CREATE FUNCTION test_site.wait_at_gate() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN PERFORM pg_advisory_xact_lock(1); RETURN new; END $$`;
+    await db.$executeRaw`CREATE TRIGGER gate BEFORE INSERT ON test_site.holds
+      FOR EACH ROW EXECUTE FUNCTION test_site.wait_at_gate()`;
+    const captured: Hold = { ...held("midway"), state: "captured", paidTo: null };
+    const [capture, reset] = await connectAgain().$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(1)`;
+      const capturing = database.change("midway", () => captured);
+      await waitUntilStuck(1);
+      const resetting = startRound(db, "3");
+      // The reset must be waiting too. One that doesn't wait ends here instead.
+      await Promise.race([resetting, waitUntilStuck(2)]);
+      return [capturing, resetting] as const;
+    });
+    assert.deepEqual(await capture, captured);
+    assert.equal(await reset, true);
+    assert.equal(await read(database, "midway"), null);
   });
 });

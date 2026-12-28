@@ -40,7 +40,8 @@ export async function startRound(db: Database, round: string): Promise<boolean> 
           IF app_tables IS NOT NULL THEN EXECUTE 'TRUNCATE ' || app_tables; END IF;
         END $$`;
       await tx.$executeRaw`DELETE FROM test_site.messages`;
-      await tx.$executeRaw`DELETE FROM test_site.holds`;
+      // Unlike DELETE, this waits for a payment that has read its hold, which would write it back after.
+      await tx.$executeRaw`TRUNCATE test_site.holds`;
       await tx.$executeRaw`DELETE FROM test_site.wipe_round`;
     }
     await tx.$executeRaw`INSERT INTO test_site.wipe_round (round) VALUES (${round})`;
