@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import itertools
 import os
 import re
 import subprocess
@@ -2645,6 +2646,67 @@ class WhoBuiltIt(unittest.TestCase):
             fake.issue_comments[43].append({"id": 9, "body": "Branch or PR: PR #20", "author_association": "OWNER"})
             with mock.patch.object(pr, "linked_job_issues", lambda repo, num, token: ([12], [43]) if num == 24 else ([], [])):
                 self.assertEqual(self.builders(fake)[0], ["dot", "duet"], root)
+
+    def test_no_state_of_a_job_above_decides_who_built_what_is_below_it(self):
+        """The whole kind of gap, not one case. Every way a job gets into a section, times every state of each job above the
+        claimed one, times every state of the claimed one, for a seat and for a person, through the builders, the lease and
+        the gate. Who counts may depend on the claimed job's own state only. A new way in, or a new state, goes in a list here.
+        """
+        states = (("closed", "completed"), ("closed", "not_planned"), ("closed", None), ("open", "reopened"), ("open", None))
+        duet = built_by("duet", "claude")
+        ways = {"its own job": None,
+                "a job it names": lambda fake: setattr(fake, "body", fake.body + "\nParts: #41"),
+                "a part PR's job": lambda fake: fake.parts.update({"section/x": [part_pr(40, "Fixes #41\n" + duet)]}),
+                "a part PR is part of it": lambda fake: fake.parts.update({"section/x": [part_pr(40, "Part of #41\n" + duet)]}),
+                "GitHub links it to a part PR": lambda fake: (fake.parts.update({"section/x": [part_pr(40, duet)]}),
+                                                               fake.part_links.update({40: [41]})),
+                "a section inside names it": lambda fake: fake.parts.update(
+                    {"section/x": [part_pr(40, "Parts: #41\n" + duet, ref="section/y")]}),
+                "a section two branches in names it": lambda fake: fake.parts.update(
+                    {"section/x": [part_pr(40, duet, ref="work/a")], "work/a": [part_pr(44, "Parts: #41\n" + duet, ref="section/z")]})}
+
+        def tree(way, above, leaf, person, home=pr.DEFAULT_REPO):
+            """The jobs from the way in down to the claimed one, each a sub-issue of the one before."""
+            fake = self.section()
+            chain = [12 if ways[way] is None else 41] + [50 + n for n in range(len(above) + 1)]
+            for parent, number, (state, reason) in zip(chain, chain[1:], above + (leaf,)):
+                fake.issues[number] = {"labels": [], "state": state, "state_reason": reason,
+                                       "parent_issue_url": "https://api.github.com/repos/%s/issues/%d" % (pr.DEFAULT_REPO, parent)}
+                fake.subs[parent] = [self.sub(number, state, home if number == chain[1] else pr.DEFAULT_REPO, reason=reason),
+                                     self.sub(chain[0], "open")]  # and a loop back to the top
+            fake.issues.setdefault(41, self.DONE)
+            if person:
+                fake.issues[chain[-1]]["labels"] = [{"name": "who:human"}]
+            else:
+                fake.issue_comments[chain[-1]] = claim("dot", "gpt")
+            if ways[way]:
+                ways[way](fake)
+            return fake
+
+        def counted(fake, person):
+            """True or False when the builders, the lease and the gate agree. They must."""
+            pr.api = fake
+            seats, provs, where = pr.builder_info(pr.DEFAULT_REPO, 24, "t")[:3]
+            if person:
+                said = {where in pr.BY_A_PERSON, "human" in provs, "built by a person" in run(fake, *L("critic", "friend", "human"))[2]}
+            else:
+                fake.comments = self.passes(("dot-2", "gpt"), ("dot-3", "gpt"))
+                said = {"dot" in seats, "gpt" in provs, bool(self.not_covered(fake)),
+                        *("Seat dot built PR" in run(fake, *L(role, "dot", "gpt"))[2] for role in pr.GATE_ROLES)}
+            self.assertEqual(len(said), 1, "the builders, the lease and the gate disagree")
+            return said.pop()
+
+        tried = 0
+        for way, depth, person in itertools.product(ways, (0, 1, 2), (False, True)):
+            for above in itertools.product(states, repeat=depth):
+                for leaf in states:
+                    with self.subTest(way=way, above=above, claimed=leaf, person=person):
+                        # Never finished: not in this section yet. Anything else: its builder counts.
+                        self.assertEqual(counted(tree(way, above, leaf, person), person), leaf != ("open", None))
+                        tried += 1
+            # Jobs under an issue in another repo are the section PR's to name, as the README says.
+            self.assertFalse(counted(tree(way, (states[0],) * depth, states[0], person, home="someone/else"), person))
+        self.assertEqual(tried, 7 * (5 + 25 + 125) * 2)
 
     def test_a_mention_does_not_say_who_built_a_part(self):
         fake = self.section(part_pr(40, "Like #30, a small fix."), issues={30: self.DONE}, claims={30: claim("duet", "claude")})
