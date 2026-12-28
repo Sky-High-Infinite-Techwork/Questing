@@ -16,16 +16,18 @@ const calls: Record<keyof Services["payments"], true> = {
 
 /**
  * Each line is one control as JSON. A line counts once it has its line break, and is used once.
- * Only add lines, and use a new file for each server: the place in the file is kept in memory, so
- * a new server would use old lines again, and lines that replace used ones would be skipped.
+ * Only add lines: if used ones change or go, every call fails. Use a new file for each server,
+ * because the used lines are kept in memory and a new server would use them again.
  */
 export function takeFromFile(file: string): TakeControls {
-  let used = 0;
+  let used = "";
+  // The stand-in asks again only after the last answer, so no two reads overlap.
   return async () => {
-    const lines = (await readIfThere(file)).split("\n").slice(0, -1);
-    // Two calls can read the file at once. Nothing waits from here on, so each line goes to one.
-    const controls = lines.slice(used).map(readControl);
-    used = Math.max(used, lines.length);
+    const text = await readIfThere(file);
+    if (!text.startsWith(used)) throw new Error("used payments controls were changed: " + file);
+    const added = text.slice(used.length, text.lastIndexOf("\n") + 1);
+    const controls = added.split("\n").slice(0, -1).map(readControl);
+    used += added;
     return controls;
   };
 }
@@ -49,6 +51,8 @@ function readControl(line: string): PaymentControl {
 
 function isControl(value: unknown): value is PaymentControl {
   if (typeof value !== "object" || value === null || !("do" in value)) return false;
+  // Every control has two fields. One more would be ignored, so it is a mistake.
+  if (Object.keys(value).length !== 2) return false;
   const call = "call" in value && typeof value.call === "string" ? value.call : "";
   switch (value.do) {
     case "decline_next":

@@ -1,6 +1,6 @@
 // Which server may pretend to take payments, and how a journey asks it to fail.
 import assert from "node:assert/strict";
-import { appendFile, mkdtemp, readdir, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -98,6 +98,20 @@ await test("a half-written line waits for its end", async (t) => {
   await assert.rejects(payments.hold("second", 100), { reason: "declined" });
 });
 
+await test("used lines that change or go fail every call, so new ones are never skipped", async (t) => {
+  const line = (call: string) => JSON.stringify({ do: "decline_next", call }) + "\n";
+  for (const text of [line("payout"), line("payout") + line("hold"), "", null]) {
+    const { file, ledger, payments } = await setUpJourney(t);
+    await appendFile(file, line("hold"));
+    await assert.rejects(payments.hold("first", 100), { reason: "declined" });
+    if (text === null) await rm(file);
+    else await writeFile(file, text);
+    await assert.rejects(payments.hold("second", 100), /controls were changed/);
+    await assert.rejects(payments.findHold("second"), /controls were changed/);
+    assert.equal(await ledger.change("hold:second", (hold) => hold), null);
+  }
+});
+
 await test("a line it doesn't know fails every call, so a typo can't hide", async (t) => {
   const typos = [
     {},
@@ -110,6 +124,7 @@ await test("a line it doesn't know fails every call, so a typo can't hide", asyn
     { do: "lose_next_reply", call: ["hold"] },
     { do: "repeat_error" },
     { do: "expire", hold: 1 },
+    { do: "decline_next", call: "hold", key: "job" },
   ];
   for (const typo of typos) {
     const { file, ledger, payments } = await setUpJourney(t);

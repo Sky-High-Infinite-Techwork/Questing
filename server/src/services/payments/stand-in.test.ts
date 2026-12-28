@@ -237,6 +237,39 @@ await test("controls still count when the ledger fails while one is put in place
   assert.equal((await payments.readHold(old))?.state, "expired");
 });
 
+await test("a control that a failing save got in the way of works on the next try", async () => {
+  const memory = createMemoryLedger();
+  const controls: PaymentControl[] = [];
+  let failsNext = false;
+  const ledger: Ledger = {
+    // Fails at the save, after the change was worked out, so nothing is saved.
+    change: (id, change) =>
+      memory.change(id, (before) => {
+        const after = change(before);
+        if (failsNext) {
+          failsNext = false;
+          throw new Error("save failed");
+        }
+        return after;
+      }),
+  };
+  const payments = createTestPayments(ledger, () => controls.splice(0));
+
+  controls.push({ do: "decline_next", call: "hold" });
+  failsNext = true;
+  await assert.rejects(payments.hold("job", 100), /save failed/);
+  assert.equal(await payments.findHold("job"), null);
+  await assert.rejects(payments.hold("job", 100), refusal("declined"));
+
+  const id = await payments.hold("other", 100);
+  controls.push({ do: "lose_next_reply", call: "capture" });
+  failsNext = true;
+  await assert.rejects(payments.capture(id), /save failed/);
+  await assert.rejects(payments.capture(id), /got lost/);
+  await payments.capture(id);
+  assert.equal((await payments.readHold(id))?.state, "captured");
+});
+
 await test("a key that keeps failing holds nothing, and a second key makes one hold", async () => {
   const { payments, controls, history } = setUp();
   controls.push({ do: "repeat_error", key: "job" });
