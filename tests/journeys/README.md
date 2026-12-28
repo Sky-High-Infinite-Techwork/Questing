@@ -14,7 +14,7 @@ A journey is one thing a person does from start to end, like posting a job and h
 
 The first iPhone run on a branch builds the whole app. Later runs reuse its native parts, but only when nothing they are made from has changed and that iPhone job passed. The code, pictures and settings are always made fresh from the exact commit, by `refresh-iphone-app.sh`. Each full build also checks that a refreshed app matches it, file for file.
 
-To see which kind a run was, open its `phone-journeys-iphone` job. If "Build the iPhone app" says "Not needed", it reused the parts, and the run's summary names the run and the commit they were built from. If that can't be proven, the run does a full build. To force a full build, delete the run's `phone-app-` artifact, or change `refresh-iphone-app.sh`.
+To see which kind a run was, open its `phone-journeys-iphone` job. If "Build the iPhone app" says "Not needed", it reused the parts, and the run's summary names the run and the commit they were built from. If that can't be proven, the run does a full build. A branch that hasn't brought in main's `refresh-iphone-app.sh` always gets a full build. To force one, delete the run's `phone-app-` artifact, or change `refresh-iphone-app.sh`.
 
 Every journey starts with an empty Postgres 16, the real migrations, the made-up people, the real built server and a clean app. So their order never matters. The runner finds the files by itself, and finding none is a failure.
 
