@@ -5,8 +5,9 @@ import type { Ledger } from "./ledger.ts";
 type Payments = Services["payments"];
 
 /**
- * What a test can ask for. Each one is used once, except repeat_error, which lasts. One that
- * couldn't do its job, because the ledger failed, waits for the next call.
+ * What a test can ask for. Each one counts for calls that start after it, and is used once, except
+ * repeat_error, which lasts. One that couldn't do its job, because the ledger failed, waits for
+ * the next call. Calls take turns, so one still waiting for its turn hasn't started.
  */
 export type PaymentControl =
   /** Say no to the next one that would have worked. A repeat of finished work is not declined. */
@@ -73,11 +74,15 @@ export function createTestPayments(
     }
   }
 
-  async function answer<T>(call: keyof Payments, work: () => Promise<T>): Promise<T> {
-    // One call at a time, so none can slip past a control that another is still putting in place.
-    const turn = lastTurn.then(takeIn);
+  /** One call at a time, from taking its controls to its answer, so none uses another's control. */
+  function answer<T>(call: keyof Payments, work: () => Promise<T>): Promise<T> {
+    const turn = lastTurn.then(() => takeTurn(call, work));
     lastTurn = turn.catch(() => undefined);
-    await turn;
+    return turn;
+  }
+
+  async function takeTurn<T>(call: keyof Payments, work: () => Promise<T>): Promise<T> {
+    await takeIn();
     if (mistake) throw mistake;
     if (spend("go_down_next", call)) throw new Error("payments are down");
     const loss = spend("lose_next_reply", call);
