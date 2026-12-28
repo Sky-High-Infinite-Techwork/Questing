@@ -1,0 +1,13 @@
+# Joins once the signal is back, then goes back to pick a town after all.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Join the waitlist"
+- extendedWaitUntil:
+    visible: "You’re on the list.*"
+    timeout: 40000
+- tapOn: "I live in Lincoln County"
+- extendedWaitUntil:
+    visible: 'Where do you live\?'
+    timeout: 20000

@@ -5,8 +5,9 @@ import type { connectDatabase } from "../../prisma/client.ts";
 type Database = ReturnType<typeof connectDatabase>;
 
 /**
- * Makes the test site's tables, then empties the app's tables and the inbox when the round is a new one, and remembers it. Says whether it did. The first
- * round on a new database has nothing to empty. If any step fails, nothing has changed.
+ * Makes the test site's tables, then empties the app's tables, the inbox and the pretend payments when
+ * the round is a new one, and remembers it. Says whether it did. The first round on a new database has
+ * nothing to empty. If any step fails, nothing has changed.
  */
 export async function startRound(db: Database, round: string): Promise<boolean> {
   return db.$transaction(async (tx) => {
@@ -25,6 +26,8 @@ export async function startRound(db: Database, round: string): Promise<boolean> 
         tries integer NOT NULL,
         last_at timestamptz NOT NULL DEFAULT now()
       )`;
+    await tx.$executeRaw`
+      CREATE TABLE IF NOT EXISTS test_site.holds (id text PRIMARY KEY, hold jsonb NOT NULL)`;
     const [saved] = await tx.$queryRaw<{ round: string }[]>`SELECT round FROM test_site.wipe_round`;
     if (saved?.round === round) return false;
 
@@ -37,6 +40,8 @@ export async function startRound(db: Database, round: string): Promise<boolean> 
           IF app_tables IS NOT NULL THEN EXECUTE 'TRUNCATE ' || app_tables; END IF;
         END $$`;
       await tx.$executeRaw`DELETE FROM test_site.messages`;
+      // Unlike DELETE, this waits for a payment that has read its hold, which would write it back after.
+      await tx.$executeRaw`TRUNCATE test_site.holds`;
       await tx.$executeRaw`DELETE FROM test_site.wipe_round`;
     }
     await tx.$executeRaw`INSERT INTO test_site.wipe_round (round) VALUES (${round})`;

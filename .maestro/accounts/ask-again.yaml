@@ -1,0 +1,11 @@
+# Asks for the code again once the signal is back.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+# Changes nothing, and stays in place when the keyboard moves the rest.
+- tapOn: "Step . of ."
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Enter your code"
+    timeout: 40000
