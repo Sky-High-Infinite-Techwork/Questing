@@ -44,9 +44,9 @@ DOT_BUILT = {"body": "Builder seat: dot", "claim": "Builder seat: dot"}
 BY_HAND = "[wake dot] Please review PR #28 as seat dot, provider gpt, for the critic role. Head %s. Round 1." % HEAD
 
 
-def ask(minutes_ago=0, to="dot", sha=HEAD, who="MEMBER"):
+def ask(minutes_ago=0, to="dot", sha=HEAD, who="MEMBER", number=1):
     """An ask that this tool wrote."""
-    fields = dict(pr=28, to=to, sender="grok", sha=sha, round=1, roles=["critic"], details=None)
+    fields = dict(pr=28, to=to, sender="grok", sha=sha, round=number, roles=["critic"], details=None)
     return comment(wake.build_ask(argparse.Namespace(**fields)), minutes_ago, who)
 
 
@@ -451,6 +451,37 @@ class SendTests(unittest.TestCase):
         # A lease or a result in between shows that the seat does start, so the count begins again.
         took = Board(old + [result("dot", 150), ask(100)], risky=True)
         self.assertEqual(send(took, roles="probe", details="Please.")[0], 0)
+
+    def test_every_ask_on_a_head_keeps_the_first_round(self):
+        for minutes, answers, more in ((75, [], {}), (30, [comment("[Dot] I can't.", 6)], {}),
+                                       (60, [lease("dot", 50), result("dot", 40)], {"roles": "probe"})):
+            with self.subTest(minutes=minutes, answers=len(answers)):
+                comments = [ask(minutes)] + answers
+                for other in ("2", "6"):
+                    self.refused(Live(comments, labels=["wake:dot"]), "Use --round 1 again", round=other,
+                                 details="Updated steps", **more)
+                board = Live(comments, labels=["wake:dot"])
+                code, out = send(board, details="Updated steps", **more)
+                self.assertEqual(code, 0, out)
+                self.assertIn(" Round 1. ", board.changes[0][2]["body"].splitlines()[0])
+
+    def test_a_second_ask_can_neither_raise_nor_lower_the_round_for_any_seat(self):
+        for to, sender in (("dot", "duet"), ("duet", "dot"), ("grok", "duet")):
+            for first, other in ((1, "6"), (6, "1")):
+                for dry in (False, True):
+                    with self.subTest(to=to, first=first, dry=dry):
+                        board = Live([ask(76, to=to, number=first)], labels=["wake:dot", "wake:duet"])
+                        args = ["send", "--pr", "28", "--sha", HEAD, "--to", to, "--from", sender, "--round", other,
+                                "--details", "New step"] + ["--dry-run"] * dry
+                        code, out = run(board, *args)
+                        self.assertEqual(code, 1, out)
+                        self.assertIn("Use --round %d again" % first, out)
+                        self.assertEqual(board.changes, [])
+
+    def test_the_round_can_differ_on_another_head_or_for_another_seat(self):
+        for other in (ask(200, sha="b" * 40), ask(200, to="grok"), ask(200, who="NONE")):
+            code, out = send(Live([other], labels=["wake:dot"]), round="2")
+            self.assertEqual(code, 0, out)
 
     def test_a_declined_ask_can_be_sent_once_more(self):
         """PR 325: the seat answered with a comment and took no lease."""

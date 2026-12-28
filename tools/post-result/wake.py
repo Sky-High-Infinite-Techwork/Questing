@@ -89,6 +89,18 @@ def build_ask(a, phones=(), again_after=None):
     return "\n".join(lines)
 
 
+def asked_round(comments, seat, sha):
+    """The round of this tool's first ask to the seat on this head, or None. A round belongs to a head, so every later
+    ask on the same head must repeat it. A higher one would use up a round that no fix was pushed for."""
+    asks = [c for c in comments if (c.get("body") or "").startswith("[wake %s]" % seat)
+            and ask_marker(seat, sha) in c["body"].splitlines()]
+    for c in sorted(asks, key=lambda c: c.get("created_at") or ""):
+        found = re.search(r" Head %s\. Round (\d+)\. " % sha, c["body"].splitlines()[0])
+        if found:
+            return int(found.group(1))
+    return None
+
+
 class Asks:
     """This tool's asks to the seat on this head that led to no lease or result. at: the newest, None if there is none.
     count: how many. declined: the seat only answered the newest with a comment. waiting: too soon to ask again.
@@ -293,6 +305,10 @@ def do_send(a, token):
     if asks.count >= MAX_ASKS:
         raise pr.Refused("seat %s was already asked %d times to review this head and took nothing. Do not ask again. "
                          "Leave it for that seat's hourly run, or another seat takes the check." % (a.to, asks.count))
+    first_round = asked_round(comments, a.to, a.sha)
+    if first_round is not None and a.round != first_round:
+        raise pr.Refused("seat %s was asked for round %d on this head. Use --round %d again. The round only goes up "
+                         "after a new commit." % (a.to, first_round, first_round))
     if asks.at and not (a.details or "").strip():
         raise pr.Refused("seat %s %s the last ask for this head. Add --details with what is different now, or what "
                          "you know about why it did not start."
@@ -374,7 +390,8 @@ def main(argv=None):
     send.add_argument("--to", choices=sorted(SEATS), required=True, help="the seat to wake")
     send.add_argument("--from", dest="sender", required=True, help="your seat name")
     send.add_argument("--round", type=round_number, required=True,
-                      help="1 for the first ask on this PR, then 2, up to %d" % MAX_ROUND)
+                      help="1 for the first head you ask about, then one more for each new head, up to %d. Another ask on "
+                           "the same head keeps its round" % MAX_ROUND)
     send.add_argument("--roles", type=roles_list, default=["critic", "shield", "probe"])
     send.add_argument("--details", help="what changed since the last round, or what to look at")
     send.add_argument("--wait", action="store_true",
