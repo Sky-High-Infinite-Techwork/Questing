@@ -35,7 +35,7 @@ def lease(seat, minutes_ago=0):
 
 
 def result(seat, minutes_ago=60, role="critic"):
-    return comment("%s\nSeat: %s\nProvider: gpt\nModel: gpt-6\nVerdict: pass\nFinal: yes\n"
+    return comment("%s\nSeat: %s\nProvider: gpt\nModel: gpt-6.3-astra\nVerdict: pass\nFinal: yes\n"
                    "Full checks: green\nPath: the whole one\nErrors tried: two\nNot tested: nothing" %
                    (wake.pr.result_marker(role, HEAD, seat), seat), minutes_ago)
 
@@ -44,9 +44,9 @@ DOT_BUILT = {"body": "Builder seat: dot", "claim": "Builder seat: dot"}
 BY_HAND = "[wake dot] Please review PR #28 as seat dot, provider gpt, for the critic role. Head %s. Round 1." % HEAD
 
 
-def ask(minutes_ago=0, to="dot", sha=HEAD, who="MEMBER"):
+def ask(minutes_ago=0, to="dot", sha=HEAD, who="MEMBER", number=1):
     """An ask that this tool wrote."""
-    fields = dict(pr=28, to=to, sender="grok", sha=sha, round=1, roles=["critic"], details=None)
+    fields = dict(pr=28, to=to, sender="grok", sha=sha, round=number, roles=["critic"], details=None)
     return comment(wake.build_ask(argparse.Namespace(**fields)), minutes_ago, who)
 
 
@@ -194,8 +194,8 @@ class SendTests(unittest.TestCase):
     def test_an_ask_marker_in_the_details_does_not_count(self):
         board = Live()
         send(board, to="grok", details=wake.ask_marker("grok", "b" * 40))
-        self.assertIsNone(wake.asked_at(board.comments, "grok", "b" * 40, board.pull))
-        self.assertIsNotNone(wake.asked_at(board.comments, "grok", HEAD, board.pull))
+        self.assertIsNone(wake.Asks(board.comments, "grok", "b" * 40, board.pull).at)
+        self.assertIsNotNone(wake.Asks(board.comments, "grok", HEAD, board.pull).at)
 
     def test_grok_needs_only_the_comment(self):
         board = Board()
@@ -373,7 +373,7 @@ class SendTests(unittest.TestCase):
         self.refused(Board([failed], risky=True), "Review the fix on a new head")
 
     def test_no_second_ask_for_the_same_head(self):
-        self.refused(Board([ask(90)], labels=["wake:dot"]), "was already asked")
+        self.refused(Board([ask(wake.LOST_MINUTES - 1)], labels=["wake:dot"]), "was already asked")
         self.refused(Board([lease("dot")]), "already has this head")
         self.refused(Board([result("dot-2")]), "already has this head")
 
@@ -425,6 +425,87 @@ class SendTests(unittest.TestCase):
         board.changes = []
         self.refused(board, "was already asked", roles="shield,probe")
         self.refused(board, "was already asked", roles="probe")
+
+    def test_a_lost_ask_can_be_sent_once_more(self):
+        """PR 323: one ask was never answered, and that blocked the head for good."""
+        board = Live([lease("dot", 200), result("dot", 190), ask(wake.LOST_MINUTES + 1)],
+                     labels=["wake:dot"], risky=True)
+        self.refused(board, "never answered", roles="probe")
+        self.refused(board, "never answered", roles="probe", details=" ")
+        self.assertEqual(send(board, roles="probe", details="Steps for your machine.")[0], 0)
+        self.assertEqual([c[1] for c in board.changes], ["comments"])
+        self.assertIn("This is a second ask for this head.", board.changes[0][2]["body"])
+        self.assertIn("Steps for your machine.", board.changes[0][2]["body"])
+        self.refused_again(board, roles="probe", details="Once more.")
+
+    def test_the_first_ask_does_not_say_it_is_the_second(self):
+        for old in ([], [ask(200, sha="b" * 40)], [ask(200), result("dot")]):
+            board = Board(old, risky=True)
+            self.assertEqual(send(board, roles="shield,probe")[0], 0)
+            self.assertNotIn("second ask", board.changes[-1][2]["body"])
+
+    def test_two_asks_with_no_lease_are_the_most(self):
+        old = [ask(400), ask(200)]
+        self.refused(Board(old), "was already asked 2 times", details="Please.")
+        self.refused(Board(old + [comment("[Dot] No lease.", 190)]), "was already asked 2 times", details="Please.")
+        # A lease or a result in between shows that the seat does start, so the count begins again.
+        took = Board(old + [result("dot", 150), ask(100)], risky=True)
+        self.assertEqual(send(took, roles="probe", details="Please.")[0], 0)
+
+    def test_every_ask_on_a_head_keeps_the_first_round(self):
+        for minutes, answers, more in ((75, [], {}), (30, [comment("[Dot] I can't.", 6)], {}),
+                                       (60, [lease("dot", 50), result("dot", 40)], {"roles": "probe"})):
+            with self.subTest(minutes=minutes, answers=len(answers)):
+                comments = [ask(minutes)] + answers
+                for other in ("2", "6"):
+                    self.refused(Live(comments, labels=["wake:dot"]), "Use --round 1 again", round=other,
+                                 details="Updated steps", **more)
+                board = Live(comments, labels=["wake:dot"])
+                code, out = send(board, details="Updated steps", **more)
+                self.assertEqual(code, 0, out)
+                self.assertIn(" Round 1. ", board.changes[0][2]["body"].splitlines()[0])
+
+    def test_a_second_ask_can_neither_raise_nor_lower_the_round_for_any_seat(self):
+        for to, sender in (("dot", "duet"), ("duet", "dot"), ("grok", "duet")):
+            for first, other in ((1, "6"), (6, "1")):
+                for dry in (False, True):
+                    with self.subTest(to=to, first=first, dry=dry):
+                        board = Live([ask(76, to=to, number=first)], labels=["wake:dot", "wake:duet"],
+                                     **(DOT_BUILT if to == "duet" else {}))
+                        args = ["send", "--pr", "28", "--sha", HEAD, "--to", to, "--from", sender, "--round", other,
+                                "--details", "New step"] + ["--dry-run"] * dry
+                        code, out = run(board, *args)
+                        self.assertEqual(code, 1, out)
+                        self.assertIn("Use --round %d again" % first, out)
+                        self.assertEqual(board.changes, [])
+
+    def test_the_round_can_differ_on_another_head_or_for_another_seat(self):
+        for other in (ask(200, sha="b" * 40), ask(200, to="grok"), ask(200, who="NONE"),
+                      comment(BY_HAND, 200)):
+            code, out = send(Live([other], labels=["wake:dot"]), round="2")
+            self.assertEqual(code, 0, out)
+
+    def test_a_declined_ask_can_be_sent_once_more(self):
+        """PR 325: the seat answered with a comment and took no lease."""
+        for tag in ("[Dot] ", "[dot] ", "[dot-2] "):
+            with self.subTest(tag):
+                board = Live([ask(20), comment(tag + "I took no lease.", 6)], labels=["wake:dot"])
+                self.refused(board, "answered with only a comment")
+                self.assertEqual(send(board, details="Your model is settled.")[0], 0)
+                self.refused_again(board, details="Once more.")
+
+    def test_a_fresh_decline_still_waits(self):
+        """PR 335: one run declined, and another took the lease a minute later."""
+        self.refused(Board([ask(9), comment("[Dot] No lease.", 4)]), "Do not ask again yet", details="Please.")
+        self.refused(Board([ask(20), comment("[Dot] No lease.", 15), comment("[Dot] Looking again.", 1)]),
+                     "Do not ask again yet", details="Please.")
+
+    def test_only_the_seats_own_trusted_answer_is_a_decline(self):
+        for other in (comment("[Duet] Steps for dot.", 10), comment("I read what [Dot] said.", 10),
+                      comment("[Dot] From before the ask.", 40), comment("[Dotty] Hello.", 10),
+                      comment("[Dot] From a stranger.", 10, who="NONE")):
+            with self.subTest(other["body"]):
+                self.refused(Board([ask(30), other]), "Do not ask again yet", details="Please.")
 
     def test_a_seat_that_is_still_working_is_left_alone(self):
         for busy in ([lease("dot", 20)], [lease("dot", 40), result("dot", 3)]):
@@ -680,6 +761,12 @@ class StatusTests(unittest.TestCase):
         code, out = self.status(ask(2))
         self.assertEqual(code, 0)
         self.assertIn("Starting", out)
+
+    def test_a_decline_is_not_waited_for(self):
+        code, out = self.status(ask(3), comment("[Dot] No lease.", 1))
+        self.assertEqual(code, 1)
+        self.assertIn("Declined", out)
+        self.assertEqual(self.status(ask(3), comment("[Dot] No lease.", 2), lease("dot", 1))[0], 0)
 
     def test_do_not_wait(self):
         for comments, says in (([], "Not asked"), ([ask(6)], "Not accepted"),

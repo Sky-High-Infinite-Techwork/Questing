@@ -1,11 +1,19 @@
 // One isolated provider set per test. Only the test gets the controls and receipts.
+import type { ServiceTown } from "@questing/shared/service-area";
+
 import { createMemoryLedger, type Ledger } from "../server/src/services/payments/ledger.ts";
 import {
   createTestPayments,
   type PaymentControl,
 } from "../server/src/services/payments/stand-in.ts";
 import { createTestTexts, type Text } from "../server/src/services/sms/texts.ts";
-import type { IdCheckResult, Services } from "../server/src/services/slots.ts";
+import {
+  ServiceRefusal,
+  type Email,
+  type IdCheckResult,
+  type Services,
+  type Weather,
+} from "../server/src/services/slots.ts";
 
 type FakeIdCheck = {
   person: string;
@@ -23,6 +31,9 @@ export function fakeServices() {
   const texts: Text[] = [];
   const sms = createTestTexts((text) => void texts.push(text));
   const notifications: { person: string; message: string }[] = [];
+  const emails: (Email & { key: string })[] = [];
+  // Set a town's weather here. Every other town is clear.
+  const weather = new Map<ServiceTown, Weather>();
   const payouts: { id: string; worker: string; cents: number }[] = [];
   // Add one to make a payment call fail in that way.
   const paymentControls: PaymentControl[] = [];
@@ -60,6 +71,20 @@ export function fakeServices() {
           notifications.push({ person, message });
         }),
     },
+    email: {
+      send: (key, { to, subject, text }) =>
+        call("email", () => {
+          if (!key.trim()) throw new ServiceRefusal("invalid", "missing email key");
+          const sent = emails.find((email) => email.key === key);
+          if (!sent) emails.push({ key, to, subject, text });
+          else if (sent.to !== to || sent.subject !== subject || sent.text !== text) {
+            throw new ServiceRefusal("invalid", "email changed");
+          }
+        }),
+    },
+    weather: {
+      now: (town) => call("weather", () => weather.get(town) ?? "clear"),
+    },
     identity: {
       openPage: (person) =>
         call("identity", () => {
@@ -91,7 +116,17 @@ export function fakeServices() {
         }),
     },
   };
-  return { services, offline, idChecks, texts, notifications, payouts, paymentControls };
+  return {
+    services,
+    offline,
+    idChecks,
+    texts,
+    notifications,
+    emails,
+    weather,
+    payouts,
+    paymentControls,
+  };
 }
 
 /** A ledger that adds a receipt each time a worker is really paid, so paying twice would show. */
