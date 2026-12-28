@@ -36,13 +36,13 @@ export interface Relay {
   readonly close: () => Promise<void>;
   /** The server does the work, but the phone never hears back. */
   readonly loseNextReply: () => void;
+  /** Puts another server behind it, for a journey whose actions ours doesn't have yet. */
+  readonly passTo: (serverUrl: string) => void;
   /**
    * Loses every reply until it is turned off. On a phone this is the sure one, because the phone may
    * ask again by itself, and the app asks for the server's commit at any time.
    */
   readonly loseReplies: (isOn: boolean) => void;
-  /** Sends everything from now on to another server. */
-  readonly passTo: (url: string) => void;
 }
 
 function commitIn(text: string): string | undefined {
@@ -54,10 +54,10 @@ function commitIn(text: string): string | undefined {
   }
 }
 
-export function createRelay(serverUrl: string, port = relayPort): Relay {
+export function createRelay(firstServer: string, port = relayPort): Relay {
+  let serverUrl = firstServer;
   const seen: Seen[] = [];
   const buildAnswers: BuildAnswer[] = [];
-  let passesTo = serverUrl;
   let losesNextReply = false;
   let losesReplies = false;
   let servers: Server[] = [];
@@ -78,7 +78,7 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
     const losesReply = losesNextReply || losesReplies;
     losesNextReply = false;
 
-    const outgoing = request(new URL(url, passesTo), { method, headers }, (answer) => {
+    const outgoing = request(new URL(url, serverUrl), { method, headers }, (answer) => {
       answer.on("error", () => incoming.socket.destroy());
       if (losesReply) {
         // Waits for the whole answer, so the server has surely finished.
@@ -114,8 +114,8 @@ export function createRelay(serverUrl: string, port = relayPort): Relay {
     buildAnswers,
     close,
     loseNextReply: () => (losesNextReply = true),
+    passTo: (url) => (serverUrl = url),
     loseReplies: (isOn) => (losesReplies = isOn),
-    passTo: (url) => (passesTo = url),
     open: async () => {
       if (servers.length > 0) return;
       // "localhost" on a phone can mean either address.

@@ -3,6 +3,8 @@ appId: ${APP_ID}
 ---
 - launchApp:
     stopApp: false
+# The iPhone can cancel the first tap after an app comes back in front. This one changes nothing.
+- tapOn: "Step . of ."
 - tapOn: "Join the waitlist"
 - extendedWaitUntil:
     visible: "You’re on the list.*"

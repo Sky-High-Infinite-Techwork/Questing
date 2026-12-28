@@ -35,6 +35,8 @@ export function fakeServices() {
   // Set a town's weather here. Every other town is clear.
   const weather = new Map<ServiceTown, Weather>();
   const payouts: { id: string; worker: string; cents: number }[] = [];
+  // What the store holds, by key. A test puts a file here to stand for a phone sending it.
+  const stored = new Map<string, Uint8Array>();
   // Add one to make a payment call fail in that way.
   const paymentControls: PaymentControl[] = [];
   const payments = createTestPayments(noteEachPayout(payouts), () => paymentControls.splice(0));
@@ -115,11 +117,25 @@ export function fakeServices() {
           for (const [id, check] of idChecks) if (check.person === person) idChecks.delete(id);
         }),
     },
+    files: {
+      linkToSend: (key, contentType) =>
+        call("files", () => ({
+          url: `https://files.example/send/${key}`,
+          headers: { "Content-Type": contentType },
+        })),
+      linkToOpen: (key) => call("files", () => `https://files.example/open/${key}`),
+      read: (key) => call("files", () => stored.get(key) ?? null),
+      delete: (key) =>
+        call("files", () => {
+          stored.delete(key);
+        }),
+    },
   };
   return {
     services,
     offline,
     idChecks,
+    stored,
     texts,
     notifications,
     emails,

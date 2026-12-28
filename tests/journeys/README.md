@@ -80,8 +80,9 @@ appId: ${APP_ID}
 | `await pictures(name)` | Saves the screen in light and in dark |
 
 - Start each file of taps with `launchApp` and `stopApp: false`, as above. It brings the app back in front of Maestro's own helper without starting it again.
-- The iPhone can lose the first tap after that. So make the first tap one that changes nothing, like the tab that is already open.
-- `retryTapIfNoChange: true` taps again when the screen stays the same. Use it only where a second tap is harmless, like a tab. Never use it on something that sends, because it could hide a button that sends twice.
+- The iPhone can cancel the first tap after that: the app feels it start, but the button never gets its press (issue 427). So make the first tap one that changes nothing, like the tab that is already open. `first-tap.test.ts` checks this and lists the taps it accepts.
+- To open a tab, run `open-tab.yaml` with the tab's name in `TAB`, like `smoke/tabs.yaml` does. It taps again until the tab is open, and fails if it never opens.
+- `retryTapIfNoChange: true` taps again when the screen stays the same. It misses a lost tap if anything else on the screen changed. Use it only where a second tap is harmless. Never use it on something that sends, because it could hide a button that sends twice.
 - The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey only shows that something moves if it turns that off, like `smoke/1-moves.phone.ts`. Then only look at the screen and don't tap: on Android each check of a moving screen takes about 20 seconds, and one tap took over 7 minutes.
 - Keep the files of taps few. Each one takes about a minute to start on the iPhone, on top of its taps. The iPhone's whole run stops at 75 minutes.
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
