@@ -1,0 +1,13 @@
+# Opens the tab named in TAB, and taps again if the phone lost the tap.
+# "retryTapIfNoChange" isn't enough here. It counts any change on the screen as a tap that worked.
+appId: ${APP_ID}
+---
+- retry:
+    maxRetries: 2
+    commands:
+      - tapOn: "${TAB}"
+      - extendedWaitUntil:
+          visible:
+            text: "${TAB}"
+            selected: true
+          timeout: 10000

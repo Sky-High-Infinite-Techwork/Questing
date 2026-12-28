@@ -5,7 +5,12 @@ const commit = "0123456789abcdef0123456789abcdef01234567";
 test("a local run is the test app, with no commit and no server", () => {
   const config = appConfig({});
   expect(config.name).toBe("Questing Test");
-  expect(config.extra).toEqual({ site: "test", commit: "local", serverUrl: undefined });
+  expect(config.extra).toEqual({
+    site: "test",
+    commit: "local",
+    serverUrl: undefined,
+    updateUrl: undefined,
+  });
   expect(config.ios?.buildNumber).toBe("1");
   expect(config.android?.versionCode).toBe(1);
 });
@@ -91,4 +96,45 @@ test("only a build that talks to its own machine opens Android to plain http", (
   expect(talkingTo("http://localhost:4310")).toHaveProperty(manifestChange);
   expect(talkingTo("https://localhost:4310")).not.toHaveProperty(manifestChange);
   expect(talkingTo("https://test.example.com")).not.toHaveProperty(manifestChange);
+});
+
+test("the phone's database is built with encryption", () => {
+  expect(appConfig({}).plugins).toContainEqual(["expo-sqlite", { useSQLCipher: true }]);
+});
+
+test("the iPhone may wake the closed app, which it refuses without this", () => {
+  expect(appConfig({}).plugins).toContain("expo-background-task");
+});
+
+test("the app never asks for the microphone, and says why it asks for the camera", () => {
+  const plugin = appConfig({}).plugins?.find((entry) => entry[0] === "expo-image-picker");
+  expect(plugin?.[1]).toMatchObject({
+    microphonePermission: false,
+    cameraPermission: expect.stringContaining("take a photo") as string,
+  });
+});
+
+test("the Update button's address must be https", () => {
+  const address = "https://example.com/app";
+  expect(appConfig({ QUESTING_UPDATE_URL: address }).extra?.updateUrl).toBe(address);
+  for (const wrong of ["http://example.com", "example.com", "javascript:alert(1)"]) {
+    expect(() => appConfig({ QUESTING_UPDATE_URL: wrong })).toThrow("QUESTING_UPDATE_URL");
+  }
+});
+
+test("the phone's keys are left out of Android's backups, and so is everything saved in files", () => {
+  const { readFileSync } = jest.requireActual<{
+    readFileSync: (path: string, kind: "utf8") => string;
+  }>("node:fs");
+  // The tests run from app/, and packages sit beside it.
+  const folder = "../node_modules/expo-secure-store/android/src/main/res/xml/";
+  for (const name of ["secure_store_backup_rules", "secure_store_data_extraction_rules"]) {
+    const rules = readFileSync(`${folder}${name}.xml`, "utf8");
+    // Android backs up only what is included, once anything is. Files are not, so they stay here.
+    expect(new Set(rules.match(/<include [^>]*>/g))).toEqual(
+      new Set(['<include domain="sharedpref" path="."/>']),
+    );
+    expect(rules).toContain('<exclude domain="sharedpref" path="SecureStore"/>');
+  }
+  expect(appConfig({}).plugins).toContainEqual(["expo-secure-store", { faceIDPermission: false }]);
 });
