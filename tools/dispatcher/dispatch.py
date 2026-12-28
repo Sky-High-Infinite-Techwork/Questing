@@ -109,6 +109,19 @@ def ask_roles(body):
     return roles or ["critic"]
 
 
+def next_round(comments):
+    """The round for a new head: one more than the highest round already asked on this PR. None after round 6."""
+    highest = 0
+    for comment in comments or []:
+        body = comment.get("body") or ""
+        if "questing-wake" not in body:
+            continue
+        highest = max(highest, ask_round(body))
+    if highest >= wake.MAX_ROUND:
+        return None
+    return highest + 1
+
+
 def ask_round(body):
     first = (body or "").splitlines()[0] if body else ""
     found = ROUND_RE.search(first)
@@ -158,9 +171,10 @@ def decide(pr_state, now, status_text):
 
     # First ask carries every review role, so a later full ask is not blocked by a probe-only ask.
     if not any_ask(comments, sha):
+        rnd = next_round(comments)
         seat = next_seat(body, status_text)
-        if seat:
-            actions.append({"kind": "ask", "to": seat, "roles": list(FULL_ROLES), "round": 1,
+        if seat and rnd:
+            actions.append({"kind": "ask", "to": seat, "roles": list(FULL_ROLES), "round": rnd,
                             "why": "final test", "details": ask_details(body, seat, "final test")})
         return actions
 
@@ -201,7 +215,7 @@ def trusted_pull(pull):
     repo = ((head.get("repo") or {}).get("full_name") or "")
     base = pull.get("base") if isinstance(pull.get("base"), dict) else {}
     base_repo = ((base.get("repo") or {}).get("full_name") or pr.DEFAULT_REPO)
-    if repo and repo != base_repo:
+    if not repo or repo != base_repo:
         return False
     return True
 
@@ -232,7 +246,32 @@ def stuck_claim(issue, now):
 
 
 def release_mark(claim):
-    return "<!-- questing-release claim=%s -->" % claim
+    return "<!-- questing-release -->"
+
+
+def job_pr_active(pulls, comments_by_pr, issue_number, now):
+    """True when an open PR names this job and that PR moved inside the stuck limit."""
+    needle = re.compile(r"(?:#|issues/)%d\b" % issue_number)
+    for pull in pulls or []:
+        if not needle.search(pull.get("body") or ""):
+            continue
+        times = [pr.parse_time(pull.get("updated_at"))]
+        for comment in comments_by_pr.get(pull.get("number"), []):
+            times.append(pr.parse_time(comment.get("created_at")))
+        times = [t for t in times if t]
+        if times and minutes_since(max(times), now) < STUCK_MINUTES:
+            return True
+    return False
+
+
+def unfinished_release(labels, comments):
+    """A release started and the board labels are not finished yet."""
+    if "who:human" in labels:
+        return False
+    marked = any("questing-release" in (c.get("body") or "") for c in comments or [])
+    if not marked:
+        return False
+    return "claimed" in labels or any(label in LABEL_OWNER for label in labels) or "ready" not in labels
 
 
 def token_or_stop():
@@ -289,17 +328,19 @@ def paused(repo, token):
 
 def finish_release(repo, token, number, labels, action):
     """Clear the stuck claim. Safe to call again if an earlier try stopped halfway."""
-    mark = release_mark(action["claim"])
     comments = pr.list_comments(repo, number, token)
-    if not any(mark in (c.get("body") or "") for c in comments):
+    if not any("questing-release" in (c.get("body") or "") for c in comments):
         note = ("%s\nReleased: no update from the seat for 2 hours. Offered to %s."
-                % (mark, action["next"] or "the next eligible seat"))
+                % (release_mark(None), action.get("next") or "the next eligible seat"))
         pr.post_comment(repo, number, token, note)
-    for label in labels:
-        if label == "claimed" or label in LABEL_OWNER:
-            pr.api("DELETE", "/repos/%s/issues/%d/labels/%s" % (repo, number, label), token)
+    # Add ready before dropping claimed, so a failed write leaves a state the next run still lists.
     if "ready" not in labels:
         pr.api("POST", "/repos/%s/issues/%d/labels" % (repo, number), token, {"labels": ["ready"]})
+    for label in labels:
+        if label in LABEL_OWNER:
+            pr.api("DELETE", "/repos/%s/issues/%d/labels/%s" % (repo, number, label), token)
+    if "claimed" in labels:
+        pr.api("DELETE", "/repos/%s/issues/%d/labels/claimed" % (repo, number), token)
 
 
 def main(argv=None):
@@ -334,22 +375,25 @@ def main(argv=None):
                  "draft": pull.get("draft"), "base": ((pull.get("base") or {}).get("ref")),
                  "state": pull.get("state"), "checks_green": checks_green(checks),
                  "author_association": pull.get("author_association"),
-                 "head": pull.get("head"), "base_repo": pull.get("base")}
-        # decide() reads base as the branch name. Keep the branch, and check the head repo above.
-        state["base"] = ((pull.get("base") or {}).get("ref"))
+                 "head": pull.get("head")}
         for action in decide(state, now, status):
             if action["kind"] != "ask":
                 continue
-            if action["to"] == SENDER:
-                continue
-            args = argparse.Namespace(pr=number, sha=sha, to=action["to"], sender=SENDER,
-                                      round=action["round"], roles=action["roles"],
-                                      details=action["details"], repo=repo, dry_run=False, wait=False)
-            try:
-                wake.do_send(args, token)
-                posted += 1
-            except pr.Refused as err:
-                print("Left PR #%s for later: %s" % (number, err))
+            tried = set()
+            seat = action["to"]
+            while seat and seat not in tried:
+                tried.add(seat)
+                args = argparse.Namespace(pr=number, sha=sha, to=seat, sender=SENDER,
+                                          round=action["round"], roles=action["roles"],
+                                          details=ask_details(state["body"], seat, action["why"]),
+                                          repo=repo, dry_run=False, wait=False)
+                try:
+                    wake.do_send(args, token)
+                    posted += 1
+                    break
+                except pr.Refused as err:
+                    print("Left PR #%s for later: %s" % (number, err))
+                    seat = next_seat(state["body"], status, skip=tuple(tried))
     try:
         issues = pages("/repos/%s/issues?state=open&labels=claimed&per_page=100" % repo, token)
     except pr.Refused:
@@ -360,22 +404,19 @@ def main(argv=None):
             continue
         labels = [lb.get("name") for lb in issue.get("labels") or [] if isinstance(lb, dict) or isinstance(lb, str)]
         labels = [lb if isinstance(lb, str) else lb.get("name") for lb in labels]
+        try:
+            comments = pr.list_comments(repo, issue.get("number"), token)
+        except pr.Refused:
+            continue
         action = stuck_claim({"number": issue.get("number"), "labels": labels,
                               "updated_at": issue.get("updated_at"), "body": issue.get("body") or "",
                               "status_text": status}, now)
+        if action and job_pr_active(pulls, {}, issue.get("number"), now):
+            # Pull updated_at moves on a push, an ask, a lease or a result.
+            action = None
         if not action:
-            # A half-done release still has the mark and the claimed label. Finish it.
-            if "claimed" in labels and "who:human" not in labels:
-                try:
-                    comments = pr.list_comments(repo, issue.get("number"), token)
-                except pr.Refused:
-                    continue
-                marks = [RELEASE_RE.search(c.get("body") or "") for c in comments]
-                marks = [m.group(1) for m in marks if m]
-                if marks and issue.get("updated_at") in marks:
-                    action = {"next": None, "claim": issue.get("updated_at")}
-                else:
-                    continue
+            if unfinished_release(labels, comments):
+                action = {"next": None}
             else:
                 continue
         try:

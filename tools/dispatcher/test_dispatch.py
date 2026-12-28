@@ -32,9 +32,10 @@ def ask(seat, minutes_ago, roles="critic"):
 
 
 def lease(seat, role="critic"):
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {"id": 50, "body": "%s\nSeat: %s\nProvider: %s" % (
         dispatch.pr.lease_marker(role, HEAD), seat, dispatch.SEAT_PROVIDER[seat]),
-            "created_at": stamp(1), "author_association": "MEMBER"}
+            "created_at": now, "author_association": "MEMBER"}
 
 
 def state(comments, body=CLAUDE_BUILT, **extra):
@@ -171,16 +172,28 @@ class FakeGitHub:
         self.issues = []
         self.comments = {}
         self.labels = {}
-        self.checks = {"check_runs": [
-            {"name": "soft-checks", "conclusion": "success"},
-            {"name": "full-checks", "conclusion": "success"}]}
+        self.checks = {"total_count": 2, "check_runs": [
+            {"name": "soft-checks", "status": "completed", "conclusion": "success"},
+            {"name": "full-checks", "status": "completed", "conclusion": "success"}]}
         self.paused = []
         self.writes = []
         self.fail_delete = False
+        self.fail_at = 0
+        self.updated = stamp(180)
 
     def api(self, method, path, token, body=None):
+        if method == "POST" and path == "/graphql":
+            repo = dispatch.pr.DEFAULT_REPO
+            return {"data": {"repository": {"pullRequest": {
+                "closingIssuesReferences": {"nodes": [{"number": 389, "repository": {"nameWithOwner": repo}}],
+                                            "pageInfo": {"hasNextPage": False}},
+                "timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
         if method != "GET":
             self.writes.append((method, path, body))
+            self.touch()
+            if self.fail_at and len(self.writes) == self.fail_at:
+                self.fail_at = 0
+                raise dispatch.pr.Refused("write failed once")
             if self.fail_delete and method == "DELETE" and "/labels/" in path:
                 self.fail_delete = False
                 raise dispatch.pr.Refused("label delete failed")
@@ -199,17 +212,35 @@ class FakeGitHub:
             return self.pulls if "page=1" in path else []
         if "/issues?" in path and "labels=claimed" in path:
             return self.issues if "page=1" in path else []
+        if path.endswith("/pulls/28"):
+            pull = self.pulls[0] if self.pulls else {}
+            head = dict(pull.get("head") or {"sha": HEAD})
+            head.setdefault("ref", "work")
+            head.setdefault("repo", {"full_name": dispatch.pr.DEFAULT_REPO, "id": 1})
+            return dict(pull, labels=pull.get("labels") or [], changed_files=0, head=head,
+                        base=pull.get("base") or {"ref": "main"})
+        if "/issues/389/comments" in path:
+            return self.comments.get(389, []) if "page=1" in path or "page=" not in path else []
+        if path.endswith("/issues/389"):
+            return {"number": 389, "body": "", "labels": [{"name": "claimed"}, {"name": "orch:grok"}],
+                    "state": "open"}
         if "/check-runs" in path:
             return self.checks
         if path.endswith("/contents/STATUS.md"):
             return {}
         raise AssertionError(path)
 
+    def touch(self):
+        self.updated = stamp(0)
+        for issue in self.issues:
+            issue["updated_at"] = self.updated
+
     def comments_for(self, repo, number, token):
         return list(self.comments.get(number, []))
 
     def post(self, repo, number, token, body):
         self.writes.append(("COMMENT", number, body))
+        self.touch()
         self.comments.setdefault(number, []).append(
             {"id": len(self.writes), "body": body, "created_at": stamp(0), "author_association": "MEMBER"})
         return {"id": len(self.writes)}
@@ -300,6 +331,63 @@ class MainTests(unittest.TestCase):
         dispatch.main([])
         self.assertEqual(self.fake.labels[12], ["claimed", "who:human"])
         self.assertEqual(self.fake.writes, [])
+
+    def test_new_head_uses_the_next_round_and_stops_after_six(self):
+        old = ask("duet", 40, "critic, shield and probe")
+        old["body"] = old["body"].replace(HEAD, "b" * 40).replace("Round 1.", "Round 2.")
+        self.fake.pulls = [self.pull()]
+        self.fake.comments[28] = [old]
+        dispatch.main([])
+        self.assertEqual(self.sent[0].round, 3)
+        self.sent.clear()
+        old["body"] = old["body"].replace("Round 2.", "Round 6.")
+        self.fake.comments[28] = [old]
+        dispatch.main([])
+        self.assertEqual(self.sent, [])
+
+    def test_each_release_write_can_fail_once_and_the_next_run_finishes(self):
+        for fail_at in (1, 2, 3, 4):
+            self.fake = FakeGitHub()
+            dispatch.pr.api = self.fake.api
+            dispatch.pr.list_comments = self.fake.comments_for
+            dispatch.pr.post_comment = self.fake.post
+            self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
+                                 "updated_at": stamp(180), "body": ""}]
+            self.fake.labels[12] = ["claimed", "orch:dot"]
+            self.fake.fail_at = fail_at
+            dispatch.main([])
+            self.fake.issues[0]["labels"] = [{"name": n} for n in self.fake.labels.get(12, ["claimed", "orch:dot"])]
+            self.fake.issues[0]["updated_at"] = stamp(180)
+            dispatch.main([])
+            labels = self.fake.labels.get(12, [])
+            self.assertNotIn("claimed", labels, fail_at)
+            self.assertNotIn("orch:dot", labels, fail_at)
+            self.assertIn("ready", labels, fail_at)
+            marks = [c for c in self.fake.comments.get(12, []) if "questing-release" in (c.get("body") or "")]
+            self.assertEqual(len(marks), 1, fail_at)
+
+    def test_open_pr_activity_keeps_the_claim(self):
+        self.fake.issues = [{"number": 389, "labels": [{"name": "claimed"}, {"name": "orch:grok"},
+                                                       {"name": "ready"}, {"name": "speed-fix"}],
+                             "updated_at": stamp(180), "body": ""}]
+        self.fake.labels[389] = ["claimed", "orch:grok", "ready", "speed-fix"]
+        self.fake.pulls = [self.pull(body="Fixes #389\n" + GPT_BUILT, updated_at=stamp(10))]
+        dispatch.main([])
+        self.assertIn("claimed", self.fake.labels[389])
+        self.assertIn("orch:grok", self.fake.labels[389])
+
+    def test_main_posts_through_the_real_wake_send(self):
+        dispatch.wake.do_send = self.old_send
+        self.fake.pulls = [self.pull(body="Fixes #389\nBuilder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7\nRisky: yes")]
+        self.fake.comments[28] = []
+        self.fake.comments[389] = [{"id": 1, "author_association": "MEMBER",
+                                    "body": "Builder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7",
+                                    "created_at": stamp(10)}]
+        dispatch.main([])
+        posted = [w for w in self.fake.writes if w[0] == "COMMENT" and w[1] == 28]
+        self.assertTrue(posted)
+        self.assertIn("[wake ", posted[0][2])
+        self.assertIn("critic, shield and probe", posted[0][2])
 
 
 if __name__ == "__main__":
