@@ -6,11 +6,11 @@
 Without DELAY_CHECK_BOT_TOKEN this does nothing and says why. Cheap ask may join
 at the lowest tier when OPENROUTER_API_KEY is set. Usage readings stay in memory.
 
-Seat start path: a new issue is a documented wake event, and each hourly run
-already sweeps open issues. The pull-request listeners (`wake:dot`, `[wake seat]`)
-do not start from an issue. Skyy points those listeners at this daily issue if a
-seat should start at once. Until then the hourly run is the start path. This tool
-does not add wake:dot or wake:duet, because those labels belong on pull requests.
+Seat start path: a new issue is a documented wake event. The pull-request
+listeners (`wake:dot`, `[wake seat]`) do not start from an issue, and the
+Questing-Ops heartbeat steps do not yet tell a seat to answer this daily issue.
+Seats answer only after that Ops change lands, or after Skyy points a listener
+at this issue. This tool does not add wake:dot or wake:duet.
 """
 import argparse
 import os
@@ -40,7 +40,9 @@ CHEAP_OUT = "<!-- questing-delay-check cheap-out round=%d -->"
 ASKED = "<!-- questing-delay-check asked=%s -->"
 ASK = "<!-- questing-delay-ask seat=%s round=%d -->"
 QUOTE_LIMIT = 800
-LATE_SKIP = "Skipped today: the first run was after noon MT, so the seats would have no time to answer."
+ANSWER_MINUTES = 60  # one full hourly cycle before a clock-based round 2
+LATE_SKIP = ("Skipped today: round 1 would start with less than %d minutes before noon MT, "
+             "so the seats would have no time to answer." % ANSWER_MINUTES)
 
 
 def token_or_stop():
@@ -104,35 +106,39 @@ def ask_mark(seat, rnd):
 
 def seat_asked(comments, seat, rnd):
     mark = ask_mark(seat, rnd)
-    return any(mark in (c.get("body") or "") for c in comments)
+    return any((c.get("body") or "").startswith("Ask for %s." % SEAT_TAG[seat])
+               and mark in (c.get("body") or "") for c in comments)
 
 
-def seat_answered(comments, seat, after_mark):
-    """A short reply from that seat after the named round mark. Ask lines do not count."""
-    seen_round = False
+def ask_seen(comments, seat, rnd):
+    return seat_asked(comments, seat, rnd)
+
+
+def seat_answered(comments, seat, rnd):
+    """A short reply from that seat after its ask for this round. Ask lines do not count."""
+    seen_ask = False
     tag = re.compile(r"^\[%s\]" % re.escape(SEAT_TAG[seat]), re.I)
     for comment in comments:
         body = comment.get("body") or ""
-        if body.startswith(after_mark):
-            seen_round = True
+        if body.startswith("Ask for %s." % SEAT_TAG[seat]) and ask_mark(seat, rnd) in body:
+            seen_ask = True
             continue
-        if seen_round and tag.match(body) and "questing-delay-ask" not in body:
+        if seen_ask and tag.match(body) and "questing-delay-ask" not in body:
             return True
     return False
 
 
 def cheap_done(comments, rnd):
-    return mark_in(comments, CHEAP % rnd) or mark_in(comments, CHEAP_OUT % rnd)
+    cheap, sat = CHEAP % rnd, CHEAP_OUT % rnd
+    return any(cheap in (c.get("body") or "") or (c.get("body") or "").startswith(sat) for c in comments)
 
 
 def all_answered(comments, seats):
-    if not mark_in(comments, ROUND1):
+    if not seats or not all(ask_seen(comments, seat, 1) for seat in seats):
         return False
-    if not all(seat_answered(comments, seat, ROUND1) for seat in seats):
+    if not all(seat_answered(comments, seat, 1) for seat in seats):
         return False
-    cheap_joined = mark_in(comments, CHEAP % 1)
-    cheap_sat = mark_in(comments, CHEAP_OUT % 1)
-    if cheap_joined or cheap_sat:
+    if os.environ.get("OPENROUTER_API_KEY", "").strip():
         return cheap_done(comments, 1)
     return True
 
@@ -149,15 +155,15 @@ def round1_replies(comments, seats):
     quotes = []
     tags = {SEAT_TAG[s]: s for s in seats}
     tags["cheap-ask"] = "cheap-ask"
-    seen_round = False
+    seen_ask = False
     for comment in comments:
         body = comment.get("body") or ""
-        if body.startswith(ROUND1):
-            seen_round = True
-            continue
         if body.startswith(ROUND2):
             break
-        if not seen_round:
+        if body.startswith("Ask for ") and "round=1" in body:
+            seen_ask = True
+            continue
+        if not seen_ask or body.startswith("Ask for ") or body.startswith(ROUND1):
             continue
         first = body.splitlines()[0] if body else ""
         name = None
@@ -175,13 +181,14 @@ def round1_replies(comments, seats):
 def issue_body(day):
     return (
         "Short daily discussion of what is slow. Each model answers on its own first.\n\n"
-        "Keep answers short. A new issue is the wake event. If a seat's listener only "
-        "watches pull requests, that seat answers on its hourly run. Skyy can point the "
-        "listener at this daily issue.\n\n"
-        "Round 2 goes out when every asked seat has answered, or at noon MT.\n\n"
+        "Keep answers short. A new issue is the wake event. Seats answer only after "
+        "the Questing-Ops heartbeat steps tell them to, or after Skyy points a listener "
+        "at this issue.\n\n"
+        "Round 2 goes out when every asked seat has answered, or after noon MT once "
+        "round 1 has been up for at least %d minutes.\n\n"
         "Time map, for comparing by hand tomorrow: `tools/stage-metrics` "
         "(`python3 tools/stage-metrics/stage_metrics.py report`).\n\n"
-        "<!-- questing-delay-check date=%s -->" % day
+        "<!-- questing-delay-check date=%s -->" % (ANSWER_MINUTES, day)
     )
 
 
@@ -192,11 +199,11 @@ def ask_body(seat, day, rnd, question, quotes=()):
         question,
         "",
         "Reply on this issue in a short comment that starts with [%s]. "
-        "Answer before reading the others' replies. Do not claim a job, review, or merge."
-        % SEAT_TAG[seat],
+        "%s Do not claim a job, review, or merge."
+        % (SEAT_TAG[seat],
+           "The round 1 replies are on the round 2 comment above." if quotes
+           else "Answer before reading the others' replies."),
     ]
-    if quotes:
-        lines += ["", "Round 1 replies:", ""] + list(quotes)
     lines += ["", ask_mark(seat, rnd)]
     return "\n".join(lines)
 
@@ -230,7 +237,8 @@ def ask_cheap(question, context=""):
         print("Cheap ask skipped: %s" % err)
         return None
     text = (out or {}).get("text") if isinstance(out, dict) else None
-    return (text or "").strip() or None
+    text = clean_quote((text or "").strip())
+    return text or None
 
 
 def pages(path, token):
@@ -257,6 +265,25 @@ def find_issue(repo, token, day):
     return None
 
 
+def minutes_until_noon(local):
+    noon = local.replace(hour=12, minute=0, second=0, microsecond=0)
+    return (noon - local).total_seconds() / 60.0
+
+
+def round1_age_minutes(comments, local):
+    times = []
+    for comment in comments:
+        body = comment.get("body") or ""
+        if body.startswith(ROUND1) or (body.startswith("Ask for ") and "round=1" in body):
+            at = pr.parse_time(comment.get("created_at"))
+            if at:
+                times.append(at)
+    if not times:
+        return 0
+    start = min(times)
+    return (local.astimezone(timezone.utc) - start).total_seconds() / 60.0
+
+
 def pause_state(repo, token):
     """'on', 'off', or 'unknown' when the pause check itself failed."""
     try:
@@ -276,7 +303,7 @@ def post_cheap(repo, token, number, comments, rnd, question, context=""):
         pr.post_comment(repo, number, token, body)
         comments.append({"body": body, "author_association": "MEMBER"})
         return
-    body = "%s\n[cheap-ask] %s" % (CHEAP % rnd, text)
+    body = "[cheap-ask] %s\n\n%s" % (text, CHEAP % rnd)
     pr.post_comment(repo, number, token, body)
     comments.append({"body": body, "author_association": "MEMBER"})
 
@@ -290,7 +317,7 @@ def send_asks(repo, token, number, comments, seats, day, rnd, question, quotes=(
         comments.append({"body": body, "author_association": "MEMBER"})
 
 
-def finish_round1(repo, token, number, comments, seats, day, status_text):
+def finish_round1(repo, token, number, comments, seats, day):
     if "grok" not in seats and not any("Grok sat out" in (c.get("body") or "") for c in comments):
         note = "Grok sat out: usage is at or over 95%, or unread."
         pr.post_comment(repo, number, token, note)
@@ -349,13 +376,14 @@ def run(now=None, repo=None, token=None):
             return 0
         issue.setdefault("author_association", "MEMBER")
         print("Opened issue #%s." % issue["number"])
-        if local.hour >= 12:
-            pr.post_comment(repo, issue["number"], token, "%s\n%s" % (SKIP, LATE_SKIP))
-            print(LATE_SKIP)
-            return 0
     number = issue["number"]
     comments = pr.list_comments(repo, number, token)
     if mark_in(comments, SKIP):
+        return 0
+    round1_started = mark_in(comments, ROUND1) or any(seat_asked(comments, seat, 1) for seat in wake.SEATS)
+    if not round1_started and minutes_until_noon(local) < ANSWER_MINUTES:
+        pr.post_comment(repo, number, token, "%s\n%s" % (SKIP, LATE_SKIP))
+        print(LATE_SKIP)
         return 0
     if usage.both_near_limit(status) and not mark_in(comments, ROUND1) and not any(
             seat_asked(comments, seat, 1) for seat in wake.SEATS):
@@ -367,17 +395,17 @@ def run(now=None, repo=None, token=None):
     posted_round1 = False
     if not mark_in(comments, ROUND1) or any(not seat_asked(comments, seat, 1) for seat in seats) or (
             os.environ.get("OPENROUTER_API_KEY", "").strip() and not cheap_done(comments, 1)):
-        posted_round1 = finish_round1(repo, token, number, comments, seats, day, status) or posted_round1
+        posted_round1 = finish_round1(repo, token, number, comments, seats, day) or posted_round1
         comments = pr.list_comments(repo, number, token)
         seats = asked_seats(comments) or seats
     if posted_round1:
         return 0
-    noon = local.hour >= 12
-    if mark_in(comments, ROUND1) and (
+    clock_ready = local.hour >= 12 and round1_age_minutes(comments, local) >= ANSWER_MINUTES
+    if (mark_in(comments, ROUND1) or any(seat_asked(comments, seat, 1) for seat in seats)) and (
             not mark_in(comments, ROUND2)
             or any(not seat_asked(comments, seat, 2) for seat in seats)
             or not mark_in(comments, CHECKLIST)):
-        if all_answered(comments, seats) or noon or mark_in(comments, ROUND2):
+        if all_answered(comments, seats) or clock_ready or mark_in(comments, ROUND2):
             finish_round2(repo, token, number, comments, seats, day)
             print("Posted round 2 on issue #%s." % number)
     return 0

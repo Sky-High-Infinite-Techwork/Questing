@@ -35,7 +35,8 @@ BOTH_NEAR = (
 
 
 def reply(tag, text="Slow reviews.", who="MEMBER"):
-    return {"id": 9, "body": "[%s] %s" % (tag, text), "author_association": who}
+    return {"id": 9, "body": "[%s] %s" % (tag, text), "author_association": who,
+            "created_at": "2026-12-28T13:10:00Z"}
 
 
 class FakeGitHub:
@@ -50,6 +51,7 @@ class FakeGitHub:
         self.fail_on_write = None
         self.write_count = 0
         self.pause_fail = False
+        self.stamp = "2026-12-28T13:05:00Z"
 
     def api(self, method, path, token, body=None):
         if method != "GET":
@@ -68,7 +70,8 @@ class FakeGitHub:
                 return item
             if method == "POST" and path.endswith("/comments"):
                 number = int(path.split("/issues/")[1].split("/")[0])
-                item = {"id": len(self.writes), "body": body["body"], "author_association": "MEMBER"}
+                item = {"id": len(self.writes), "body": body["body"], "author_association": "MEMBER",
+                        "created_at": self.stamp}
                 self.comments.setdefault(number, []).append(item)
                 return item
             return {}
@@ -118,6 +121,7 @@ class Tests(unittest.TestCase):
         os.environ.pop("OPENROUTER_API_KEY", None)
 
     def run_at(self, when):
+        self.fake.stamp = when.strftime("%Y-%m-%dT%H:%M:%SZ")
         return delay_check.run(now=when, repo="Sky-High-Infinite-Techwork/Questing",
                                token="test-token")
 
@@ -250,7 +254,7 @@ class Tests(unittest.TestCase):
         self.run_at(AFTERNOON)
         self.assertEqual(len(self.fake.issues), 1)
         joined = "\n".join(self.bodies())
-        self.assertIn("after noon MT", joined)
+        self.assertIn("less than 60 minutes before noon MT", joined)
         self.assertNotIn("Ask for Duet", joined)
         self.assertFalse(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
 
@@ -270,7 +274,7 @@ class Tests(unittest.TestCase):
         os.environ["OPENROUTER_API_KEY"] = "test-key"
         delay_check.ask_cheap = lambda question, context="": "Queues are the delay."
         self.run_at(MORNING)
-        self.assertTrue(any(b.startswith(delay_check.CHEAP % 1) for b in self.bodies()))
+        self.assertTrue(any((delay_check.CHEAP % 1) in b for b in self.bodies()))
         delay_check.ask_cheap = lambda question, context="": None
         self.fake.issues = []
         self.fake.comments = {}
@@ -312,6 +316,51 @@ class Tests(unittest.TestCase):
         self.run_at(MORNING)
         self.assertIn("Ask for Duet", "\n".join(self.bodies(200)))
         self.assertEqual(len([i for i in self.fake.issues if i["title"].startswith("Daily")]), 1)
+
+    def test_start_just_before_noon_skips_the_day(self):
+        late = datetime(2026, 12, 28, 18, 40, tzinfo=timezone.utc)  # 11:40 AM MT
+        self.run_at(late)
+        joined = "\n".join(self.bodies())
+        self.assertIn("less than 60 minutes before noon MT", joined)
+        self.assertNotIn("Ask for Duet", joined)
+        self.run_at(NOON)
+        self.assertFalse(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
+
+    def test_failed_late_skip_comment_still_skips_on_rerun(self):
+        self.fake.fail_on_write = 2
+        with self.assertRaises(delay_check.pr.Refused):
+            self.run_at(AFTERNOON)
+        self.run_at(AFTERNOON)
+        joined = "\n".join(self.bodies())
+        self.assertIn("less than 60 minutes before noon MT", joined)
+        self.assertNotIn("Ask for Duet", joined)
+        self.run_at(AFTERNOON)
+        self.assertFalse(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
+
+    def test_replies_before_the_round_one_line_are_quoted(self):
+        self.fake.fail_on_write = 5
+        with self.assertRaises(delay_check.pr.Refused):
+            self.run_at(MORNING)
+        for tag in ("Duet", "Dot", "Grok"):
+            self.fake.comments[50].append(reply(tag))
+        later = datetime(2026, 12, 28, 13, 25, tzinfo=timezone.utc)
+        self.run_at(later)
+        self.run_at(later)
+        joined = "\n".join(self.bodies())
+        self.assertTrue(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
+        self.assertIn("> [Duet] Slow reviews.", joined)
+        self.assertIn("> [Dot] Slow reviews.", joined)
+        self.assertIn("> [Grok] Slow reviews.", joined)
+
+    def test_cheap_ask_round_one_answer_is_quoted(self):
+        os.environ["OPENROUTER_API_KEY"] = "test-key"
+        delay_check.ask_cheap = lambda question, context="": "Review wait is the delay."
+        self.run_at(MORNING)
+        for tag in ("Duet", "Dot", "Grok"):
+            self.fake.comments[50].append(reply(tag))
+        self.run_at(MORNING)
+        joined = "\n".join(self.bodies())
+        self.assertIn("> [cheap-ask] Review wait is the delay.", joined)
 
 
 if __name__ == "__main__":

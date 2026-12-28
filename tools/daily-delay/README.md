@@ -12,9 +12,9 @@ With the token it opens `Daily delay check YYYY-MM-DD` around 6 AM MT and asks C
 
 > What are currently the biggest delays in the system and how can we close those gaps?
 
-A new issue is a documented wake event. Each hourly run already sweeps open issues. The pull-request listeners (`wake:dot`, `[wake seat]`) do not start from an issue. Skyy points those listeners at this daily issue if a seat should start at once. Until then the hourly run is the start path. This tool does not add `wake:dot` or `wake:duet`.
+A new issue is a documented wake event. The pull-request listeners (`wake:dot`, `[wake seat]`) do not start from an issue, and the Questing-Ops heartbeat steps do not yet tell a seat to answer this daily issue. Seats answer only after that Ops change lands, or after Skyy points a listener at this issue. This tool does not add `wake:dot` or `wake:duet`.
 
-Grok is skipped at or over 95% used, from the same usage board PR #402 reads. The day is skipped when Claude and GPT are both near their limits, and when the first run of the day is after noon MT. Round 2 never goes out in the same run that posted round 1. It goes out when every asked seat has answered, or at noon MT, with the round-1 replies quoted:
+Grok is skipped at or over 95% used, from the same usage board PR #402 reads. The day is skipped when Claude and GPT are both near their limits, and when round 1 would start with less than 60 minutes before noon MT. Round 2 never goes out in the same run that posted round 1. It goes out when every asked seat has answered, or after noon MT once round 1 has been up for at least 60 minutes, with the round-1 replies quoted:
 
 > Aside from the replies we got, what are currently the biggest delays in the system and how can we close those gaps?
 
