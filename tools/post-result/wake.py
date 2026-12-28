@@ -92,8 +92,11 @@ def build_ask(a, phones=(), again_after=None, sign_as=None):
                   "Start now, don't wait for them." % " and ".join(phones)]
         if "probe" in a.roles:
             lines[-1] += (" Hold only the probe result until both have passed, and take its lease again first if it "
-                          "ran out. Never fail the probe only because a phone is still running or has failed. Post no "
-                          "probe result then: the builder runs the phone again or pushes a fix.")
+                          "ran out. Never fail the probe only because a phone is still running or has failed. If a "
+                          "phone fails, a rerun can help find the cause, but it never counts as a pass until the cause "
+                          "is proven: see \"Fix the cause, not the symptom\" in START-HERE.md. Post no "
+                          "probe result until then: the builder finds the cause, then runs the phone again or "
+                          "pushes a fix.")
     if again_after:
         lines += ["", "This is a second ask for this head. The one at %s UTC led to no lease or result."
                   % again_after.strftime("%Y-%m-%d %H:%M")]
@@ -288,7 +291,7 @@ def do_send(a, token):
     pull = reviewable_pull(a, token)
     # The same proof of who built it that the lease needs, so nobody is asked for a review they can't take.
     builders = pr.builder_info(a.repo, a.pr, token)
-    seat = argparse.Namespace(repo=a.repo, pr=a.pr, sha=a.sha, seat=seat_to_ask(a.to, builders, pr.goes_into_main_as_section(pull)),
+    seat = argparse.Namespace(repo=a.repo, pr=a.pr, sha=a.sha, seat=seat_to_ask(a.to, builders, pr.brings_parts(a.repo, pull, token)),
                               provider=SEATS[a.to]["provider"])
     seat.role = a.roles[0]
     pr.check_not_builder(seat, token)

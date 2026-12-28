@@ -14,7 +14,7 @@ A journey is one thing a person does from start to end, like posting a job and h
 
 The first iPhone run on a branch builds the whole app. Later runs reuse its native parts, but only when nothing they are made from has changed and that iPhone job passed. The code, pictures and settings are always made fresh from the exact commit, by `refresh-iphone-app.sh`. Each full build also checks that a refreshed app matches it, file for file.
 
-To see which kind a run was, open its `phone-journeys-iphone` job. If "Build the iPhone app" says "Not needed", it reused the parts, and the run's summary names the run and the commit they were built from. If that can't be proven, the run does a full build. To force a full build, delete the run's `phone-app-` artifact, or change `refresh-iphone-app.sh`.
+To see which kind a run was, open its `phone-journeys-iphone` job. If "Build the iPhone app" says "Not needed", it reused the parts, and the run's summary names the run and the commit they were built from. If that can't be proven, the run does a full build. A branch that hasn't brought in main's `refresh-iphone-app.sh` always gets a full build. To force one, delete the run's `phone-app-` artifact, or change `refresh-iphone-app.sh`.
 
 Every journey starts with an empty Postgres 16, the real migrations, the made-up people, the real built server and a clean app. So their order never matters. The runner finds the files by itself, and finding none is a failure.
 
@@ -83,8 +83,9 @@ appId: ${APP_ID}
 | `await pictures(name)` | Saves the screen in light and in dark |
 
 - Start each file of taps with `launchApp` and `stopApp: false`, as above. It brings the app back in front of Maestro's own helper without starting it again.
-- The iPhone can lose the first tap after that. So make the first tap one that changes nothing, like the tab that is already open.
-- `retryTapIfNoChange: true` taps again when the screen stays the same. Use it only where a second tap is harmless, like a tab. Never use it on something that sends, because it could hide a button that sends twice.
+- The iPhone can cancel the first tap after that: the app feels it start, but the button never gets its press (issue 427). So make the first tap one that changes nothing, like the tab that is already open. `first-tap.test.ts` checks this and lists the taps it accepts.
+- To open a tab, run `open-tab.yaml` with the tab's name in `TAB`, like `smoke/tabs.yaml` does. It taps again until the tab is open, and fails if it never opens.
+- `retryTapIfNoChange: true` taps again when the screen stays the same. It misses a lost tap if anything else on the screen changed. Use it only where a second tap is harmless. Never use it on something that sends, because it could hide a button that sends twice.
 - The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey only shows that something moves if it turns that off, like `smoke/1-moves.phone.ts`. Then only look at the screen and don't tap: on Android each check of a moving screen takes about 20 seconds, and one tap took over 7 minutes.
 - Keep the files of taps few. Each one takes about a minute to start on the iPhone, on top of its taps. The iPhone's whole run stops at 75 minutes.
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
@@ -113,6 +114,6 @@ export async function seed(db: Database): Promise<void> {
 
 ## When a phone check is red
 
-1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" are most likely GitHub's machine, not the app.
+1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" can point to GitHub's machine, but that is a guess until step 3 proves it.
 2. The pictures, the taps' report, and the server, relay and phone logs are at the bottom of the run's page for 14 days.
-3. You may run it again once by hand. If it then passes, open an issue and mark the journey flaky. Never run it again until it is green.
+3. Find the cause. A rerun can help find the cause, but it never counts as a pass until the cause is proven. If the cause can't be proven, open a job, and hold the affected change until the cause is proven and the required checks pass. See "Fix the cause, not the symptom" in [START-HERE.md](../../START-HERE.md).

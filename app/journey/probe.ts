@@ -3,6 +3,8 @@
 import Constants from "expo-constants";
 import { AppState } from "react-native";
 
+import "./outbox-check";
+
 const { commit, serverUrl } = Constants.expoConfig?.extra as { commit: string; serverUrl: string };
 
 function askForCommit() {

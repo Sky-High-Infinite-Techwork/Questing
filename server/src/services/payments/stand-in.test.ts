@@ -1,23 +1,25 @@
 // The pretend payments service moves each payment once, whatever fails, races or repeats.
+// stand-in-saved.test.ts runs all of this again on the ledger that lasts.
 import assert from "node:assert/strict";
 import { Socket } from "node:net";
 import { test } from "node:test";
 
+import { newLedger } from "../../../../tests/payments-ledger.ts";
 import { ServiceRefusal, type Hold, type RefusalReason } from "../slots.ts";
-import { createMemoryLedger, type Ledger } from "./ledger.ts";
+import { MaybeSaved, type Ledger } from "./ledger.ts";
 import { createTestPayments, type PaymentControl } from "./stand-in.ts";
 
 /** Work on the slow hold takes longer, so calls on other holds overtake it. */
 function setUp(slowHold?: string) {
   const controls: PaymentControl[] = [];
   const saves: Hold[] = [];
-  const memory = createMemoryLedger();
+  const saved = newLedger();
   const ledger: Ledger = {
     // Answers late, like a database, so calls made together overlap.
     change: async (id, change) => {
       await new Promise(setImmediate);
       if (id === slowHold) await new Promise(setImmediate);
-      return memory.change(id, (before) => {
+      return saved.change(id, (before) => {
         const after = change(before);
         if (after && after !== before) saves.push(after);
         return after;
@@ -204,7 +206,7 @@ await test("a call made at the same moment waits until every control is in place
 });
 
 await test("a control added while a call is under way is left for the next call", async () => {
-  const memory = createMemoryLedger();
+  const saved = newLedger();
   const controls: PaymentControl[] = [];
   const slow = Promise.withResolvers<undefined>();
   const started = Promise.withResolvers<undefined>();
@@ -216,7 +218,7 @@ await test("a control added while a call is under way is left for the next call"
         started.resolve(undefined);
         await slow.promise;
       }
-      return memory.change(id, change);
+      return saved.change(id, change);
     },
   };
   const payments = createTestPayments(ledger, () => controls.splice(0));
@@ -253,13 +255,13 @@ await test("a mistake stops a call made at the same moment too", async () => {
 });
 
 await test("controls still count when the ledger fails while one is put in place", async () => {
-  const memory = createMemoryLedger();
+  const saved = newLedger();
   const controls: PaymentControl[] = [];
   let isDown = false;
   const ledger: Ledger = {
     change: async (id, change) => {
       if (isDown) throw new Error("ledger is down");
-      return memory.change(id, change);
+      return saved.change(id, change);
     },
   };
   const payments = createTestPayments(ledger, () => controls.splice(0));
@@ -274,13 +276,13 @@ await test("controls still count when the ledger fails while one is put in place
 });
 
 await test("a control that a failing save got in the way of works on the next try", async () => {
-  const memory = createMemoryLedger();
+  const saved = newLedger();
   const controls: PaymentControl[] = [];
   let failsNext = false;
   const ledger: Ledger = {
     // Fails at the save, after the change was worked out, so nothing is saved.
     change: (id, change) =>
-      memory.change(id, (before) => {
+      saved.change(id, (before) => {
         const after = change(before);
         if (failsNext) {
           failsNext = false;
@@ -400,3 +402,37 @@ await test("bad calls are refused before anything is saved", async () => {
   await assert.rejects(payments.payout(id, " "), refusal("invalid"));
   assert.deepEqual(history(), ["held", "captured"]);
 });
+
+for (const isSaved of [true, false]) {
+  const outcome = isSaved ? "was saved is used up" : "wasn't saved waits for the next call";
+  await test(`a control whose call can't say it was saved: one that ${outcome}`, async () => {
+    const saved = newLedger();
+    const controls: PaymentControl[] = [];
+    let losesNext = false;
+    let isDown = false;
+    const wasSaved = () =>
+      isDown ? Promise.reject(new Error("ledger is down")) : Promise.resolve(isSaved);
+    const ledger: Ledger = {
+      change: async (id, change) => {
+        if (!losesNext) return saved.change(id, change);
+        losesNext = false;
+        isDown = true;
+        await (isSaved ? saved.change(id, change) : change(await saved.change(id, (hold) => hold)));
+        throw new MaybeSaved(wasSaved, new Error("connection lost"));
+      },
+    };
+    const payments = createTestPayments(ledger, () => controls.splice(0));
+
+    controls.push({ do: "decline_next", call: "hold" }, { do: "lose_next_reply", call: "hold" });
+    losesNext = true;
+    await assert.rejects(payments.hold("first", 100), MaybeSaved);
+    // Nobody can say yet, so the next call can't go ahead, and asking doesn't use the controls up.
+    await assert.rejects(payments.hold("second", 100), /ledger is down/);
+    isDown = false;
+    if (!isSaved) await assert.rejects(payments.hold("second", 100), /got lost/);
+    assert.equal((await payments.findHold("first"))?.state, isSaved ? "declined" : undefined);
+    const third = await payments.hold("third", 100);
+    assert.equal((await payments.readHold(third))?.state, "held");
+    assert.equal((await payments.findHold("second"))?.state, isSaved ? undefined : "declined");
+  });
+}

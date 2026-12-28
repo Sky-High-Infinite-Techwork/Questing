@@ -126,9 +126,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
           BRANCH_REPO: ${{ github.event.pull_request.head.repo.id }}
-          NAME: phone-app-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('package.json', 'package-lock.json', '.github/workflows/phone-journeys.yml', 'tests/journeys/refresh-iphone-app.sh') }}
+          PARTS: phone-app-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('package.json', 'package-lock.json', '.github/workflows/phone-journeys.yml', 'tests/journeys/refresh-iphone-app.sh') }}
         run: |
+          # GitHub runs main's newest copy of this file on the branch's own files. So the copy that is really running counts too.
+          running=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/phone-journeys.yml?ref=$GITHUB_WORKFLOW_SHA" --jq .sha) || running="run-$GITHUB_RUN_ID"
+          NAME="$PARTS-$running"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          if [ ! -f tests/journeys/refresh-iphone-app.sh ]; then
+            echo "::notice::This branch doesn't have main's refresh-iphone-app.sh yet, so this is a full build and nothing is kept."
+            exit 0
+          fi
           # Any trouble or doubt here means a full build, never a failed run.
           kept=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=100" | jq --raw-output --arg branch "$BRANCH" --argjson repo "$BRANCH_REPO" \
             '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == $branch and .workflow_run.head_repository_id == $repo)] | max_by(.created_at) // empty | "\(.id) \(.digest) \(.workflow_run.id) \(.workflow_run.head_sha) \(.created_at)"') || kept=''
@@ -196,6 +203,7 @@ jobs:
       - name: Check that a refreshed app is the same as a full build
         run: |
           if [ -n "${REUSED:-}" ]; then echo 'Checked by the run that built the native parts.'; exit 0; fi
+          if [ ! -f tests/journeys/refresh-iphone-app.sh ]; then echo "Not needed: this branch can't refresh an app yet, so nothing is kept."; exit 0; fi
           # In the folder Xcode built in, because the compiled code holds that folder's name.
           built="$RUNNER_TEMP/build/Build/Products/Release-iphonesimulator"
           cp "$RUNNER_TEMP/phone-app/hermesc" "$built"
@@ -257,7 +265,7 @@ jobs:
           PARTS: ${{ steps.made.outputs.parts }}
         run: |
           mkdir "$RUNNER_TEMP/keep"
-          if [ "$SO_FAR" != success ] || [ -n "${REUSED:-}" ]; then echo 'Nothing to keep.'; exit 0; fi
+          if [ "$SO_FAR" != success ] || [ -n "${REUSED:-}" ] || [ ! -f tests/journeys/refresh-iphone-app.sh ]; then echo 'Nothing to keep.'; exit 0; fi
           echo "$PARTS  $RUNNER_TEMP/phone-app.tar.gz" | shasum -a 256 -c - || { echo '::error::The native parts changed after they were built.'; exit 1; }
           mv "$RUNNER_TEMP/phone-app.tar.gz" "$RUNNER_TEMP/keep"
       - name: Keep the native parts for this branch's next run

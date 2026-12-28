@@ -17,7 +17,9 @@ const outcome = (is: string) => ({ ok: true, data: { outcome: is } });
 type World = ReturnType<typeof makeWorld>;
 
 function takeBackTest(name: string, run: (world: World) => Promise<void>) {
-  return test(name, () => withTestDatabase((fixture) => run(makeWorld(fixture))));
+  return test(name, { timeout: 60_000 }, () =>
+    withTestDatabase((fixture) => run(makeWorld(fixture))),
+  );
 }
 
 function makeWorld({ db, poster, worker }: Parameters<Parameters<typeof withTestDatabase>[0]>[0]) {

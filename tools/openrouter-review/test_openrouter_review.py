@@ -505,6 +505,17 @@ class WholeRunTests(unittest.TestCase):
         code, _, out = self.run_tool(fake, Model(*full_review()))
         self.assertEqual((code, self.asked), (0, ["credit", "models"]), out)
 
+    def test_a_deleted_issue_does_not_end_the_review(self):
+        class Deleted(PullRequest):
+            def __call__(self, method, path, token, body=None):
+                if re.search(r"/issues/19($|/)", path):
+                    raise tool.board.Refused("GitHub answered 410", status=410)
+                return super().__call__(method, path, token, body)
+        fake = Deleted("claude")
+        fake.body += "\nSee #19"
+        code, _, out = self.run_tool(fake, Model(*full_review()))
+        self.assertEqual((code, self.asked), (0, ["credit", "models"]), out)
+
     def test_jobs_that_cannot_be_read_end_the_review(self):
         for links in (tool.board.Refused("HTTP 500"), "malformed"):
             fake, model = PullRequest("claude"), Model(*full_review())
