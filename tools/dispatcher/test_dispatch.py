@@ -180,6 +180,11 @@ class FakeGitHub:
         self.fail_delete = False
         self.fail_at = 0
         self.updated = stamp(180)
+        self.events = {}
+        self.clock = NOW
+
+    def now_stamp(self):
+        return self.clock.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def api(self, method, path, token, body=None):
         if method == "POST" and path == "/graphql":
@@ -212,6 +217,9 @@ class FakeGitHub:
             return self.pulls if "page=1" in path else []
         if "/issues?" in path and "labels=claimed" in path:
             return self.issues if "page=1" in path else []
+        if "/events?" in path:
+            number = int(path.split("/issues/")[1].split("/")[0])
+            return self.events.get(number, []) if "page=1" in path else []
         if path.endswith("/pulls/28"):
             pull = self.pulls[0] if self.pulls else {}
             head = dict(pull.get("head") or {"sha": HEAD})
@@ -231,7 +239,8 @@ class FakeGitHub:
         raise AssertionError(path)
 
     def touch(self):
-        self.updated = stamp(0)
+        self.clock = self.clock + timedelta(seconds=1)
+        self.updated = self.now_stamp()
         for issue in self.issues:
             issue["updated_at"] = self.updated
 
@@ -242,7 +251,7 @@ class FakeGitHub:
         self.writes.append(("COMMENT", number, body))
         self.touch()
         self.comments.setdefault(number, []).append(
-            {"id": len(self.writes), "body": body, "created_at": stamp(0), "author_association": "MEMBER"})
+            {"id": len(self.writes), "body": body, "created_at": self.now_stamp(), "author_association": "MEMBER"})
         return {"id": len(self.writes)}
 
 
@@ -383,6 +392,51 @@ class MainTests(unittest.TestCase):
         self.assertEqual(self.fake.labels[12], ["claimed", "orch:duet"])
         self.assertEqual(self.fake.writes, [])
 
+    def test_labels_before_the_claim_comment_keep_the_claim(self):
+        self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
+                             "updated_at": stamp(180), "body": ""}]
+        self.fake.labels[12] = ["claimed", "orch:dot"]
+        dispatch.main([])
+        later = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.fake.labels[12] = ["claimed", "orch:duet"]
+        self.fake.issues[0]["labels"] = [{"name": "claimed"}, {"name": "orch:duet"}]
+        self.fake.issues[0]["updated_at"] = later
+        self.fake.events[12] = [{"event": "labeled", "created_at": later, "label": {"name": "claimed"}}]
+        self.fake.writes.clear()
+        dispatch.main([])
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:duet"])
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_second_release_posts_its_own_comment_and_can_finish_after_a_failed_write(self):
+        for fail in ("owner", "claimed"):
+            self.fake = FakeGitHub()
+            dispatch.pr.api = self.fake.api
+            dispatch.pr.list_comments = self.fake.comments_for
+            dispatch.pr.post_comment = self.fake.post
+            self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
+                                 "updated_at": stamp(180), "body": ""}]
+            self.fake.labels[12] = ["claimed", "orch:dot"]
+            dispatch.main([])
+            later = (self.fake.clock + timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.fake.comments[12].append({
+                "id": 91, "author_association": "MEMBER", "created_at": later,
+                "body": "[duet] Claim\nBuilder seat: duet\nBuilder provider: claude"})
+            self.fake.labels[12] = ["claimed", "orch:duet"]
+            self.fake.issues[0]["labels"] = [{"name": "claimed"}, {"name": "orch:duet"}]
+            self.fake.issues[0]["updated_at"] = stamp(190)
+            self.fake.events[12] = [{"event": "labeled", "created_at": later, "label": {"name": "claimed"}}]
+            # Comment, ready, owner label, claimed label.
+            self.fake.fail_at = 3 if fail == "owner" else 4
+            dispatch.main([])
+            self.fake.issues[0]["labels"] = [{"name": n} for n in self.fake.labels[12]]
+            self.fake.issues[0]["updated_at"] = self.fake.now_stamp()
+            dispatch.main([])
+            marks = [c for c in self.fake.comments[12] if (c.get("body") or "").startswith("<!-- questing-release")]
+            self.assertEqual(len(marks), 2, fail)
+            self.assertNotIn("claimed", self.fake.labels[12], fail)
+            self.assertNotIn("orch:duet", self.fake.labels[12], fail)
+            self.assertIn("ready", self.fake.labels[12], fail)
+
     def test_a_released_job_waiting_on_a_check_keeps_its_new_claim(self):
         self.fake.comments[12] = [{"id": 1, "author_association": "MEMBER", "created_at": stamp(10),
                                    "body": "<!-- questing-release -->\nReleased."}]
@@ -401,7 +455,8 @@ class MainTests(unittest.TestCase):
                                                        {"name": "ready"}, {"name": "speed-fix"}],
                              "updated_at": stamp(180), "body": ""}]
         self.fake.labels[389] = ["claimed", "orch:grok", "ready", "speed-fix"]
-        self.fake.pulls = [self.pull(body="Fixes #389\n" + GPT_BUILT, updated_at=stamp(10))]
+        recent = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.fake.pulls = [self.pull(body="Fixes #389\n" + GPT_BUILT, updated_at=recent)]
         dispatch.main([])
         self.assertIn("claimed", self.fake.labels[389])
         self.assertIn("orch:grok", self.fake.labels[389])

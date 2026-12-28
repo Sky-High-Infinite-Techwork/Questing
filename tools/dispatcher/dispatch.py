@@ -33,9 +33,6 @@ ROLE_RE = re.compile(r"for the (.+?) roles?, marked final", re.I)
 ROUND_RE = re.compile(r"Round (\d+)\.")
 STATUS_RE = re.compile(r"^\|\s*Grok\s*\|\s*([a-z]+)\s*\|", re.I | re.M)
 USAGE_RE = re.compile(r"Grok,\s*weekly[^|]*\|\s*([0-9]+(?:\.[0-9]+)?)\s*%", re.I)
-RELEASE_RE = re.compile(r"<!-- questing-release claim=([^ ]+) -->")
-
-
 def minutes_since(at, now):
     if not at:
         return None
@@ -245,8 +242,8 @@ def stuck_claim(issue, now):
             "claim": updated, "why": "2-hour stuck job"}
 
 
-def release_mark(claim):
-    return "<!-- questing-release -->"
+def release_mark(owner):
+    return "<!-- questing-release owner=%s -->" % (owner or "none")
 
 
 def job_pr_active(pulls, comments_by_pr, issue_number, now):
@@ -270,7 +267,7 @@ def release_comment(comments):
     for comment in comments or []:
         if not pr.trusted(comment):
             continue
-        if (comment.get("body") or "").startswith("<!-- questing-release -->"):
+        if (comment.get("body") or "").startswith("<!-- questing-release"):
             found = comment
     return found
 
@@ -285,17 +282,45 @@ def claimed_after(comments, release):
         if not at or (released_at and at <= released_at):
             continue
         body = comment.get("body") or ""
-        if "Builder seat:" in body or "Claim" in body.splitlines()[0]:
+        first = body.splitlines()[0] if body else ""
+        if "Builder seat:" in body or "claim" in first.lower():
             return True
     return False
 
 
-def unfinished_release(labels, comments):
+def release_owner(release):
+    found = re.search(r"owner=([a-z0-9-]+)", (release or {}).get("body") or "")
+    return found.group(1) if found else None
+
+
+def claimed_label_after(events, release):
+    """True when the claimed label was added after this release. Labels can land before the claim comment."""
+    released_at = pr.parse_time((release or {}).get("created_at"))
+    for event in events or []:
+        if not isinstance(event, dict) or event.get("event") != "labeled":
+            continue
+        label = ((event.get("label") or {}).get("name") or "")
+        at = pr.parse_time(event.get("created_at"))
+        if label == "claimed" and at and released_at and at > released_at:
+            return True
+    return False
+
+
+def claim_changed_after(comments, events, release):
+    """True when this claim started after the release, by comment or by the claimed label."""
+    return claimed_after(comments, release) or claimed_label_after(events, release)
+
+
+def unfinished_release(labels, comments, events=()):
     """Finish only a release this dispatcher started for the current claim and did not finish."""
     if "who:human" in labels or "review" in labels:
         return False
     release = release_comment(comments)
-    if not release or claimed_after(comments, release):
+    if not release or claim_changed_after(comments, events, release):
+        return False
+    owner = release_owner(release)
+    current = claim_owner(labels)
+    if owner and current and owner != current and owner != "none":
         return False
     return "claimed" in labels or any(label in LABEL_OWNER for label in labels) or "ready" not in labels
 
@@ -355,9 +380,15 @@ def paused(repo, token):
 def finish_release(repo, token, number, labels, action):
     """Clear the stuck claim. Safe to call again if an earlier try stopped halfway."""
     comments = pr.list_comments(repo, number, token)
-    if not any("questing-release" in (c.get("body") or "") for c in comments):
+    try:
+        events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, number), token)
+    except pr.Refused:
+        events = []
+    latest = release_comment(comments)
+    if not latest or claim_changed_after(comments, events, latest):
+        owner = action.get("owner") or claim_owner(labels)
         note = ("%s\nReleased: no update from the seat for 2 hours. Offered to %s."
-                % (release_mark(None), action.get("next") or "the next eligible seat"))
+                % (release_mark(owner), action.get("next") or "the next eligible seat"))
         pr.post_comment(repo, number, token, note)
     # Add ready before dropping claimed, so a failed write leaves a state the next run still lists.
     if "ready" not in labels:
@@ -441,7 +472,12 @@ def main(argv=None):
             # Pull updated_at moves on a push, an ask, a lease or a result.
             action = None
         if not action:
-            if unfinished_release(labels, comments) and not job_pr_active(pulls, {}, issue.get("number"), now):
+            try:
+                events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, issue.get("number")), token)
+            except pr.Refused:
+                # Without the label history, a new claim can look like an unfinished release.
+                continue
+            if unfinished_release(labels, comments, events) and not job_pr_active(pulls, {}, issue.get("number"), now):
                 action = {"next": None}
             else:
                 continue
