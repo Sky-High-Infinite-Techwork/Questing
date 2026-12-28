@@ -1,0 +1,10 @@
+# Home updates by itself once the signal is back.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    notVisible: "No signal. We’ll try again when you’re back online."
+    timeout: 60000
+- assertVisible: "Good .*, ${FIRST_NAME}"
+- assertNotVisible: ".*Saved on this phone.*"

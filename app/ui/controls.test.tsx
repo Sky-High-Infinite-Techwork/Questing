@@ -88,13 +88,15 @@ test.each(["main", "second", "danger", "plain"] as const)(
   },
 );
 
+const empty = { value: "", onChangeText: () => undefined };
+
 test("a field's problem takes the place of its help, and is read out", async () => {
   const say = jest.spyOn(AccessibilityInfo, "announceForAccessibility").mockClear();
-  await show(<Field label="Pay" help="Whole dollars." />);
+  await show(<Field label="Pay" {...empty} help="Whole dollars." />);
   expect(screen.getByLabelText("Pay")).toHaveProp("accessibilityHint", "Whole dollars.");
   expect(say).not.toHaveBeenCalled();
 
-  await show(<Field label="Pay" help="Whole dollars." problem="Enter the pay." />);
+  await show(<Field label="Pay" {...empty} help="Whole dollars." problem="Enter the pay." />);
   expect(screen.queryByText("Whole dollars.")).toBeNull();
   expect(screen.getByText("Enter the pay.")).toBeVisible();
   expect(screen.getByLabelText("Pay")).toHaveProp("accessibilityHint", "Enter the pay.");
@@ -104,7 +106,7 @@ test("a field's problem takes the place of its help, and is read out", async () 
 test("a field shows that a person is typing in it, and still tells the screen", async () => {
   const onFocus = jest.fn();
   const onBlur = jest.fn();
-  await show(<Field label="Title" onFocus={onFocus} onBlur={onBlur} />);
+  await show(<Field label="Title" {...empty} onFocus={onFocus} onBlur={onBlur} />);
   const edge = () =>
     screen.getByText("Title").parent?.props.style as { borderColor: string } | undefined;
   await fireEvent(screen.getByLabelText("Title"), "focus", {});

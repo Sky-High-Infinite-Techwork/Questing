@@ -2,22 +2,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { deliverToInbox } from "../../../server/app/test-inbox/inbox.ts";
-import { connectDatabase } from "../../../server/prisma/client.ts";
+import { assertWorked, robin, tokenIn } from "../accounts/people.ts";
 import { startPostgres } from "../postgres.ts";
-import { serverJourney } from "../server-journey.ts";
+import { createSend, serverJourney } from "../server-journey.ts";
 import { deploy, hostSettings, withSite } from "./setup.ts";
 
-await test("a code shows in the inbox, only to someone with the password", async () => {
+await test("a sign-up code shows in the inbox, only to someone with the password, and it works", async () => {
   const postgres = await startPostgres();
-  const db = connectDatabase(postgres.url);
   const settings = hostSettings(postgres.url);
   try {
     const deployed = deploy(settings);
     assert.ok(deployed.ok, deployed.log);
-    await deliverToInbox(settings, db)?.({ phone: "+13075550142", code: "482913" });
 
     await withSite(settings, async (url) => {
+      const send = createSend(url);
+      assertWorked(await send("requestSignUpCode", robin));
+
       const show = async (path = "/test-inbox", cookie = "") => {
         const page = await fetch(url + path, { headers: { Cookie: cookie } });
         assert.equal(page.status, 200);
@@ -37,8 +37,9 @@ await test("a code shows in the inbox, only to someone with the password", async
       const door = await show();
       assert.match(door, /noindex/);
       assert.match(door, /type="password"/);
-      assert.doesNotMatch(door, /482913/);
-      assert.doesNotMatch(await show("/test-inbox", "__Host-test-inbox=1.made-up"), /482913/);
+      assert.doesNotMatch(door, /307-555-0120/);
+      const madeUp = await show("/test-inbox", "__Host-test-inbox=1.made-up");
+      assert.doesNotMatch(madeUp, /307-555-0120/);
 
       for (let i = 0; i < 4; i++) {
         assert.equal(await goesTo(open("wrong", "192.0.2.1")), "/test-inbox?answer=wrong");
@@ -55,13 +56,14 @@ await test("a code shows in the inbox, only to someone with the password", async
       const cookie = opened.headers.get("set-cookie") ?? "";
       assert.match(cookie, /HttpOnly; Secure; SameSite=Strict/);
       const inbox = await show("/test-inbox", cookie.split(";")[0]);
-      assert.match(inbox, /482913/);
-      assert.match(inbox, /307-555-0142/);
+      assert.match(inbox, /307-555-0120/);
+      const [code = ""] =
+        /\b\d{6}\b/.exec(inbox.replace(/<(script|style)[^]*?<\/\1>|<[^>]*>/g, " ")) ?? [];
+      tokenIn(await send("signUp", { ...robin, code }));
 
       assert.match(await (await fetch(`${url}/robots.txt`)).text(), /Disallow: \//);
     });
   } finally {
-    await db.$disconnect();
     postgres.stop();
   }
 });

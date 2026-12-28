@@ -1,11 +1,16 @@
 // What the action route and the jobs route share. A request started by one can be finished by the other.
 import { connectDatabase } from "../prisma/client.ts";
+import { createAccountActions } from "../src/accounts/actions.ts";
+import { createIdActions } from "../src/accounts/id/actions.ts";
+import { createOnboardingActions } from "../src/accounts/onboarding.ts";
 import type { RegisteredActions } from "../src/actions/handlers.ts";
 import { repeatActions } from "../src/actions/repeat/take-back.ts";
 import { fileActions, type FileSetup } from "../src/files/files.ts";
 import { flagActions } from "../src/flags/load-flags.ts";
 import { readFlags } from "../src/flags/read-flags.ts";
 import { standInFiles } from "../src/services/files/stand-in.ts";
+import { chooseTexts } from "../src/services/sms/texts.ts";
+import { deliverToInbox } from "./test-inbox/inbox.ts";
 
 // Connects on the first question it is asked, so the build and the tests need no database.
 export const db = connectDatabase(process.env.DATABASE_URL ?? "");
@@ -26,10 +31,19 @@ export const files: FileSetup = {
   store: isTestSite && publicUrl ? standInFiles({ db, clock, publicUrl }) : undefined,
 };
 
-/** Each section adds its registered actions here, like `...accountActions`. */
+// Only a test server gets the stand-in. Any other refuses every code with "We couldn't text you".
+const sms = chooseTexts(process.env, deliverToInbox(process.env, db));
+// The real ID provider replaces this. Until then every check gets "We couldn't reach the ID check".
+const noIdProvider = () => Promise.reject(new Error("There is no ID provider yet"));
+const identity = { openPage: noIdProvider, newestCheck: noIdProvider, forget: noIdProvider };
+
+/** Each section adds its registered actions here. */
 export const actions: RegisteredActions = {
   ...repeatActions(db),
   ...flagActions(flags),
+  ...createAccountActions({ db, sms, clock }),
+  ...createOnboardingActions(db),
+  ...createIdActions({ db, identity, clock }),
   // Each section that has files adds its rule for who may open them.
   ...fileActions({ ...files, openRules: [] }),
 };

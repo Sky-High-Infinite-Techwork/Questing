@@ -59,6 +59,26 @@ function readBuildNumber(env: Env): number {
   throw new Error("The run number and attempt from GitHub do not make a build number.");
 }
 
+/** expo-notifications asks for these to put a number on the app's icon, which the app never does. */
+const badgePermissions = [
+  "android.permission.READ_APP_BADGE",
+  "com.anddoes.launcher.permission.UPDATE_COUNT",
+  "com.htc.launcher.permission.READ_SETTINGS",
+  "com.htc.launcher.permission.UPDATE_SHORTCUT",
+  "com.huawei.android.launcher.permission.CHANGE_BADGE",
+  "com.huawei.android.launcher.permission.READ_SETTINGS",
+  "com.huawei.android.launcher.permission.WRITE_SETTINGS",
+  "com.majeur.launcher.permission.UPDATE_BADGE",
+  "com.oppo.launcher.permission.READ_SETTINGS",
+  "com.oppo.launcher.permission.WRITE_SETTINGS",
+  "com.sec.android.provider.badge.permission.READ",
+  "com.sec.android.provider.badge.permission.WRITE",
+  "com.sonyericsson.home.permission.BROADCAST_BADGE",
+  "com.sonymobile.home.permission.PROVIDER_INSERT_BADGE",
+  "me.everything.badger.permission.BADGE_COUNT_READ",
+  "me.everything.badger.permission.BADGE_COUNT_WRITE",
+];
+
 /** Android refuses plain http in a release build. The iPhone already allows its own machine. */
 function allowPlainHttp(config: ExpoConfig): ExpoConfig {
   return withAndroidManifest(config, (android) => {
@@ -98,6 +118,12 @@ export function appConfig(env: Env): ExpoConfig {
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
+        // The sign-in is kept without asking for a face or a finger.
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT",
+        // expo-notifications brings this one. It tells an app which link or ad it was installed from.
+        "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE",
+        ...badgePermissions,
       ],
       adaptiveIcon: {
         foregroundImage: `./assets/android-icon${art}.png`,
@@ -131,6 +157,18 @@ export function appConfig(env: Env): ExpoConfig {
           microphonePermission: false,
         },
       ],
+      [
+        "expo-location",
+        {
+          locationWhenInUsePermission:
+            "Questing uses your location to show quests near you and to check you in on site. Only while you use the app.",
+          locationAlwaysAndWhenInUsePermission: false,
+          locationAlwaysPermission: false,
+          motionUsagePermission: false,
+          locationFullAccuracyPermission: false,
+        },
+      ],
+      ["expo-notifications", { enableRemoteNotifications: false }],
     ],
     extra: {
       site,

@@ -4,17 +4,19 @@ import { type BottomTabBarProps, createBottomTabNavigator } from "@react-navigat
 import {
   DefaultTheme,
   NavigationContainer,
+  type NavigationProp,
   useIsFocused,
+  useNavigation,
   useRoute,
 } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { StatusBar } from "expo-status-bar";
 import type { ReactNode } from "react";
 import { ScrollView, View } from "react-native";
-import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { BuildLine } from "../build-info/build-line";
-import { SkyScreen, skyWords } from "../look/sky-screen";
+import { Home } from "../screens/home/home";
+import { useSignIn } from "../session/use-sign-in";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
 import { Dock, useDockSpace } from "./dock";
@@ -26,27 +28,36 @@ const Tab = createBottomTabNavigator<Record<TabName, undefined>>();
 export function Shell() {
   const { colorMode, colors } = useTheme();
   return (
-    <SafeAreaProvider>
-      <StatusBar style={colorMode === "dark" ? "light" : "dark"} />
-      <NavigationContainer
-        theme={{
-          ...DefaultTheme,
-          dark: colorMode === "dark",
-          colors: {
-            primary: colors.accent,
-            background: colors.background,
-            card: colors.surface,
-            text: colors.ink,
-            border: colors.line,
-            notification: colors.gold,
-          },
-        }}
-      >
-        <Stack.Navigator screenOptions={{ headerShown: false }}>
-          <Stack.Screen name="Tabs" component={Tabs} />
-        </Stack.Navigator>
-      </NavigationContainer>
-    </SafeAreaProvider>
+    <NavigationContainer
+      theme={{
+        ...DefaultTheme,
+        dark: colorMode === "dark",
+        colors: {
+          primary: colors.accent,
+          background: colors.background,
+          card: colors.surface,
+          text: colors.ink,
+          border: colors.line,
+          notification: colors.gold,
+        },
+      }}
+    >
+      <Stack.Navigator screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="Tabs" component={Tabs} />
+        <Stack.Group screenOptions={{ headerShown: true, headerBackTitle: "Back" }}>
+          <Stack.Screen
+            name="PostQuest"
+            component={ComingSoonOverTabs}
+            options={{ title: "Post a quest" }}
+          />
+          <Stack.Screen
+            name="VerifyId"
+            component={ComingSoonOverTabs}
+            options={{ title: "Verify your ID" }}
+          />
+        </Stack.Group>
+      </Stack.Navigator>
+    </NavigationContainer>
   );
 }
 
@@ -55,7 +66,7 @@ const renderDock = (props: BottomTabBarProps) => <Dock {...props} />;
 function Tabs() {
   return (
     <Tab.Navigator tabBar={renderDock} screenOptions={{ headerShown: false }}>
-      <Tab.Screen name="Home" component={HomeComingSoon} />
+      <Tab.Screen name="Home" component={HomeTab} />
       <Tab.Screen name="Map" component={ComingSoon} />
       <Tab.Screen name="Quests" component={ComingSoon} />
       <Tab.Screen name="Profile" component={ProfileComingSoon} />
@@ -63,28 +74,35 @@ function Tabs() {
   );
 }
 
-/** Holds Home's place, already under the valley sky, until its section builds the real screen. */
-function HomeComingSoon() {
+function HomeTab() {
+  const { place, send, keepAccount } = useSignIn();
+  const navigation = useNavigation<NavigationProp<Routes>>();
   return (
-    <SkyScreen
-      // The live weather feed is not built yet, so the sky follows the season and the hour.
-      weather="clear"
-      title={
-        <Text kind="heading" style={skyWords}>
-          Questing
-        </Text>
-      }
-      heading={
-        <>
-          <Text kind="screenTitle" accessibilityRole="header" style={skyWords}>
-            Home
-          </Text>
-          <Text style={skyWords}>Coming soon.</Text>
-        </>
-      }
+    <Home
+      account={place.at === "home" ? place.account : null}
+      load={(input) => send("loadMyAccount", input)}
+      onLoaded={keepAccount}
+      onFindWork={() => {
+        navigation.navigate("Tabs", { screen: "Map" });
+      }}
+      onPostQuest={() => {
+        navigation.navigate("PostQuest");
+      }}
+      onVerifyId={() => {
+        navigation.navigate("VerifyId");
+      }}
       endSpace={useDockSpace()}
       isPaused={!useIsFocused()}
     />
+  );
+}
+
+/** Holds the place of a screen over the tabs until its section builds it. The phone's own bar has the way back. */
+function ComingSoonOverTabs() {
+  return (
+    <View style={{ padding: 18 }}>
+      <Text color="muted">Coming soon.</Text>
+    </View>
   );
 }
 

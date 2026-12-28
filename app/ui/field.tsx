@@ -1,19 +1,13 @@
 // The box a person types in, with its name above it and what is wrong below it.
-import { type RefObject, useRef, useState } from "react";
-import {
-  Pressable,
-  StyleSheet,
-  TextInput,
-  type TextInputInstance,
-  type TextInputProps,
-  View,
-} from "react-native";
+import { type ComponentProps, type RefObject, useRef, useState } from "react";
+import { Pressable, StyleSheet, type TextInputInstance, View } from "react-native";
 
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
 import { useAnnounce } from "./announce";
+import { TypedInput } from "./typed-input";
 
-interface Props extends TextInputProps {
+interface Props extends Omit<ComponentProps<typeof TypedInput>, "ref"> {
   label: string;
   /** Fixed words in front of what is typed. */
   start?: string;
@@ -57,7 +51,7 @@ export function Field({ label, start, help, problem, input, onFocus, onBlur, ...
               {start}
             </Text>
           )}
-          <TextInput
+          <TypedInput
             ref={field}
             accessibilityLabel={label}
             accessibilityHint={under}

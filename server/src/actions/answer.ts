@@ -58,6 +58,11 @@ async function runAction(
   }
   const token = readSessionToken(request);
   const person = token === undefined ? null : await findPerson(token);
+  if (handler.who === "signed_in_or_not") {
+    const input = contract.input.safeParse(await readJson(request));
+    if (!input.success) return refuse("bad_input");
+    return checkResult(contract, await handler.run(input.data, person));
+  }
   if (!person) return refuse("not_signed_in");
   const sent = await readJson(request);
   const input = contract.input.safeParse(sent);

@@ -95,6 +95,13 @@ type Handler<A extends Action> =
       readonly kind: "read" | "safe";
       run(input: CheckedInput<A>): Promise<ActionResult<A>>;
     }
+  | {
+      /** For signing out, where an end key can stand in for the sign-in. The handler must check both. */
+      readonly who: "signed_in_or_not";
+      readonly kind: "safe";
+      /** The person is null with no sign-in, or one that has ended. */
+      run(input: CheckedInput<A>, person: SignedInPerson | null): Promise<ActionResult<A>>;
+    }
   | WriteHandler<A>
   | WriteOutsideHandler<A>;
 
@@ -119,7 +126,7 @@ type HandlersOf<Contracts> = {
 
 /**
  * Pairs handlers with the contracts of the same name:
- * `registerActions(contracts, { signOut: { who: "signed_in", kind: "safe", run: ... } })`,
+ * `registerActions(contracts, { addTool: { who: "signed_in", kind: "write", run: ... } })`,
  * where `contracts` is `import * as contracts from "@questing/shared/actions/settings"`.
  */
 export function registerActions<Contracts extends object>(

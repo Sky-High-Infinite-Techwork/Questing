@@ -4,6 +4,11 @@ import prettier from "eslint-config-prettier";
 import { defineConfig, globalIgnores } from "eslint/config";
 import { configs } from "typescript-eslint";
 
+const typedInputOnly = {
+  selector: "JSXOpeningElement[name.name='TextInput']",
+  message: "Use TypedInput from app/ui/typed-input.tsx, so no typed letter gets lost.",
+};
+
 export default defineConfig([
   globalIgnores([
     "**/node_modules/",
@@ -47,6 +52,13 @@ export default defineConfig([
     },
   },
   {
+    files: ["app/**/*.tsx"],
+    ignores: ["app/ui/typed-input.tsx"],
+    rules: {
+      "no-restricted-syntax": ["error", typedInputOnly],
+    },
+  },
+  {
     // Colors come from the theme, so every screen works in all four. app/ui/README.md says how.
     files: ["app/screens/**/*.{ts,tsx}"],
     // Home was built before this rule. #187 moves it over and takes this line out.
@@ -54,6 +66,8 @@ export default defineConfig([
     rules: {
       "no-restricted-syntax": [
         "error",
+        // A later block replaces the one above for the same file, so this repeats its rule.
+        typedInputOnly,
         ...["Literal[value=", "TemplateElement[value.raw="].map((text) => ({
           selector: `${text}/^#[0-9a-f]{3,4}$|#([0-9a-f]{6}|[0-9a-f]{8})\\b|\\b(rgb|hsl)a?\\(/i]`,
           message: "Use a color from useTheme() instead of a raw one. See app/ui/README.md.",

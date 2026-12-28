@@ -2,7 +2,10 @@
 // real built server. It always starts its own database, so it can never touch another one.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { connectDatabase } from "../../server/prisma/client.ts";
@@ -25,6 +28,8 @@ export const jobsKey = randomUUID();
 export interface World {
   readonly serverUrl: string;
   readonly databaseUrl: string;
+  /** Where the server's stand-in puts each text. There is no file until the first one. */
+  readonly textsFile: string;
   /** What the server has printed so far. */
   readonly serverLog: () => string;
   readonly stop: () => void;
@@ -53,8 +58,15 @@ export function buildServer(): void {
   });
 }
 
-export async function startWorld(commit = commitUnderTest()): Promise<World> {
+/** A test site, so it gets stand-ins for the outside services. The settings change how it starts. */
+export async function startWorld(
+  commit = commitUnderTest(),
+  settings: Record<string, string> = {},
+): Promise<World> {
   const postgres = await startPostgres();
+  // Outside the folders a run keeps as proof, so no code is ever uploaded.
+  const texts = mkdtempSync(join(tmpdir(), "texts-"));
+  const textsFile = join(texts, "texts.jsonl");
   let log = "";
   let running: ReturnType<typeof spawn> | undefined;
   const stop = () => {
@@ -63,6 +75,7 @@ export async function startWorld(commit = commitUnderTest()): Promise<World> {
     running?.kill("SIGKILL");
     running = undefined;
     postgres.stop();
+    rmSync(texts, { recursive: true, force: true });
   };
   process.on("exit", stop);
   // Being stopped, like with Ctrl+C, skips "exit" unless we ask for it.
@@ -90,6 +103,8 @@ export async function startWorld(commit = commitUnderTest()): Promise<World> {
           QUESTING_SITE: "test",
           // File links lead back through the relay, so losing the signal stops them too.
           QUESTING_PUBLIC_URL: `http://localhost:${String(relayPort)}`,
+          QUESTING_TEXTS_FILE: textsFile,
+          ...settings,
         }),
       },
     );
@@ -106,7 +121,7 @@ export async function startWorld(commit = commitUnderTest()): Promise<World> {
       );
     });
     console.info(`Journey world: server ${serverUrl}, database ${postgres.url}`);
-    return { serverUrl, databaseUrl: postgres.url, serverLog: () => log, stop };
+    return { serverUrl, databaseUrl: postgres.url, textsFile, serverLog: () => log, stop };
   } catch (error) {
     stop();
     throw error;
