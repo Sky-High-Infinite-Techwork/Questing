@@ -7,7 +7,8 @@ type Payments = Services["payments"];
 /**
  * What a test can ask for. Each one counts for calls that start after it, and is used once, except
  * repeat_error, which lasts. One that couldn't do its job, because the ledger failed, waits for
- * the next call. Calls take turns, so one still waiting for its turn hasn't started.
+ * the next call. Calls take turns, so one still waiting for its turn hasn't started. When a decline
+ * and a lost reply wait for the same call, that one call uses both.
  */
 export type PaymentControl =
   /** Say no to the next one that would have worked. A repeat of finished work is not declined. */
