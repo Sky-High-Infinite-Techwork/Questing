@@ -13,6 +13,8 @@ import usage  # noqa: E402
 DAY = "2026-12-28"
 MORNING = datetime(2026, 12, 28, 13, 5, tzinfo=timezone.utc)  # 6:05 AM MT
 NOON = datetime(2026, 12, 28, 19, 0, tzinfo=timezone.utc)  # noon MT
+AFTERNOON = datetime(2026, 12, 28, 21, 0, tzinfo=timezone.utc)  # 2 PM MT
+SUMMER = datetime(2026, 7, 15, 12, 5, tzinfo=timezone.utc)  # 6:05 AM MDT
 UNDER = (
     "| Claude | available | x | y | z |\n"
     "| GPT | available | x | y | z |\n"
@@ -32,85 +34,86 @@ BOTH_NEAR = (
 )
 
 
-def reply(tag, text="Slow reviews."):
-    return {"id": 9, "body": "[%s] %s" % (tag, text), "author_association": "MEMBER"}
+def reply(tag, text="Slow reviews.", who="MEMBER"):
+    return {"id": 9, "body": "[%s] %s" % (tag, text), "author_association": who}
 
 
 class FakeGitHub:
     def __init__(self, status=UNDER):
         self.status = status
+        self.status_raw = None
         self.issues = []
         self.comments = {}
-        self.labels = {}
         self.paused = []
         self.writes = []
         self.next_number = 50
+        self.fail_on_write = None
+        self.write_count = 0
+        self.pause_fail = False
 
     def api(self, method, path, token, body=None):
         if method != "GET":
+            self.write_count += 1
+            if self.fail_on_write and self.write_count == self.fail_on_write:
+                self.fail_on_write = None
+                raise delay_check.pr.Refused("GitHub answered 502", status=502)
             self.writes.append((method, path, body))
-            if method == "POST" and path.endswith("/issues"):
+            if method == "POST" and path.endswith("/issues") and "/comments" not in path:
                 number = self.next_number
                 self.next_number += 1
                 item = {"number": number, "title": body["title"], "body": body["body"],
-                        "labels": [], "state": "open"}
+                        "labels": [], "state": "open", "author_association": "MEMBER"}
                 self.issues.append(item)
                 self.comments[number] = []
-                self.labels[number] = []
                 return item
-            if method == "POST" and path.endswith("/labels"):
+            if method == "POST" and path.endswith("/comments"):
                 number = int(path.split("/issues/")[1].split("/")[0])
-                self.labels.setdefault(number, [])
-                self.labels[number].extend(body.get("labels") or [])
-                return {}
-            if method == "DELETE" and "/labels/" in path:
-                number = int(path.split("/issues/")[1].split("/")[0])
-                label = path.rsplit("/", 1)[1]
-                self.labels[number] = [n for n in self.labels.get(number, []) if n != label]
-                return {}
+                item = {"id": len(self.writes), "body": body["body"], "author_association": "MEMBER"}
+                self.comments.setdefault(number, []).append(item)
+                return item
             return {}
         if "labels=pause-all" in path:
+            if self.pause_fail:
+                raise delay_check.pr.Refused("pause check failed")
             return [{"number": n} for n in self.paused]
         if path.endswith("/contents/STATUS.md"):
+            if self.status_raw is not None:
+                return self.status_raw
             import base64
             raw = base64.b64encode(self.status.encode()).decode()
             return {"content": raw}
+        if "/comments?" in path:
+            number = int(path.split("/issues/")[1].split("/")[0])
+            page = 2 if "page=2" in path else 1
+            items = self.comments.get(number, [])
+            start = (page - 1) * 100
+            return items[start:start + 100]
         if "/issues?" in path:
             state = "closed" if "state=closed" in path else "open"
-            if "page=1" not in path:
-                return []
-            return [i for i in self.issues if i.get("state", "open") == state]
+            page = 2 if "page=2" in path else 1
+            items = [i for i in self.issues if i.get("state", "open") == state]
+            start = (page - 1) * 100
+            return items[start:start + 100]
         raise AssertionError(path)
-
-    def comments_for(self, repo, number, token):
-        return list(self.comments.get(number, []))
-
-    def post(self, repo, number, token, body):
-        self.writes.append(("COMMENT", number, body))
-        self.comments.setdefault(number, []).append(
-            {"id": len(self.writes), "body": body, "author_association": "MEMBER"})
-        return len(self.writes)
 
 
 class Tests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeGitHub()
         self.old_api = delay_check.pr.api
-        self.old_comments = delay_check.pr.list_comments
-        self.old_post = delay_check.pr.post_comment
         self.old_pause = delay_check.pr.pause_all_issues
         delay_check.pr.api = self.fake.api
-        delay_check.pr.list_comments = self.fake.comments_for
-        delay_check.pr.post_comment = self.fake.post
-        delay_check.pr.pause_all_issues = lambda repo, token: list(self.fake.paused)
+        delay_check.pr.pause_all_issues = lambda repo, token: (
+            (_ for _ in ()).throw(delay_check.pr.Refused("pause check failed"))
+            if self.fake.pause_fail else list(self.fake.paused))
         os.environ["DELAY_CHECK_BOT_TOKEN"] = "test-token"
         os.environ.pop("OPENROUTER_API_KEY", None)
+        self.old_cheap = delay_check.ask_cheap
 
     def tearDown(self):
         delay_check.pr.api = self.old_api
-        delay_check.pr.list_comments = self.old_comments
-        delay_check.pr.post_comment = self.old_post
         delay_check.pr.pause_all_issues = self.old_pause
+        delay_check.ask_cheap = self.old_cheap
         os.environ.pop("DELAY_CHECK_BOT_TOKEN", None)
         os.environ.pop("OPENROUTER_API_KEY", None)
 
@@ -118,11 +121,11 @@ class Tests(unittest.TestCase):
         return delay_check.run(now=when, repo="Sky-High-Infinite-Techwork/Questing",
                                token="test-token")
 
-    def comments(self):
-        return self.fake.comments.get(50, [])
+    def comments(self, number=50):
+        return self.fake.comments.get(number, [])
 
-    def bodies(self):
-        return [c.get("body") or "" for c in self.comments()]
+    def bodies(self, number=50):
+        return [c.get("body") or "" for c in self.comments(number)]
 
     def test_missing_token_does_nothing(self):
         os.environ.pop("DELAY_CHECK_BOT_TOKEN", None)
@@ -136,9 +139,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.fake.issues[0]["title"], "Daily delay check 2026-12-28")
         joined = "\n".join(self.bodies())
         self.assertIn(delay_check.Q1, joined)
-        self.assertIn("[wake duet]", joined)
-        self.assertIn("[wake dot]", joined)
-        self.assertIn("[wake grok]", joined)
+        self.assertIn("Ask for Duet", joined)
+        self.assertIn("Ask for Dot", joined)
+        self.assertIn("Ask for Grok", joined)
+        self.assertNotIn("wake:dot", joined)
         self.run_at(MORNING)
         self.assertEqual(len(self.fake.issues), 1)
 
@@ -147,9 +151,9 @@ class Tests(unittest.TestCase):
         self.assertTrue(usage.grok_capped(GROK_OVER))
         self.run_at(MORNING)
         joined = "\n".join(self.bodies())
-        self.assertIn("[wake duet]", joined)
-        self.assertIn("[wake dot]", joined)
-        self.assertNotIn("[wake grok]", joined)
+        self.assertIn("Ask for Duet", joined)
+        self.assertIn("Ask for Dot", joined)
+        self.assertNotIn("Ask for Grok", joined)
         self.assertIn("Grok sat out", joined)
 
     def test_both_near_limit_skips_the_day(self):
@@ -158,10 +162,10 @@ class Tests(unittest.TestCase):
         self.run_at(MORNING)
         joined = "\n".join(self.bodies())
         self.assertIn("Skipped today", joined)
-        self.assertNotIn("[wake duet]", joined)
+        self.assertNotIn("Ask for Duet", joined)
         self.assertNotIn(delay_check.ROUND2, joined)
 
-    def test_round_two_when_every_woken_seat_has_answered(self):
+    def test_round_two_when_every_asked_seat_has_answered(self):
         self.run_at(MORNING)
         for tag in ("Duet", "Dot", "Grok"):
             self.fake.comments[50].append(reply(tag))
@@ -177,7 +181,7 @@ class Tests(unittest.TestCase):
         self.run_at(MORNING)
         self.fake.comments[50].append(reply("Duet"))
         self.run_at(MORNING)
-        self.assertNotIn(delay_check.ROUND2, "\n".join(self.bodies()))
+        self.assertFalse(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
         self.run_at(NOON)
         joined = "\n".join(self.bodies())
         self.assertIn(delay_check.ROUND2, joined)
@@ -194,7 +198,120 @@ class Tests(unittest.TestCase):
             "| GPT, weekly, Codex | 95%", "| GPT, weekly, Codex | 16%")
         self.assertFalse(usage.both_near_limit(self.fake.status))
         self.run_at(MORNING)
-        self.assertIn("[wake duet]", "\n".join(self.bodies()))
+        self.assertIn("Ask for Duet", "\n".join(self.bodies()))
+
+    def test_untrusted_issue_with_todays_title_is_ignored(self):
+        self.fake.issues.append({
+            "number": 7, "title": "Daily delay check 2026-12-28", "body": "spam",
+            "state": "open", "author_association": "NONE"})
+        self.fake.comments[7] = []
+        self.run_at(MORNING)
+        self.assertEqual(self.fake.issues[-1]["number"], 50)
+        self.assertEqual(self.comments(7), [])
+        self.assertIn("Ask for Duet", "\n".join(self.bodies(50)))
+
+    def test_untrusted_reply_is_not_counted_or_quoted(self):
+        self.run_at(MORNING)
+        self.fake.comments[50].append(reply("Duet", who="NONE"))
+        self.fake.comments[50].append(reply("Dot"))
+        self.fake.comments[50].append(reply("Grok"))
+        self.run_at(MORNING)
+        self.assertFalse(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
+        self.run_at(NOON)
+        joined = "\n".join(self.bodies())
+        self.assertNotIn("> [Duet]", joined)
+
+    def test_round_one_failure_is_finished_on_the_next_run(self):
+        self.fake.fail_on_write = 3
+        with self.assertRaises(delay_check.pr.Refused):
+            self.run_at(MORNING)
+        self.run_at(MORNING)
+        joined = "\n".join(self.bodies())
+        self.assertIn("Ask for Duet", joined)
+        self.assertIn("Ask for Dot", joined)
+        self.assertIn("Ask for Grok", joined)
+        self.assertTrue(any(b.startswith(delay_check.ROUND1) for b in self.bodies()))
+        self.assertEqual(sum(1 for b in self.bodies() if "questing-delay-ask seat=duet round=1" in b), 1)
+
+    def test_round_two_failure_is_finished_on_the_next_run(self):
+        self.run_at(MORNING)
+        for tag in ("Duet", "Dot", "Grok"):
+            self.fake.comments[50].append(reply(tag))
+        self.fake.fail_on_write = self.fake.write_count + 2
+        with self.assertRaises(delay_check.pr.Refused):
+            self.run_at(MORNING)
+        self.run_at(MORNING)
+        joined = "\n".join(self.bodies())
+        self.assertIn("Ask for Duet. Daily delay check 2026-12-28. Round 2.", joined)
+        self.assertIn(delay_check.CHECKLIST, joined)
+        self.assertEqual(sum(1 for b in self.bodies() if b.startswith(delay_check.ROUND2)), 1)
+
+    def test_late_first_run_skips_the_day(self):
+        self.run_at(AFTERNOON)
+        self.assertEqual(len(self.fake.issues), 1)
+        joined = "\n".join(self.bodies())
+        self.assertIn("after noon MT", joined)
+        self.assertNotIn("Ask for Duet", joined)
+        self.assertFalse(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
+
+    def test_round_two_never_goes_out_in_the_round_one_run(self):
+        self.run_at(MORNING)
+        self.assertFalse(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
+
+    def test_quoted_checklist_mark_does_not_stop_the_day(self):
+        self.run_at(MORNING)
+        self.fake.comments[50].append(reply("Duet", "See " + delay_check.CHECKLIST))
+        self.fake.comments[50].append(reply("Dot"))
+        self.fake.comments[50].append(reply("Grok"))
+        self.run_at(MORNING)
+        self.assertTrue(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
+
+    def test_cheap_ask_answer_and_sat_out(self):
+        os.environ["OPENROUTER_API_KEY"] = "test-key"
+        delay_check.ask_cheap = lambda question, context="": "Queues are the delay."
+        self.run_at(MORNING)
+        self.assertTrue(any(b.startswith(delay_check.CHEAP % 1) for b in self.bodies()))
+        delay_check.ask_cheap = lambda question, context="": None
+        self.fake.issues = []
+        self.fake.comments = {}
+        self.fake.next_number = 50
+        self.run_at(MORNING)
+        self.assertTrue(any(b.startswith(delay_check.CHEAP_OUT % 1) for b in self.bodies()))
+        for tag in ("Duet", "Dot", "Grok"):
+            self.fake.comments[50].append(reply(tag))
+        self.run_at(MORNING)
+        self.assertTrue(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
+
+    def test_unreadable_status_keeps_claude_and_gpt(self):
+        self.fake.status_raw = {"content": "%%%"}
+        self.run_at(MORNING)
+        joined = "\n".join(self.bodies())
+        self.assertIn("Ask for Duet", joined)
+        self.assertIn("Ask for Dot", joined)
+        self.assertNotIn("Ask for Grok", joined)
+
+    def test_summer_morning_opens_the_issue(self):
+        self.run_at(SUMMER)
+        self.assertEqual(self.fake.issues[0]["title"], "Daily delay check 2026-07-15")
+
+    def test_pause_check_failure_says_it_could_not_be_checked(self):
+        self.fake.pause_fail = True
+        self.run_at(MORNING)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_pages_of_issues_are_read(self):
+        for n in range(100):
+            self.fake.issues.append({
+                "number": n + 1, "title": "other %d" % n, "state": "open",
+                "author_association": "MEMBER"})
+        self.fake.issues.append({
+            "number": 200, "title": "Daily delay check 2026-12-28", "state": "open",
+            "author_association": "MEMBER", "body": ""})
+        self.fake.comments[200] = []
+        self.fake.next_number = 201
+        self.run_at(MORNING)
+        self.assertIn("Ask for Duet", "\n".join(self.bodies(200)))
+        self.assertEqual(len([i for i in self.fake.issues if i["title"].startswith("Daily")]), 1)
 
 
 if __name__ == "__main__":

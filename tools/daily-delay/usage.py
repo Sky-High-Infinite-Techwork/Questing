@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read the Questing-Ops usage board in memory. Never print the numbers.
 
-PR #402's dispatcher reads the same STATUS.md. After that lands, Grok's cap check
-uses its reader. Until then this file keeps the same Grok rules in one place.
+Same STATUS.md source and Grok 95% rule as the dispatcher in PR #402. After that
+lands, both tools can share one reader. Until then this file keeps the Grok rules.
 """
 import base64
 import os
@@ -34,24 +34,8 @@ def read_status(token):
         return ""
 
 
-def _dispatch_grok_capped():
-    """Use #402's reader when that tool is on the tree."""
-    path = os.path.join(HERE, "..", "dispatcher")
-    if not os.path.isfile(os.path.join(path, "dispatch.py")):
-        return None
-    sys.path.insert(0, path)
-    try:
-        import dispatch  # noqa: E402
-        return dispatch.grok_capped
-    except (ImportError, AttributeError):
-        return None
-
-
 def grok_capped(status_text):
     """True when Grok is at or over 95%, the board says capped, or the reading is missing."""
-    shared = _dispatch_grok_capped()
-    if shared:
-        return shared(status_text)
     if not status_text:
         return True
     row = re.search(r"^\|\s*Grok\s*\|\s*([a-z]+)\s*\|", status_text, re.I | re.M)
