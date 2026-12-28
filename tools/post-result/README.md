@@ -14,6 +14,7 @@ Only comments from repo owners, members and collaborators count as leases, resul
 - A closed or merged PR.
 - For check roles (critic, shield, probe, compliance, plan-check, phone-check): a post from the seat that built the PR, or a PR where the builder seat is unknown.
 - For check roles on a normal PR, and for `plan-check` and `phone-check` on every PR: a result that used the builder's model. With `--model`, the lease is refused too. If such a pass is there already, it doesn't take the place, and another seat can do the check.
+- A final critic, shield or probe pass that doesn't name a top model. See "Top models" below. On a PR into main, the lease is refused too when `--model` names another model.
 - A lease when another seat already holds it. On a risky section-to-main PR, each check role has two lease slots, except plan-check and phone-check, which have one.
 - A check result (critic, shield, probe, compliance, plan-check, phone-check) when the seat holds no live lease for that role and tip.
 
@@ -57,6 +58,29 @@ python3 tools/post-result/post_result.py result --pr 28 --role probe --sha <40-c
 ```
 
 Add `--final` to every critic, shield and probe result on a PR into main, after the full check. A pass without it is not posted there. The gate skips one that was posted another way: it holds no place, so its seat or another can still post a final one on the same commit. A fail always posts and always blocks, final or not.
+
+### Top models
+
+A final critic, shield or probe pass counts only when `--model` is one of its provider's top models, written in full. The list is `FINAL_MODELS` in `post_result.py`:
+
+| Provider | Model |
+|---|---|
+| claude | `claude-fable-5-2` |
+| gpt | `gpt-6.3-astra` |
+| grok | `grok-4.7` |
+| human | `human` |
+| openrouter | the models in `tools/openrouter-review/openrouter_review.py` |
+
+- Name the model that really did the check. If it wasn't a top model, do the check again on one. Never change only the name.
+- Sign only with a model that this exact run can show it used, such as its own session record. A task's setting or prompt shows only which model was asked for. If the run can't show its model, the seat says so, takes no lease and posts no result, and the place stays open.
+- GPT is the one exception (Skyy, Dec 27, 2026). When a GPT run has no evidence of its own, the top model set on the task that is running counts as proof. A default or empty setting, another task's setting, or a model named only in the prompt or the request does not. If anything points to another model, don't sign.
+- Every GPT result says what its model really rests on, on one line in its findings:
+  - The task setting: `Model proof: Vin's task setting, GPT-6.3 Astra (accepted by Skyy, Dec 27, 2026).` Vin is the assistant that sets up GPT's tasks.
+  - Its own evidence: `Model proof:` and which record shows it. That is enough alone. Don't name a setting the run didn't use as its proof.
+- **The tool sees only the name.** It can't tell which model really ran.
+- A pass with another name, posted another way, holds no place. The gate says which pass it left out and why.
+- A fail counts from any model.
+- When a provider's top model changes, change its line in the list and in this table. That is a PR like any other. For GPT, ask Skyy again whether the task setting still counts. For OpenRouter, change its own list too. A test keeps the two the same.
 
 A final probe pass must fill in these four lines in its findings, each with its answer on the same line:
 
@@ -104,7 +128,7 @@ Add `--dry-run` to check and print without posting.
 
 ## The gate check
 
-- On a PR into main, critic, shield and probe each need a pass on the current head from a seat other than the builder. Only a pass marked `Final: yes` counts, on a risky PR too, where both must be. The gate names each pass it left out, and why. A final probe pass also needs its four lines filled in, as above.
+- On a PR into main, critic, shield and probe each need a pass on the current head from a seat other than the builder. Only a pass marked `Final: yes` counts, on a risky PR too, where both must be. It must also name a top model. The gate names each pass it left out, and why. A final probe pass also needs its four lines filled in, as above.
 - A risky PR into main needs two final passes per role, from two different seats. A seat that passes twice counts once. At least one passing reviewer must be from a different company than the builder, or a human.
 - A PR into a section branch needs no role results. The gate reads its checks instead: every check on the head must be finished and passing, and `soft-checks` or `full-checks` must be one of them. A fail result on the head still blocks.
 - A compliance fail blocks. A missing compliance result does not.

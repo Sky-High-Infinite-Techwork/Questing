@@ -35,7 +35,7 @@ def lease(seat, minutes_ago=0):
 
 
 def result(seat, minutes_ago=60, role="critic"):
-    return comment("%s\nSeat: %s\nProvider: gpt\nModel: gpt-6\nVerdict: pass\nFinal: yes\n"
+    return comment("%s\nSeat: %s\nProvider: gpt\nModel: gpt-6.3-astra\nVerdict: pass\nFinal: yes\n"
                    "Full checks: green\nPath: the whole one\nErrors tried: two\nNot tested: nothing" %
                    (wake.pr.result_marker(role, HEAD, seat), seat), minutes_ago)
 
