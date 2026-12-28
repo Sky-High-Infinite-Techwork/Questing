@@ -168,7 +168,14 @@ Errors tried: empty town, no signal.
 Not tested: the iPhone app."""
 
 
-def result_comment(cid, role, sha, seat, provider, verdict, model="other-model", final=True, assoc="OWNER", notes=None):
+def top_model(seat, provider):
+    """A model whose final pass counts for this seat."""
+    models = pr.FINAL_MODELS.get(provider) or ("other-model",)
+    return next((m for m in models if seat == "openrouter-" + m.split("/")[0]), models[0])
+
+
+def result_comment(cid, role, sha, seat, provider, verdict, model=None, final=True, assoc="OWNER", notes=None):
+    model = model or top_model(seat, provider)
     if notes is None:
         notes = PROBE_NOTES if role == "probe" else ""
     return {"id": cid, "body": pr.build_result(role, sha, seat, provider, verdict, notes, 24, model, final),
@@ -184,11 +191,11 @@ def L(role, seat, provider, sha=HEAD):
     return ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
 
 
-def R(role, seat, provider, verdict, sha=HEAD, model="checker-model", final=True):
+def R(role, seat, provider, verdict, sha=HEAD, model=None, final=True):
     """A result. A critic, shield or probe pass is the full, final kind unless a test says otherwise."""
     full = ["--final"] + ["--notes", PROBE_NOTES] * (role == "probe")
     return ["result", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider,
-            "--verdict", verdict, "--model", model] + full * (final and verdict == "pass" and role in pr.FINAL_ROLES)
+            "--verdict", verdict, "--model", model or top_model(seat, provider)] + full * (final and verdict == "pass" and role in pr.FINAL_ROLES)
 
 
 
@@ -495,9 +502,9 @@ class Tests(unittest.TestCase):
     def test_result_names_model_and_final(self):
         fake = FakeGitHub()
         with_lease(fake, "probe", "grok", "grok")
-        code, _, _ = run(fake, *(R("probe", "grok", "grok", "pass", model="Opus") + ["--final", "--notes", PROBE_NOTES]))
+        code, _, _ = run(fake, *(R("probe", "grok", "grok", "pass", model="Grok-4.7") + ["--final", "--notes", PROBE_NOTES]))
         self.assertEqual(code, 0)
-        self.assertIn("Model: opus", fake.posted[0]["body"])
+        self.assertIn("Model: grok-4.7", fake.posted[0]["body"])
         self.assertIn("Final: yes", fake.posted[0]["body"])
 
     # Each way a final probe can leave a line out, and the line that is then named.
@@ -606,6 +613,67 @@ class Tests(unittest.TestCase):
                     code, out, _ = run(fake, "gate", "--pr", "24")
                     self.assertEqual(code, 0, out)
                     self.assertIn("critic: the pass by dot does not count, because it is not marked final", out)
+
+    # Provider, the model it names, and whether its final pass counts.
+    MODELS = (("gpt", "gpt-6.3-astra", True), ("grok", "grok-4.7", True), ("human", "human", True),
+              ("claude", "claude-fable-5-2", True),
+              ("gpt", "gpt-6", False), ("gpt", "gpt-6.3-astra or so", False), ("gpt", "claude-fable-5-2", False),
+              ("grok", "grok-4.7-high-fast", False), ("human", "gpt-6.3-astra", False),
+              ("claude", "claude-opus-5-6", False), ("claude", "fable", False), ("claude", "made-up", False))
+
+    def test_only_a_top_model_can_take_or_post_a_final_check(self):
+        for provider, model, good in self.MODELS:
+            for role in pr.GATE_ROLES:
+                with self.subTest(provider=provider, model=model, role=role):
+                    fake = FakeGitHub()
+                    code, _, err = run(fake, *(L(role, "checker-1", provider) + ["--model", model]))
+                    self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
+                    if not good:
+                        self.assertIn("top model named in full (for %s: " % provider, err)
+                    fake = with_lease(FakeGitHub(), role, "checker-1", provider)
+                    code, _, err = run(fake, *R(role, "checker-1", provider, "pass", model=model))
+                    self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
+                    if not good:
+                        self.assertIn("must be done again on one", err)
+                    # A fail is never turned away.
+                    fake = with_lease(FakeGitHub(), role, "checker-1", provider)
+                    self.assertEqual(run(fake, *R(role, "checker-1", provider, "fail", model=model))[0], 0)
+
+    def test_a_pass_by_a_weaker_model_holds_no_place(self):
+        """Posted without the script. The gate names it and says why, and its seat can post a real one."""
+        for risky in ("no", "yes"):
+            for provider, model, good in self.MODELS[:-3]:
+                with self.subTest(risky=risky, provider=provider, model=model):
+                    cs = [result_comment(10 + i, role, HEAD, "claude-3", "claude", "pass")
+                          for i, role in enumerate(pr.GATE_ROLES) if risky == "yes"]
+                    cs += [result_comment(20 + i, role, HEAD, "checker-1", provider, "pass", model=model)
+                           for i, role in enumerate(pr.GATE_ROLES)]
+                    if provider == "claude" and risky == "yes":
+                        continue  # two Claude checkers are never enough there
+                    fake = FakeGitHub(comments=cs, body=BODY.replace("Risky: no", "Risky: " + risky))
+                    code, out, _ = run(fake, "gate", "--pr", "24")
+                    self.assertEqual(code, 0 if good else 1, out)
+                    if good:
+                        continue
+                    self.assertIn("the pass by checker-1 does not count, because a final pass needs a top model", out)
+                    self.assertIn("and it names %s\n" % model, out)
+                    for role in pr.GATE_ROLES:
+                        self.assertEqual(run(fake, *L(role, "checker-1", provider))[0], 0)
+                        self.assertEqual(run(fake, *R(role, "checker-1", provider, "pass"))[0], 0)
+                    self.assertEqual(run(fake, "gate", "--pr", "24")[0], 0)
+
+    def test_a_weaker_models_fail_still_blocks(self):
+        cs = [result_comment(i, role, HEAD, "dot", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES)]
+        cs.append(result_comment(9, "critic", HEAD, "grok", "grok", "fail", model="made-up"))
+        code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
+        self.assertEqual(code, 1)
+        self.assertIn("critic: fail by grok", out)
+
+    def test_other_checks_may_use_any_model(self):
+        for role, notes in (("compliance", ""), ("plan-check", PLAN)):
+            fake = with_lease(FakeGitHub(), role, "dot", "gpt")
+            code, _, err = run(fake, *(R(role, "dot", "gpt", "pass", model="gpt-6") + ["--notes", notes]))
+            self.assertEqual(code, 0, err)
 
     def test_what_a_pass_hides_in_a_comment_does_not_count(self):
         """Posted without the script. Every line a pass rests on must be one that people can see."""
@@ -1620,8 +1688,8 @@ class Tests(unittest.TestCase):
         """However the two passes got there, they are one place, and a native seat can still finish the pair."""
         cs = []
         for i, role in enumerate(("critic", "shield", "probe")):
-            cs += [result_comment(10 + i, role, HEAD, "openrouter-moonshotai", "openrouter", "pass", model="moonshotai/kimi"),
-                   result_comment(20 + i, role, HEAD, "openrouter-minimax", "openrouter", "pass", model="minimax/m4")]
+            cs += [result_comment(10 + i, role, HEAD, "openrouter-moonshotai", "openrouter", "pass", model="moonshotai/kimi-k3.1-pro"),
+                   result_comment(20 + i, role, HEAD, "openrouter-minimax", "openrouter", "pass", model="minimax/minimax-m4")]
         fake = FakeGitHubMain(body=BODY.replace("Risky: no", "Risky: yes"), comments=cs)
         for role in ("critic", "shield", "probe"):
             code, out, _ = run(fake, "gate", "--pr", "24")

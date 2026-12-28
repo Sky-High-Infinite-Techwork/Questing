@@ -66,6 +66,15 @@ NOTE_PR_LINE = re.compile(r"^[\s>#*-]*branch(?: or pr)?[\s*]*:.*", re.I | re.M)
 NOTE_WAITS_FOR = re.compile(r"\b(?:depends on|blocked by|waits? for|after|before)\s+(?:PR\s*)?#?\d+", re.I)
 NOTE_PR_NAME = re.compile(r"/pull/\d+|\bPRs?\s*#?\d+", re.I)
 FINAL_ROLES = ("critic", "shield", "probe")
+# The top models. A final critic, shield or probe pass counts only when it names one of its provider's, in full. This
+# proves the name, not which model really ran. Change a line here when a provider's top model changes.
+FINAL_MODELS = {
+    "claude": ("claude-fable-5-2",),
+    "gpt": ("gpt-6.3-astra",),
+    "grok": ("grok-4.7",),
+    "human": ("human",),
+    "openrouter": ("moonshotai/kimi-k3.1-pro", "minimax/minimax-m4", "z-ai/glm-5.4"),  # as in openrouter_review.py
+}
 # What a final probe pass must fill in, one line each. This proves the lines are there, not that the work was done.
 PROBE_LINES = ("Full checks", "Path", "Errors tried", "Not tested")
 # Checks that one seat records once, on a risky PR too.
@@ -424,6 +433,15 @@ def outside_model(seat, model):
     return bool(m) and m.group(1) in OUTSIDE_MAKERS and seat == "openrouter-" + m.group(1)
 
 
+def not_top_model(provider, model):
+    """Why a final pass by this model does not count. Empty when it is one of its provider's top models."""
+    allowed = FINAL_MODELS.get(provider, ())
+    if model in allowed:
+        return ""
+    return "a final pass needs a top model named in full (for %s: %s), and it names %s" % (
+        provider, " or ".join(allowed) or "none", model[:60] or "none")
+
+
 def left_out(role, body):
     """The lines a final probe pass, a plan-check pass or a phone-check pass did not fill in. Empty for every other
     result: a fail blocks whatever it says."""
@@ -461,6 +479,11 @@ def why_incomplete(role, body):
         return "it shows no verdict"
     if role in FINAL_ROLES and field(body, "Verdict") == "pass" and field(body, "Final") != "yes":
         return "it is not marked final"
+    if role in FINAL_ROLES and field(body, "Verdict") == "pass":
+        named = re.search(r"^Model:[ \t]*(.*)", body, re.M)  # the whole line, so nothing after the name goes unseen
+        weak = not_top_model(field(body, "Provider"), named.group(1).strip().lower() if named else "")
+        if weak:
+            return weak
     missing = left_out(role, body)
     return "it leaves out: " + ", ".join(missing) if missing else ""
 
@@ -593,6 +616,14 @@ def check_model(a, builders, risky):
                       % (a.model, a.pr, a.role))
 
 
+def check_top_model(a):
+    """Refuse a final check by a model that is not on the list, where the gate would not count its pass."""
+    weak = not_top_model(a.provider, a.model) if a.role in FINAL_ROLES else ""
+    if weak:
+        raise Refused("For this %s, %s. Name the model that really did the check. If it was not a top model, the check "
+                      "must be done again on one. Nothing was posted." % (a.role, weak))
+
+
 def review_slots(a, comments, builders, risky, posting=False):
     """Return competing leases and capacity for this role on this exact tip."""
     providers = builders[1]
@@ -649,9 +680,12 @@ def do_lease(a, token):
     check_head(a.repo, a.pr, a.sha, token)
     check_not_builder(a, token)
     builders = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
-    risky = bool(builders[3]) and base_ref(a.repo, a.pr, token) == "main"
+    into_main = base_ref(a.repo, a.pr, token) == "main"
+    risky = bool(builders[3]) and into_main
     if a.model:
         check_model(a, builders, risky)
+        if into_main:
+            check_top_model(a)
     comments = list_comments(a.repo, a.pr, token)
     existing, limit = review_slots(a, comments, builders, risky)
     if any(l["seat"] == a.seat for l in existing[:limit]):
@@ -715,6 +749,8 @@ def do_result(a, token):
     if into_main and a.role in FINAL_ROLES and a.verdict == "pass" and not a.final:
         raise Refused("On a PR into main, a %s pass counts only when it is final. Do the full check, then add --final. "
                       "Nothing was posted." % a.role)
+    if a.verdict == "pass" and a.final:
+        check_top_model(a)
     missing = left_out(a.role, body)
     if missing and a.role == "plan-check":
         raise Refused("A plan-check pass must link the plan's passed check, on one line: 'Plan check: <link>'. The link "
@@ -1320,7 +1356,8 @@ def main(argv=None):
     p.add_argument("--sha", help="full 40-character head SHA you worked on")
     p.add_argument("--seat", help="your seat name, one per agent or person, like claude-2 or brother")
     p.add_argument("--provider", choices=PROVIDERS, help="claude, gpt, grok, human or openrouter")
-    p.add_argument("--model", help="the model you used, like opus or gpt-top. Use 'human' if you are a person")
+    p.add_argument("--model", help="the model you used, in full, like claude-fable-5-2. A final check needs a top model. "
+                   "Use 'human' if you are a person")
     p.add_argument("--final", action="store_true", help="this is the full check of a PR into main. A critic, shield or probe pass there needs it")
     p.add_argument("--verdict", choices=VERDICTS, help="required for result")
     p.add_argument("--file", help="markdown file with the findings, added under the result")
