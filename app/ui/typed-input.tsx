@@ -48,8 +48,10 @@ export function TypedInput({
   if (!isKept && given !== value) setGiven(value);
 
   // A new look makes React Native write the text it was last given, so it gets what is there now.
-  const { color, fontSize, fontFamily, fontWeight } = StyleSheet.flatten(style) ?? {};
-  const look = [color, fontSize, fontFamily, fontWeight, fontScale].map(String).join();
+  const text = StyleSheet.flatten(style) ?? {};
+  const font = [text.fontFamily, text.fontSize, text.fontWeight, text.fontStyle, text.fontVariant];
+  const spacing = [text.letterSpacing, text.lineHeight, text.textAlign];
+  const look = [text.color, ...font, ...spacing, fontScale].map(String).join();
   const [lastLook, setLastLook] = useState(look);
   if (look !== lastLook) {
     setLastLook(look);
