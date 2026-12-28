@@ -58,7 +58,7 @@ RISKY_PATHS = re.compile(
 # Roles that check someone else's work. The team that built the PR may never post these.
 CHECK_ROLES = ("critic", "shield", "probe", "compliance", "plan-check", "phone-check")
 LABEL_SEATS = {"orch:grok": ("grok", "grok"), "orch:duet": ("duet", "claude"), "orch:dot": ("dot", "gpt")}
-BUILDER_LINE = re.compile(r"^[ \t]*(?:[-*][ \t]*)?[*_`]*builder[ -](seat|team|provider|model)[ \t*_`]*:(.*)$", re.I | re.M)
+BUILDER_LINE = re.compile(r"^[^\S\n]*(?:[-*][^\S\n]*)?[*_`]*builder[ -](seat|team|provider|model)(?:[^\S\n]|[*_`])*:(.*)$", re.I | re.M)
 RISKY_LINE = re.compile(r"^[ \t]*(?:[-*][ \t]*)?risky[ \t]*:[ \t]*\**[ \t]*(yes|no)\b", re.I | re.M)
 NOTE_PR_LINE = re.compile(r"^[\s>#*-]*branch(?: or pr)?[\s*]*:.*", re.I | re.M)
 NOTE_WAITS_FOR = re.compile(r"\b(?:depends on|blocked by|waits? for|after|before)\s+(?:PR\s*)?#?\d+", re.I)
@@ -543,7 +543,7 @@ def builder_values(text):
     """What each builder line says, in full: {"seat": [...], "provider": [...], "model": [...]}. An empty line gives ""."""
     values = {"seat": [], "provider": [], "model": []}
     for name, value in BUILDER_LINE.findall(text):
-        values[name.lower().replace("team", "seat")].append(value.strip(" \t\r*_`"))
+        values[name.lower().replace("team", "seat")].append(value.strip(" \t\r\u00a0*_`"))
     return values
 
 

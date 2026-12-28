@@ -2497,6 +2497,30 @@ class WhoBuiltIt(unittest.TestCase):
                      "Part of [#30](https://github.com/vercel/next.js/issues/30)"):
             self.assertFalse(self.refuses_duet(self.talks_about(text, state="open", closed_at=None)), text)
 
+    def test_a_later_job_that_mentions_a_finished_pr_did_not_build_it(self):
+        """What happened with PR #237: a job claimed after it was merged mentions it, and built another PR."""
+        def mentioned(note, issue=None):
+            fake = FakeGitHub(body="Fixes #12\n%s\nRisky: yes" % built_by("dot", "gpt"),
+                              issues={12: {"labels": []}, 30: {"labels": [], "state": "open", **(issue or {})}},
+                              issue_comments={12: claim("dot", "gpt"), 30: claim("duet", "claude") + note})
+            fake.links = pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
+            mention = {"event": "cross-referenced",
+                       "source": {"issue": {"number": 30, "repository": {"full_name": pr.DEFAULT_REPO}}}}
+            return lambda method, path, *rest: [mention] if "/issues/24/timeline" in path else fake(method, path, *rest)
+
+        def note(line, who="OWNER"):
+            return [{"id": 9, "body": "Handoff note\nBranch or PR: " + line, "author_association": who}]
+        self.assertEqual(self.builders(mentioned(note("PR #77, branch later"))), (["dot"], ["gpt"]))
+        self.assertEqual(run(mentioned(note("PR #77, branch later")), *L("critic", "duet", "claude"))[0], 0)
+        # Its dates prove nothing, and neither does a note that is missing, unclear, not trusted, or about this PR too.
+        for unclear in ([], note("branch later"), note("PR #77", "NONE"), note("PR #77 and PR #24")):
+            fake = mentioned(unclear, {"created_at": "2099-01-01T00:00:00Z"})
+            self.assertEqual(self.builders(fake)[0], ["dot", "duet"], unclear)
+            self.assertEqual(run(fake, *L("critic", "duet", "claude"))[0], 1, unclear)
+        # A part of this PR's own job counts, whatever its note says.
+        part = mentioned(note("PR #77"), {"parent_issue_url": "https://api.github.com/repos/%s/issues/12" % pr.DEFAULT_REPO})
+        self.assertEqual(self.builders(part)[0], ["dot", "duet"])
+
     def section(self, *parts, comments=(), claimed=("duet", "claude"), issues=None, claims=None):
         """Section PR #24 for #12, claimed by one seat, with these part PRs already in its branch."""
         fake = FakeGitHub(branch="section/x", comments=comments, body="Fixes #12\n%s\nRisky: yes" % built_by(*claimed),
@@ -2871,6 +2895,7 @@ class WhoBuiltIt(unittest.TestCase):
     def test_builder_lines_can_be_written_in_the_usual_ways(self):
         for text in ("- Builder seat: dot\r\n- Builder provider: GPT \r\n- Builder model: GPT-6.3 Astra\r\n",
                      "**Builder seat:** dot\n**Builder provider:** gpt\n**Builder model:** `m`",
+                     "\u00a0Builder seat: dot\n-\u00a0Builder provider:\u00a0gpt\nBuilder model\u00a0: m",  # pasted from a page
                      "Builder team: dot\n\nBuilder-provider: **gpt**\n\nBuilder model: moonshotai/kimi-k3.1-pro",
                      built_by("dot", "gpt") + "\n" + built_by("duet", "claude")):
             self.assertEqual(self.builders(self.section(part_pr(40, text))), self.BOTH, text)
