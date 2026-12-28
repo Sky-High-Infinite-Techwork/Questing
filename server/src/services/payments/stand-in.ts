@@ -1,0 +1,183 @@
+// The pretend payments service, and the controls that make it fail. No real money ever moves here.
+import { ServiceRefusal, type Hold, type Services } from "../slots.ts";
+import type { Ledger } from "./ledger.ts";
+
+type Payments = Services["payments"];
+
+/**
+ * What a test can ask for. Each one counts for calls that start after it, and is used once, except
+ * repeat_error, which lasts. One that couldn't do its job, because the ledger failed, waits for
+ * the next call. Calls take turns, so one still waiting for its turn hasn't started.
+ */
+export type PaymentControl =
+  /** Say no to the next one that would have worked. A repeat of finished work is not declined. */
+  | { readonly do: "decline_next"; readonly call: "hold" | "capture" | "payout" }
+  /** Fail the next call before it does anything. */
+  | { readonly do: "go_down_next"; readonly call: keyof Payments }
+  /** Do the work of the next call, then fail as if the answer got lost. */
+  | { readonly do: "lose_next_reply"; readonly call: keyof Payments }
+  /** Fail every hold with this key and do nothing, like a provider that saved an error for it. */
+  | { readonly do: "repeat_error"; readonly key: string }
+  /** End this hold as if it ran out. Only an open hold can run out. An unknown one is a mistake. */
+  | { readonly do: "expire"; readonly hold: string };
+
+/** Gives the controls that were added since it was last asked. It is never asked twice at once. */
+export type TakeControls = () => readonly PaymentControl[] | Promise<readonly PaymentControl[]>;
+
+export function createTestPayments(
+  ledger: Ledger,
+  takeControls: TakeControls = () => [],
+): Payments {
+  const waiting: PaymentControl[] = [];
+  // Once a control names a hold that isn't there, every call fails, so a typo can't hide.
+  let mistake: Error | null = null;
+
+  let lastTurn: Promise<unknown> = Promise.resolve();
+
+  /** Takes the new controls and ends holds. If the ledger fails, the next call tries again. */
+  async function takeIn() {
+    waiting.push(...(await takeControls()));
+    for (;;) {
+      const next = waiting.find((control) => control.do === "expire");
+      if (!next) return;
+      if (!(await expire(next.hold))) mistake = new Error("no hold to end: " + next.hold);
+      waiting.splice(waiting.indexOf(next), 1);
+    }
+  }
+
+  /** Takes the control that waits for this call, if there is one. */
+  function spend(
+    action: "decline_next" | "go_down_next" | "lose_next_reply",
+    call: keyof Payments,
+  ) {
+    const index = waiting.findIndex((next) => next.do === action && next.call === call);
+    return index === -1 ? undefined : waiting.splice(index, 1)[0];
+  }
+
+  /** Changes a hold. If that fails with anything but a clear no, a control it took goes back. */
+  async function changeOnce(
+    id: string,
+    call: "hold" | "capture" | "payout",
+    change: (hold: Hold | null, declines: () => boolean) => Hold | null,
+  ) {
+    let taken: PaymentControl | undefined;
+    try {
+      return await ledger.change(id, (hold) =>
+        change(hold, () => {
+          taken = spend("decline_next", call);
+          return taken !== undefined;
+        }),
+      );
+    } catch (error) {
+      if (taken && !(error instanceof ServiceRefusal)) waiting.push(taken);
+      throw error;
+    }
+  }
+
+  /** One call at a time, from taking its controls to its answer, so none uses another's control. */
+  function answer<T>(call: keyof Payments, work: () => Promise<T>): Promise<T> {
+    const turn = lastTurn.then(() => takeTurn(call, work));
+    lastTurn = turn.catch(() => undefined);
+    return turn;
+  }
+
+  async function takeTurn<T>(call: keyof Payments, work: () => Promise<T>): Promise<T> {
+    await takeIn();
+    if (mistake) throw mistake;
+    if (spend("go_down_next", call)) throw new Error("payments are down");
+    const loss = spend("lose_next_reply", call);
+    if (!loss) return work();
+    try {
+      await work();
+    } catch (error) {
+      // A lost no looks the same as a lost yes. After any other error there is no answer to lose.
+      if (!(error instanceof ServiceRefusal)) {
+        waiting.push(loss);
+        throw error;
+      }
+    }
+    throw new Error("the reply from payments got lost");
+  }
+
+  function expire(id: string) {
+    return ledger.change(id, (hold) =>
+      hold?.state === "held" ? { ...hold, state: "expired" } : hold,
+    );
+  }
+
+  const read = (id: string) => ledger.change(id, (hold) => hold);
+
+  return {
+    hold: (key, cents) =>
+      answer("hold", async () => {
+        if (waiting.some((control) => control.do === "repeat_error" && control.key === key)) {
+          throw new Error("payments saved an error for this key");
+        }
+        if (!key.trim()) throw invalid("missing hold key");
+        if (!Number.isSafeInteger(cents) || cents <= 0) throw invalid("invalid cents");
+        const id = idOf(key);
+        // A declined hold is saved too, so the same key can never hold money later.
+        const hold = await changeOnce(
+          id,
+          "hold",
+          (hold, declines) => hold ?? { id, cents, state: declines() ? "declined" : "held" },
+        );
+        if (hold?.cents !== cents) throw invalid("hold amount changed");
+        if (hold.state !== "held" && hold.state !== "captured") throw ended(hold.state);
+        return id;
+      }),
+    capture: (id) =>
+      answer("capture", async () => {
+        await changeOnce(id, "capture", (found, declines) => {
+          const hold = there(found);
+          if (hold.state === "captured") return hold;
+          // Not "declined": that means this charge was declined, and it may be tried again.
+          if (hold.state === "declined") throw invalid("hold declined");
+          if (hold.state !== "held") throw ended(hold.state);
+          if (declines()) throw new ServiceRefusal("declined", "capture declined");
+          return { id, cents: hold.cents, state: "captured", paidTo: null };
+        });
+      }),
+    release: (id) =>
+      answer("release", async () => {
+        await ledger.change(id, (found) => {
+          const hold = there(found);
+          if (hold.state === "captured") throw new ServiceRefusal("captured", "hold captured");
+          return hold.state === "held" ? { ...hold, state: "released" } : hold;
+        });
+      }),
+    payout: (id, worker) =>
+      answer("payout", async () => {
+        await changeOnce(id, "payout", (found, declines) => {
+          const hold = there(found);
+          if (hold.state !== "captured") throw invalid("funds not captured");
+          if (!worker.trim()) throw invalid("missing worker");
+          if (hold.paidTo === worker) return hold;
+          if (hold.paidTo !== null) throw invalid("already paid");
+          if (declines()) throw new ServiceRefusal("declined", "payout declined");
+          return { ...hold, paidTo: worker };
+        });
+      }),
+    findHold: (key) => answer("findHold", () => read(idOf(key))),
+    readHold: (id) => answer("readHold", () => read(id)),
+  };
+}
+
+/** Refuses a hold that isn't there. */
+function there(hold: Hold | null) {
+  if (!hold) throw invalid("unknown hold");
+  return hold;
+}
+
+/** The id comes from the key, so one key can never name two holds. */
+function idOf(key: string) {
+  return "hold:" + key;
+}
+
+function invalid(message: string) {
+  return new ServiceRefusal("invalid", message);
+}
+
+function ended(state: "declined" | "released" | "expired") {
+  return new ServiceRefusal(state, "hold " + state);
+}
