@@ -1,11 +1,11 @@
 // One isolated provider set per test. Only the test gets the controls and receipts.
-import { createTestTexts, type Text } from "../server/src/services/sms/texts.ts";
+import { createMemoryLedger, type Ledger } from "../server/src/services/payments/ledger.ts";
 import {
-  ServiceRefusal,
-  type Hold,
-  type IdCheckResult,
-  type Services,
-} from "../server/src/services/slots.ts";
+  createTestPayments,
+  type PaymentControl,
+} from "../server/src/services/payments/stand-in.ts";
+import { createTestTexts, type Text } from "../server/src/services/sms/texts.ts";
+import type { IdCheckResult, Services } from "../server/src/services/slots.ts";
 
 type FakeIdCheck = {
   person: string;
@@ -24,7 +24,9 @@ export function fakeServices() {
   const sms = createTestTexts((text) => void texts.push(text));
   const notifications: { person: string; message: string }[] = [];
   const payouts: { id: string; worker: string; cents: number }[] = [];
-  const holds = new Map<string, Hold>();
+  // Add one to make a payment call fail in that way.
+  const paymentControls: PaymentControl[] = [];
+  const payments = createTestPayments(noteEachPayout(payouts), () => paymentControls.splice(0));
 
   // Reject like a network call, but apply each operation atomically in memory.
   function call<T>(slot: keyof Services, run: () => T | Promise<T>): Promise<T> {
@@ -32,22 +34,6 @@ export function fakeServices() {
       if (offline.has(slot)) throw new Error("service offline");
       return run();
     });
-  }
-
-  function invalid(message: string) {
-    return new ServiceRefusal("invalid", message);
-  }
-
-  function lookup(id: string) {
-    const hold = holds.get(id);
-    if (!hold) throw invalid("unknown hold");
-    return hold;
-  }
-
-  /** Gives a copy, so a caller can't change the saved hold. */
-  function snapshot(id: string) {
-    const hold = holds.get(id);
-    return hold ? { ...hold } : null;
   }
 
   function newestIdCheck(person: string) {
@@ -58,44 +44,12 @@ export function fakeServices() {
 
   const services: Services = {
     payments: {
-      hold: (key, cents) =>
-        call("payments", () => {
-          if (!key.trim()) throw invalid("missing hold key");
-          if (!Number.isSafeInteger(cents) || cents <= 0) throw invalid("invalid cents");
-          const id = "hold:" + key;
-          const previous = holds.get(id);
-          if (!previous) holds.set(id, { id, cents, state: "held" });
-          else if (previous.cents !== cents) throw invalid("hold amount changed");
-          else if (previous.state !== "held" && previous.state !== "captured") {
-            throw new ServiceRefusal(previous.state, "hold " + previous.state);
-          }
-          return id;
-        }),
-      capture: (id) =>
-        call("payments", () => {
-          const { cents, state } = lookup(id);
-          if (state === "captured") return;
-          if (state !== "held") throw new ServiceRefusal(state, "hold " + state);
-          holds.set(id, { id, cents, state: "captured", paidTo: null });
-        }),
-      release: (id) =>
-        call("payments", () => {
-          const { cents, state } = lookup(id);
-          if (state === "captured") throw new ServiceRefusal(state, "hold captured");
-          if (state === "held") holds.set(id, { id, cents, state: "released" });
-        }),
-      payout: (id, worker) =>
-        call("payments", () => {
-          const hold = lookup(id);
-          if (hold.state !== "captured") throw invalid("funds not captured");
-          if (!worker.trim()) throw invalid("missing worker");
-          if (hold.paidTo === worker) return;
-          if (hold.paidTo !== null) throw invalid("already paid");
-          holds.set(id, { ...hold, paidTo: worker });
-          payouts.push({ id, worker, cents: hold.cents });
-        }),
-      findHold: (key) => call("payments", () => snapshot("hold:" + key)),
-      readHold: (id) => call("payments", () => snapshot(id)),
+      hold: (key, cents) => call("payments", () => payments.hold(key, cents)),
+      capture: (id) => call("payments", () => payments.capture(id)),
+      release: (id) => call("payments", () => payments.release(id)),
+      payout: (id, worker) => call("payments", () => payments.payout(id, worker)),
+      findHold: (key) => call("payments", () => payments.findHold(key)),
+      readHold: (id) => call("payments", () => payments.readHold(id)),
     },
     sms: {
       sendCode: (phone, code) => call("sms", () => sms.sendCode(phone, code)),
@@ -137,5 +91,20 @@ export function fakeServices() {
         }),
     },
   };
-  return { services, offline, idChecks, texts, notifications, payouts };
+  return { services, offline, idChecks, texts, notifications, payouts, paymentControls };
+}
+
+/** A ledger that adds a receipt each time a worker is really paid, so paying twice would show. */
+function noteEachPayout(payouts: { id: string; worker: string; cents: number }[]): Ledger {
+  const ledger = createMemoryLedger();
+  return {
+    change: (id, change) =>
+      ledger.change(id, (before) => {
+        const after = change(before);
+        if (after !== before && after?.state === "captured" && after.paidTo !== null) {
+          payouts.push({ id, worker: after.paidTo, cents: after.cents });
+        }
+        return after;
+      }),
+  };
 }
