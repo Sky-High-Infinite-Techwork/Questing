@@ -79,10 +79,13 @@ esac
   }
 }
 
-/** Runs the start command until `visit` is done with the site. A site that refuses to start is an error. */
+/**
+ * Runs the start command until `visit` is done with the site. `visit` can also ask what the site has
+ * printed. A site that refuses to start is an error.
+ */
 export async function withSite(
   settings: Settings,
-  visit: (url: string) => Promise<void>,
+  visit: (url: string, siteLog: () => string) => Promise<void>,
 ): Promise<void> {
   const port = String(await freePort());
   let log = "";
@@ -110,7 +113,7 @@ export async function withSite(
         () => false,
       );
     });
-    await visit(url);
+    await visit(url, () => log);
   } finally {
     process.off("exit", stop);
     stop();

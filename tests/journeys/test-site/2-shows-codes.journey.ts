@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { assertWorked, robin, tokenIn } from "../accounts/people.ts";
 import { startPostgres } from "../postgres.ts";
 import { createSend, serverJourney } from "../server-journey.ts";
+import { codeOn } from "./inbox-page.ts";
 import { deploy, hostSettings, withSite } from "./setup.ts";
 
 await test("a sign-up code shows in the inbox, only to someone with the password, and it works", async () => {
@@ -59,9 +60,7 @@ await test("a sign-up code shows in the inbox, only to someone with the password
       assert.match(cookie, /HttpOnly; Secure; SameSite=Strict/);
       const inbox = await show("/test-inbox", cookie.split(";")[0]);
       assert.match(inbox, /307-555-0120/);
-      const [code = ""] =
-        /\b\d{6}\b/.exec(inbox.replace(/<(script|style)[^]*?<\/\1>|<[^>]*>/g, " ")) ?? [];
-      tokenIn(await send("signUp", { ...robin, code }));
+      tokenIn(await send("signUp", { ...robin, code: codeOn(inbox) }));
 
       assert.match(await (await fetch(`${url}/robots.txt`)).text(), /Disallow: \//);
     });
