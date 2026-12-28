@@ -5,6 +5,7 @@ import http.client
 import io
 import itertools
 import os
+import re
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -50,14 +51,18 @@ def ask(minutes_ago=0, to="dot", sha=HEAD, who="MEMBER", number=1):
     return comment(wake.build_ask(argparse.Namespace(**fields)), minutes_ago, who)
 
 
+PART = {"ref": "part", "repo": {"full_name": wake.pr.DEFAULT_REPO}}
+
+
 class Board:
     """A fake GitHub that remembers every change, in order."""
 
     def __init__(self, comments=(), labels=(), checks=GREEN, base="main", draft=False, state="open", paused=(),
-                 body="Builder seat: duet\nBuilder provider: claude", claim="Builder seat: duet", risky=False):
+                 body="Builder seat: duet\nBuilder provider: claude", claim="Builder seat: duet", risky=False, parts=None):
+        self.parts = parts or []
         self.claims = [comment("[claim]\n" + claim)] if claim else []
         self.comments, self.checks, self.paused, self.changes = list(comments), checks, paused, []
-        self.pull = {"head": {"sha": HEAD}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft,
+        self.pull = {"head": {"sha": HEAD, "ref": "section/x" if parts else "work"}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft,
                      "body": body + ("\nRisky: yes" if risky else "") + "\n\nFixes #5",
                      "labels": [{"name": n} for n in labels]}
 
@@ -75,7 +80,11 @@ class Board:
             return self.claims
         if path.endswith("/issues/5"):
             return {"number": 5, "body": "", "labels": []}
-        if "/timeline" in path or "/files" in path:
+        if "/pulls?state=closed&base=section%2Fx&" in path:
+            return self.parts
+        if "/pulls?state=closed&base=" in path:
+            return []
+        if "/timeline" in path or "/sub_issues" in path or "/files" in path:
             return []
         if "/comments" in path:
             return self.comments
@@ -295,7 +304,7 @@ class SendTests(unittest.TestCase):
         board = Live(reviewed, labels=["wake:dot"], risky=True, checks=GREEN + failed)
         self.refused(board, "ended with failure", roles="probe")
         new = "b" * 40
-        board.pull["head"] = {"sha": new}
+        board.pull["head"] = dict(board.pull["head"], sha=new)
         board.checks = GREEN + PHONES
         self.refused(board, "not the head", round="2")
         self.assertEqual(send(board, sha=new, round="2")[0], 0)
@@ -330,8 +339,70 @@ class SendTests(unittest.TestCase):
         self.refused(Board(paused=[9]), "pause-all")
         self.refused(Board(body="Builder seat: dot-2"), "built this PR")
 
+    def section(self, *built, **more):
+        """A risky section with one merged part PR for each (seat, provider), and duet's own claim on the section."""
+        parts = [{"number": 40 + n, "merged_at": ago(90), "head": PART,
+                  "body": "Builder seat: %s\nBuilder provider: %s\nBuilder model: x" % who} for n, who in enumerate(built)]
+        return Board(parts=parts, risky=True, labels=["wake:dot"], **more)
+
+    def test_a_section_with_a_part_by_the_seat_asks_a_fresh_session_under_its_own_name(self):
+        for built, name in ((("dot", "gpt"),), "dot-2"), ((("dot", "gpt"), ("dot-2", "gpt")), "dot-3"), ((("grok", "grok"),), "dot"):
+            board = self.section(("duet", "claude"), *built)
+            code, out = send(board)
+            self.assertEqual(code, 0, out)
+            text = board.changes[-1][2]["body"]
+            self.assertTrue(text.startswith("[wake dot] Please review PR #28 as seat %s, provider gpt," % name), text)
+            self.assertEqual("use a fresh session" in text, name != "dot")
+            self.assertTrue(text.endswith(wake.ask_marker("dot", HEAD)))
+
+    def test_a_job_the_pr_is_part_of_counts_like_it_does_for_the_lease(self):
+        class Two(Board):
+            def __call__(self, method, path, token, body=None):
+                if path.endswith("/issues/7"):
+                    return {"number": 7, "body": "", "labels": []}
+                if "/issues/7/comments" in path:
+                    return claim if "page=1" in path else []
+                return super().__call__(method, path, token, body)
+        claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: duet\nBuilder provider: claude\nBuilder model: x"}]
+        part = {"number": 40, "merged_at": ago(90), "head": PART, "body": "Builder seat: dot\nBuilder provider: gpt"}
+        board = Two(parts=[part], risky=True, labels=["wake:dot"], body="Builder seat: dot\nBuilder provider: gpt\nPart of #7",
+                    claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x")
+        code, out = send(board)
+        self.assertEqual(code, 0, out)
+        self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
+
+    def test_a_finished_part_of_a_job_that_the_section_names_counts_like_it_does_for_the_lease(self):
+        class Nested(Board):
+            def __call__(self, method, path, token, body=None):
+                if re.search("/issues/[789]$", path):
+                    return {"number": int(path[-1]), "body": "", "labels": [], "state": "closed", "closed_at": ago(9000)}
+                if "/issues/7/sub_issues" in path:
+                    return [dict(sub, number=9, **middle)]
+                if "/issues/9/sub_issues" in path:
+                    return [dict(sub, number=8, state="closed", state_reason="completed")]
+                if re.search("/issues/[789]/comments", path):
+                    return claim if "/issues/8/" in path and "page=1" in path else []
+                return super().__call__(method, path, token, body)
+        claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}]
+        sub = {"repository_url": "https://api.github.com/repos/" + wake.pr.DEFAULT_REPO}
+        lines = "Builder seat: duet\nBuilder provider: claude"
+        part = {"number": 40, "merged_at": ago(90), "head": PART, "body": lines}
+        inner = dict(part, body=lines + "\nParts: #7", head=dict(PART, ref="section/y"))
+        # The section names it, or a section inside the section does. The state of the job between them doesn't matter.
+        between = [{"state": "open", "state_reason": None}, {"state": "open", "state_reason": "reopened"},
+                   {"state": "closed", "state_reason": "completed"}, {"state": "closed", "state_reason": "not_planned"}]
+        for parts, body, middle in [([part], "Parts: #7", m) for m in between] + [([inner], "", m) for m in between]:
+            board = Nested(parts=parts, risky=True, labels=["wake:dot"], body=body)
+            code, out = send(board)
+            self.assertEqual(code, 0, out)
+            self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
+
+    def test_a_section_that_one_company_built_never_asks_that_company(self):
+        self.refused(self.section(("dot", "gpt"), body="Builder seat: dot\nBuilder provider: gpt", claim="Builder seat: dot"),
+                     "built this PR")
+
     def test_who_built_it_comes_from_the_job_claim_like_the_lease(self):
-        self.refused(Board(claim="Builder seat: dot"), "built PR #28")
+        self.refused(Board(claim="Builder seat: dot"), "built this PR")
         self.refused(Board(claim="Builder seat: dot-2"), "built this PR")
         self.refused(Board(claim=None), "Nothing was posted")
 

@@ -1,0 +1,21 @@
+# From the welcome to the code, for someone who has an account.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/welcome.yaml
+- tapOn: "Find paid jobs and help requests near you.*"
+- scrollUntilVisible:
+    element: "I already have an account"
+- tapOn: "I already have an account"
+- extendedWaitUntil:
+    visible: "Welcome back"
+    timeout: 20000
+- tapOn: "Mobile number"
+- inputText: ${PHONE}
+# The app can still be taking the numbers in. The brackets come when the box is left.
+- extendedWaitUntil:
+    visible: ${PHONE}
+    timeout: 20000
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Enter your code"
+    timeout: 40000

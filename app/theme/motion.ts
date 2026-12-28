@@ -1,8 +1,16 @@
 // Movement that respects the phone's Reduce Motion setting.
-import { useEffect, useState } from "react";
+import { createContext, use, useEffect, useState } from "react";
 import { AccessibilityInfo, Animated, useAnimatedValue } from "react-native";
 
+/** What the phone says, kept in one place so a new screen can move from its first frame. */
+export const ReduceMotionContext = createContext(true);
+
 export function useReduceMotion(): boolean {
+  return use(ReduceMotionContext);
+}
+
+/** Asks the phone, and hears of changes. Only the theme needs this. */
+export function usePhoneReduceMotion(): boolean {
   // The phone answers a moment later. Until then nothing moves, in case it is on.
   const [reduceMotion, setReduceMotion] = useState(true);
   useEffect(() => {
@@ -24,10 +32,10 @@ export function useReduceMotion(): boolean {
   return reduceMotion;
 }
 
-/** Springs to each new target. With Reduce Motion on, it is there at once. */
-export function useSpring(target: number): Animated.Value {
-  const value = useAnimatedValue(target);
+/** Springs to each new target, the first time from `from`. With Reduce Motion on, it is there at once. */
+export function useSpring(target: number, from = target): Animated.Value {
   const reduceMotion = useReduceMotion();
+  const value = useAnimatedValue(reduceMotion ? target : from);
   useEffect(() => {
     if (reduceMotion) {
       value.setValue(target);

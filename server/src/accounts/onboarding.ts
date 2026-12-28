@@ -1,0 +1,79 @@
+// What a signed-in person does next: join the waitlist or finish onboarding, and load their account.
+import * as contracts from "@questing/shared/actions/accounts";
+import { isJobType } from "@questing/shared/job-types";
+import { isServiceTown } from "@questing/shared/service-area";
+
+import type { PrismaClient } from "../../prisma/generated/client.ts";
+import { registerActions, type RegisteredActions } from "../actions/handlers.ts";
+import { inTransaction } from "../actions/repeat/request.ts";
+
+export function createOnboardingActions(db: PrismaClient): RegisteredActions {
+  return registerActions(contracts, {
+    joinWaitlist: {
+      who: "signed_in",
+      kind: "safe",
+      run: async ({ town }, { accountId }) => {
+        const { phone } = await db.profile.findUniqueOrThrow({ where: { accountId } });
+        await db.waitlistEntry.upsert({
+          where: { phone },
+          create: { phone, town },
+          update: { town },
+        });
+        return { ok: true, data: {} };
+      },
+    },
+    finishOnboarding: {
+      who: "signed_in",
+      kind: "safe",
+      run: async (answers, { accountId }) => {
+        const { town, travelRadiusMiles, findsWork, postsQuests, jobTypes } = answers;
+        if (!isServiceTown(town)) {
+          return {
+            ok: false,
+            code: "outside_area",
+            message: "Questing isn’t open in that town yet. Go back and join the waitlist.",
+          };
+        }
+        if (!jobTypes.every(isJobType)) {
+          return {
+            ok: false,
+            code: "bad_input",
+            message: "Something is missing or not right. Check it and try again.",
+          };
+        }
+        const contact = answers.emergencyContact;
+        await inTransaction(db, async (tx) => {
+          const { phone } = await tx.profile.update({
+            where: { accountId },
+            data: {
+              town,
+              travelRadiusMiles,
+              findsWork,
+              postsQuests,
+              jobTypes,
+              emergencyName: contact?.name ?? null,
+              emergencyPhone: contact?.phone ?? null,
+              emergencyRelationship: contact?.relationship ?? null,
+            },
+          });
+          // Questing is open where they live, so there is nothing left to text them about.
+          await tx.waitlistEntry.deleteMany({ where: { phone } });
+        });
+        return { ok: true, data: { accountId } };
+      },
+    },
+    loadMyAccount: {
+      who: "signed_in",
+      kind: "read",
+      run: async (_input, { accountId }) => {
+        const { firstName, town, findsWork, postsQuests, idVerifiedAt } =
+          await db.profile.findUniqueOrThrow({ where: { accountId } });
+        const isIdVerified = idVerifiedAt !== null;
+        return {
+          ok: true,
+          data: { accountId, firstName, town, findsWork, postsQuests, isIdVerified },
+        };
+      },
+    },
+  });
+}
