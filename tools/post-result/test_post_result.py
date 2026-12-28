@@ -2583,6 +2583,81 @@ class WhoBuiltIt(unittest.TestCase):
         fake.parts["section/x"][0]["head"]["repo"]["full_name"] = "someone/else"
         self.assertEqual(self.builders(fake), (["duet"], ["claude"]))
 
+    def named_list(self, nested, who=("dot", "gpt"), text="Parts: #41", comments=()):
+        """#41 has the finished part #42, done without a part PR. The section names #41, or a section merged into it does."""
+        inner = [part_pr(40, "%s\n%s" % (text, built_by("duet", "claude")), ref="section/y")] if nested else []
+        fake = self.section(*inner, issues={41: self.DONE, 42: self.DONE}, claims={42: claim(*who)}, comments=comments)
+        fake.subs[41] = [self.sub(42)]
+        if not nested:
+            fake.body += "\n" + text
+        return fake
+
+    def test_a_list_of_jobs_counts_the_same_in_a_section_and_in_one_merged_into_it(self):
+        for nested in (False, True):
+            for text in ("Parts: #41", "Part of #41"):
+                self.assertEqual(self.builders(self.named_list(nested, text=text)), self.BOTH, (nested, text))
+            # The seat that did #42 can't check, its company's own passes don't cover its work, and a fresh seat may check.
+            for role in pr.GATE_ROLES + ("phone-check",):
+                fake = self.named_list(nested)
+                self.assertEqual((run(fake, *L(role, "dot", "gpt"))[0], fake.posted), (1, []), (nested, role))
+            self.assertEqual(run(self.named_list(nested), *L("critic", "dot-2", "gpt"))[0], 0, nested)
+            fake = self.named_list(nested, comments=self.passes(("dot-2", "gpt"), ("dot-3", "gpt")))
+            self.assertEqual(self.not_covered(fake), [(r, "gpt") for r in pr.GATE_ROLES], nested)
+            result = {"verdict": "pass", "seat": "dot", "provider": "gpt", "model": "gpt-6.3-astra"}
+            self.assertTrue(pr.why_not_counted("critic", result, pr.builder_info(pr.DEFAULT_REPO, 24, "t"), True), nested)
+
+    def test_a_person_in_a_list_of_jobs_counts_the_same_in_a_section_and_in_one_merged_into_it(self):
+        for nested in (False, True):
+            by_label = self.named_list(nested)
+            by_label.issues[42] = dict(self.DONE, labels=[{"name": "who:human"}])
+            by_label.issue_comments[42] = []
+            for fake in (self.named_list(nested, who=("boss", "human")), by_label):
+                code, _, err = run(fake, *L("critic", "friend", "human"))
+                self.assertEqual((code, fake.posted), (1, []), nested)
+                self.assertIn("built by a person", err)
+                result = {"verdict": "pass", "seat": "friend", "provider": "human", "model": "human"}
+                builders = pr.builder_info(pr.DEFAULT_REPO, 24, "t")
+                self.assertEqual(pr.why_not_counted("critic", result, builders, True), "person")
+                self.assertEqual(run(fake, *L("critic", "grok", "grok"))[0], 0, nested)
+
+    def test_every_section_merged_into_another_brings_the_jobs_it_names(self):
+        # Two levels down. #41 itself, without any sub-issue, counts too.
+        fake = self.section(part_pr(40, built_by("duet", "claude"), ref="section/y"), issues={41: self.DONE},
+                            claims={41: claim("dot", "gpt")})
+        fake.parts["section/y"] = [part_pr(43, "Parts: #41\n" + built_by("duet", "claude"), ref="section/z")]
+        self.assertEqual(self.builders(fake), self.BOTH)
+        # The same section came in twice, and only one of its two PRs names the job.
+        for bodies in (("Parts: #41\n", ""), ("", "Parts: #41\n")):
+            fake = self.named_list(True)
+            fake.parts["section/x"] = [part_pr(n, body + built_by("duet", "claude"), ref="section/y")
+                                       for n, body in zip((40, 43), bodies)]
+            self.assertEqual(self.builders(fake), self.BOTH, bodies)
+
+    def test_only_a_section_of_this_repo_brings_the_jobs_it_names(self):
+        only_duet = (["duet"], ["claude"])
+        for repo in ({"full_name": "someone/else"}, None):  # a fork, and a fork that was deleted
+            fake = self.named_list(True)
+            fake.parts["section/x"][0]["head"]["repo"] = repo
+            self.assertEqual(self.builders(fake), only_duet, repo)
+        fake = self.named_list(True)
+        fake.parts["section/x"][0]["head"]["ref"] = "work"  # a plain part that only mentions a job
+        self.assertEqual(self.builders(fake), only_duet)
+        fake = self.named_list(True)
+        fake.parts["section/x"][0]["merged_at"] = None
+        self.assertEqual(self.builders(fake), only_duet)
+        self.assertEqual(self.builders(self.named_list(True, text="Parts: vercel/next.js#41")), only_duet)
+
+    def test_the_jobs_a_merged_section_names_prove_nothing_else(self):
+        # Not who built the PR that merged it.
+        fake = self.named_list(True)
+        fake.parts["section/x"][0]["body"] = "Parts: #41"
+        fake.issue_comments[41] = claim("dot", "gpt")
+        self.assertIn("Cannot tell who built part PR #40", run(fake, *L("critic", "grok", "grok"))[2])
+        # Not the job of the section PR itself.
+        fake = self.named_list(True)
+        fake.issue_comments[12] = []
+        self.assertIn("no linked job issue with a claim", run(fake, *L("critic", "grok", "grok"))[2])
+
     def test_a_finished_part_issue_counts_and_an_open_one_does_not(self):
         for state, home, expected in (("closed", pr.DEFAULT_REPO, self.BOTH), ("open", pr.DEFAULT_REPO, (["duet"], ["claude"])),
                                       ("closed", "someone/else", (["duet"], ["claude"]))):

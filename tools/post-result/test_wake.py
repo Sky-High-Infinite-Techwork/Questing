@@ -78,6 +78,8 @@ class Board:
             return {"number": 5, "body": "", "labels": []}
         if "/pulls?state=closed&base=section%2Fx&" in path:
             return self.parts
+        if "/pulls?state=closed&base=section%2Fy&" in path:
+            return []
         if "/timeline" in path or "/sub_issues" in path or "/files" in path:
             return []
         if "/comments" in path:
@@ -378,6 +380,12 @@ class SendTests(unittest.TestCase):
         claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}]
         part = {"number": 40, "merged_at": ago(90), "head": {"ref": "part"}, "body": "Builder seat: duet\nBuilder provider: claude"}
         board = Nested(parts=[part], risky=True, labels=["wake:dot"], body="Parts: #7")
+        code, out = send(board)
+        self.assertEqual(code, 0, out)
+        self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
+        # The same when only a section merged into this one names the job.
+        inner = dict(part, head={"ref": "section/y", "repo": {"full_name": wake.pr.DEFAULT_REPO}}, body=part["body"] + "\nParts: #7")
+        board = Nested(parts=[inner], risky=True, labels=["wake:dot"])
         code, out = send(board)
         self.assertEqual(code, 0, out)
         self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])

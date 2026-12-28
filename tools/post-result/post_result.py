@@ -240,14 +240,14 @@ def builder_info(repo, pr, token, fail_closed=True):
     strict = set(strict_linked or []) | set(strict_body_refs(repo, body))
     jobs = strict | set(job_refs(repo, body))
     named = set(issue_refs(repo, body))
-    parts, part_jobs, finished_parts = [], set(), set()
+    parts, part_jobs, other_jobs = [], set(), set()
     section = goes_into_main_as_section(pull)
     # A part can be finished long before its section's PR opens, and get there without a PR of its own. So every issue
     # the section names is a job of it, and its finished sub-issues are read like any other job's.
     roots = jobs | named if section else jobs
     if section:
         try:
-            parts, finished_parts = section_parts(repo, pull["head"]["ref"], roots, token)
+            parts, other_jobs = section_parts(repo, pull["head"]["ref"], roots, token)
         except Refused as err:
             if fail_closed:
                 raise Refused("Could not read who built the parts of this section (%s). Cannot prove who built PR #%d, so "
@@ -257,7 +257,7 @@ def builder_info(repo, pr, token, fail_closed=True):
             seats |= part["seats"]
             provs |= part["provs"]
             models_found |= part["models"]
-    ours = roots | part_jobs | finished_parts
+    ours = roots | part_jobs | other_jobs
     linked = sorted(ours | named | set(loose_linked))
     claims = {}
     claimed = set()
@@ -435,16 +435,20 @@ def is_branch(name):
 
 
 def section_parts(repo, branch, jobs, token):
-    """(the part PRs merged into this section branch, the finished sub-issues of these jobs and of its parts).
+    """(the part PRs merged into this section branch, the other jobs it brings in).
+
+    The other jobs are the finished sub-issues of these jobs and of its parts, and every issue that a section merged
+    into this one names.
 
     The merged part PRs say what was built, whatever the section PR's own text says. The jobs are the section's own and
     every other issue that its text names, for work that had no part PR of its own. A section branch merged into this one
-    brings its own parts along. A second trip to main counts the first trip's parts again, which only asks for more. A
-    part's jobs are read like the section PR's own: what GitHub links to it, and what its body says. The sub-issues add
-    people who claimed a part and handed it on. An open one with no merged part PR is not in this section yet.
+    brings its own parts along, and the issues its PR names count like the ones this PR names. A second trip to main
+    counts the first trip's parts again, which only asks for more. A part's jobs are read like the section PR's own: what
+    GitHub links to it, and what its body says. The sub-issues add people who claimed a part and handed it on. An open
+    one with no merged part PR is not in this section yet.
     A record with a piece missing is refused, because skipping it would hide a builder.
     """
-    parts, branches, parents = {}, [branch], sorted(jobs)
+    parts, branches, parents, others = {}, [branch], sorted(jobs), set()
     for name in branches:  # grows while it is read
         for pull in plain_list("/repos/%s/pulls?state=closed&base=%s&" % (repo, urllib.parse.quote(name, safe="")),
                                "the part PRs", token):
@@ -460,10 +464,13 @@ def section_parts(repo, branch, jobs, token):
             parts[pull["number"]] = {"number": pull["number"], "seats": seats, "provs": provs, "models": models,
                                      "jobs": own}
             source = pull["head"]
-            if source["ref"].startswith("section/") and source["ref"] not in branches and (
-                    source["repo"] or {}).get("full_name", "").lower() == repo.lower():
-                branches.append(source["ref"])
-    finished = set()
+            if source["ref"].startswith("section/") and (source["repo"] or {}).get("full_name", "").lower() == repo.lower():
+                # Kept out of the part's own jobs, because a mention does not say who built the part PR itself.
+                named = set(issue_refs(repo, body))
+                others |= named
+                parents.extend(sorted(named - set(parents)))
+                if source["ref"] not in branches:
+                    branches.append(source["ref"])
     for job in parents:  # grows while it is read
         try:
             subs = plain_list("/repos/%s/issues/%d/sub_issues?" % (repo, job), "the section's parts", token)
@@ -473,10 +480,10 @@ def section_parts(repo, branch, jobs, token):
             raise
         for sub in subs:
             if sub_issue_repo(sub) == repo.lower() and sub["state"] == "closed":
-                finished.add(sub["number"])
+                others.add(sub["number"])
                 if sub["number"] not in parents:
                     parents.append(sub["number"])
-    return list(parts.values()), finished
+    return list(parts.values()), others
 
 
 def check_part_pull(pull):
