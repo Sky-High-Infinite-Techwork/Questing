@@ -255,7 +255,7 @@ class SendTests(unittest.TestCase):
                 self.assertIn("Hold only the probe result until both have passed,", body)
                 self.assertIn('If a phone fails, a rerun can help find the cause, but it never counts as a pass until the '
                               'cause is proven: see "Fix the cause, not the symptom" in START-HERE.md. Post no probe result '
-                              'then:', body)
+                              'until then:', body)
                 self.assertTrue(body.endswith(wake.ask_marker("dot", HEAD)))
                 self.refused_again(board)
 
