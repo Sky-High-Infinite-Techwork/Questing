@@ -50,7 +50,8 @@ const limits = { maxWait: 5_000, timeout: 12_000 };
 
 /**
  * The timeout above can't stop a question the database is stuck on, so the database stops it.
- * The last one can start at 12 seconds, and 8 more is all the app waits for.
+ * The last one can start at 12 seconds, and 8 more is all the app waits for. A database that went
+ * silent can't stop anything, so connectDatabase closes that connection.
  */
 const longestQuestion = "8s";
 

@@ -7,8 +7,10 @@ type Payments = Services["payments"];
 /**
  * What a test can ask for. Each one counts for calls that start after it, and is used once, except
  * repeat_error, which lasts. One that couldn't do its job, because the ledger failed, waits for
- * the next call. If nobody can say whether it did, the next call finds that out first. Calls take turns, so one still waiting for its turn hasn't started. When a decline
- * and a lost reply wait for the same call, that one call uses both.
+ * the next call. If nobody can say whether it did, the next call finds that out first. Calls take
+ * turns, so one still waiting for its turn hasn't started. When a decline and a lost reply wait for
+ * the same call, that one call uses both. When the test site starts its data over, the controls that
+ * a running server still has are dropped.
  */
 export type PaymentControl =
   /** Say no to the next one that would have worked. A repeat of finished work is not declined. */
@@ -25,15 +27,23 @@ export type PaymentControl =
 /** Gives the controls that were added since it was last asked. It is never asked twice at once. */
 export type TakeControls = () => readonly PaymentControl[] | Promise<readonly PaymentControl[]>;
 
+/** Refuses to start anywhere but on a test site, however it was imported. */
 export function createTestPayments(
   ledger: Ledger,
   takeControls: TakeControls = () => [],
 ): Payments {
+  if (process.env.QUESTING_SITE !== "test") {
+    throw new Error("Pretend payments only work on a test site");
+  }
   const waiting: PaymentControl[] = [];
   // Controls taken by a call that may or may not have been saved.
   const unsure: { control: PaymentControl; wasSaved: () => Promise<boolean> }[] = [];
-  // Once a control names a hold that isn't there, every call fails, so a typo can't hide.
+  // Once a control names a hold that isn't there, every call fails, so a typo can't hide. A new
+  // round clears this.
   let mistake: Error | null = null;
+  let lastRound: string | undefined;
+  // From a wipe until a call has taken in everything that was asked for before it.
+  let justWiped = false;
 
   let lastTurn: Promise<unknown> = Promise.resolve();
 
@@ -43,8 +53,21 @@ export function createTestPayments(
     else waiting.push(control);
   }
 
+  /** Drops what was asked for before the holds were wiped. */
+  async function dropOldRound() {
+    const round = await ledger.round?.();
+    if (lastRound !== undefined && round !== lastRound) {
+      waiting.length = 0;
+      unsure.length = 0;
+      mistake = null;
+      justWiped = true;
+    }
+    lastRound = round;
+  }
+
   /** Takes the new controls and ends holds. If the ledger fails, the next call tries again. */
   async function takeIn() {
+    await dropOldRound();
     for (let next = unsure[0]; next; next = unsure[0]) {
       const used = await next.wasSaved();
       unsure.shift();
@@ -53,10 +76,13 @@ export function createTestPayments(
     waiting.push(...(await takeControls()));
     for (;;) {
       const next = waiting.find((control) => control.do === "expire");
-      if (!next) return;
-      if (!(await expire(next.hold))) mistake = new Error("no hold to end: " + next.hold);
+      if (!next) break;
+      // Right after a wipe, the hold may have been there when this was asked for.
+      const isThere = (await expire(next.hold)) !== null;
+      if (!isThere && !justWiped) mistake = new Error("no hold to end: " + next.hold);
       waiting.splice(waiting.indexOf(next), 1);
     }
+    justWiped = false;
   }
 
   /** Takes the control that waits for this call, if there is one. */

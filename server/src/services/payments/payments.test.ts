@@ -8,7 +8,10 @@ import { test, type TestContext } from "node:test";
 import type { Hold } from "../slots.ts";
 import { createMemoryLedger, type Ledger } from "./ledger.ts";
 import { choosePayments } from "./payments.ts";
-import type { PaymentControl } from "./stand-in.ts";
+import { createTestPayments, type PaymentControl } from "./stand-in.ts";
+
+// This is a test server, unless a test says otherwise.
+process.env.QUESTING_SITE = "test";
 
 async function setUpJourney(t: TestContext) {
   const folder = await mkdtemp(join(tmpdir(), "questing-payments-"));
@@ -64,6 +67,20 @@ await test("every server but a test one with a ledger refuses all payments", asy
   }
   assert.equal(isLedgerUsed, false);
   assert.deepEqual(await readdir(folder), []);
+});
+
+await test("the pretend service itself refuses to start on any server but a test one", (t) => {
+  t.after(() => (process.env.QUESTING_SITE = "test"));
+  const refused = { message: "Pretend payments only work on a test site" };
+  for (const site of ["live", "Test", ""]) {
+    process.env.QUESTING_SITE = site;
+    assert.throws(() => createTestPayments(createMemoryLedger()), refused, site);
+    // Settings that say "test" don't help when the server itself isn't one.
+    const settings = { QUESTING_SITE: "test" };
+    assert.throws(() => choosePayments(settings, createMemoryLedger()), refused, site);
+  }
+  delete process.env.QUESTING_SITE;
+  assert.throws(() => createTestPayments(createMemoryLedger()), refused);
 });
 
 await test("a journey's line makes one call fail, once", async (t) => {

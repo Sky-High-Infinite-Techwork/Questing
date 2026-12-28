@@ -15,6 +15,9 @@ import {
   type Weather,
 } from "../server/src/services/slots.ts";
 
+// The pretend payments refuse to start anywhere else.
+process.env.QUESTING_SITE = "test";
+
 type FakeIdCheck = {
   person: string;
   result: IdCheckResult;

@@ -14,6 +14,8 @@ export interface Ledger {
    * - `change` must not call payments. That call would wait for this one forever.
    */
   change(id: string, change: (hold: Hold | null) => Hold | null): Promise<Hold | null>;
+  /** Differs each time the holds were wiped. Left out when only a restart can wipe them. */
+  round?(): Promise<string>;
 }
 
 /** The change was made, but the ledger can't be reached to say whether it was saved. */
