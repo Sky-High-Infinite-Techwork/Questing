@@ -48,6 +48,7 @@ await test("the test site deploys, restarts, starts over once, and refuses unsaf
     for (const [reason, changes] of [
       [/no real service for/, { QUESTING_SITE: "live" }],
       [/Set QUESTING_SITE/, { QUESTING_SITE: "" }],
+      [/QUESTING_FLAGS has a name/, { QUESTING_FLAGS: "video, vidoe" }],
       [/PAYMENTS_KEY holds a live key/, { PAYMENTS_KEY: livePaymentKey }],
     ] as const) {
       const starting = withSite({ ...settings, ...changes }, () => Promise.resolve());

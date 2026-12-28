@@ -22,7 +22,10 @@ type AddTool = Extract<
 type World = ReturnType<typeof makeWorld>;
 
 function outsideTest(name: string, run: (world: World) => Promise<void>) {
-  return test(name, (t) => withTestDatabase((fixture) => run(makeWorld(fixture, t))));
+  // A broken lease check makes a test wait forever, so the limit makes it fail by name.
+  return test(name, { timeout: 60_000 }, (t) =>
+    withTestDatabase((fixture) => run(makeWorld(fixture, t))),
+  );
 }
 
 /** A card service that does one thing for each key, and forgets a key after a day, like Stripe. */
@@ -104,11 +107,8 @@ function makeWorld(
     kept: () => db.notification.count(),
     row: () => db.actionRequest.findFirstOrThrow(),
     rows: () => db.actionRequest.count(),
-    send: (id: string, input: object = rake) =>
-      sendTap(
-        { actions, findPerson, db, clock },
-        { name: "addTool", input, id, at: "2027-01-04T18:30:00Z", as: "poster" },
-      ),
+    send: (id: string, input: object = rake, at = "2027-01-04T18:30:00Z") =>
+      sendTap({ actions, findPerson, db, clock }, { name: "addTool", input, id, at, as: "poster" }),
   };
 }
 
@@ -283,4 +283,19 @@ await outsideTest("an unfinished request can't be finished with another input", 
   await world.send(id);
   world.handle({ call: never });
   assert.equal((await world.send(id, { name: "Hoe" })).code, "bad_input");
+});
+
+await outsideTest("a repeat saves with the times of the first try", async (world) => {
+  const id = randomUUID();
+  world.handle({ save: crash });
+  await world.send(id);
+  const { happenedAt, createdAt } = await world.row();
+  world.pass(hour);
+  world.handle({
+    save: (input, _person, _answer, tools) => {
+      assert.deepEqual([tools.happenedAt, tools.arrivedAt], [happenedAt, createdAt]);
+      return Promise.resolve({ ok: true, data: input });
+    },
+  });
+  assert.deepEqual(await world.send(id, rake, "2027-01-04T19:45:00Z"), added);
 });
