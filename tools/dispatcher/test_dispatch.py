@@ -357,7 +357,6 @@ class MainTests(unittest.TestCase):
             self.fake.fail_at = fail_at
             dispatch.main([])
             self.fake.issues[0]["labels"] = [{"name": n} for n in self.fake.labels.get(12, ["claimed", "orch:dot"])]
-            self.fake.issues[0]["updated_at"] = stamp(180)
             dispatch.main([])
             labels = self.fake.labels.get(12, [])
             self.assertNotIn("claimed", labels, fail_at)
@@ -365,6 +364,37 @@ class MainTests(unittest.TestCase):
             self.assertIn("ready", labels, fail_at)
             marks = [c for c in self.fake.comments.get(12, []) if "questing-release" in (c.get("body") or "")]
             self.assertEqual(len(marks), 1, fail_at)
+
+    def test_a_claim_after_a_release_is_kept(self):
+        self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
+                             "updated_at": stamp(180), "body": ""}]
+        self.fake.labels[12] = ["claimed", "orch:dot"]
+        dispatch.main([])
+        self.assertIn("ready", self.fake.labels[12])
+        later = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.fake.comments.setdefault(12, []).append({
+            "id": 90, "author_association": "MEMBER", "created_at": later,
+            "body": "[duet] Claim\nBuilder seat: duet\nBuilder provider: claude"})
+        self.fake.labels[12] = ["claimed", "orch:duet"]
+        self.fake.issues[0]["labels"] = [{"name": "claimed"}, {"name": "orch:duet"}]
+        self.fake.issues[0]["updated_at"] = later
+        self.fake.writes.clear()
+        dispatch.main([])
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:duet"])
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_released_job_waiting_on_a_check_keeps_its_new_claim(self):
+        self.fake.comments[12] = [{"id": 1, "author_association": "MEMBER", "created_at": stamp(10),
+                                   "body": "<!-- questing-release -->\nReleased."}]
+        self.fake.comments[12].append({
+            "id": 2, "author_association": "MEMBER", "created_at": stamp(1),
+            "body": "[dot] Claim\nBuilder seat: dot\nBuilder provider: gpt"})
+        self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}, {"name": "review"}],
+                             "updated_at": stamp(1), "body": ""}]
+        self.fake.labels[12] = ["claimed", "orch:dot", "review"]
+        dispatch.main([])
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "review"])
+        self.assertEqual(self.fake.writes, [])
 
     def test_open_pr_activity_keeps_the_claim(self):
         self.fake.issues = [{"number": 389, "labels": [{"name": "claimed"}, {"name": "orch:grok"},

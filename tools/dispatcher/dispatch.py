@@ -264,12 +264,38 @@ def job_pr_active(pulls, comments_by_pr, issue_number, now):
     return False
 
 
+def release_comment(comments):
+    """The dispatcher's own release comment. A quote of the mark does not count."""
+    found = None
+    for comment in comments or []:
+        if not pr.trusted(comment):
+            continue
+        if (comment.get("body") or "").startswith("<!-- questing-release -->"):
+            found = comment
+    return found
+
+
+def claimed_after(comments, release):
+    """True when a trusted claim was posted after this release."""
+    released_at = pr.parse_time((release or {}).get("created_at"))
+    for comment in comments or []:
+        if not pr.trusted(comment):
+            continue
+        at = pr.parse_time(comment.get("created_at"))
+        if not at or (released_at and at <= released_at):
+            continue
+        body = comment.get("body") or ""
+        if "Builder seat:" in body or "Claim" in body.splitlines()[0]:
+            return True
+    return False
+
+
 def unfinished_release(labels, comments):
-    """A release started and the board labels are not finished yet."""
-    if "who:human" in labels:
+    """Finish only a release this dispatcher started for the current claim and did not finish."""
+    if "who:human" in labels or "review" in labels:
         return False
-    marked = any("questing-release" in (c.get("body") or "") for c in comments or [])
-    if not marked:
+    release = release_comment(comments)
+    if not release or claimed_after(comments, release):
         return False
     return "claimed" in labels or any(label in LABEL_OWNER for label in labels) or "ready" not in labels
 
@@ -415,7 +441,7 @@ def main(argv=None):
             # Pull updated_at moves on a push, an ask, a lease or a result.
             action = None
         if not action:
-            if unfinished_release(labels, comments):
+            if unfinished_release(labels, comments) and not job_pr_active(pulls, {}, issue.get("number"), now):
                 action = {"next": None}
             else:
                 continue
