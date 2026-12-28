@@ -78,10 +78,10 @@ def trusted_issue(issue):
     return assoc in pr.TRUSTED_ASSOCIATIONS
 
 
-def woken_seats(status_text):
+def woken_seats(status_text, now=None):
     seats = []
     for seat in wake.SEATS:
-        if seat == "grok" and usage.grok_capped(status_text):
+        if seat == "grok" and usage.grok_capped(status_text, now):
             continue
         seats.append(seat)
     return seats
@@ -280,7 +280,7 @@ def round1_age_minutes(comments, local):
                 times.append(at)
     if not times:
         return 0
-    start = min(times)
+    start = max(times)
     return (local.astimezone(timezone.utc) - start).total_seconds() / 60.0
 
 
@@ -318,8 +318,9 @@ def send_asks(repo, token, number, comments, seats, day, rnd, question, quotes=(
 
 
 def finish_round1(repo, token, number, comments, seats, day):
-    if "grok" not in seats and not any("Grok sat out" in (c.get("body") or "") for c in comments):
-        note = "Grok sat out: usage is at or over 95%, or unread."
+    if "grok" not in seats and not any((c.get("body") or "").startswith("One asked seat sat out.")
+                                       for c in comments):
+        note = "One asked seat sat out."
         pr.post_comment(repo, number, token, note)
         comments.append({"body": note, "author_association": "MEMBER"})
     send_asks(repo, token, number, comments, seats, day, 1, Q1)
@@ -332,8 +333,8 @@ def finish_round1(repo, token, number, comments, seats, day):
     return False
 
 
-def finish_round2(repo, token, number, comments, seats, day):
-    quotes = round1_replies(comments, seats)
+def finish_round2(repo, token, number, comments, seats, day, quote_seats=None):
+    quotes = round1_replies(comments, quote_seats or seats)
     if not mark_in(comments, ROUND2):
         body = "%s\nRound 2. %s" % (ROUND2, Q2)
         if quotes:
@@ -385,13 +386,12 @@ def run(now=None, repo=None, token=None):
         pr.post_comment(repo, number, token, "%s\n%s" % (SKIP, LATE_SKIP))
         print(LATE_SKIP)
         return 0
-    if usage.both_near_limit(status) and not mark_in(comments, ROUND1) and not any(
+    if usage.both_near_limit(status, local) and not mark_in(comments, ROUND1) and not any(
             seat_asked(comments, seat, 1) for seat in wake.SEATS):
-        pr.post_comment(repo, number, token,
-                        "%s\nSkipped today: Claude and GPT are both near their limits." % SKIP)
-        print("Skipped the day: Claude and GPT are both near their limits.")
+        pr.post_comment(repo, number, token, "%s\nSkipped today." % SKIP)
+        print("Skipped today.")
         return 0
-    seats = asked_seats(comments) or woken_seats(status)
+    seats = asked_seats(comments) or woken_seats(status, local)
     posted_round1 = False
     if not mark_in(comments, ROUND1) or any(not seat_asked(comments, seat, 1) for seat in seats) or (
             os.environ.get("OPENROUTER_API_KEY", "").strip() and not cheap_done(comments, 1)):
@@ -401,12 +401,14 @@ def run(now=None, repo=None, token=None):
     if posted_round1:
         return 0
     clock_ready = local.hour >= 12 and round1_age_minutes(comments, local) >= ANSWER_MINUTES
+    quote_seats = [seat for seat in wake.SEATS if seat_asked(comments, seat, 1)] or list(seats)
+    live = [seat for seat in seats if seat in woken_seats(status, local)]
     if (mark_in(comments, ROUND1) or any(seat_asked(comments, seat, 1) for seat in seats)) and (
             not mark_in(comments, ROUND2)
-            or any(not seat_asked(comments, seat, 2) for seat in seats)
+            or any(not seat_asked(comments, seat, 2) for seat in live)
             or not mark_in(comments, CHECKLIST)):
         if all_answered(comments, seats) or clock_ready or mark_in(comments, ROUND2):
-            finish_round2(repo, token, number, comments, seats, day)
+            finish_round2(repo, token, number, comments, live, day, quote_seats)
             print("Posted round 2 on issue #%s." % number)
     return 0
 

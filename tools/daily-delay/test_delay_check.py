@@ -1,7 +1,9 @@
 """Offline tests for the daily delay check. Run: python3 tools/daily-delay/test_delay_check.py"""
+import io
 import os
 import sys
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -122,8 +124,10 @@ class Tests(unittest.TestCase):
 
     def run_at(self, when):
         self.fake.stamp = when.strftime("%Y-%m-%dT%H:%M:%SZ")
-        return delay_check.run(now=when, repo="Sky-High-Infinite-Techwork/Questing",
-                               token="test-token")
+        self.stdout = io.StringIO()
+        with redirect_stdout(self.stdout):
+            return delay_check.run(now=when, repo="Sky-High-Infinite-Techwork/Questing",
+                                   token="test-token")
 
     def comments(self, number=50):
         return self.fake.comments.get(number, [])
@@ -158,16 +162,29 @@ class Tests(unittest.TestCase):
         self.assertIn("Ask for Duet", joined)
         self.assertIn("Ask for Dot", joined)
         self.assertNotIn("Ask for Grok", joined)
-        self.assertIn("Grok sat out", joined)
+        self.assertIn("One asked seat sat out.", joined)
+        self.assertNotIn("95%", joined)
+        self.assertNotIn("Grok sat out", joined)
+        self.assertNotIn("95%", self.stdout.getvalue())
+        self.assertNotIn("capped", self.stdout.getvalue().lower())
 
     def test_both_near_limit_skips_the_day(self):
         self.fake.status = BOTH_NEAR
         self.assertTrue(usage.both_near_limit(BOTH_NEAR))
         self.run_at(MORNING)
         joined = "\n".join(self.bodies())
-        self.assertIn("Skipped today", joined)
+        self.assertIn("Skipped today.", joined)
+        self.assertNotIn("Claude", joined)
+        self.assertNotIn("GPT", joined)
+        self.assertNotIn("near their limits", joined)
         self.assertNotIn("Ask for Duet", joined)
         self.assertNotIn(delay_check.ROUND2, joined)
+        out = self.stdout.getvalue()
+        self.assertIn("Skipped today.", out)
+        self.assertNotIn("Claude", out)
+        self.assertNotIn("GPT", out)
+        self.assertNotIn("near their limits", out)
+        self.assertNotIn("95%", out)
 
     def test_round_two_when_every_asked_seat_has_answered(self):
         self.run_at(MORNING)
@@ -361,6 +378,54 @@ class Tests(unittest.TestCase):
         self.run_at(MORNING)
         joined = "\n".join(self.bodies())
         self.assertIn("> [cheap-ask] Review wait is the delay.", joined)
+
+    def test_expired_snapshots_do_not_skip_after_reset(self):
+        # Available rows stay. Expired high snapshots remain after the reset.
+        self.fake.status = (
+            "| Claude | available | x | y | z |\n"
+            "| GPT | available | x | y | z |\n"
+            "| Grok | available | x | y | z |\n"
+            "| Claude, weekly, all models | 96% | 2026-12-25 15:00 | 2026-12-24 13:18 |\n"
+            "| GPT, weekly, Codex | 97% | 2026-12-25 23:00 | 2026-12-24 15:57 |\n"
+            "| Grok, weekly, shared plan | 6.3% | later | now |"
+        )
+        self.assertFalse(usage.both_near_limit(self.fake.status, MORNING))
+        self.run_at(MORNING)
+        self.assertIn("Ask for Duet", "\n".join(self.bodies()))
+        self.assertFalse(any(b.startswith(delay_check.SKIP) for b in self.bodies()))
+
+    def test_stopped_seat_does_not_get_round_two(self):
+        self.run_at(MORNING)
+        self.fake.status = GROK_OVER
+        for tag in ("Duet", "Dot", "Grok"):
+            self.fake.comments[50].append(reply(tag))
+        self.run_at(MORNING)
+        joined = "\n".join(self.bodies())
+        self.assertIn("Ask for Duet. Daily delay check 2026-12-28. Round 2.", joined)
+        self.assertNotIn("Ask for Grok. Daily delay check 2026-12-28. Round 2.", joined)
+        self.assertIn("> [Grok] Slow reviews.", joined)
+        self.run_at(NOON)
+        self.assertEqual(sum(1 for b in self.bodies() if b.startswith(delay_check.ROUND2)), 1)
+
+    def test_stopped_seat_is_skipped_on_the_noon_round_two(self):
+        self.run_at(MORNING)
+        self.fake.status = GROK_OVER
+        self.run_at(NOON)
+        joined = "\n".join(self.bodies())
+        self.assertIn("Ask for Duet. Daily delay check 2026-12-28. Round 2.", joined)
+        self.assertIn("Ask for Dot. Daily delay check 2026-12-28. Round 2.", joined)
+        self.assertNotIn("Ask for Grok. Daily delay check 2026-12-28. Round 2.", joined)
+
+    def test_delayed_recovery_waits_after_the_last_round_one_ask(self):
+        self.fake.fail_on_write = 3
+        with self.assertRaises(delay_check.pr.Refused):
+            self.run_at(MORNING)
+        self.run_at(NOON)
+        self.run_at(NOON)
+        self.assertFalse(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
+        later = datetime(2026, 12, 28, 20, 5, tzinfo=timezone.utc)  # 1:05 PM MT
+        self.run_at(later)
+        self.assertTrue(any(b.startswith(delay_check.ROUND2) for b in self.bodies()))
 
 
 if __name__ == "__main__":
