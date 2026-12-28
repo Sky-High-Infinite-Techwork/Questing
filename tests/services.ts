@@ -1,12 +1,11 @@
 // One isolated provider set per test. Only the test gets the controls and receipts.
 import { createTestTexts, type Text } from "../server/src/services/sms/texts.ts";
-import type { IdCheckResult, Services } from "../server/src/services/slots.ts";
-
-type Hold = {
-  cents: number;
-  state: "held" | "captured" | "released";
-  paidTo?: string;
-};
+import {
+  ServiceRefusal,
+  type Hold,
+  type IdCheckResult,
+  type Services,
+} from "../server/src/services/slots.ts";
 
 type FakeIdCheck = {
   person: string;
@@ -35,10 +34,20 @@ export function fakeServices() {
     });
   }
 
+  function invalid(message: string) {
+    return new ServiceRefusal("invalid", message);
+  }
+
   function lookup(id: string) {
     const hold = holds.get(id);
-    if (!hold) throw new Error("unknown hold");
+    if (!hold) throw invalid("unknown hold");
     return hold;
+  }
+
+  /** Gives a copy, so a caller can't change the saved hold. */
+  function snapshot(id: string) {
+    const hold = holds.get(id);
+    return hold ? { ...hold } : null;
   }
 
   function newestIdCheck(person: string) {
@@ -51,37 +60,42 @@ export function fakeServices() {
     payments: {
       hold: (key, cents) =>
         call("payments", () => {
-          if (!key.trim()) throw new Error("missing hold key");
-          if (!Number.isSafeInteger(cents) || cents <= 0) throw new Error("invalid cents");
+          if (!key.trim()) throw invalid("missing hold key");
+          if (!Number.isSafeInteger(cents) || cents <= 0) throw invalid("invalid cents");
           const id = "hold:" + key;
           const previous = holds.get(id);
-          if (!previous) holds.set(id, { cents, state: "held" });
-          else if (previous.state === "released") throw new Error("hold released");
-          else if (previous.cents !== cents) throw new Error("hold amount changed");
+          if (!previous) holds.set(id, { id, cents, state: "held" });
+          else if (previous.cents !== cents) throw invalid("hold amount changed");
+          else if (previous.state !== "held" && previous.state !== "captured") {
+            throw new ServiceRefusal(previous.state, "hold " + previous.state);
+          }
           return id;
         }),
       capture: (id) =>
         call("payments", () => {
-          const hold = lookup(id);
-          if (hold.state === "released") throw new Error("hold released");
-          hold.state = "captured";
+          const { cents, state } = lookup(id);
+          if (state === "captured") return;
+          if (state !== "held") throw new ServiceRefusal(state, "hold " + state);
+          holds.set(id, { id, cents, state: "captured", paidTo: null });
         }),
       release: (id) =>
         call("payments", () => {
-          const hold = lookup(id);
-          if (hold.state === "captured") throw new Error("hold captured");
-          hold.state = "released";
+          const { cents, state } = lookup(id);
+          if (state === "captured") throw new ServiceRefusal(state, "hold captured");
+          if (state === "held") holds.set(id, { id, cents, state: "released" });
         }),
       payout: (id, worker) =>
         call("payments", () => {
           const hold = lookup(id);
-          if (hold.state !== "captured") throw new Error("funds not captured");
-          if (!worker.trim()) throw new Error("missing worker");
+          if (hold.state !== "captured") throw invalid("funds not captured");
+          if (!worker.trim()) throw invalid("missing worker");
           if (hold.paidTo === worker) return;
-          if (hold.paidTo !== undefined) throw new Error("already paid");
-          hold.paidTo = worker;
+          if (hold.paidTo !== null) throw invalid("already paid");
+          holds.set(id, { ...hold, paidTo: worker });
           payouts.push({ id, worker, cents: hold.cents });
         }),
+      findHold: (key) => call("payments", () => snapshot("hold:" + key)),
+      readHold: (id) => call("payments", () => snapshot(id)),
     },
     sms: {
       sendCode: (phone, code) => call("sms", () => sms.sendCode(phone, code)),
