@@ -121,6 +121,10 @@ export function appConfig(env: Env): ExpoConfig {
         // The sign-in is kept without asking for a face or a finger.
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT",
+        // expo-network brings this one to read the phone's address. The app only asks if there is signal.
+        "android.permission.ACCESS_WIFI_STATE",
+        // expo-background-task's library brings this one for long jobs. The app's are short.
+        "android.permission.FOREGROUND_SERVICE",
         // expo-notifications brings this one. It tells an app which link or ad it was installed from.
         "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE",
         ...badgePermissions,
