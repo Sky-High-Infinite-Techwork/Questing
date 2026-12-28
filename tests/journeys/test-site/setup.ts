@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 
-import { freePort, waitUntil } from "../wait.ts";
+import { anyPort, whenAnswering } from "../built-server.ts";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const setupFile = join(repo, "server/deploy/test/render.yaml");
@@ -84,30 +84,18 @@ export async function withSite(
   settings: Settings,
   visit: (url: string) => Promise<void>,
 ): Promise<void> {
-  const port = String(await freePort());
-  let log = "";
   // Its own process group, so stopping it also stops what npm started.
   const site = spawn("sh", ["-c", readSetup().startCommand], {
     cwd: repo,
-    env: { ...settings, NODE_ENV: "production", PORT: port },
+    env: { ...settings, NODE_ENV: "production", PORT: anyPort },
     detached: true,
   });
-  for (const output of [site.stdout, site.stderr]) {
-    output.on("data", (text: Buffer) => (log += text.toString()));
-  }
   const stop = () => {
     if (site.pid !== undefined && site.exitCode === null) process.kill(-site.pid, "SIGKILL");
   };
   process.once("exit", stop);
   try {
-    const url = `http://127.0.0.1:${port}`;
-    await waitUntil("the test site to start", 60_000, async () => {
-      if (site.exitCode !== null) throw new Error(`The test site stopped.\n${log}`);
-      return fetch(url + readSetup().healthCheckPath).then(
-        ({ ok }) => ok,
-        () => false,
-      );
-    });
+    const { url } = await whenAnswering("The test site", site, readSetup().healthCheckPath);
     await visit(url);
   } finally {
     process.off("exit", stop);
