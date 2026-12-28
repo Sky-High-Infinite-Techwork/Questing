@@ -17,7 +17,7 @@ One issue, or one comment on the existing incident issue, that says in plain wor
 4. Write the note in plain short sentences:
    - What broke.
    - What users see.
-   - Which change likely caused it, with the PR link.
+   - Which change likely caused it, with the PR link. This is a guess until it is proven: see "Fix the cause, not the symptom" in START-HERE.md.
    - The recommended fix, or undo by reverting that PR.
    - The run link.
 5. Never paste secrets, keys or private user data.

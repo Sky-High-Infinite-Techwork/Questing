@@ -172,9 +172,9 @@ Source: [the $35,000 GitHub bill](https://cellcog.ai/blog/ai-coding-agents-35000
 A test that sometimes fails for no real reason kicks PRs out of the merge queue. The queue then reruns everything behind it.
 
 - Maestro end-to-end tests stay out of the required merge queue checks. Run them on the section PR into main, or nightly.
-- If a queue run fails, rerun it once.
-- If it passes the second time, mark the test flaky and open an issue. Then fix it.
-- Never rerun more than once to get a pass.
+- If a queue run fails, find the cause first. A rerun can help find the cause, but it never counts as a pass until the cause is proven.
+- If the cause can't be proven, open a job, and hold the affected change until the cause is proven and the required checks pass. Other work keeps moving.
+- See "Fix the cause, not the symptom" in [START-HERE.md](START-HERE.md).
 
 Sources: [Trunk on flaky tests and merge queues](https://trunk.io/blog/stop-flaky-tests-from-sabotaging-your-merge-queue), [GitHub merge queue docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
 
