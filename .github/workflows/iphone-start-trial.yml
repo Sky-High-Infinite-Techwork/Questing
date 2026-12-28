@@ -17,9 +17,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        turn: [1, 2, 3, 4]
-        # at-once: as main does now. calm: as section/accounts does. busy: calm first, then this many programs that only use the processor.
-        start: [at-once, calm, busy-80, busy-250]
+        turn: [1, 2, 3]
+        # Calm first. busy: then this many programs that only use the processor, from the start.
+        # late: the same, but only once the driver is up, just before it asks which app is open.
+        start: [busy-150, late-150, late-400]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       MAESTRO_VERSION: 2.14.0
@@ -59,13 +60,21 @@ jobs:
           if [[ "$START" == busy-* ]]; then
             for ((n = 0; n < ${START#busy-}; n++)); do yes > /dev/null & done
           fi
+          if [[ "$START" == late-* ]]; then
+            (
+              until grep -rqs 'testHttpServer.*started' ~/.maestro/tests ~/Library/Logs/maestro "$TMPDIR" --include='*.log'; do sleep 0.2; done
+              echo "TRIAL load added $(date -u +%T)"
+              for ((n = 0; n < ${START#late-}; n++)); do yes > /dev/null & done
+            ) &
+          fi
           sysctl -n hw.ncpu
           echo "TRIAL start $(date -u +%T) $(sysctl -n vm.loadavg)"
           result=passed
           maestro --device "$PHONE" test "$RUNNER_TEMP/open.yaml" || result=failed
           echo "TRIAL $START $result $(date -u +%T) $(sysctl -n vm.loadavg)"
-          killall yes 2> /dev/null || true
+          killall yes > /dev/null 2>&1 || true
           find ~/.maestro ~/Library/Logs/maestro -type f 2> /dev/null | head -40
           echo "TRIAL what the driver logged"
-          find ~/.maestro/tests ~/Library/Logs/maestro -type f -name '*.log' -exec grep -hE 'request: |Failed to get list|unreachable|IPCTimeout|Test Case|Executed|RUNNING|COMPLETED|FAILED' {} + 2> /dev/null | cut -c1-400 | sort -u | head -80
+          find ~/.maestro/tests ~/Library/Logs/maestro -type f -name '*.log' -exec grep -hE 'request: |Failed to get list|unreachable|IPCTimeout|Test Case|Executed|RUNNING|COMPLETED|FAILED' {} + 2> /dev/null | cut -c1-400 | sort -u > "$RUNNER_TEMP/driver.txt" || true
+          grep -vE 'MTLCompiler|SplashBoard|DeletionRequest|WorkspaceTransition' "$RUNNER_TEMP/driver.txt" | sed -n '1,80p'
           [ "$result" = passed ]
