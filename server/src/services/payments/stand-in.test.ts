@@ -169,6 +169,17 @@ await test("a payment that was taken can't run out", async () => {
   await payments.payout(id, "worker");
 });
 
+await test("ending a hold that isn't there fails every call, so a typo can't hide", async () => {
+  const { payments, controls, history } = setUp();
+  await payments.hold("job", 100);
+  controls.push({ do: "expire", hold: "job" });
+  for (let n = 0; n < 2; n += 1) {
+    await assert.rejects(payments.capture("hold:job"), /no hold to end: job/);
+    await assert.rejects(payments.findHold("job"), /no hold to end: job/);
+  }
+  assert.deepEqual(history(), ["held"]);
+});
+
 await test("a key that keeps failing holds nothing, and a second key makes one hold", async () => {
   const { payments, controls, history } = setUp();
   controls.push({ do: "repeat_error", key: "job" });

@@ -14,7 +14,7 @@ export type PaymentControl =
   | { readonly do: "lose_next_reply"; readonly call: keyof Payments }
   /** Fail every hold with this key and do nothing, like a provider that saved an error for it. */
   | { readonly do: "repeat_error"; readonly key: string }
-  /** End this hold as if it ran out. Only an open hold can run out. */
+  /** End this hold as if it ran out. Only an open hold can run out. An unknown one is a mistake. */
   | { readonly do: "expire"; readonly hold: string };
 
 /** Gives the controls that were added since it was last asked. */
@@ -25,6 +25,8 @@ export function createTestPayments(
   takeControls: TakeControls = () => [],
 ): Payments {
   const waiting: PaymentControl[] = [];
+  // Once a control names a hold that isn't there, every call fails, so a typo can't hide.
+  let mistake: Error | null = null;
 
   /** Says whether a control is waiting for this call, and uses it up. */
   function spend(
@@ -39,9 +41,12 @@ export function createTestPayments(
 
   async function answer<T>(call: keyof Payments, work: () => Promise<T>): Promise<T> {
     for (const control of await takeControls()) {
-      if (control.do === "expire") await expire(control.hold);
-      else waiting.push(control);
+      if (control.do !== "expire") waiting.push(control);
+      else if (!(await expire(control.hold))) {
+        mistake = new Error("no hold to end: " + control.hold);
+      }
     }
+    if (mistake) throw mistake;
     if (spend("go_down_next", call)) throw new Error("payments are down");
     if (!spend("lose_next_reply", call)) return work();
     // A lost no looks the same as a lost yes.
