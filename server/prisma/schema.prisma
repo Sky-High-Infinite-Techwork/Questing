@@ -141,6 +141,8 @@ model Session {
   accountId  String   @db.Uuid
   account    Account  @relation(fields: [accountId], references: [id])
   tokenHash  String   @unique
+  /// The hash of the key that can only end this session. Null for sessions older than the key.
+  endKeyHash String?  @unique
   /// Null while push is off on this device.
   pushToken  String?
   createdAt  DateTime @default(now()) @db.Timestamptz(3)

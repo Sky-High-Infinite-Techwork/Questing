@@ -32,6 +32,15 @@ test("a code is exactly six digits, and keeps a leading zero", () => {
   }
 });
 
+test("signing in gives the phone an end key, and still works from a server that has none yet", () => {
+  const signedIn = { accountId: "5f0c2f3e-7f0b-4a55-9d55-0f6b0c1d2e3f", sessionToken: "token" };
+  for (const { output } of [signUp, logIn]) {
+    assert.equal(output.parse({ ...signedIn, endKey: "key" }).endKey, "key");
+    assert.equal(output.safeParse(signedIn).success, true);
+    assert.equal(output.safeParse({ ...signedIn, endKey: "" }).success, false);
+  }
+});
+
 test("onboarding can skip the emergency contact", () => {
   assert.equal(finishOnboarding.input.safeParse(answers).success, true);
   assert.equal(
