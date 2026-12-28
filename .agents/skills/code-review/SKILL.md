@@ -19,6 +19,7 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    - The change does what the plan and the PR say.
    - It stays in scope. Extra changes are a finding.
    - Tests cover behavior, and no test was weakened, skipped or deleted.
+   - For a fix, check the evidence for the cause, not only that the tests are green.
    - No debug leftovers, dead code or copied code that should be shared.
    - The next change is not made harder.
    - Anything people will see that the design doesn't show has a design note in Questing-Ops. See "Changes the design doesn't show" in START-HERE.md. A missing note is a finding, and so is `Design note: pending` on a PR into main.
