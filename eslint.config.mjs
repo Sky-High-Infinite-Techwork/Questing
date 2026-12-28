@@ -40,7 +40,8 @@ export default defineConfig([
       "no-restricted-syntax": [
         "error",
         {
-          selector: "JSXOpeningElement[name.name='TextInput']",
+          selector:
+            ":matches(ImportSpecifier[imported.name='TextInput']:not([local.name='TextInput']), JSXOpeningElement[name.name='TextInput'], JSXMemberExpression[property.name='TextInput'])",
           message: "Use TypedInput from app/ui/typed-input.tsx, so no typed letter gets lost.",
         },
       ],
