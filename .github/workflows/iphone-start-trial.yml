@@ -1,0 +1,71 @@
+# A short trial for issue 373, on this branch only. It never goes to main.
+# Does the simulated iPhone stop answering "which app is open?" because the Mac is too busy?
+name: iPhone start trial
+on:
+  push:
+    branches: [claude/project-thread-qt71em]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  trial:
+    name: ${{ matrix.start }} ${{ matrix.turn }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        turn: [1, 2, 3, 4]
+        # at-once: as main does now. calm: as section/accounts does. busy: calm first, then this many programs that only use the processor.
+        start: [at-once, calm, busy-80, busy-250]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      MAESTRO_VERSION: 2.14.0
+      MAESTRO_SHA256: 8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500
+      MAESTRO_CLI_NO_ANALYTICS: '1'
+      MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: 'true'
+      MAESTRO_DRIVER_STARTUP_TIMEOUT: '240000'
+      START: ${{ matrix.start }}
+    steps:
+      - name: Install Maestro
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_arm64" >> "$GITHUB_ENV"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
+          echo "$MAESTRO_SHA256  $RUNNER_TEMP/maestro.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+      - name: Start the phone
+        run: |
+          id=$(xcrun simctl create Journey "iPhone 17" com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id" > /dev/null
+          echo "TRIAL booted $(sysctl -n vm.loadavg)"
+          if [ "$START" != at-once ]; then
+            xcrun simctl spawn "$id" launchctl disable user/foreground/com.apple.apsd
+            xcrun simctl spawn "$id" launchctl bootout user/foreground/com.apple.apsd
+            sudo mdutil -a -i off
+            for _ in {1..30}; do
+              [ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt 12 ] && break
+              sleep 10
+            done
+            echo "TRIAL calmed $(sysctl -n vm.loadavg)"
+          fi
+          echo "PHONE=$id" >> "$GITHUB_ENV"
+      - name: Open one app
+        run: |
+          printf 'appId: com.apple.Preferences\n---\n- launchApp\n- assertVisible: General\n' > "$RUNNER_TEMP/open.yaml"
+          if [[ "$START" == busy-* ]]; then
+            for ((n = 0; n < ${START#busy-}; n++)); do yes > /dev/null & done
+          fi
+          sysctl -n hw.ncpu
+          echo "TRIAL start $(date -u +%T) $(sysctl -n vm.loadavg)"
+          result=passed
+          maestro --device "$PHONE" test "$RUNNER_TEMP/open.yaml" || result=failed
+          echo "TRIAL $START $result $(date -u +%T) $(sysctl -n vm.loadavg)"
+          killall yes 2> /dev/null || true
+          find ~/.maestro ~/Library/Logs/maestro -type f 2> /dev/null | head -40
+          echo "TRIAL what the driver logged"
+          find ~/.maestro/tests ~/Library/Logs/maestro -type f -name '*.log' -exec grep -hE 'request: |Failed to get list|unreachable|IPCTimeout|Test Case|Executed|RUNNING|COMPLETED|FAILED' {} + 2> /dev/null | cut -c1-400 | sort -u | head -80
+          [ "$result" = passed ]
