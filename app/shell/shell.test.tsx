@@ -13,8 +13,28 @@ jest.mock(
   () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
 );
 
+// Someone is signed in, and there is no signal.
+const mockSaved = {
+  session: { accountId: "5f0c2f3e-7f0b-4a55-9d55-0f6b0c1d2e3f", sessionToken: "rowan-token" },
+  account: {
+    accountId: "5f0c2f3e-7f0b-4a55-9d55-0f6b0c1d2e3f",
+    firstName: "Rowan",
+    town: "Afton",
+    findsWork: true,
+    postsQuests: false,
+    isIdVerified: false,
+  },
+};
+jest.mock("../session/phone-store", () => ({
+  readSaved: () => Promise.resolve(mockSaved),
+  writeSaved: () => Promise.resolve(),
+}));
+
+const homeTitle = "Good morning, Rowan";
+
 beforeEach(() => {
-  jest.useFakeTimers();
+  jest.useFakeTimers({ now: new Date(2027, 0, 14, 9, 30) });
+  jest.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Network request failed"));
 });
 
 afterEach(() => {
@@ -32,7 +52,7 @@ async function openApp({ reduceMotion = false } = {}) {
 
 test("opens on Home, with the four tabs in the design's order", async () => {
   await openApp();
-  expect(screen.getByRole("header", { name: "Home" })).toBeVisible();
+  expect(screen.getByRole("header", { name: homeTitle })).toBeVisible();
   expect(screen.getAllByRole("tab").map((tab) => tab.props.accessibilityLabel as string)).toEqual([
     "Home",
     "Map",
@@ -50,10 +70,25 @@ test.each(["Map", "Quests", "Profile"])("tapping %s opens it and marks it", asyn
   expect(screen.getByRole("tab", { name: "Home" })).not.toBeSelected();
 });
 
+test("Home's next step opens the map", async () => {
+  await openApp();
+  await fireEvent.press(screen.getByRole("button", { name: /Find your first job/ }));
+  expect(screen.getByRole("tab", { name: "Map" })).toBeSelected();
+});
+
+test.each(["Post a quest", "Verify your ID"])("%s opens over the tabs", async (name) => {
+  await openApp();
+  await fireEvent.press(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(1000);
+  });
+  expect(screen.getByText("Coming soon.")).toBeVisible();
+});
+
 test("tapping the tab a person is already on keeps them there", async () => {
   await openApp();
   await fireEvent.press(screen.getByRole("tab", { name: "Home" }));
-  expect(screen.getByRole("header", { name: "Home" })).toBeVisible();
+  expect(screen.getByRole("header", { name: homeTitle })).toBeVisible();
 });
 
 test("Reduce Motion moves the sun without a spring", async () => {

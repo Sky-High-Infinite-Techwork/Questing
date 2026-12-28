@@ -78,7 +78,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.phones == 'true'
     runs-on: macos-26
-    # A slow Mac took 42 minutes (run 52100182938).
+    # Each file of taps takes about a minute to start on the iPhone, so signing up and logging in alone took 26.
     timeout-minutes: 75
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -119,15 +119,14 @@ jobs:
         run: |
           npx expo prebuild --platform ios --no-install
           cd ios && pod install
-      # Signed with no one's name, which needs no account. An app that isn't signed at all can't use the
-      # phone's secure store.
       - name: Build the iPhone app
         working-directory: app/ios
+        # Signed for this Mac only, which needs no account. The phone's secure store refuses an unsigned app.
         run: |
           workspace=$(ls -d ./*.xcworkspace)
           xcodebuild -workspace "$workspace" -scheme "$(basename "$workspace" .xcworkspace)" \
             -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO \
             build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { grep -E 'error:|\*\* BUILD' "$RUNNER_TEMP/xcodebuild.log" | head -50; tail -60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
           echo "APP_FILE=$(ls -d "$RUNNER_TEMP"/build/Build/Products/Release-iphonesimulator/*.app)" >> "$GITHUB_ENV"
       - name: Install Maestro
@@ -147,6 +146,19 @@ jobs:
             sleep 2
           done
           wait $boot || { echo "::error::The phone didn't start."; exit 1; }
+          # The phone can't reach Apple's push service here, so it tried again 15 times a second and kept most
+          # of a processor busy. No journey gets a real push message.
+          xcrun simctl spawn "$id" launchctl disable user/foreground/com.apple.apsd
+          xcrun simctl spawn "$id" launchctl bootout user/foreground/com.apple.apsd
+          # The Mac doesn't need to index the files it just built.
+          sudo mdutil -a -i off
+          # A new phone starts everything it comes with, about 25 widgets too, and a busy Mac loses taps. It calms
+          # down by itself. The journeys start anyway after 5 minutes, because their own checks decide.
+          for _ in {1..30}; do
+            sysctl -n vm.loadavg
+            [ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt 12 ] && break
+            sleep 10
+          done
           echo "PHONE=$id" >> "$GITHUB_ENV"
       - name: Run the journeys
         run: npm run journeys:phone --workspace tests -- iphone "$PHONE" "$APP_FILE" "$RUNNER_TEMP/proof"

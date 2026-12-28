@@ -1,11 +1,11 @@
 // The one address the app sends actions to: POST /actions/<name>.
+import { createFindPerson } from "../../../src/accounts/sessions.ts";
 import { answerAction, type ActionSetup } from "../../../src/actions/answer.ts";
 import { actions, clock, db } from "../../setup.ts";
 
 const setup: ActionSetup = {
   actions,
-  // Accounts replaces this with the real session lookup. Until then no one is signed in.
-  findPerson: () => Promise.resolve(null),
+  findPerson: createFindPerson(db, clock),
   db,
   clock,
 };

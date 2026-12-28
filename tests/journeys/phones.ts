@@ -27,6 +27,8 @@ export interface Phone {
   readonly setNetwork: (isOn: boolean) => void;
   readonly setLook: (look: "light" | "dark") => void;
   readonly screenshot: (file: string) => void;
+  /** A picture made small enough to print in the run's log. Undefined where the machine can't. */
+  readonly smallPicture: (file: string) => Buffer | undefined;
   /** False when the simulated phone itself stopped, which is never the app's fault. */
   readonly isOn: () => boolean;
   /** What the phone itself logged. Empty where Maestro already saves it. */
@@ -57,6 +59,8 @@ export const phones = {
       },
       installFresh: () => {
         simctl("uninstall", appId);
+        // An iPhone keeps an app's secure store when the app is taken off.
+        simctl("keychain", "reset");
         simctl("install", app);
       },
       openApp: () => {
@@ -72,6 +76,12 @@ export const phones = {
       },
       screenshot: (file) => {
         simctl("io", "screenshot", file);
+      },
+      smallPicture: (file) => {
+        const small = `${file}.jpg`;
+        const jpeg = ["-s", "format", "jpeg", "-s", "formatOptions", "40"];
+        run("sips", ...jpeg, "--resampleHeightWidthMax", "600", file, "--out", small);
+        return readFileSync(small);
       },
       isOn: () => run("xcrun", "simctl", "list", "devices", "booted").includes(device),
       log: () => "",
@@ -123,6 +133,7 @@ export const phones = {
       screenshot: (file) => {
         writeFileSync(file, adb("exec-out", "screencap", "-p"));
       },
+      smallPicture: () => undefined,
       isOn: () => run("adb", "devices").includes(`${device}\tdevice`),
       log: () => adb("logcat", "-d").toString(),
       whyAppStopped: () => {

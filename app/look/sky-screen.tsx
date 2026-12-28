@@ -5,8 +5,8 @@ import type { ReactNode } from "react";
 import {
   Animated,
   Platform,
+  RefreshControl,
   StyleSheet,
-  type TextStyle,
   useAnimatedValue,
   useWindowDimensions,
   View,
@@ -26,14 +26,6 @@ const SMALL = 0.773;
 /** The bar folds between these two scroll distances. */
 const FOLDING = [4, 60];
 
-/** For white words over the sky: keeps them clear when the sun or moon passes behind. */
-export const skyWords: TextStyle = {
-  color: "#FFFFFF",
-  textShadowColor: "rgba(3, 12, 34, 0.95)",
-  textShadowOffset: { width: 0, height: 0 },
-  textShadowRadius: 4,
-};
-
 interface Props {
   weather: Weather;
   /** The left and right ends of the top bar. */
@@ -47,6 +39,8 @@ interface Props {
   endSpace: number;
   /** Set while the screen is out of sight. */
   isPaused: boolean;
+  /** Lets a person pull the screen down to load it again. The spinner stays up until it is done. */
+  refresh?: { isRunning: boolean; onPull: () => void } | undefined;
 }
 
 export function SkyScreen({
@@ -57,6 +51,7 @@ export function SkyScreen({
   children,
   endSpace,
   isPaused,
+  refresh,
 }: Props) {
   const { top } = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -67,11 +62,23 @@ export function SkyScreen({
     <View style={styles.screen}>
       {!isPaused && <StatusBar style="light" />}
       <Animated.ScrollView
+        testID="sky screen"
         contentContainerStyle={{ paddingBottom: endSpace }}
         onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrolled } } }], {
           useNativeDriver: true,
         })}
         scrollEventThrottle={16}
+        refreshControl={
+          refresh && (
+            <RefreshControl
+              refreshing={refresh.isRunning}
+              onRefresh={refresh.onPull}
+              tintColor="#FFFFFF"
+              // Below the bar, where the phone's camera does not cover the spinner.
+              progressViewOffset={top + BAR}
+            />
+          )
+        }
       >
         <View style={[styles.valley, { minHeight: top + 366, paddingTop: top + BAR }]}>
           {/* Pulling the screen down past its top shows more sky. */}
