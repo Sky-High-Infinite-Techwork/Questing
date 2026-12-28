@@ -33,6 +33,19 @@ export default defineConfig([
       ],
     },
   },
+  {
+    files: ["server/src/**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}"],
+    ignores: ["server/src/actions/repeat/request.ts", "**/*.test.{ts,tsx,js,jsx,mts,cts,mjs,cjs}"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          property: "$transaction",
+          message: "Use inTransaction from actions/repeat/request.ts for the shared time limits.",
+        },
+      ],
+    },
+  },
   { rules: { "no-empty": ["error", { allowEmptyCatch: false }] } },
   prettier,
 ]);
