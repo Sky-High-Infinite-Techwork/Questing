@@ -5,15 +5,21 @@ import { isServiceTown } from "@questing/shared/service-area";
 
 import type { PrismaClient } from "../../prisma/generated/client.ts";
 import { registerActions, type RegisteredActions } from "../actions/handlers.ts";
+import { refuse } from "../actions/refuse.ts";
 import { inTransaction } from "../actions/repeat/request.ts";
 
 export function createOnboardingActions(db: PrismaClient): RegisteredActions {
+  /** Null when the account closed right after the server checked who is asking. */
+  const findProfile = (accountId: string) => db.profile.findUnique({ where: { accountId } });
+
   return registerActions(contracts, {
     joinWaitlist: {
       who: "signed_in",
       kind: "safe",
       run: async ({ town }, { accountId }) => {
-        const { phone } = await db.profile.findUniqueOrThrow({ where: { accountId } });
+        const profile = await findProfile(accountId);
+        if (!profile) return refuse("not_signed_in");
+        const { phone } = profile;
         await db.waitlistEntry.upsert({
           where: { phone },
           create: { phone, town },
@@ -42,8 +48,8 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
           };
         }
         const contact = answers.emergencyContact;
-        await inTransaction(db, async (tx) => {
-          const { phone } = await tx.profile.update({
+        const isSaved = await inTransaction(db, async (tx) => {
+          const [profile] = await tx.profile.updateManyAndReturn({
             where: { accountId },
             data: {
               town,
@@ -56,9 +62,12 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
               emergencyRelationship: contact?.relationship ?? null,
             },
           });
+          if (!profile) return false;
           // Questing is open where they live, so there is nothing left to text them about.
-          await tx.waitlistEntry.deleteMany({ where: { phone } });
+          await tx.waitlistEntry.deleteMany({ where: { phone: profile.phone } });
+          return true;
         });
+        if (!isSaved) return refuse("not_signed_in");
         return { ok: true, data: { accountId } };
       },
     },
@@ -66,8 +75,9 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
       who: "signed_in",
       kind: "read",
       run: async (_input, { accountId }) => {
-        const { firstName, town, findsWork, postsQuests, idVerifiedAt } =
-          await db.profile.findUniqueOrThrow({ where: { accountId } });
+        const profile = await findProfile(accountId);
+        if (!profile) return refuse("not_signed_in");
+        const { firstName, town, findsWork, postsQuests, idVerifiedAt } = profile;
         const isIdVerified = idVerifiedAt !== null;
         return {
           ok: true,
