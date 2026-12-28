@@ -27,6 +27,9 @@ export type PaymentControl =
 /** Gives the controls that were added since it was last asked. It is never asked twice at once. */
 export type TakeControls = () => readonly PaymentControl[] | Promise<readonly PaymentControl[]>;
 
+/** The holds were wiped after this call looked, so what it knows is old. Nothing was changed. */
+class NewRound extends Error {}
+
 /** Refuses to start anywhere but on a test site, however it was imported. */
 export function createTestPayments(
   ledger: Ledger,
@@ -36,6 +39,8 @@ export function createTestPayments(
     throw new Error("Pretend payments only work on a test site");
   }
   const waiting: PaymentControl[] = [];
+  // Controls taken before we know which round it is.
+  const arrived: PaymentControl[] = [];
   // Controls taken by a call that may or may not have been saved.
   const unsure: { control: PaymentControl; wasSaved: () => Promise<boolean> }[] = [];
   // Once a control names a hold that isn't there, every call fails, so a typo can't hide. A new
@@ -53,8 +58,12 @@ export function createTestPayments(
     else waiting.push(control);
   }
 
-  /** Drops what was asked for before the holds were wiped. */
-  async function dropOldRound() {
+  /**
+   * Takes the new controls, and drops the older ones if the holds were wiped since. The round is
+   * asked for last. So if a wipe comes later, everything we have is from before it.
+   */
+  async function takeControlsOfRound() {
+    arrived.push(...(await takeControls()));
     const round = await ledger.round?.();
     if (lastRound !== undefined && round !== lastRound) {
       waiting.length = 0;
@@ -63,17 +72,25 @@ export function createTestPayments(
       justWiped = true;
     }
     lastRound = round;
+    waiting.push(...arrived.splice(0));
+  }
+
+  /** Changes a hold, unless the holds were wiped after we took the controls for this call. */
+  function changeInRound(id: string, change: (hold: Hold | null) => Hold | null) {
+    return ledger.change(id, (hold, round) => {
+      if (round !== lastRound) throw new NewRound("the holds were wiped");
+      return change(hold);
+    });
   }
 
   /** Takes the new controls and ends holds. If the ledger fails, the next call tries again. */
   async function takeIn() {
-    await dropOldRound();
+    await takeControlsOfRound();
     for (let next = unsure[0]; next; next = unsure[0]) {
       const used = await next.wasSaved();
       unsure.shift();
       if (!used) waiting.push(next.control);
     }
-    waiting.push(...(await takeControls()));
     for (;;) {
       const next = waiting.find((control) => control.do === "expire");
       if (!next) break;
@@ -102,7 +119,7 @@ export function createTestPayments(
   ) {
     let taken: PaymentControl | undefined;
     try {
-      return await ledger.change(id, (hold) =>
+      return await changeInRound(id, (hold) =>
         change(hold, () => {
           taken = spend("decline_next", call);
           return taken !== undefined;
@@ -116,9 +133,20 @@ export function createTestPayments(
 
   /** One call at a time, from taking its controls to its answer, so none uses another's control. */
   function answer<T>(call: keyof Payments, work: () => Promise<T>): Promise<T> {
-    const turn = lastTurn.then(() => takeTurn(call, work));
+    const turn = lastTurn.then(() => takeTurnInRound(call, work));
     lastTurn = turn.catch(() => undefined);
     return turn;
+  }
+
+  /** Starts over when the holds were wiped halfway, as if the call came after the wipe. */
+  async function takeTurnInRound<T>(call: keyof Payments, work: () => Promise<T>): Promise<T> {
+    for (;;) {
+      try {
+        return await takeTurn(call, work);
+      } catch (error) {
+        if (!(error instanceof NewRound)) throw error;
+      }
+    }
   }
 
   async function takeTurn<T>(call: keyof Payments, work: () => Promise<T>): Promise<T> {
@@ -140,12 +168,12 @@ export function createTestPayments(
   }
 
   function expire(id: string) {
-    return ledger.change(id, (hold) =>
+    return changeInRound(id, (hold) =>
       hold?.state === "held" ? { ...hold, state: "expired" } : hold,
     );
   }
 
-  const read = (id: string) => ledger.change(id, (hold) => hold);
+  const read = (id: string) => changeInRound(id, (hold) => hold);
 
   return {
     hold: (key, cents) =>
@@ -180,7 +208,7 @@ export function createTestPayments(
       }),
     release: (id) =>
       answer("release", async () => {
-        await ledger.change(id, (found) => {
+        await changeInRound(id, (found) => {
           const hold = there(found);
           if (hold.state === "captured") throw new ServiceRefusal("captured", "hold captured");
           return hold.state === "held" ? { ...hold, state: "released" } : hold;

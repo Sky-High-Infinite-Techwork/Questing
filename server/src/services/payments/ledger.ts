@@ -4,7 +4,8 @@ import type { Hold } from "../slots.ts";
 export interface Ledger {
   /**
    * Saves what `change` makes of one hold, while nobody else can touch it, and gives that back.
-   * `change` gets null for a hold that isn't there, and saves nothing when it gives back null.
+   * `change` gets null for a hold that isn't there, and saves nothing when it gives back null. It also
+   * gets the round, which can't end before the hold is saved.
    *
    * - `change` runs at most once for each call, so a ledger never tries it again. If it throws,
    *   nothing is saved and this rejects with the same error.
@@ -13,7 +14,10 @@ export interface Ledger {
    * - Every call ends, by itself or at a time limit, because the next payments call waits for it.
    * - `change` must not call payments. That call would wait for this one forever.
    */
-  change(id: string, change: (hold: Hold | null) => Hold | null): Promise<Hold | null>;
+  change(
+    id: string,
+    change: (hold: Hold | null, round: string | undefined) => Hold | null,
+  ): Promise<Hold | null>;
   /** Differs each time the holds were wiped. Left out when only a restart can wipe them. */
   round?(): Promise<string>;
 }
@@ -37,7 +41,7 @@ export function createMemoryLedger(): Ledger {
     change: (id, change) =>
       new Promise((resolve) => {
         const saved = holds.get(id);
-        const hold = change(saved ? { ...saved } : null);
+        const hold = change(saved ? { ...saved } : null, undefined);
         if (hold) holds.set(id, { ...hold });
         resolve(hold);
       }),

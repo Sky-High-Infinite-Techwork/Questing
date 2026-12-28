@@ -25,7 +25,7 @@ export function newLedger(): Ledger {
   ledgers += 1;
   // Its own names in the one table, so no test sees the holds of another.
   const own = `ledger ${String(ledgers)}: `;
-  return { change: (id, change) => shared.change(own + id, change) };
+  return { ...shared, change: (id, change) => shared.change(own + id, change) };
 }
 
 /** A real Postgres, because the small test database can't run two calls at the same moment. */

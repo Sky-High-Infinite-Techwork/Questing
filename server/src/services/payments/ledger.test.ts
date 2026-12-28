@@ -291,6 +291,28 @@ await withTestSite(async (db, connectAgain) => {
     assert.equal(await read(database, "midway"), null);
   });
 
+  await test("a change that waited for a new round is told the new one", async () => {
+    const gate = "CREATE TRIGGER gate BEFORE INSERT ON test_site.wipe_round";
+    await db.$executeRawUnsafe(`${gate} FOR EACH ROW EXECUTE FUNCTION test_site.wait_at_gate()`);
+    let told: string | undefined;
+    const [reset, change] = await connectAgain().$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(1)`;
+      const resetting = startRound(db, "3b");
+      // The holds are wiped, but the new round isn't there yet.
+      await waitUntilStuck(1);
+      const changing = database.change("waited", (hold, round) => {
+        told = round;
+        return hold;
+      });
+      await waitUntilStuck(2);
+      return [resetting, changing] as const;
+    });
+    assert.equal(await reset, true);
+    await change;
+    assert.equal(told, await database.round?.());
+    await db.$executeRaw`DROP TRIGGER gate ON test_site.wipe_round`;
+  });
+
   /** Keeps a hold in use, like a payment in progress, until `during` has run. */
   async function whileInUse<T>(during: (tx: Prisma.TransactionClient) => Promise<T>) {
     return connectAgain().$transaction(async (tx) => {
@@ -383,5 +405,51 @@ await withTestSite(async (db, connectAgain) => {
     await startRound(db, "8");
     const second = await payments.hold("second", 100);
     assert.equal((await payments.readHold(second))?.state, "held");
+  });
+
+  /** A running server, and a way to start a new round right after its next look at the round. */
+  function serverWithLateWipe() {
+    let wipe: (() => Promise<unknown>) | null = null;
+    const server = runningServer({
+      ...database,
+      round: async () => {
+        const round = await database.round?.();
+        const next = wipe;
+        wipe = null;
+        await next?.();
+        return round ?? "";
+      },
+    });
+    return {
+      ...server,
+      wipeLate: (then: () => Promise<unknown>) => {
+        wipe = then;
+      },
+    };
+  }
+
+  await test("a new round in the middle of a call keeps old controls out of the new holds", async () => {
+    const old: [string, PaymentControl][] = [
+      ["9", { do: "decline_next", call: "hold" }],
+      ["10", { do: "lose_next_reply", call: "hold" }],
+      ["11", { do: "expire", hold: "hold:late" }],
+    ];
+    for (const [round, control] of old) {
+      const { controls, payments, wipeLate } = serverWithLateWipe();
+      await database.change("hold:late", () => held("hold:late"));
+      controls.push(control);
+      wipeLate(() => startRound(db, round));
+      const id = await payments.hold("late", 100);
+      assert.equal((await payments.readHold(id))?.state, "held", control.do);
+    }
+  });
+
+  await test("a new round in the middle of a call keeps what was asked for after it", async () => {
+    const { controls, payments, wipeLate } = serverWithLateWipe();
+    wipeLate(async () => {
+      await startRound(db, "12");
+      controls.push({ do: "decline_next", call: "hold" });
+    });
+    await assert.rejects(payments.hold("after", 100), { reason: "declined" });
   });
 });

@@ -20,7 +20,8 @@ export function createDatabaseLedger(db: PrismaClient): Ledger {
           const [row] = await tx.$queryRaw<{ hold: Hold }[]>`
             SELECT hold FROM test_site.holds WHERE id = ${id}`;
           const before = row?.hold ?? null;
-          made = change(before);
+          // Asked after the hold, because reading the hold is what keeps a wipe out until we are done.
+          made = change(before, await readRound(tx));
           if (!made || isDeepStrictEqual(made, before)) return;
           const name = randomUUID();
           await write(tx, id, made, name);
@@ -40,13 +41,7 @@ export function createDatabaseLedger(db: PrismaClient): Ledger {
         throw error;
       }
     },
-    round: async () => {
-      // Postgres's own mark on the row, because the same round can be asked for twice.
-      const [row] = await db.$queryRaw<{ round: string }[]>`
-        SELECT xmin::text AS round FROM test_site.wipe_round`;
-      if (!row) throw new Error("the test site has no round yet");
-      return row.round;
-    },
+    round: () => readRound(db),
   };
 
   /**
@@ -67,6 +62,14 @@ export function createDatabaseLedger(db: PrismaClient): Ledger {
 /** Locks the id and not its row, because a new hold has no row to lock yet. */
 async function waitForTurn(tx: Prisma.TransactionClient, id: string) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"hold " + id}, 0))`;
+}
+
+/** Postgres's own mark on the row, because the same round can be asked for twice. */
+async function readRound(from: PrismaClient | Prisma.TransactionClient) {
+  const [row] = await from.$queryRaw<{ round: string }[]>`
+    SELECT xmin::text AS round FROM test_site.wipe_round`;
+  if (!row) throw new Error("the test site has no round yet");
+  return row.round;
 }
 
 /** Saves the hold and the name of this save together, so there is never one without the other. */
