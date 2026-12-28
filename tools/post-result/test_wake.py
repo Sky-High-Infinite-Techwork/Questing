@@ -244,6 +244,8 @@ class SendTests(unittest.TestCase):
                 self.assertIn("Still running: %s. This PR can't merge until both simulated phones pass on this head."
                               % " and ".join(r["name"] for r in running), body)
                 self.assertIn("Hold only the probe result until both have passed,", body)
+                self.assertIn('A failed phone is run again only after the builder proves why it failed: see "Fix the '
+                              'cause, not the symptom" in START-HERE.md. Post no probe result then:', body)
                 self.assertTrue(body.endswith(wake.ask_marker("dot", HEAD)))
                 self.refused_again(board)
 

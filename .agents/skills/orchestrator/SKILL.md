@@ -25,11 +25,11 @@ Any seat on any provider can do this job from the repo alone: Ranger (Grok), Dot
 ### Keep the parts list moving
 
 1. Read [PARTS.md](../../../PARTS.md). Note each part, its section, its blocked-by list and the files it owns.
-2. Only after Skyy says GO, make the issues. Make one issue per section, with its finished result at the top. Make each part a sub-issue of its section:
+2. Skyy said GO on Dec 25, 2026, so make any issue that is missing. Make one issue per section, with its finished result at the top. Make each part a sub-issue of its section:
    gh issue create --title "posting P2: post form screens" --body-file part.md --parent <section issue>
    Add the blocked-by links from PARTS.md:
    gh issue edit <part issue> --add-blocked-by <blocker issue>,<blocker issue>
-   Before GO, do not open build issues. You may still fix PARTS.md through a PR.
+   You may fix PARTS.md through a PR.
 3. Check merged blockers. List what is merged into main:
    gh pr list --base main --state merged --limit 100 --json number,title,headRefName
    A section is merged when its section/<short-name> PR into main is merged. A part inside the same section is merged when its part PRs are merged into the section branch.

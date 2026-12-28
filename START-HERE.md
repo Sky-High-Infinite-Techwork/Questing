@@ -296,7 +296,6 @@ Build in whole sections. One section issue covers one whole section of the app, 
 - The section issue closes when the section PR from section/<short-name> into main merges. Then it gets the done label. A part PR merging into the section branch does not close it.
 - The claim, check-ins and handoff note stay on the part issue, not on the PRs.
 - The gate finds the builder from a claim on a linked job issue. A section PR into main links its section issue. If that section issue has no claim, the section PR also puts `Fixes #N` on its own line for a claimed part issue of that section.
-- Until GO, a section can be a design or planning section.
 
 ## Handoff note
 
