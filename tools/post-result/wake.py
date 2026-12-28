@@ -74,9 +74,9 @@ def build_ask(a, phones=()):
                   "Start now, don't wait for them." % " and ".join(phones)]
         if "probe" in a.roles:
             lines[-1] += (" Hold only the probe result until both have passed, and take its lease again first if it "
-                          "ran out. Never fail the probe only because a phone is still running or has failed. A failed "
-                          "phone is run again only after the builder proves why it failed: see \"Fix the cause, not the "
-                          "symptom\" in START-HERE.md. Post no "
+                          "ran out. Never fail the probe only because a phone is still running or has failed. If a "
+                          "phone fails, a rerun can help find the cause, but it never counts as a pass until the cause "
+                          "is proven: see \"Fix the cause, not the symptom\" in START-HERE.md. Post no "
                           "probe result then: the builder runs the phone again or pushes a fix.")
     if a.details:
         # A result, lease or ask marker in here would count as a real one, so it is escaped like post_result.py's notes.
