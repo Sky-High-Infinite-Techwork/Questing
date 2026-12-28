@@ -377,7 +377,7 @@ class SendTests(unittest.TestCase):
                 if re.search("/issues/[789]$", path):
                     return {"number": int(path[-1]), "body": "", "labels": [], "state": "closed", "closed_at": ago(9000)}
                 if "/issues/7/sub_issues" in path:
-                    return [dict(sub, number=9, state=middle[0], state_reason=middle[1])]
+                    return [dict(sub, number=9, **middle)]
                 if "/issues/9/sub_issues" in path:
                     return [dict(sub, number=8, state="closed", state_reason="completed")]
                 if re.search("/issues/[789]/comments", path):
@@ -388,9 +388,10 @@ class SendTests(unittest.TestCase):
         lines = "Builder seat: duet\nBuilder provider: claude"
         part = {"number": 40, "merged_at": ago(90), "head": PART, "body": lines}
         inner = dict(part, body=lines + "\nParts: #7", head=dict(PART, ref="section/y"))
-        # The section names it, or a section inside the section does. The job between them is in any state.
-        states = (("open", None), ("open", "reopened"), ("closed", "completed"), ("closed", "not_planned"))
-        for (parts, body), middle in itertools.product((([part], "Parts: #7"), ([inner], "")), states):
+        # The section names it, or a section inside the section does. The state of the job between them doesn't matter.
+        between = [{"state": "open", "state_reason": None}, {"state": "open", "state_reason": "reopened"},
+                   {"state": "closed", "state_reason": "completed"}, {"state": "closed", "state_reason": "not_planned"}]
+        for parts, body, middle in [([part], "Parts: #7", m) for m in between] + [([inner], "", m) for m in between]:
             board = Nested(parts=parts, risky=True, labels=["wake:dot"], body=body)
             code, out = send(board)
             self.assertEqual(code, 0, out)
