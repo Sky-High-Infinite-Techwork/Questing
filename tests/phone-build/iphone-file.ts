@@ -10,7 +10,7 @@ import { type ConfigInApp, configProblems, differences, type Expected } from "./
  * Every question the iPhone app may put to a person, like asking for their location. A section that
  * needs one adds it here in the same pull request.
  */
-const allowedQuestions: readonly string[] = [];
+const allowedQuestions = ["NSLocationWhenInUseUsageDescription"];
 
 type Values = Readonly<Record<string, unknown>>;
 

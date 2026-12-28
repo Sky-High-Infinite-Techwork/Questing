@@ -1,15 +1,8 @@
-# Opens Profile and waits until the line says there is no signal.
+# Waits on the welcome until the line says there is no signal.
 appId: ${APP_ID}
 ---
-# The app is already open. This only brings it back in front of Maestro's own helper.
-- launchApp:
-    stopApp: false
-- runFlow: ../smoke/first-screen.yaml
-# The iPhone can lose the first tap after an app comes back in front. This one doesn't matter.
-- tapOn: "Home"
-- tapOn:
-    text: "Profile"
-    retryTapIfNoChange: true
-- extendedWaitUntil:
-    visible: "App (.+)( · |, )Server: no signal"
+- runFlow: ../smoke/welcome.yaml
+# On a small phone the line is below the screen.
+- scrollUntilVisible:
+    element: "App (.+)( · |, )Server: no signal"
     timeout: 60000

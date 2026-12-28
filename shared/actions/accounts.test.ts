@@ -32,6 +32,15 @@ test("a code is exactly six digits, and keeps a leading zero", () => {
   }
 });
 
+test("signing in gives the phone an end key, and still works from a server that has none yet", () => {
+  const signedIn = { accountId: "5f0c2f3e-7f0b-4a55-9d55-0f6b0c1d2e3f", sessionToken: "token" };
+  for (const { output } of [signUp, logIn]) {
+    assert.equal(output.parse({ ...signedIn, endKey: "key" }).endKey, "key");
+    assert.equal(output.safeParse(signedIn).success, true);
+    assert.equal(output.safeParse({ ...signedIn, endKey: "" }).success, false);
+  }
+});
+
 test("onboarding can skip the emergency contact", () => {
   assert.equal(finishOnboarding.input.safeParse(answers).success, true);
   assert.equal(
@@ -46,6 +55,16 @@ test("onboarding needs a reason to be here and the promise", () => {
     finishOnboarding.input.safeParse({ ...answers, promiseAccepted: false }).success,
     false,
   );
+});
+
+test("finding work needs a kind of work, and each kind only once", () => {
+  const fits = (change: object) =>
+    finishOnboarding.input.safeParse({ ...answers, ...change }).success;
+  assert.equal(fits({ jobTypes: [] }), false);
+  assert.equal(fits({ jobTypes: ["Yard work", "Yard work"] }), false);
+  assert.equal(fits({ jobTypes: ["Yard work", " Yard work "] }), false);
+  assert.equal(fits({ jobTypes: ["Yard work", "Snow removal"] }), true);
+  assert.equal(fits({ findsWork: false, postsQuests: true, jobTypes: [] }), true);
 });
 
 test("the ID check only opens a secure page", () => {

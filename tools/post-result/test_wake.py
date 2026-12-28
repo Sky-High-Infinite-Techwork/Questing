@@ -5,6 +5,7 @@ import http.client
 import io
 import itertools
 import os
+import re
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,7 @@ def ago(minutes):
 
 
 GREEN = [{"name": n, "status": "completed", "conclusion": "success"} for n in ("soft-checks", "full-checks")]
+PHONES = [{"name": n, "status": "in_progress", "conclusion": None} for n in wake.pr.PHONE_CHECKS]
 IDS = itertools.count(1)
 
 
@@ -34,7 +36,8 @@ def lease(seat, minutes_ago=0):
 
 
 def result(seat, minutes_ago=60, role="critic"):
-    return comment("%s\nSeat: %s\nProvider: gpt\nModel: gpt-6\nVerdict: pass" %
+    return comment("%s\nSeat: %s\nProvider: gpt\nModel: gpt-6.3-astra\nVerdict: pass\nFinal: yes\n"
+                   "Full checks: green\nPath: the whole one\nErrors tried: two\nNot tested: nothing" %
                    (wake.pr.result_marker(role, HEAD, seat), seat), minutes_ago)
 
 
@@ -42,20 +45,24 @@ DOT_BUILT = {"body": "Builder seat: dot", "claim": "Builder seat: dot"}
 BY_HAND = "[wake dot] Please review PR #28 as seat dot, provider gpt, for the critic role. Head %s. Round 1." % HEAD
 
 
-def ask(minutes_ago=0, to="dot", sha=HEAD, who="MEMBER"):
+def ask(minutes_ago=0, to="dot", sha=HEAD, who="MEMBER", number=1):
     """An ask that this tool wrote."""
-    fields = dict(pr=28, to=to, sender="grok", sha=sha, round=1, roles=["critic"], details=None)
+    fields = dict(pr=28, to=to, sender="grok", sha=sha, round=number, roles=["critic"], details=None)
     return comment(wake.build_ask(argparse.Namespace(**fields)), minutes_ago, who)
+
+
+PART = {"ref": "part", "repo": {"full_name": wake.pr.DEFAULT_REPO}}
 
 
 class Board:
     """A fake GitHub that remembers every change, in order."""
 
     def __init__(self, comments=(), labels=(), checks=GREEN, base="main", draft=False, state="open", paused=(),
-                 body="Builder seat: duet\nBuilder provider: claude", claim="Builder seat: duet", risky=False):
+                 body="Builder seat: duet\nBuilder provider: claude", claim="Builder seat: duet", risky=False, parts=None):
+        self.parts = parts or []
         self.claims = [comment("[claim]\n" + claim)] if claim else []
         self.comments, self.checks, self.paused, self.changes = list(comments), checks, paused, []
-        self.pull = {"head": {"sha": HEAD}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft,
+        self.pull = {"head": {"sha": HEAD, "ref": "section/x" if parts else "work"}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft,
                      "body": body + ("\nRisky: yes" if risky else "") + "\n\nFixes #5",
                      "labels": [{"name": n} for n in labels]}
 
@@ -68,12 +75,16 @@ class Board:
         if "labels=pause-all" in path:
             return [{"number": n} for n in self.paused]
         if "/check-runs" in path:
-            return {"check_runs": self.checks}
+            return {"total_count": len(self.checks), "check_runs": self.checks}
         if "/issues/5/comments" in path:
             return self.claims
         if path.endswith("/issues/5"):
             return {"number": 5, "body": "", "labels": []}
-        if "/timeline" in path or "/files" in path:
+        if "/pulls?state=closed&base=section%2Fx&" in path:
+            return self.parts
+        if "/pulls?state=closed&base=" in path:
+            return []
+        if "/timeline" in path or "/sub_issues" in path or "/files" in path:
             return []
         if "/comments" in path:
             return self.comments
@@ -192,8 +203,8 @@ class SendTests(unittest.TestCase):
     def test_an_ask_marker_in_the_details_does_not_count(self):
         board = Live()
         send(board, to="grok", details=wake.ask_marker("grok", "b" * 40))
-        self.assertIsNone(wake.asked_at(board.comments, "grok", "b" * 40, board.pull))
-        self.assertIsNotNone(wake.asked_at(board.comments, "grok", HEAD, board.pull))
+        self.assertIsNone(wake.Asks(board.comments, "grok", "b" * 40, board.pull).at)
+        self.assertIsNotNone(wake.Asks(board.comments, "grok", HEAD, board.pull).at)
 
     def test_grok_needs_only_the_comment(self):
         board = Board()
@@ -225,6 +236,96 @@ class SendTests(unittest.TestCase):
         self.refused(Board(checks=[dict(GREEN[0], conclusion="skipped"), GREEN[1]]), "soft-checks")
         self.assertEqual(send(Board(), round="6")[0], 0)
 
+    def test_the_ask_does_not_wait_for_running_phones_and_says_so(self):
+        """One phone, both, or one queued: the first line is the same as with everything green, and one ask goes out."""
+        green = Live()
+        send(green)
+        first = green.comments[0]["body"].split("\n")[0]
+        for running in (PHONES, PHONES[:1], PHONES[1:], [dict(PHONES[0], status="queued"), PHONES[1]]):
+            with self.subTest(running):
+                done = [dict(p, status="completed", conclusion="success") for p in PHONES if p["name"] not in
+                        [r["name"] for r in running]]
+                board = Live(checks=GREEN + running + done)
+                self.assertEqual(send(board)[0], 0)
+                self.assertEqual([c[1] for c in board.changes], ["labels", "comments"])
+                body = board.comments[0]["body"]
+                self.assertEqual(body.split("\n")[0], first)
+                self.assertIn("Still running: %s. This PR can't merge until both simulated phones pass on this head."
+                              % " and ".join(r["name"] for r in running), body)
+                self.assertIn("Hold only the probe result until both have passed,", body)
+                self.assertIn('If a phone fails, a rerun can help find the cause, but it never counts as a pass until the '
+                              'cause is proven: see "Fix the cause, not the symptom" in START-HERE.md. Post no probe result '
+                              'until then:', body)
+                self.assertTrue(body.endswith(wake.ask_marker("dot", HEAD)))
+                self.refused_again(board)
+
+    def test_a_finished_or_skipped_phone_leaves_the_ask_as_it_was(self):
+        green = Live()
+        send(green)
+        for end in ("success", "skipped"):
+            board = Live(checks=GREEN + [dict(p, status="completed", conclusion=end) for p in PHONES])
+            self.assertEqual(send(board)[0], 0)
+            self.assertEqual(board.comments[0]["body"], green.comments[0]["body"])
+
+    def test_a_failed_phone_stops_the_ask_even_while_the_other_runs(self):
+        for end in ("failure", "cancelled", "timed_out"):
+            for bad in (0, 1):
+                ended = dict(PHONES[bad], status="completed", conclusion=end)
+                self.refused(Board(checks=GREEN + [ended, PHONES[1 - bad]]), "ended with " + end)
+
+    def test_only_the_two_phones_may_still_run(self):
+        for name in ("soft-checks", "full-checks", "phone-journeys-needed", "phone-journeys-iphone-2", "other"):
+            others = [c for c in GREEN if c["name"] != name]
+            running = {"name": name, "status": "in_progress", "conclusion": None}
+            self.refused(Board(checks=others + PHONES + [running]), name + " (not finished)")
+        self.refused(Board(checks=GREEN[:1] + PHONES), "not finished")
+        self.refused(Board(checks=GREEN[1:] + PHONES), "not finished")
+        self.refused(Board(checks=[dict(GREEN[0], conclusion="skipped"), GREEN[1]] + PHONES), "soft-checks")
+
+    def test_the_probe_alone_waits_for_the_phones(self):
+        """Its result needs both phones, so an ask before that would wake a seat for nothing."""
+        self.refused(Board(checks=GREEN + PHONES), "phone-journeys-iphone (not finished)", roles="probe")
+        board = Live(checks=GREEN + PHONES)
+        self.assertEqual(send(board, roles="critic,shield")[0], 0)
+        self.assertIn("Still running", board.comments[0]["body"])
+        self.assertNotIn("probe", board.comments[0]["body"])
+
+    def test_after_early_reviews_a_rerun_phone_needs_only_the_missing_probe(self):
+        """The seat posted critic and shield while the phones ran, and its probe lease ran out."""
+        done = [ask(50), result("dot", 45), result("dot", 45, "shield")]
+        passed = [dict(p, status="completed", conclusion="success") for p in PHONES]
+        board = Live(done, labels=["wake:dot"], risky=True, checks=GREEN + passed)
+        self.refused(board, "already has this head")
+        self.assertEqual(send(board, roles="probe")[0], 0)
+        self.assertNotIn("Still running", board.comments[-1]["body"])
+        self.refused_again(board, roles="probe")
+
+    def test_a_fix_after_early_reviews_is_asked_for_again(self):
+        """A phone failed after the reviews. The old head can't be asked for again, and the new head can, once."""
+        reviewed = [ask(50)] + [result("dot", 45, role) for role in ("critic", "shield")]
+        failed = [dict(PHONES[0], status="completed", conclusion="failure")]
+        board = Live(reviewed, labels=["wake:dot"], risky=True, checks=GREEN + failed)
+        self.refused(board, "ended with failure", roles="probe")
+        new = "b" * 40
+        board.pull["head"] = dict(board.pull["head"], sha=new)
+        board.checks = GREEN + PHONES
+        self.refused(board, "not the head", round="2")
+        self.assertEqual(send(board, sha=new, round="2")[0], 0)
+        self.assertIn("critic, shield and probe roles, marked final. Head %s. Round 2." % new,
+                      board.comments[-1]["body"])
+        self.refused_again(board, sha=new, round="2")
+
+    def test_phones_that_finish_between_two_reads_do_not_lose_the_ask(self):
+        class Finishes(Live):
+            def __call__(self, method, path, token, body=None):
+                answer = super().__call__(method, path, token, body)
+                if "/check-runs" in path:
+                    self.checks = GREEN + [dict(p, status="completed", conclusion="success") for p in PHONES]
+                return answer
+        board = Finishes(checks=GREEN + PHONES)
+        self.assertEqual(send(board)[0], 0)
+        self.assertNotIn("Still running", board.comments[0]["body"])
+
     def test_a_push_during_the_checks_stops_the_ask(self):
         class Moves(Board):
             def __call__(self, method, path, token, body=None):
@@ -241,8 +342,70 @@ class SendTests(unittest.TestCase):
         self.refused(Board(paused=[9]), "pause-all")
         self.refused(Board(body="Builder seat: dot-2"), "built this PR")
 
+    def section(self, *built, **more):
+        """A risky section with one merged part PR for each (seat, provider), and duet's own claim on the section."""
+        parts = [{"number": 40 + n, "merged_at": ago(90), "head": PART,
+                  "body": "Builder seat: %s\nBuilder provider: %s\nBuilder model: x" % who} for n, who in enumerate(built)]
+        return Board(parts=parts, risky=True, labels=["wake:dot"], **more)
+
+    def test_a_section_with_a_part_by_the_seat_asks_a_fresh_session_under_its_own_name(self):
+        for built, name in ((("dot", "gpt"),), "dot-2"), ((("dot", "gpt"), ("dot-2", "gpt")), "dot-3"), ((("grok", "grok"),), "dot"):
+            board = self.section(("duet", "claude"), *built)
+            code, out = send(board)
+            self.assertEqual(code, 0, out)
+            text = board.changes[-1][2]["body"]
+            self.assertTrue(text.startswith("[wake dot] Please review PR #28 as seat %s, provider gpt," % name), text)
+            self.assertEqual("use a fresh session" in text, name != "dot")
+            self.assertTrue(text.endswith(wake.ask_marker("dot", HEAD)))
+
+    def test_a_job_the_pr_is_part_of_counts_like_it_does_for_the_lease(self):
+        class Two(Board):
+            def __call__(self, method, path, token, body=None):
+                if path.endswith("/issues/7"):
+                    return {"number": 7, "body": "", "labels": []}
+                if "/issues/7/comments" in path:
+                    return claim if "page=1" in path else []
+                return super().__call__(method, path, token, body)
+        claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: duet\nBuilder provider: claude\nBuilder model: x"}]
+        part = {"number": 40, "merged_at": ago(90), "head": PART, "body": "Builder seat: dot\nBuilder provider: gpt"}
+        board = Two(parts=[part], risky=True, labels=["wake:dot"], body="Builder seat: dot\nBuilder provider: gpt\nPart of #7",
+                    claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x")
+        code, out = send(board)
+        self.assertEqual(code, 0, out)
+        self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
+
+    def test_a_finished_part_of_a_job_that_the_section_names_counts_like_it_does_for_the_lease(self):
+        class Nested(Board):
+            def __call__(self, method, path, token, body=None):
+                if re.search("/issues/[789]$", path):
+                    return {"number": int(path[-1]), "body": "", "labels": [], "state": "closed", "closed_at": ago(9000)}
+                if "/issues/7/sub_issues" in path:
+                    return [dict(sub, number=9, **middle)]
+                if "/issues/9/sub_issues" in path:
+                    return [dict(sub, number=8, state="closed", state_reason="completed")]
+                if re.search("/issues/[789]/comments", path):
+                    return claim if "/issues/8/" in path and "page=1" in path else []
+                return super().__call__(method, path, token, body)
+        claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}]
+        sub = {"repository_url": "https://api.github.com/repos/" + wake.pr.DEFAULT_REPO}
+        lines = "Builder seat: duet\nBuilder provider: claude"
+        part = {"number": 40, "merged_at": ago(90), "head": PART, "body": lines}
+        inner = dict(part, body=lines + "\nParts: #7", head=dict(PART, ref="section/y"))
+        # The section names it, or a section inside the section does. The state of the job between them doesn't matter.
+        between = [{"state": "open", "state_reason": None}, {"state": "open", "state_reason": "reopened"},
+                   {"state": "closed", "state_reason": "completed"}, {"state": "closed", "state_reason": "not_planned"}]
+        for parts, body, middle in [([part], "Parts: #7", m) for m in between] + [([inner], "", m) for m in between]:
+            board = Nested(parts=parts, risky=True, labels=["wake:dot"], body=body)
+            code, out = send(board)
+            self.assertEqual(code, 0, out)
+            self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
+
+    def test_a_section_that_one_company_built_never_asks_that_company(self):
+        self.refused(self.section(("dot", "gpt"), body="Builder seat: dot\nBuilder provider: gpt", claim="Builder seat: dot"),
+                     "built this PR")
+
     def test_who_built_it_comes_from_the_job_claim_like_the_lease(self):
-        self.refused(Board(claim="Builder seat: dot"), "built PR #28")
+        self.refused(Board(claim="Builder seat: dot"), "built this PR")
         self.refused(Board(claim="Builder seat: dot-2"), "built this PR")
         self.refused(Board(claim=None), "Nothing was posted")
 
@@ -284,7 +447,7 @@ class SendTests(unittest.TestCase):
         self.refused(Board([failed], risky=True), "Review the fix on a new head")
 
     def test_no_second_ask_for_the_same_head(self):
-        self.refused(Board([ask(90)], labels=["wake:dot"]), "was already asked")
+        self.refused(Board([ask(wake.LOST_MINUTES - 1)], labels=["wake:dot"]), "was already asked")
         self.refused(Board([lease("dot")]), "already has this head")
         self.refused(Board([result("dot-2")]), "already has this head")
 
@@ -336,6 +499,87 @@ class SendTests(unittest.TestCase):
         board.changes = []
         self.refused(board, "was already asked", roles="shield,probe")
         self.refused(board, "was already asked", roles="probe")
+
+    def test_a_lost_ask_can_be_sent_once_more(self):
+        """PR 323: one ask was never answered, and that blocked the head for good."""
+        board = Live([lease("dot", 200), result("dot", 190), ask(wake.LOST_MINUTES + 1)],
+                     labels=["wake:dot"], risky=True)
+        self.refused(board, "never answered", roles="probe")
+        self.refused(board, "never answered", roles="probe", details=" ")
+        self.assertEqual(send(board, roles="probe", details="Steps for your machine.")[0], 0)
+        self.assertEqual([c[1] for c in board.changes], ["comments"])
+        self.assertIn("This is a second ask for this head.", board.changes[0][2]["body"])
+        self.assertIn("Steps for your machine.", board.changes[0][2]["body"])
+        self.refused_again(board, roles="probe", details="Once more.")
+
+    def test_the_first_ask_does_not_say_it_is_the_second(self):
+        for old in ([], [ask(200, sha="b" * 40)], [ask(200), result("dot")]):
+            board = Board(old, risky=True)
+            self.assertEqual(send(board, roles="shield,probe")[0], 0)
+            self.assertNotIn("second ask", board.changes[-1][2]["body"])
+
+    def test_two_asks_with_no_lease_are_the_most(self):
+        old = [ask(400), ask(200)]
+        self.refused(Board(old), "was already asked 2 times", details="Please.")
+        self.refused(Board(old + [comment("[Dot] No lease.", 190)]), "was already asked 2 times", details="Please.")
+        # A lease or a result in between shows that the seat does start, so the count begins again.
+        took = Board(old + [result("dot", 150), ask(100)], risky=True)
+        self.assertEqual(send(took, roles="probe", details="Please.")[0], 0)
+
+    def test_every_ask_on_a_head_keeps_the_first_round(self):
+        for minutes, answers, more in ((75, [], {}), (30, [comment("[Dot] I can't.", 6)], {}),
+                                       (60, [lease("dot", 50), result("dot", 40)], {"roles": "probe"})):
+            with self.subTest(minutes=minutes, answers=len(answers)):
+                comments = [ask(minutes)] + answers
+                for other in ("2", "6"):
+                    self.refused(Live(comments, labels=["wake:dot"]), "Use --round 1 again", round=other,
+                                 details="Updated steps", **more)
+                board = Live(comments, labels=["wake:dot"])
+                code, out = send(board, details="Updated steps", **more)
+                self.assertEqual(code, 0, out)
+                self.assertIn(" Round 1. ", board.changes[0][2]["body"].splitlines()[0])
+
+    def test_a_second_ask_can_neither_raise_nor_lower_the_round_for_any_seat(self):
+        for to, sender in (("dot", "duet"), ("duet", "dot"), ("grok", "duet")):
+            for first, other in ((1, "6"), (6, "1")):
+                for dry in (False, True):
+                    with self.subTest(to=to, first=first, dry=dry):
+                        board = Live([ask(76, to=to, number=first)], labels=["wake:dot", "wake:duet"],
+                                     **(DOT_BUILT if to == "duet" else {}))
+                        args = ["send", "--pr", "28", "--sha", HEAD, "--to", to, "--from", sender, "--round", other,
+                                "--details", "New step"] + ["--dry-run"] * dry
+                        code, out = run(board, *args)
+                        self.assertEqual(code, 1, out)
+                        self.assertIn("Use --round %d again" % first, out)
+                        self.assertEqual(board.changes, [])
+
+    def test_the_round_can_differ_on_another_head_or_for_another_seat(self):
+        for other in (ask(200, sha="b" * 40), ask(200, to="grok"), ask(200, who="NONE"),
+                      comment(BY_HAND, 200)):
+            code, out = send(Live([other], labels=["wake:dot"]), round="2")
+            self.assertEqual(code, 0, out)
+
+    def test_a_declined_ask_can_be_sent_once_more(self):
+        """PR 325: the seat answered with a comment and took no lease."""
+        for tag in ("[Dot] ", "[dot] ", "[dot-2] "):
+            with self.subTest(tag):
+                board = Live([ask(20), comment(tag + "I took no lease.", 6)], labels=["wake:dot"])
+                self.refused(board, "answered with only a comment")
+                self.assertEqual(send(board, details="Your model is settled.")[0], 0)
+                self.refused_again(board, details="Once more.")
+
+    def test_a_fresh_decline_still_waits(self):
+        """PR 335: one run declined, and another took the lease a minute later."""
+        self.refused(Board([ask(9), comment("[Dot] No lease.", 4)]), "Do not ask again yet", details="Please.")
+        self.refused(Board([ask(20), comment("[Dot] No lease.", 15), comment("[Dot] Looking again.", 1)]),
+                     "Do not ask again yet", details="Please.")
+
+    def test_only_the_seats_own_trusted_answer_is_a_decline(self):
+        for other in (comment("[Duet] Steps for dot.", 10), comment("I read what [Dot] said.", 10),
+                      comment("[Dot] From before the ask.", 40), comment("[Dotty] Hello.", 10),
+                      comment("[Dot] From a stranger.", 10, who="NONE")):
+            with self.subTest(other["body"]):
+                self.refused(Board([ask(30), other]), "Do not ask again yet", details="Please.")
 
     def test_a_seat_that_is_still_working_is_left_alone(self):
         for busy in ([lease("dot", 20)], [lease("dot", 40), result("dot", 3)]):
@@ -432,15 +676,36 @@ class WaitTests(unittest.TestCase):
         self.stops("not the head", lambda: self.board.pull["head"].update(sha="b" * 40))
         self.assertEqual(len(self.sleeps), 1)
 
-    def test_waits_for_a_27_minute_phone_check_then_asks_once(self):
-        phone = {"name": "phone-journeys-iphone", "status": "in_progress"}
+    def test_asks_when_soft_and_full_pass_and_does_not_wait_for_the_phones(self):
+        self.board.checks = [GREEN[0], dict(GREEN[1], status="in_progress", conclusion=None)] + PHONES
+
+        def finish_full():
+            if self.elapsed >= 4 * 60:
+                self.board.checks = GREEN + PHONES
+
+        code, out = self.wait(finish_full)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.elapsed, 4 * 60)
+        self.assertEqual([c[1] for c in self.board.changes], ["labels", "comments"])
+        self.assertIn("Still running: phone-journeys-iphone and phone-journeys-android.",
+                      self.board.comments[0]["body"])
+
+    def test_a_phone_that_fails_during_the_wait_stops_it(self):
+        self.board.checks = GREEN[:1] + PHONES
+        failed = dict(PHONES[1], status="completed", conclusion="failure")
+        self.stops("phone-journeys-android ended with failure",
+                   lambda: setattr(self.board, "checks", GREEN[:1] + [PHONES[0], failed]))
+        self.assertEqual(len(self.sleeps), 1)
+
+    def test_the_probe_alone_waits_27_minutes_for_a_phone_then_asks_once(self):
+        phone = dict(PHONES[0])
         self.board.checks = GREEN + [phone]
 
         def finish_phone():
             if self.elapsed >= 27 * 60:
                 phone.update(status="completed", conclusion="success")
 
-        code, out = self.wait(finish_phone)
+        code, out = self.wait(finish_phone, "--roles", "probe")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.elapsed, 27 * 60)
         self.assertEqual([c[1] for c in self.board.changes], ["labels", "comments"])
@@ -452,9 +717,9 @@ class WaitTests(unittest.TestCase):
         def pages(method, path, token, body=None):
             if "/check-runs" in path:
                 if path.endswith("&page=1"):
-                    return {"check_runs": GREEN * 50}
+                    return {"total_count": 101, "check_runs": GREEN * 50}
                 self.assertTrue(path.endswith("&page=2"), path)
-                return {"check_runs": [dict(GREEN[0], name="phone", conclusion="failure")]}
+                return {"total_count": 101, "check_runs": [dict(GREEN[0], name="phone", conclusion="failure")]}
             return board(method, path, token, body)
 
         with mock.patch.object(self, "board", pages):
@@ -570,6 +835,12 @@ class StatusTests(unittest.TestCase):
         code, out = self.status(ask(2))
         self.assertEqual(code, 0)
         self.assertIn("Starting", out)
+
+    def test_a_decline_is_not_waited_for(self):
+        code, out = self.status(ask(3), comment("[Dot] No lease.", 1))
+        self.assertEqual(code, 1)
+        self.assertIn("Declined", out)
+        self.assertEqual(self.status(ask(3), comment("[Dot] No lease.", 2), lease("dot", 1))[0], 0)
 
     def test_do_not_wait(self):
         for comments, says in (([], "Not asked"), ([ask(6)], "Not accepted"),

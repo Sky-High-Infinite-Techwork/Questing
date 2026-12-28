@@ -4,7 +4,12 @@ import importlib.util
 import io
 import os
 import re
+import subprocess
+import tempfile
+import textwrap
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("post_result", os.path.join(HERE, "post_result.py"))
@@ -21,12 +26,33 @@ def now_iso(minutes_ago=0):
     return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+SUITE = 7  # the group GitHub puts one run's checks in
+
+
+def phone_run(suite=SUITE, status="completed", branch="work", home=1, number=24, base="main", at="10:00:03"):
+    """One run of phone-journeys.yml, with the title that the workflow gives it. The PR in these tests opened at 10:00:00."""
+    return {"id": suite, "check_suite_id": suite, "status": status, "created_at": "2026-12-27T%sZ" % at,
+            "display_title": pr.PHONE_RUN_TITLE % (number, base), "head_branch": branch, "head_repository": {"id": home}}
+
+
+def other_pr(opened, closed=None, head=None, number=20):
+    """Another PR from the same branch."""
+    return {"number": number, "head": {"sha": head or HEAD}, "created_at": "2026-12-27T%sZ" % opened,
+            "closed_at": closed and "2026-12-27T%sZ" % closed}
+
+
 class FakeGitHub:
     def __init__(self, head=HEAD, state="open", merged=False, comments=None, race=None,
                  body=BODY, issues=None, issue_comments=None,
-                 base="main", files=None, paused_issues=None, labels=None, checks=None):
+                 base="main", files=None, paused_issues=None, labels=None, checks=None, branch="work"):
+        self.branch = branch
         self.labels = labels or []
         self.checks = checks
+        self.phone_runs = [phone_run()]
+        self.events, self.other_prs = [], []
+        self.parts, self.subs = {}, {}  # merged part PRs by the branch they went into, and sub-issues by their parent
+        self.merged_prs = {}  # other PRs by their number. Every issue's history shows them all
+        self.part_links = {}  # the jobs GitHub links to a part PR, by its number
         self.base = base
         self.files = files or []
         self.paused_issues = paused_issues or []
@@ -45,9 +71,16 @@ class FakeGitHub:
             return self.links
         return [12] if 12 in self.issues else [1]
 
+    @staticmethod
+    def page(items, path):
+        """The page of 100 that the path asks for."""
+        end = 100 * int(re.search(r"&page=(\d+)$", path).group(1))
+        return list(items[end - 100:end])
+
     def __call__(self, method, path, token, body=None):
         if method == "POST" and path == "/graphql":
-            links = self.graphql_links()
+            asked = body["variables"]["pr"]
+            links = self.graphql_links() if asked == 24 else self.part_links.get(asked, [])
             if isinstance(links, Exception):
                 raise links
             if links == "malformed":
@@ -60,16 +93,40 @@ class FakeGitHub:
         if method == "GET" and "labels=pause-all" in path:
             return [{"number": n} for n in self.paused_issues]
         if method == "GET" and "/files" in path:
-            return [{"filename": f} for f in self.files] if "page=1" in path else []
+            # A moved file is written as (new place, old place).
+            files = [{"filename": f} if isinstance(f, str) else {"filename": f[0], "previous_filename": f[1]} for f in self.files]
+            return files if "page=1" in path else []
         if method == "GET" and "/compare/" in path:
             return {"merge_base_commit": {"sha": getattr(self, "merge_base", "b" * 40)}}
+        if method == "GET" and "/pulls?state=all&head=a%%3A%s&" % self.branch.replace("/", "%2F") in path:
+            return [other_pr("10:00:00", number=24)] + self.other_prs
+        if method == "GET" and re.search(r"/issues/24/events\?per_page=100&page=1$", path):
+            return list(self.events)
+        if method == "GET" and "/pulls?state=closed&base=" in path:
+            branch = path.split("&base=")[1].split("&")[0].replace("%2F", "/")
+            return self.page(self.parts.get(branch, []), path)
+        if method == "GET" and "/sub_issues?" in path:
+            subs = self.subs.get(int(path.split("/issues/")[1].split("/")[0]), [])
+            if isinstance(subs, Exception):
+                raise subs
+            return self.page(subs, path)
+        if method == "GET" and re.search(r"/issues/(?!24/)\d+/timeline\?", path):
+            return self.page([{"event": "labeled"}] + [{"event": "cross-referenced", "source": {"issue": {
+                "number": n, "body": other["body"], "pull_request": {}, "repository": {"full_name": other["home"]}}}}
+                for n, other in self.merged_prs.items()], path)
+        if method == "GET" and path.rsplit("/pulls/", 1)[-1] in map(str, self.merged_prs):
+            return self.merged_prs[int(path.rsplit("/", 1)[1])]
         if method == "GET" and "/pulls/" in path:
-            return {"head": {"sha": self.head, "ref": "section/x"}, "state": self.state, "merged": self.merged,
+            return {"head": {"sha": self.head, "ref": self.branch, "label": "a:" + self.branch, "repo": {"id": 1}},
+                    "created_at": "2026-12-27T10:00:00Z", "state": self.state, "merged": self.merged,
                     "body": self.body,
                     "base": {"ref": self.base, "sha": getattr(self, "base_sha", "b" * 40)},
-                    "labels": [{"name": n} for n in self.labels]}
+                    "changed_files": len(self.files), "labels": [{"name": n} for n in self.labels]}
         if method == "GET" and "/check-runs" in path:
-            return {"check_runs": list(self.checks or [])}
+            return {"total_count": len(self.checks or []), "check_runs": list(self.checks or [])}
+        if method == "GET" and "/actions/workflows/phone-journeys.yml/runs?head_sha=%s&event=pull_request&" % self.head in path:
+            return {"total_count": len(self.phone_runs), "workflow_runs": [dict(r, head_branch=self.branch) if r["head_branch"] == "work" else r
+                                                                               for r in self.phone_runs]}
         if method == "GET" and "/issues/" in path and "/comments" not in path:
             num = int(path.rsplit("/", 1)[1])
             if num in self.issues:
@@ -135,7 +192,14 @@ Errors tried: empty town, no signal.
 Not tested: the iPhone app."""
 
 
-def result_comment(cid, role, sha, seat, provider, verdict, model="other-model", final=True, assoc="OWNER", notes=None):
+def top_model(seat, provider):
+    """A model whose final pass counts for this seat."""
+    models = pr.FINAL_MODELS.get(provider) or ("other-model",)
+    return next((m for m in models if seat == "openrouter-" + m.split("/")[0]), models[0])
+
+
+def result_comment(cid, role, sha, seat, provider, verdict, model=None, final=True, assoc="OWNER", notes=None):
+    model = model or top_model(seat, provider)
     if notes is None:
         notes = PROBE_NOTES if role == "probe" else ""
     return {"id": cid, "body": pr.build_result(role, sha, seat, provider, verdict, notes, 24, model, final),
@@ -151,9 +215,11 @@ def L(role, seat, provider, sha=HEAD):
     return ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
 
 
-def R(role, seat, provider, verdict, sha=HEAD, model="checker-model"):
+def R(role, seat, provider, verdict, sha=HEAD, model=None, final=True):
+    """A result. A critic, shield or probe pass is the full, final kind unless a test says otherwise."""
+    full = ["--final"] + ["--notes", PROBE_NOTES] * (role == "probe")
     return ["result", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider,
-            "--verdict", verdict, "--model", model]
+            "--verdict", verdict, "--model", model or top_model(seat, provider)] + full * (final and verdict == "pass" and role in pr.FINAL_ROLES)
 
 
 
@@ -378,25 +444,28 @@ class Tests(unittest.TestCase):
         self.assertIn("already has 2 critic result(s)", err)
 
     def test_repair_incomplete_risky_pairs(self):
+        # Two passes from the builder's own company, or a second one that is not final: one more reviewer can finish it.
         for company, final in (("claude", True), ("grok", False), ("claude", False)):
             for age in (0, 31):
+                if not final and age == 0:
+                    continue  # the second seat still holds its lease, and can post again with --final itself
                 with self.subTest(company=company, final=final, age=age):
                     fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nRisky: yes")
                     for role in pr.GATE_ROLES:
                         for seat, provider in (("first", "claude"), ("second", company)):
                             fake.comments.append(lease_comment(len(fake.comments), role, HEAD, seat, provider, age))
                             fake.comments.append(result_comment(len(fake.comments), role, HEAD, seat,
-                                                                provider, "pass", final=final))
+                                                                provider, "pass", final=final or seat == "first"))
                     self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
                     for role in pr.GATE_ROLES:
-                        if company == "claude":
+                        if final:
                             self.assertEqual(run(fake, *L(role, "other", "claude"))[0], 1)
                         code, _, err = run(fake, *L(role, "dot", "gpt"))
                         self.assertEqual(code, 0, err)
                         self.assertEqual(run(fake, *L(role, "fourth", "human"))[0], 1)
                         if not final:
-                            self.assertEqual(run(fake, *R(role, "dot", "gpt", "pass"))[0], 1)
-                        code, _, err = run(fake, *R(role, "dot", "gpt", "pass"), "--final", "--notes", PROBE_NOTES)
+                            self.assertEqual(run(fake, *R(role, "dot", "gpt", "pass", final=False))[0], 1)
+                        code, _, err = run(fake, *R(role, "dot", "gpt", "pass"))
                         self.assertEqual(code, 0, err)
                         self.assertEqual(run(fake, *L(role, "fourth", "human"))[0], 1)
                     code, out, _ = run(fake, "gate", "--pr", "24")
@@ -457,9 +526,9 @@ class Tests(unittest.TestCase):
     def test_result_names_model_and_final(self):
         fake = FakeGitHub()
         with_lease(fake, "probe", "grok", "grok")
-        code, _, _ = run(fake, *(R("probe", "grok", "grok", "pass", model="Opus") + ["--final", "--notes", PROBE_NOTES]))
+        code, _, _ = run(fake, *(R("probe", "grok", "grok", "pass", model="Grok-4.7") + ["--final", "--notes", PROBE_NOTES]))
         self.assertEqual(code, 0)
-        self.assertIn("Model: opus", fake.posted[0]["body"])
+        self.assertIn("Model: grok-4.7", fake.posted[0]["body"])
         self.assertIn("Final: yes", fake.posted[0]["body"])
 
     # Each way a final probe can leave a line out, and the line that is then named.
@@ -508,12 +577,171 @@ class Tests(unittest.TestCase):
         for hidden in ("<!-- the iPhone app -->", "<!-- the iPhone app"):
             self.assertEqual(pr.left_out("probe", body.replace("the iPhone app.", hidden)), ["Not tested"])
 
+    def test_lines_in_a_hidden_comment_over_several_lines_do_not_count(self):
+        every = ["Full checks", "Path", "Errors tried", "Not tested"]
+        for hidden in ("<!--\n%s\n-->", "All good. <!-- to do:\n%s -->", "<!--\n%s", "<!--\r\n%s\r\n-->"):
+            with self.subTest(hidden):
+                by_hand = "Verdict: pass\nFinal: yes\n" + hidden % PROBE_NOTES  # the script itself would show the comment
+                self.assertEqual(pr.left_out("probe", by_hand), every)
+        seen = "Verdict: pass\nFinal: yes\n<!-- a note\nfor later -->\n" + PROBE_NOTES
+        self.assertEqual(pr.left_out("probe", seen), [])
+        for end in ("\n", "\r\n", "\r"):  # the answer after the comment is not on the same line as its label
+            split = seen.replace("Path: ", "Path: <!-- a note%s-->" % end)
+            self.assertEqual(pr.left_out("probe", split), ["Path"])
+        self.assertEqual(pr.left_out("probe", seen.replace("Path: ", "Path: <!-- a note -->")), [])
+
+    def test_a_very_long_line_is_read_quickly(self):
+        many = 60000
+        for line in ("*" * many, " " * many, "#" * many + "Path", "1." + "*" * many, "9" * many, "Path" + "*" * many,
+                     "Path: " + "<>" * many, "Path: " + "<" * many, "Path: " + ">" * many + "x", "Path: " + "<_" * many + "x",
+                     "<!--" * many, "Path: " + "-->" * many, "\n".join(["*"] * many)):
+            with self.subTest(line[:10]):
+                start = time.process_time()
+                pr.left_out("probe", "Verdict: pass\nFinal: yes\n" + line)
+                self.assertLess(time.process_time() - start, 2)
+
+    def test_a_pass_into_main_is_posted_only_when_final(self):
+        for role in pr.FINAL_ROLES:
+            for extra in ([], ["--dry-run"]):
+                with self.subTest(role, extra=extra):
+                    fake = with_lease(FakeGitHub(), role, "grok", "grok")
+                    code, _, err = run(fake, *R(role, "grok", "grok", "pass", final=False), *extra)
+                    self.assertEqual((code, fake.posted), (1, []))
+                    self.assertIn("a %s pass counts only when it is final. Do the full check, then add --final" % role, err)
+                    code, _, err = run(fake, *R(role, "grok", "grok", "pass"))
+                    self.assertEqual((code, len(fake.posted)), (0, 1), err)
+            fake = with_lease(FakeGitHub(base="section/posting"), role, "grok", "grok")
+            code, _, err = run(fake, *R(role, "grok", "grok", "pass", final=False))
+            self.assertEqual((code, len(fake.posted)), (0, 1), err)
+
+    def test_a_pass_that_is_not_final_holds_no_place(self):
+        """The gate names it, and the same seat or another can post the full one on the same commit."""
+        for risky in ("no", "yes"):
+            body = BODY.replace("Risky: no", "Risky: " + risky)
+            for again in ("dot", "grok"):
+                with self.subTest(risky=risky, again=again):
+                    cs = [result_comment(10 + i, role, HEAD, "claude-3", "claude", "pass")
+                          for i, role in enumerate(pr.GATE_ROLES) if risky == "yes"]
+                    cs += [result_comment(20 + i, role, HEAD, "dot", "gpt", "pass", final=False, notes="All good.")
+                           for i, role in enumerate(pr.GATE_ROLES)]
+                    fake = FakeGitHub(comments=cs, body=body)
+                    code, out, _ = run(fake, "gate", "--pr", "24")
+                    self.assertEqual(code, 1)
+                    for role in pr.GATE_ROLES:
+                        need, has = (2, 1) if risky == "yes" else (1, 0)
+                        self.assertIn("- %s: needs %d pass, has %d; the pass by dot does not count, because it is not "
+                                      "marked final\n" % (role, need, has), out)
+                        self.assertEqual(run(fake, *L(role, again, "gpt" if again == "dot" else "grok"))[0], 0)
+                        code, _, err = run(fake, *R(role, again, "gpt" if again == "dot" else "grok", "pass"))
+                        self.assertEqual(code, 0, err)
+                    code, out, _ = run(fake, "gate", "--pr", "24")
+                    self.assertEqual(code, 0, out)
+                    self.assertIn("critic: the pass by dot does not count, because it is not marked final", out)
+
+    # Provider, the model it names, and whether its final pass counts.
+    MODELS = (("gpt", "gpt-6.3-astra", True), ("grok", "grok-4.7", True), ("human", "human", True),
+              ("claude", "claude-fable-5-2", True),
+              ("gpt", "gpt-6", False), ("gpt", "gpt-6.3-astra or so", False), ("gpt", "claude-fable-5-2", False),
+              ("grok", "grok-4.7-high-fast", False), ("human", "gpt-6.3-astra", False),
+              ("claude", "claude-opus-5-6", False), ("claude", "fable", False), ("claude", "made-up", False))
+
+    def test_only_a_top_model_can_take_or_post_a_final_check(self):
+        for provider, model, good in self.MODELS:
+            for role in pr.GATE_ROLES:
+                with self.subTest(provider=provider, model=model, role=role):
+                    fake = FakeGitHub()
+                    code, _, err = run(fake, *(L(role, "checker-1", provider) + ["--model", model]))
+                    self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
+                    if not good:
+                        self.assertIn("top model named in full (for %s: " % provider, err)
+                    fake = with_lease(FakeGitHub(), role, "checker-1", provider)
+                    code, _, err = run(fake, *R(role, "checker-1", provider, "pass", model=model))
+                    self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
+                    if not good:
+                        self.assertIn("must be done again on one", err)
+                    # A fail is never turned away.
+                    fake = with_lease(FakeGitHub(), role, "checker-1", provider)
+                    self.assertEqual(run(fake, *R(role, "checker-1", provider, "fail", model=model))[0], 0)
+
+    def test_a_pass_by_a_weaker_model_holds_no_place(self):
+        """Posted without the script. The gate names it and says why, and its seat can post a real one."""
+        for risky in ("no", "yes"):
+            for provider, model, good in self.MODELS:
+                with self.subTest(risky=risky, provider=provider, model=model):
+                    cs = [result_comment(10 + i, role, HEAD, "claude-3", "claude", "pass")
+                          for i, role in enumerate(pr.GATE_ROLES) if risky == "yes"]
+                    cs += [result_comment(20 + i, role, HEAD, "checker-1", provider, "pass", model=model)
+                           for i, role in enumerate(pr.GATE_ROLES)]
+                    if provider == "claude" and risky == "yes":
+                        continue  # two Claude checkers are never enough there
+                    fake = FakeGitHub(comments=cs, body=BODY.replace("Risky: no", "Risky: " + risky))
+                    code, out, _ = run(fake, "gate", "--pr", "24")
+                    self.assertEqual(code, 0 if good else 1, out)
+                    if good:
+                        continue
+                    self.assertIn("the pass by checker-1 does not count, because a final pass needs a top model", out)
+                    self.assertIn("and it names %s\n" % model, out)
+                    for role in pr.GATE_ROLES:
+                        self.assertEqual(run(fake, *L(role, "checker-1", provider))[0], 0)
+                        self.assertEqual(run(fake, *R(role, "checker-1", provider, "pass"))[0], 0)
+                    self.assertEqual(run(fake, "gate", "--pr", "24")[0], 0)
+
+    def test_a_weaker_models_fail_still_blocks(self):
+        cs = [result_comment(i, role, HEAD, "dot", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES)]
+        cs.append(result_comment(9, "critic", HEAD, "grok", "grok", "fail", model="made-up"))
+        code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
+        self.assertEqual(code, 1)
+        self.assertIn("critic: fail by grok", out)
+
+    def test_other_checks_may_use_any_model(self):
+        for role, notes in (("compliance", ""), ("plan-check", PLAN)):
+            fake = with_lease(FakeGitHub(), role, "dot", "gpt")
+            code, _, err = run(fake, *(R(role, "dot", "gpt", "pass", model="gpt-6") + ["--notes", notes]))
+            self.assertEqual(code, 0, err)
+
+    def test_what_a_pass_hides_in_a_comment_does_not_count(self):
+        """Posted without the script. Every line a pass rests on must be one that people can see."""
+        why = {"Final: yes": "it is not marked final", "Verdict: pass": "it shows no verdict"}
+        for role in pr.GATE_ROLES:
+            for line, reason in why.items():
+                for hidden in ("<!--\n%s\n-->", "<!-- note\r\n%s\r\n-->", "<!-- note\n%s\n--> "):
+                    for shown in ("", line.split(":")[0] + ": no\n") if line == "Final: yes" else ("",):
+                        with self.subTest(role, line=line, hidden=hidden, shown=shown):
+                            cs = [result_comment(i, r, HEAD, "dot", "gpt", "pass") for i, r in enumerate(pr.GATE_ROLES)]
+                            bad = cs[pr.GATE_ROLES.index(role)]
+                            bad["body"] = bad["body"].replace(line, shown + hidden % line)
+                            self.assertEqual(pr.results_for(cs, role, HEAD), [])
+                            code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
+                            self.assertEqual(code, 1)
+                            self.assertIn("- %s: needs 1 pass, has 0; the pass by dot does not count, because %s\n"
+                                          % (role, reason), out)
+
+    def test_a_fail_blocks_even_when_hidden(self):
+        whole = result_comment(1, "critic", HEAD, "dot", "gpt", "fail")
+        whole["body"] = whole["body"].replace("Verdict: fail", "<!--\nVerdict: fail\n-->")
+        behind = result_comment(1, "critic", HEAD, "dot", "gpt", "fail")
+        behind["body"] = behind["body"].replace("Verdict: fail", "<!--\nVerdict: pass\n-->\nVerdict: fail")
+        for comment in (whole, behind):
+            code, out, _ = run(FakeGitHub(comments=[comment]), "gate", "--pr", "24")
+            self.assertEqual(code, 1)
+            self.assertIn("- critic: fail by dot", out)
+
+    def test_a_fail_that_is_not_final_still_blocks(self):
+        for role in pr.GATE_ROLES:
+            for final in (True, False):
+                with self.subTest(role, final=final):
+                    cs = [result_comment(i, r, HEAD, "dot", "gpt", "pass") for i, r in enumerate(pr.GATE_ROLES)]
+                    cs.append(result_comment(9, role, HEAD, "grok", "grok", "fail", final=final, notes=""))
+                    code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
+                    self.assertEqual(code, 1)
+                    self.assertIn("- %s: fail by grok" % role, out)
+
     def test_only_a_final_probe_pass_needs_the_lines(self):
-        for role, answer, final in (("probe", "fail", True), ("probe", "fail", False), ("probe", "pass", False),
+        for role, answer, final in (("probe", "fail", True), ("probe", "fail", False),
                                     ("critic", "pass", True), ("shield", "pass", True)):
             with self.subTest(role, verdict=answer, final=final):
                 fake = with_lease(FakeGitHub(), role, "grok", "grok")
-                code, _, err = run(fake, *(R(role, "grok", "grok", answer) + ["--final"] * final))
+                code, _, err = run(fake, *(R(role, "grok", "grok", answer, final=False) + ["--final"] * final))
                 self.assertEqual((code, len(fake.posted)), (0, 1), err)
 
     def test_gate_does_not_count_a_final_probe_that_leaves_a_line_out(self):
@@ -524,7 +752,7 @@ class Tests(unittest.TestCase):
                 thin = result_comment(3, "probe", HEAD, "dot", "gpt", "pass", notes=notes)
                 code, out, _ = run(FakeGitHub(comments=others + [thin]), "gate", "--pr", "24")
                 self.assertEqual(code, 1)
-                self.assertIn("- probe: needs 1 pass, has 0; the final pass by dot does not count, "
+                self.assertIn("- probe: needs 1 pass, has 0; the pass by dot does not count, "
                               "because it leaves out: %s\n" % missing, out)
         again = result_comment(4, "probe", HEAD, "dot", "gpt", "pass")
         self.assertEqual(run(FakeGitHub(comments=others + [thin, again]), "gate", "--pr", "24")[0], 0)
@@ -582,7 +810,7 @@ class Tests(unittest.TestCase):
               result_comment(3, "probe", HEAD, "brother", "human", "pass")]
         code, out, _ = run(FakeGitHubMain(comments=cs, body=BODY), "gate", "--pr", "24")
         self.assertEqual(code, 1)
-        self.assertIn("needs a final big pass", out)
+        self.assertIn("- critic: needs 1 pass, has 0; the pass by grok does not count, because it is not marked final\n", out)
         code, out, _ = run(FakeGitHub(comments=cs, body=BODY, base="section/posting", checks=self.OK_CHECKS), "gate", "--pr", "24")
         self.assertEqual(code, 0, out)
 
@@ -1115,14 +1343,14 @@ class Tests(unittest.TestCase):
 
     def test_job_whose_note_names_another_pr_is_not_the_builder(self):
         for note in ("Branch or PR: section/y, PR #25.\nNext step: merge #24 first.", "- **Branch or PR:** PR 25",
-                     "Branch or PR: PR #25, depends on #24.", "Branch or PR: PR #240.", "Branch or PR: section/x-2, PR 25.",
+                     "Branch or PR: PR #25, depends on #24.", "Branch or PR: PR #240.", "Branch or PR: work-2, PR 25.",
                      "Branch or PR: https://github.com/%s/pull/240" % pr.DEFAULT_REPO):
             self.check_mention(note, 0)
 
     def test_job_whose_note_names_the_pr_or_is_unclear_still_counts(self):
         for note in ("Branch or PR: section/y, PR #24, commit abc.", "Branch or PR: section/y, PR 24.\nNow: #24 in review.",
                      "- **Branch or PR:** #24", "> Branch or PR: PR 24", "### Branch or PR: #24", "Branch: y, PR #24",
-                     "Branch or PR: PRs #20 and #24", "Branch or PR: section/x. Worktree ../x, PR #20.",
+                     "Branch or PR: PRs #20 and #24", "Branch or PR: work. Worktree ../x, PR #20.",
                      "Branch or PR: https://github.com/%s/pull/24" % pr.DEFAULT_REPO,
                      "Next step: merge #24 first.", "Branch or PR:\n#24", "Branch or PR: y, not open yet. See #24."):
             self.check_mention(note, 1)
@@ -1484,8 +1712,8 @@ class Tests(unittest.TestCase):
         """However the two passes got there, they are one place, and a native seat can still finish the pair."""
         cs = []
         for i, role in enumerate(("critic", "shield", "probe")):
-            cs += [result_comment(10 + i, role, HEAD, "openrouter-moonshotai", "openrouter", "pass", model="moonshotai/kimi"),
-                   result_comment(20 + i, role, HEAD, "openrouter-minimax", "openrouter", "pass", model="minimax/m4")]
+            cs += [result_comment(10 + i, role, HEAD, "openrouter-moonshotai", "openrouter", "pass", model="moonshotai/kimi-k3.1-pro"),
+                   result_comment(20 + i, role, HEAD, "openrouter-minimax", "openrouter", "pass", model="minimax/minimax-m4")]
         fake = FakeGitHubMain(body=BODY.replace("Risky: no", "Risky: yes"), comments=cs)
         for role in ("critic", "shield", "probe"):
             code, out, _ = run(fake, "gate", "--pr", "24")
@@ -1543,6 +1771,20 @@ class Tests(unittest.TestCase):
                                       checks=[]), "gate", "--pr", "24")
         self.assertEqual(code, 1, out)
         self.assertIn("no CI checks", out)
+
+    def test_a_list_of_checks_that_is_cut_short_is_never_a_pass(self):
+        class Short(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                data = super().__call__(method, path, token, body)
+                if "/check-runs" in path:
+                    data["total_count"] += 1  # one more check than GitHub listed: it could be the unfinished one
+                return data
+        for labels, comments in (((), ()), (("speed-fix",), self.speed_comments())):
+            for github, want in ((FakeGitHub, 0), (Short, 1)):
+                code, out, _ = run(github(comments=list(comments), base="section/posting", labels=list(labels),
+                                          checks=self.OK_CHECKS), "gate", "--pr", "24")
+                self.assertEqual(code, want, out)
+            self.assertIn("could not read CI checks on this head (GitHub gave only", out)
 
     def test_speed_fix_detected_from_linked_issue_label(self):
         cs = [result_comment(1, "critic", HEAD, "grok", "grok", "pass", final=False)]
@@ -1602,6 +1844,1121 @@ class Tests(unittest.TestCase):
         code, out, _ = run(FakeGitHub(comments=cs, base="section/posting"), "gate", "--pr", "24")
         self.assertEqual(code, 1, out)
         self.assertIn("shield: fail by", out)
+
+
+
+IPHONE, ANDROID = pr.PHONE_CHECKS
+
+
+def phone(name, conclusion="success", cid=1, suite=SUITE):
+    """A check run. conclusion None: still running."""
+    return {"id": cid, "name": name, "conclusion": conclusion, "check_suite": {"id": suite},
+            "status": "completed" if conclusion else "in_progress"}
+
+
+PHONES = [phone(IPHONE), phone(ANDROID)]
+PLAN_LINK = "https://github.com/SkyyPlayz/Questing-Ops/pull/7#issuecomment-1"
+PLAN = "Plan check: " + PLAN_LINK
+
+
+class SectionIntoMain(unittest.TestCase):
+    """The plan check and the simulated phones, on top of the reviews."""
+
+    def gate(self, checks=PHONES, plan=PLAN, plan_kw=None, risky=False, **kw):
+        fields = dict({"cid": 9, "role": "plan-check", "sha": HEAD, "seat": "dot", "provider": "gpt", "verdict": "pass",
+                       "final": False}, **(plan_kw or {}))
+        seats = (("dot", "gpt"), ("claude-3", "claude"))[:2 if risky else 1]
+        comments = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
+                    for n, (seat, provider) in enumerate(seats) for i, role in enumerate(pr.GATE_ROLES)]
+        if plan is not None:
+            comments.append(result_comment(notes=plan, **fields))
+        fake = FakeGitHub(**dict({"comments": comments, "checks": checks, "files": ["docs/x.txt"], "branch": "section/x",
+                                  "body": BODY.replace("Risky: no", "Risky: yes") if risky else BODY}, **kw))
+        code, out, err = run(fake, "gate", "--pr", "24")
+        return code, out + err
+
+    def ready(self, **kw):
+        code, out = self.gate(**kw)
+        self.assertEqual(code, 0, out)
+        return out
+
+    def blocked(self, *says, **kw):
+        code, out = self.gate(**kw)
+        self.assertEqual(code, 1, out)
+        for text in says:
+            self.assertIn(text, out)
+        return out
+
+    def test_ready_with_the_plan_and_both_phones_and_says_what_is_left(self):
+        for risky in (False, True):  # one plan check is enough on a risky section too
+            out = self.ready(risky=risky)
+            for text in ("Check these by hand", "plan-check link", "Every required CI check"):
+                self.assertIn(text, out)
+            self.assertNotIn("real phone", out)
+
+    def test_a_phone_that_did_not_pass_blocks(self):
+        for name, other in ((IPHONE, ANDROID), (ANDROID, IPHONE)):
+            for end in ("failure", "cancelled", "timed_out", "neutral", "stale", "action_required", "startup_failure"):
+                with self.subTest(name, end=end):
+                    out = self.blocked("- phones: %s ended with %s" % (name, end), checks=[phone(name, end), phone(other)])
+                    self.assertNotIn("- phones: " + other, out)
+            self.blocked("- phones: %s is not finished" % name, checks=[phone(name, None), phone(other)])
+            for checks in ([phone(other)], [phone(name, suite=8), phone(other)], [phone(name + "-2"), phone(other)]):
+                self.blocked("- phones: %s did not run on this head" % name, checks=checks)
+            self.blocked("- phones: %s was skipped on this head" % name, checks=[phone(name, "skipped"), phone(other)])
+
+    def test_the_newest_run_of_a_phone_counts(self):
+        for old in ("failure", "cancelled"):
+            self.ready(checks=[phone(IPHONE, "success", 5), phone(IPHONE, old, 4), phone(ANDROID)])
+        for new in ("failure", "cancelled", None):
+            for order in (1, -1):
+                runs = [phone(IPHONE, new, 5), phone(IPHONE, "success", 4), phone(ANDROID)][::order]
+                self.blocked("- phones: %s" % IPHONE, checks=runs)
+        # The same commit can be on two PRs. The one that needs no phones only skips them.
+        self.ready(checks=[phone(IPHONE, "skipped", 5), phone(IPHONE, "success", 4), phone(ANDROID)])
+        self.blocked("ended with failure", checks=[phone(IPHONE, "skipped", 5), phone(IPHONE, "failure", 4), phone(ANDROID)])
+
+    def test_reads_every_page_and_every_attempt_on_the_exact_head(self):
+        asked = []
+
+        class Pages(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                if "/check-runs" in path:
+                    asked.append(path)
+                    first = [phone("other", cid=i) for i in range(98)] + PHONES
+                    return {"total_count": 101,
+                            "check_runs": first if path.endswith("page=1") else [phone(IPHONE, "failure", 500)]}
+                return super().__call__(method, path, token, body)
+        self.assertEqual(run(Pages(files=["app/x.ts"]), "gate", "--pr", "24")[0], 1)
+        self.assertEqual(len(asked), 2)
+        for path in asked:
+            self.assertIn("/commits/%s/check-runs?filter=all" % HEAD, path)
+        fake = Pages(files=["app/x.ts"])
+        pr.api = fake
+        self.assertEqual(pr.phone_problems("a/b", fake("GET", "/pulls/24", "t"), 24, "t", True), [IPHONE + " ended with failure"])
+
+    def test_only_the_phone_workflow_counts(self):
+        for own in ("failure", "cancelled", None):
+            for name, other in ((IPHONE, ANDROID), (ANDROID, IPHONE)):
+                self.blocked("- phones: " + name, checks=[phone(name, own, 4), phone(name, "success", 5, suite=8), phone(other)])
+        # Another workflow's check of the same name says nothing bad either.
+        self.ready(checks=PHONES + [phone(IPHONE, "failure", 5, suite=8)])
+
+    def phones(self, runs, checks=PHONES, needed=True, home=1, base="main", events=(), others=()):
+        fake = FakeGitHub(checks=checks, base=base)
+        fake.phone_runs, fake.events, fake.other_prs = list(runs), list(events), list(others)
+        pr.api = fake
+        pull = fake("GET", "/pulls/24", "t")
+        pull["head"]["repo"] = home and {"id": home}
+        return pr.phone_problems("a/b", pull, 24, "t", needed)
+
+    def test_only_a_run_started_for_this_pr_counts(self):
+        for runs in ([phone_run()], [phone_run(8, "queued", number=20), phone_run()]):
+            self.assertEqual(self.phones(runs), [])
+        untitled = dict(phone_run(), display_title="Add a button")
+        for bad in (phone_run(number=20), phone_run(number=240), phone_run(branch="elsewhere"), phone_run(home=2), untitled,
+                    dict(phone_run(), display_title=None)):
+            said = self.phones([bad])
+            self.assertEqual(len(said), 2)
+            for name, line in zip(pr.PHONE_CHECKS, said):
+                self.assertIn(name + " did not run for this PR on the base it has now", line)
+            self.assertEqual(self.phones([bad], needed=False), [])
+
+    def test_a_run_for_another_base_does_not_count(self):
+        """However late GitHub starts it."""
+        self.assertEqual(len(self.phones([phone_run(base="section/x")])), 2)
+        self.assertEqual(len(self.phones([phone_run(base="main-2")])), 2)
+        self.assertEqual(self.phones([phone_run(base="section/x"), phone_run()]), [])
+        self.assertEqual(self.phones([phone_run(base="section/x")], base="section/x"), [])
+
+    def test_a_title_alone_does_not_make_a_run_count(self):
+        """The title comes from the copy of the workflow that ran. On another base that copy can say anything."""
+        for name in ("base_ref_changed", "automatic_base_change_succeeded"):
+            def changed(at):
+                return [{"event": "labeled"}, {"event": name, "created_at": "2026-12-27T%sZ" % at}]
+            # The phones ran while the PR pointed at another base. The second run started just after the change.
+            for run_, at in ((phone_run(), "10:30:00"), (phone_run(at="10:30:05"), "10:30:00")):
+                said = self.phones([run_], events=changed(at))
+                self.assertEqual(len(said), 2)
+                self.assertIn("could be, for another PR or base", said[0])
+            self.assertEqual(self.phones([phone_run(at="10:31:00")], events=changed("10:30:00")), [])
+        self.assertEqual(len(self.phones([phone_run(at="09:59:59")])), 2)  # from before the PR opened
+        # A second PR from the branch passes with this PR's title, after this PR's own phones failed.
+        late = phone_run(8, at="10:10:00")
+        checks = [phone(n, "failure") for n in pr.PHONE_CHECKS] + [phone(n, "success", 9, suite=8) for n in pr.PHONE_CHECKS]
+        self.assertEqual(self.phones([phone_run(), late], checks, others=[other_pr("10:05:00", "10:09:58")]),
+                         [n + " ended with failure" for n in pr.PHONE_CHECKS])
+
+    def test_a_run_that_overlaps_another_pr_from_the_branch_does_not_count(self):
+        for other, counts in ((other_pr("09:00:00"), False), (other_pr("09:00:00", "11:00:00", head=OLD), False),
+                              (other_pr("09:00:00", "09:59:50"), False), (other_pr("09:00:00", "09:59:50", head=OLD), True),
+                              (other_pr("09:00:00", "09:50:00"), True), (other_pr("10:05:00"), True)):
+            self.assertEqual(self.phones([phone_run()], others=[other]) == [], counts, other)
+
+    def test_a_time_that_can_not_be_read_is_refused(self):
+        for kw in ({"runs": [dict(phone_run(), created_at=None)]}, {"runs": [phone_run()], "others": [other_pr("x")]},
+                   {"runs": [phone_run()], "events": [{"event": "base_ref_changed"}]}):
+            with self.assertRaises(pr.Refused):
+                self.phones(**kw)
+
+    def test_a_failed_run_for_another_pr_does_not_block(self):
+        checks = PHONES + [phone(n, "failure", 9, suite=8) for n in pr.PHONE_CHECKS]
+        self.assertEqual(self.phones([phone_run(), phone_run(8, number=20)], checks), [])
+
+    def test_a_missing_id_never_matches_a_missing_id(self):
+        for lost in ({"head_repository": None}, {"head_repository": {}}, {"head_repository": {"id": None}}):
+            for home in (None, 1):
+                self.assertEqual(len(self.phones([dict(phone_run(), **lost)], home=home)), 2, lost)
+        for lost in (None, {}, {"id": None}):
+            checks = [dict(c, check_suite=lost) for c in PHONES]
+            self.assertEqual(len(self.phones([dict(phone_run(), check_suite_id=None)], checks)), 2, lost)
+
+    def test_says_why_a_phone_has_no_answer(self):
+        """Never started, skipped and still running need different things from the builder."""
+        skipped = [phone(n, "skipped") for n in pr.PHONE_CHECKS]
+        for runs, checks, text in (([], [], "did not run on this head"), ([phone_run()], skipped, "was skipped on this head"),
+                                   ([phone_run(status="queued")], [], "is not finished")):
+            said = self.phones(runs, checks)
+            self.assertEqual([line.startswith("%s %s" % (n, text)) for n, line in zip(pr.PHONE_CHECKS, said)], [True, True], said)
+
+    def test_a_phone_run_that_started_again_blocks_before_its_phones_are_listed(self):
+        fake = FakeGitHub(checks=PHONES)
+        fake.phone_runs.append(phone_run(9, "queued"))
+        pr.api = fake
+        self.assertEqual(pr.phone_problems("a/b", fake("GET", "/pulls/24", "t"), 24, "t", True), ["a phone run on this head is not finished"])
+
+    def test_a_list_that_is_missing_or_cut_short_is_never_ready(self):
+        whole = {"/files": [{"filename": "docs/x.txt"}], "/check-runs": {"total_count": 2, "check_runs": PHONES},
+                 "/workflows/": {"total_count": 1, "workflow_runs": [phone_run()]},
+                 "/pulls?state=all": [other_pr("10:00:00", number=24)], "/issues/24/events": []}
+        bad = {"/files": (None, [], {}, [{}], [{"filename": ""}]),
+               "/check-runs": (None, {}, {"check_runs": PHONES}, {"total_count": 2}, {"total_count": 3, "check_runs": PHONES}),
+               "/workflows/": (None, {}, {"total_count": 1, "workflow_runs": []}, {"total_count": 0, "workflow_runs": None},
+                               {"total_count": 1, "workflow_runs": [None]}),
+               "/pulls?state=all": (None, {}, [], [other_pr("09:00:00", "09:10:00")]), "/issues/24/events": (None, {})}
+        for branch in ("section/x", "work"):
+            whole["/workflows/"]["workflow_runs"][0]["head_branch"] = branch
+            for part, answers in bad.items():
+                for answer in answers + (whole[part],):
+                    class Odd(FakeGitHub):
+                        def __call__(self, method, path, token, body=None):
+                            return answer if part in path else super().__call__(method, path, token, body)
+                    comments = [result_comment(i, role, HEAD, "dot", "gpt", "pass", notes=PLAN if role == "plan-check" else None)
+                                for i, role in enumerate(pr.GATE_ROLES + ("plan-check",))]
+                    with self.subTest(part, answer=answer, branch=branch):
+                        code, out, err = run(Odd(comments=comments, branch=branch, checks=PHONES, files=["docs/x.txt"]),
+                                             "gate", "--pr", "24")
+                        self.assertEqual(code, 0 if answer is whole[part] else 1, out + err)
+                        if code:
+                            self.assertIn("GitHub ", err)
+
+    def test_an_answer_that_can_not_be_read_is_refused_in_plain_words(self):
+        good = FakeGitHub(branch="section/x")("GET", "/pulls/24", "t")
+        for part, answer in (("/pulls/24", dict(good, head=None)), ("/pulls/24", dict(good, base="main")), ("/pulls/24", []),
+                             ("/check-runs", {"total_count": 1, "check_runs": [{"name": IPHONE, "check_suite": {"id": SUITE}}]}),
+                             ("/check-runs", {"total_count": 1, "check_runs": [{"name": IPHONE, "check_suite": "x"}]})):
+            class Odd(FakeGitHub):
+                def __call__(self, method, path, token, body=None):
+                    return answer if path.split("?")[0].endswith(part) else super().__call__(method, path, token, body)
+            with self.subTest(part, answer=answer):
+                code, out, err = run(Odd(branch="section/x"), "gate", "--pr", "24")
+                self.assertEqual(code, 1, out)
+                self.assertIn("Refused: GitHub sent an answer the gate could not read", err)
+
+    def test_a_pr_that_changes_while_it_is_read_is_never_ready(self):
+        for later in ({"head": OLD}, {"base": "section/y"}):
+            class Moving(FakeGitHub):
+                def __call__(self, method, path, token, body=None):
+                    if "/check-runs" in path:
+                        answer = super().__call__(method, path, token, body)
+                        for key, value in later.items():
+                            setattr(self, key, value)
+                        return answer
+                    return super().__call__(method, path, token, body)
+            comments = [result_comment(i, role, HEAD, "dot", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES)]
+            code, out, err = run(Moving(comments=comments, files=["docs/x.txt"]), "gate", "--pr", "24")
+            self.assertEqual(code, 1, out)
+            self.assertIn("changed while the gate was reading it", err)
+
+    def test_a_plan_check_with_the_builders_model_never_counts(self):
+        for risky in (False, True):
+            self.blocked("- plan-check: needs 1 pass, has 0", risky=risky, plan_kw={"seat": "claude-5", "model": "sonnet"})
+
+    def test_says_when_the_workflows_changed(self):
+        self.assertIn("workflows: this PR changes them", self.ready(files=[".github/workflows/x.yml"], risky=True))
+        self.assertNotIn("workflows:", self.ready())
+
+    def test_checks_or_files_that_can_not_be_read_are_never_ready(self):
+        for part in ("/check-runs", "/files", "/workflows/"):
+            class Down(FakeGitHub):
+                def __call__(self, method, path, token, body=None):
+                    if part in path:
+                        raise pr.Refused("GitHub answered 502", status=502)
+                    return super().__call__(method, path, token, body)
+            comments = [result_comment(i, role, HEAD, "dot", "gpt", "pass", notes=PLAN if role == "plan-check" else None)
+                        for i, role in enumerate(pr.GATE_ROLES + ("plan-check",))]
+            comments += [result_comment(20 + i, role, HEAD, "claude-3", "claude", "pass") for i, role in enumerate(pr.GATE_ROLES)]
+            code, out, err = run(Down(comments=comments, branch="section/x", checks=PHONES), "gate", "--pr", "24")
+            self.assertEqual(code, 1, out)
+            self.assertIn("502", err)
+
+    def test_a_missing_or_weak_plan_check_blocks(self):
+        self.blocked("- plan-check: needs 1 pass, has 0", plan=None)
+        self.blocked("- plan-check: needs 1 pass, has 0", plan=None, body=BODY + "\n" + PLAN)
+        self.blocked("- plan-check: fail by dot", plan_kw={"verdict": "fail"})
+        for fields in ({"sha": OLD}, {"assoc": "NONE"}, {"assoc": "CONTRIBUTOR"}, {"seat": "claude-2"}):
+            self.blocked("- plan-check: needs 1 pass, has 0", plan_kw=fields)
+        page = PLAN_LINK.split("#")[0]
+        for notes in ("", "All good.", "Plan check: yes", "Plan check:\n" + PLAN_LINK, "Plan check: https://example.com/a",
+                      "Plan check: " + page, "Plan check: " + page + "#issuecomment-", "Plan check: https://example.com/?a=" + PLAN_LINK,
+                      PLAN + "x", PLAN.replace("pull/7", "pull/0"), PLAN[:-1] + "0", PLAN.replace("SkyyPlayz", "someone")):
+            self.blocked("the pass by dot does not count, because it leaves out: Plan check", plan=notes)
+        hidden = "Verdict: pass\nPlan check: <!-- %s -->" % PLAN_LINK  # posted without the script
+        self.assertEqual(pr.left_out("plan-check", hidden), ["Plan check"])
+        for notes in ("- **Plan check:** <%s>" % PLAN_LINK, "Plan check: [passed](%s)" % PLAN_LINK,
+                      PLAN.replace("issuecomment", "pullrequestreview")):
+            self.ready(plan=notes)
+
+    def test_a_failed_single_check_blocks_where_none_is_needed(self):
+        for role in pr.SINGLE_ROLES:
+            for where in ({"branch": "work"}, {"branch": "section/x-part", "base": "section/x", "checks": [
+                    {"name": "soft-checks", "status": "completed", "conclusion": "success"}]}):
+                kw = dict({"files": ["tools/x.py"]}, **where)
+                self.ready(plan=None, **kw)
+                self.blocked("- %s: fail by dot" % role, plan_kw={"role": role, "verdict": "fail"}, **kw)
+
+    def test_a_pr_that_changes_the_phone_run_needs_a_seat_to_check_it(self):
+        path = ".github/workflows/phone-journeys.yml"
+        said = "Phone run: read the diff. Both phones still open the app, and a broken journey still fails."
+        for files in ([path], [("docs/old.yml", path)]):  # changed, or moved away
+            kw = {"files": files, "branch": "work", "risky": True}  # a change to the workflows always is
+            self.blocked("- phone-check: needs 1 pass, has 0", plan=None, **kw)
+            self.ready(plan=said, plan_kw={"role": "phone-check"}, **kw)
+            for fields in ({"sha": OLD}, {"assoc": "NONE"}, {"seat": "claude-2"}, {"model": "sonnet"}):
+                self.blocked("- phone-check: needs 1 pass, has 0", plan=said, plan_kw=dict(fields, role="phone-check"), **kw)
+            for notes in ("", "Looks good.", "Phone run:", "Phone run: n/a", "Phone run: <what you checked>"):
+                self.blocked("it leaves out: Phone run", plan=notes, plan_kw={"role": "phone-check"}, **kw)
+        self.assertNotIn("phone-check", self.ready(files=[".maestro/a.yaml"]).split("Gate:")[0])
+        # GitHub never lists more files than this, so the workflow could be one of the rest.
+        most = ["docs/%d.txt" % i for i in range(pr.MOST_FILES)]
+        with mock.patch.object(pr, "changed_files", return_value=most):
+            self.blocked("- phone-check: needs 1 pass, has 0", plan=None, branch="work", risky=True)
+        with mock.patch.object(pr, "changed_files", return_value=most[1:]):
+            self.ready(plan=None, branch="work", risky=True)
+
+    def test_posting_a_phone_check_on_a_pr_whose_reviews_are_all_in(self):
+        """The reviews fill their places, so this check has its own. A PR is never stuck for want of one line."""
+        risky = BODY.replace("Risky: no", "Risky: yes")
+        done = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
+                for n, (seat, provider) in enumerate((("dot", "gpt"), ("claude-3", "claude"))) for i, role in enumerate(pr.GATE_ROLES)]
+        fake = FakeGitHub(comments=done, body=risky, files=[".github/workflows/phone-journeys.yml"], checks=PHONES)
+        self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
+        self.assertEqual(run(fake, *L("phone-check", "dot", "gpt"))[0], 0)
+        self.assertIn("already held by dot", run(fake, *L("phone-check", "claude-3", "claude"))[2])
+        code, _, err = run(fake, *(R("phone-check", "dot", "gpt", "pass") + ["--notes", "Fine."]))
+        self.assertEqual(code, 1)
+        self.assertIn("must say what you checked", err)
+        code, _, err = run(fake, *(R("phone-check", "dot", "gpt", "pass") + ["--notes", "Phone run: both still open the app."]))
+        self.assertEqual(code, 0, err)
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+
+    def test_a_single_check_that_does_not_count_never_takes_the_place_of_one_that_does(self):
+        """Posting, places and the gate use one rule, so a pass the gate ignores can't leave a PR stuck on this head."""
+        notes = {"plan-check": PLAN, "phone-check": "Phone run: both still open the app."}
+        for role in pr.SINGLE_ROLES:
+            for risky in (True, False):
+                for minutes in (0, 60):  # the other seat's lease is still live, or long dead
+                    with self.subTest(role, risky=risky, minutes=minutes):
+                        body = BODY.replace("Risky: no", "Risky: yes") if risky else BODY
+                        def github(*more):
+                            reviews = [result_comment(10 * n + i, name, HEAD, seat, provider, "pass")
+                                       for n, (seat, provider) in enumerate((("dot", "gpt"), ("claude-3", "claude")))
+                                       for i, name in enumerate(pr.GATE_ROLES)]
+                            section = role == "plan-check"
+                            return FakeGitHub(comments=reviews + list(more), body=body, checks=PHONES,
+                                              branch="section/x" if section else "work",
+                                              files=["docs/x.txt" if section else ".github/workflows/phone-journeys.yml"])
+                        # The builder's model is refused up front, with nothing posted.
+                        fake = github()
+                        self.assertIn("different model", run(fake, *(L(role, "claude-4", "claude") + ["--model", "sonnet"]))[2])
+                        self.assertEqual(fake.posted, [])
+                        with_lease(fake, role, "claude-4", "claude")
+                        for model in ("sonnet", "Sonnet 5"):
+                            code, _, err = run(fake, *(R(role, "claude-4", "claude", "pass", model=model) + ["--notes", notes[role]]))
+                            self.assertEqual(code, 1)
+                            self.assertIn("different model", err)
+                        self.assertEqual(fake.posted, [])
+                        # One that is already there does not count, and does not hold the place.
+                        fake = github(lease_comment(80, role, HEAD, "claude-4", "claude", minutes),
+                                      result_comment(81, role, HEAD, "claude-4", "claude", "pass", model="sonnet", notes=notes[role]))
+                        code, out, _ = run(fake, "gate", "--pr", "24")
+                        self.assertEqual(code, 1)
+                        self.assertIn("%s: needs 1 pass, has 0 (a pass used the builder's model" % role, out)
+                        self.assertIn("Another seat must do this", run(fake, *L(role, "claude-4", "claude"))[2])
+                        code, _, err = run(fake, *L(role, "dot", "gpt"))
+                        self.assertEqual(code, 0, err)
+                        code, _, err = run(fake, *(R(role, "dot", "gpt", "pass") + ["--notes", notes[role]]))
+                        self.assertEqual(code, 0, err)
+                        code, out, _ = run(fake, "gate", "--pr", "24")
+                        self.assertEqual(code, 0, out)
+                        # The place is full now, and a fail by the builder's model still blocks.
+                        with_lease(fake, role, "brother", "human")
+                        self.assertEqual(run(fake, *(R(role, "brother", "human", "pass") + ["--notes", notes[role]]))[0], 1)
+                        fake = github(result_comment(81, role, HEAD, "claude-4", "claude", "fail", model="sonnet"))
+                        self.assertIn("%s: fail by claude-4" % role, run(fake, "gate", "--pr", "24")[1])
+                        with_lease(fake, role, "dot", "gpt")
+                        code, _, err = run(fake, *(R(role, "dot", "gpt", "pass") + ["--notes", notes[role]]))
+                        self.assertEqual(code, 1)
+                        self.assertIn("already has 1", err)
+
+    def test_posting_a_plan_check(self):
+        def post(notes, *more, seat="dot", provider="gpt", verdict="pass", **kw):
+            fake = with_lease(FakeGitHub(branch="section/x", **kw), "plan-check", seat, provider)
+            code, _, err = run(fake, *(R("plan-check", seat, provider, verdict) + ["--notes", notes] + list(more)))
+            return code, len(fake.posted), err
+        self.assertEqual(post(PLAN)[:2], (0, 1))
+        self.assertEqual(post("The plan changed.", verdict="fail")[:2], (0, 1))
+        for more in ([], ["--final"], ["--dry-run"]):
+            code, posted, err = post("Looks good.", *more)
+            self.assertEqual((code, posted), (1, 0))
+            self.assertIn("must link the plan's passed check", err)
+        code, posted, err = post(PLAN, seat="claude-2", provider="claude")
+        self.assertEqual((code, posted), (1, 0))
+        self.assertIn("built PR #24", err)
+
+    def test_one_seat_records_the_plan_on_a_risky_section(self):
+        risky = BODY.replace("Risky: no", "Risky: yes")
+        fake = with_lease(FakeGitHub(branch="section/x", body=risky), "plan-check", "grok", "grok")
+        code, _, err = run(fake, *L("plan-check", "dot", "gpt"))
+        self.assertEqual(code, 1)
+        self.assertIn("already held by grok", err)
+
+    def test_a_section_that_changes_only_markdown_needs_no_phones(self):
+        skipped = [phone(n, "skipped") for n in pr.PHONE_CHECKS]
+        for checks in ([], skipped):
+            self.assertIn("phones: not needed", self.ready(files=["README.md", "app/notes.mdx"], checks=checks))
+        self.blocked("was skipped", files=["README.md", "x.txt"], checks=skipped)
+        self.blocked("plan-check: needs", files=["README.md"], checks=skipped, plan=None)
+
+
+class OtherPullRequests(unittest.TestCase):
+    def gate(self, checks=(), base="main", **kw):
+        comments = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
+                    for n, (seat, provider) in enumerate((("dot", "gpt"), ("claude-3", "claude")))
+                    for i, role in enumerate(pr.GATE_ROLES)]
+        code, out, _ = run(FakeGitHub(comments=comments, checks=list(checks), base=base, **kw), "gate", "--pr", "24")
+        return code, out
+
+    def test_a_change_the_phones_do_not_cover_goes_as_before(self):
+        skipped = [phone(n, "skipped") for n in pr.PHONE_CHECKS]
+        for files in (["tools/x.py"], ["START-HERE.md"], ["app/README.md"], [".github/workflows/full-checks.yml"], []):
+            for checks in ([], skipped):
+                code, out = self.gate(checks, files=files)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("plan-check:", out)
+
+    def test_a_change_that_reaches_the_app_needs_both_phones(self):
+        for name in ("app/x.ts", "server/x.ts", "shared/x.ts", "package.json", "package-lock.json", ".maestro/a.yaml",
+                     "tests/journeys/README.md", ".github/workflows/phone-journeys.yml", ("tools/x.ts", "app/x.ts")):
+            with self.subTest(name):
+                code, out = self.gate([], files=[name])
+                self.assertEqual(code, 1, out)
+                self.assertIn("- phones: %s did not run" % IPHONE, out)
+                self.assertNotIn("plan-check:", out)
+                ready = self.gate(PHONES, files=[name])[1].splitlines()
+                extra = ["- phone-check: needs 1 pass, has 0"] if name == pr.PHONE_WORKFLOW_FILE else []
+                self.assertEqual([line for line in ready if line.startswith("- p")], extra)
+
+    def test_a_phone_that_started_anyway_must_pass(self):
+        for end in (None, "failure", "cancelled"):
+            code, out = self.gate([phone(IPHONE, end)], files=["tools/x.py"])
+            self.assertEqual(code, 1, out)
+            self.assertIn("- phones: " + IPHONE, out)
+
+    def test_a_list_of_files_that_github_cut_short_needs_the_phones(self):
+        self.assertTrue(pr.phones_needed(["docs/%d.md" % i for i in range(3000)], False))
+        self.assertFalse(pr.phones_needed(["docs/%d.md" % i for i in range(2999)], True))
+
+    def test_a_pr_into_a_section_never_waits_for_a_phone_that_skipped(self):
+        soft = {"name": "soft-checks", "status": "completed", "conclusion": "success"}
+        code, out = self.gate([soft] + [phone(n, "skipped") for n in pr.PHONE_CHECKS], base="section/x",
+                              files=["app/x.ts"], branch="section/x-part")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("phones:", out)
+        self.assertNotIn("plan-check:", out)
+
+    def test_the_gate_and_the_workflow_start_the_phones_for_the_same_files(self):
+        """Runs the workflow's own script on real commits, and asks the gate about the same files."""
+        with open(os.path.join(HERE, "../../.github/workflows/phone-journeys.yml"), encoding="utf-8") as f:
+            workflow = f.read()
+        step = workflow.split("        id: detect\n", 1)[1]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n\n  iphone:", 1)[0])
+        names = ["app/x.ts", "app/caf\u00e9.ts", "app/a b.ts", "app/README.md", "app/n.mdx", "app/n.markdown", "server/x.ts",
+                 "shared/x.ts", "package.json", "package-lock.json", "app/package.json", "app/app.config.ts", "app/journey/x.md",
+                 "tests/journeys/README.md", "tests/x.ts", ".maestro/a.yaml", ".github/workflows/phone-journeys.yml",
+                 ".github/workflows/full-checks.yml", "README.md", "docs/x.txt", "docs/app/x.ts", "tools/package.json"]
+        with tempfile.TemporaryDirectory() as repo:
+            env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GITHUB_OUTPUT=os.path.join(repo, ".git/out"))
+
+            def git(*args):
+                return subprocess.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args, cwd=repo, env=env,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(change):
+                git("checkout", "-q", "--detach", start)
+                change()
+                git("add", "-A")
+                git("commit", "-q", "--allow-empty", "-m", "x")
+
+            def write(name):
+                os.makedirs(os.path.dirname(os.path.join(repo, name)), exist_ok=True)
+                with open(os.path.join(repo, name), "w", encoding="utf-8") as f:
+                    f.write("changed " + name)
+
+            git("init", "-q")
+            write("app/old.ts")
+            git("add", "-A")
+            git("commit", "-q", "-m", "x")
+            start = git("rev-parse", "HEAD")
+            cases = [([name], lambda name=name: write(name)) for name in names]
+            cases += [([], lambda: None), (["docs/new.ts", "app/old.ts"], lambda: write("docs/x") or git("mv", "app/old.ts", "docs/new.ts"))]
+            cases += [(["README.md", "docs/x.txt"], lambda: write("README.md") or write("docs/x.txt"))]
+            for files, change in cases:
+                commit(change)
+                for branch, base in (("section/x", "main"), ("work", "main"), ("section/x", "section/y")):
+                    with self.subTest(files, branch=branch, base=base):
+                        done = subprocess.run(("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script), cwd=repo, check=True,
+                                              capture_output=True, text=True, env=dict(env, BASE=start, BASE_REF=base, HEAD_REF=branch))
+                        said = done.stdout.strip().splitlines()[-1]
+                        needed = (pr.phones_needed(files, branch == "section/x") if base == "main"
+                                  else any(re.search(pr.PHONE_RUN_FILE, f) for f in files))
+                        self.assertEqual(said, "phones=%s" % str(needed).lower())
+
+    def test_nothing_else_in_the_workflow_decides_whether_a_phone_runs(self):
+        with open(os.path.join(HERE, "../../.github/workflows/phone-journeys.yml"), encoding="utf-8") as f:
+            workflow = f.read()
+        top, jobs = workflow.split("\njobs:\n", 1)
+        self.assertIn("\non:\n  pull_request:\n\nconcurrency:", top)
+        self.assertIn("\ndefaults:\n  run:\n    shell: bash\n\n", top)  # a shell of its own could swallow a failure
+        self.assertNotRegex(workflow, r"(?m)^ +(?:- )?(?:container|shell):(?! bash$)")
+        blocks = re.split(r"(?m)^(?=  [\w-]+:\n)", jobs)[1:]
+        self.assertEqual([re.search(r"(?m)^    name: (.+)$", b).group(1) for b in blocks], ["phone-journeys-needed"] + list(pr.PHONE_CHECKS))
+        changes, phones = blocks[0], blocks[1:]
+        self.assertNotRegex(changes, r"(?m)^ +(- )?if:")
+        self.assertIn("      phones: ${{ steps.detect.outputs.phones }}\n", changes)
+        for name, value in (("BASE", "base.sha"), ("BASE_REF", "base.ref"), ("HEAD_REF", "head.ref")):
+            self.assertIn("          %s: ${{ github.event.pull_request.%s }}\n" % (name, value), changes)
+        self.assertNotIn("continue-on-error", workflow)
+        for block, kind in zip(phones, ("iphone", "android")):
+            self.assertEqual(re.findall(r"(?m)^    (?:needs|if): .*$", block),
+                             ["    needs: changes", "    if: needs.changes.outputs.phones == 'true'"])
+            # The journeys always run, as a step of their own, and nothing swallows a failure.
+            steps = re.split(r"(?m)^      (?=- )", block)[1:]
+            taps = [step for step in steps if "journeys:phone" in step]
+            self.assertEqual(taps, ["""- name: Run the journeys
+        run: npm run journeys:phone --workspace tests -- %s "$PHONE" "$APP_FILE" "$RUNNER_TEMP/proof"
+""" % kind])
+            for step in steps:  # only what comes after the journeys may have a condition
+                self.assertEqual("        if: " in step, steps.index(step) > steps.index(taps[0]), step)
+            self.assertEqual(set(re.findall(r"(?m)^        if: (.*)$", block)), {"${{ !cancelled() }}"})
+
+    def test_the_workflow_names_its_runs_the_way_the_gate_reads_them(self):
+        with open(os.path.join(HERE, "../../.github/workflows/phone-journeys.yml"), encoding="utf-8") as f:
+            names = re.findall(r'(?m)^run-name: "(.*)"$', f.read())
+        pull = "${{ github.event.pull_request.%s }}"
+        self.assertEqual(names, [pr.PHONE_RUN_TITLE.replace("%d", "%s") % (pull % "number", pull % "base.ref")])
+
+
+def claim(seat, provider, assoc="OWNER"):
+    return [{"id": 1, "body": "Builder seat: %s\nBuilder provider: %s\nBuilder model: m" % (seat, provider),
+             "author_association": assoc}]
+
+
+def part_pr(number, body="", merged=True, ref="part", home=pr.DEFAULT_REPO):
+    return {"number": number, "body": body, "merged_at": "2026-12-26T10:00:00Z" if merged else None,
+            "head": {"ref": ref, "repo": {"full_name": home}}}
+
+
+def built_by(seat, provider):
+    return "Builder seat: %s\nBuilder provider: %s\nBuilder model: m" % (seat, provider)
+
+
+class WhoBuiltIt(unittest.TestCase):
+    """Issue 265: a job this PR only talks about. Issue 267: the parts of a section."""
+
+    def talks_about(self, text, state="closed", closed_at="2026-12-26T10:00:00Z"):
+        """GPT's risky PR for #12. Its body also has the text, and #30 is a job that Claude's seat did in PR #20."""
+        fake = FakeGitHub(body="Fixes #12\n%s\n%s\nRisky: yes" % (text, built_by("dot", "gpt")),
+                          issues={12: {"labels": []}, 30: {"labels": [], "state": state, "closed_at": closed_at}},
+                          issue_comments={12: claim("dot", "gpt"), 30: claim("duet", "claude")})
+        fake.merged_prs = {20: self.merged_pr()}
+        return fake
+
+    def merged_pr(self, body="Fixes #30", into="main", at="2026-12-26T10:00:00Z", home=pr.DEFAULT_REPO):
+        return {"number": 20, "body": body, "merged_at": at, "base": {"ref": into}, "home": home}
+
+    def refuses_duet(self, fake):
+        code, out, err = run(fake, *L("critic", "duet", "claude"))
+        return bool(code)
+
+    def test_a_finished_job_that_the_pr_only_names_did_not_build_it(self):
+        for text in ("See #30.", "Like in #30", "https://github.com/%s/issues/30" % pr.DEFAULT_REPO, "[the fix](#30)", "GH-30"):
+            self.assertFalse(self.refuses_duet(self.talks_about(text)), text)
+
+    def test_a_named_job_that_may_be_this_prs_still_counts(self):
+        for text in ("Fixes #30", "closes: #30", "Resolved GH-30", "Part of #30", "**Part of** #30", "Part of issue #30",
+                     "Part of [the section](https://github.com/%s/issues/30)" % pr.DEFAULT_REPO,
+                     "Fixes %s#30" % pr.DEFAULT_REPO):
+            self.assertTrue(self.refuses_duet(self.talks_about(text)), text)
+
+    def test_a_finished_job_counts_unless_another_pr_brought_it_in(self):
+        """Its dates prove nothing: work that was squashed into this PR has newer commits than the day its job closed."""
+        def counts(*others, base="main"):
+            fake = self.talks_about("See #30.")
+            fake.base = base
+            fake.merged_prs = {200 + n: dict(other, number=200 + n) for n, other in enumerate(others)}
+            return self.refuses_duet(fake)
+        right = self.merged_pr()
+        self.assertFalse(counts(right))
+        wrong = [self.merged_pr(at=None), self.merged_pr(into="work"), self.merged_pr(into="section/x"), self.merged_pr("See #30"),
+                 self.merged_pr("Part of #30"), self.merged_pr("Fixes #31"), self.merged_pr(None), self.merged_pr(home="someone/else")]
+        self.assertTrue(counts())
+        for other in wrong:
+            self.assertTrue(counts(other), other)
+        self.assertFalse(counts(*wrong, right))
+        self.assertFalse(counts(*[wrong[0]] * 100, right))
+        # This PR goes into the same section branch as the PR that finished the job.
+        self.assertFalse(counts(self.merged_pr(into="section/x"), base="section/x"))
+
+    def test_a_finished_job_whose_note_names_its_merged_pr_without_the_word_pr(self):
+        """What happened on PR #237: the job's work was in a section branch, and its note said '#228 and #232, both merged'."""
+        def counts(note, other, assoc="OWNER"):
+            fake = self.talks_about("See #30.")
+            fake.merged_prs = {20: other}
+            fake.issue_comments[30].append({"id": 9, "body": note, "author_association": assoc})
+            return self.refuses_duet(fake)
+        note, right = "Branch or PR: #19 and #20, both merged.", self.merged_pr(into="section/x")
+        self.assertFalse(counts(note, right))
+        self.assertTrue(counts(note, right, assoc="NONE"))
+        for wrong in ("Branch or PR: #19, merged.", "Branch or PR: work, after #20.", "Next step: #20.", "Branch or PR: #20 and #24.",
+                      "Branch or PR: #200.", "Branch or PR: other/repo#20.", "Branch or PR: #20.\nBranch or PR: #24."):
+            self.assertTrue(counts(wrong, right), wrong)
+        for wrong in (self.merged_pr(at=None, into="section/x"), self.merged_pr("See #30", into="section/x")):
+            self.assertTrue(counts(note, wrong), wrong)
+
+    def test_a_finished_jobs_history_that_cannot_be_read_is_refused(self):
+        half = self.merged_pr()
+        del half["merged_at"]
+        def no_history(method, path, token, body=None):
+            if "/issues/30/timeline" in path:
+                raise pr.Refused("500")
+            return fake(method, path, token, body)
+        for other in (None, half, dict(self.merged_pr(), base=None), self.merged_pr(7)):
+            fake = self.talks_about("See #30.")
+            fake.merged_prs = {20: other} if other else {}
+            code, _, err = run(fake if other else no_history, *L("critic", "grok", "grok"))
+            self.assertEqual((code, fake.posted), (1, []), other)
+            self.assertIn("Could not read which PR finished issue #30", err)
+
+    def test_only_the_person_who_did_this_job_explains_a_missing_model(self):
+        """W1: a section that only names a person's issue is still refused while nobody says which model built it."""
+        person = {"labels": [{"name": "who:human"}]}
+        nameless = [{"id": 1, "body": "Builder seat: duet\nBuilder provider: claude", "author_association": "OWNER"}]
+        for body, issues, refused in (("Fixes #12\nRisky: no", {12: {"labels": []}}, 1),
+                                      ("Fixes #12\nSee #50\nRisky: no", {12: {"labels": []}, 50: person}, 1),
+                                      ("Fixes #12\nRisky: no", {12: person}, 0)):
+            fake = FakeGitHub(branch="section/x", body=body, issues=issues, issue_comments={12: nameless})
+            code, _, err = run(fake, *L("critic", "zed", "claude"), "--model", "claude-fable-5-2")
+            self.assertEqual(code, refused, err)
+            self.assertEqual("Cannot tell which model built" in err, bool(refused))
+
+    def test_a_job_that_was_opened_again_counts(self):
+        self.assertTrue(self.refuses_duet(self.talks_about("See #30.", state="open")))
+
+    def test_a_part_of_the_linked_job_counts_even_when_finished(self):
+        fake = self.talks_about("See #30.")
+        fake.issues[30]["parent_issue_url"] = "https://api.github.com/repos/%s/issues/12" % pr.DEFAULT_REPO
+        self.assertTrue(self.refuses_duet(fake))
+
+    def test_another_repos_issue_with_the_same_number_is_not_a_job(self):
+        for text in ("See vercel/next.js#30", "Fixes vercel/next.js#30", "[#30](https://github.com/vercel/next.js/issues/30)",
+                     "Part of [#30](https://github.com/vercel/next.js/issues/30)"):
+            self.assertFalse(self.refuses_duet(self.talks_about(text, state="open", closed_at=None)), text)
+
+    def section(self, *parts, comments=(), claimed=("duet", "claude"), issues=None, claims=None):
+        """Section PR #24 for #12, claimed by one seat, with these part PRs already in its branch."""
+        fake = FakeGitHub(branch="section/x", comments=comments, body="Fixes #12\n%s\nRisky: yes" % built_by(*claimed),
+                          issues={12: {"labels": []}, **(issues or {})},
+                          issue_comments={12: claim(*claimed), **(claims or {})})
+        fake.parts["section/x"] = list(parts)
+        return fake
+
+    def builders(self, fake):
+        pr.api = fake
+        seats, provs = pr.builder_info(pr.DEFAULT_REPO, 24, "t")[:2]
+        return sorted(seats), sorted(provs)
+
+    BOTH = (["dot", "duet"], ["claude", "gpt"])
+
+    def test_a_section_counts_who_built_its_parts(self):
+        self.assertEqual(self.builders(self.section()), (["duet"], ["claude"]))
+        self.assertEqual(self.builders(self.section(part_pr(40, built_by("dot", "gpt")))), self.BOTH)
+        # The part PR has no builder lines, so the claim on the job that it names says it.
+        for text in ("Fixes #30", "Part of #30"):
+            fake = self.section(part_pr(40, text), issues={30: {"labels": [], "state": "closed", "closed_at": "2026-12-26T10:00:00Z"}},
+                                claims={30: claim("dot", "gpt")})
+            self.assertEqual(self.builders(fake), self.BOTH, text)
+
+    def test_a_finished_job_that_the_section_names_counts(self):
+        """Its work can be in the branch without a part PR, and it closed long before the section's PR opened."""
+        other_note = {"id": 9, "body": "[handoff]\nBranch or PR: PR #77", "author_association": "OWNER"}
+        for note in ([], [other_note]):
+            fake = self.section(issues={41: self.DONE}, claims={41: claim("dot", "gpt") + note},
+                                comments=self.passes(("dot-2", "gpt"), ("dot-3", "gpt")))
+            fake.body += "\nParts: #41"
+            self.assertEqual(self.builders(fake), self.BOTH)
+            self.assertEqual(self.not_covered(fake), [(r, "gpt") for r in pr.GATE_ROLES])
+            self.assertEqual(run(fake, *L("phone-check", "dot", "gpt"))[0], 1)
+
+    def test_the_finished_parts_of_a_job_that_the_section_names_count(self):
+        """The section only names #41. Its finished part #42 has the finished part #43, and no part PR brought them in."""
+        def named(state="closed"):
+            fake = self.section(issues={n: self.DONE for n in (41, 42, 43)}, claims={43: claim("dot", "gpt")},
+                                comments=self.passes(("dot-2", "gpt"), ("dot-3", "gpt")))
+            fake.body += "\nParts: #41"
+            fake.subs = {41: [self.sub(42)], 42: [self.sub(43, state=state), self.sub(41)]}
+            return fake
+        self.assertEqual(self.builders(named()), self.BOTH)
+        self.assertEqual(self.not_covered(named()), [(r, "gpt") for r in pr.GATE_ROLES])
+        for role in ("critic", "phone-check"):
+            self.assertEqual(run(named(), *L(role, "dot", "gpt"))[0], 1, role)
+        self.assertEqual(self.builders(named("open")), (["duet"], ["claude"]))
+        # #44 is an open part of #41. It talks about this PR, but its note names the PR that did its work.
+        for parent, expected in ((41, ["dot", "duet"]), (99, ["duet"])):
+            fake = self.section(issues={41: self.DONE, 44: {"labels": [], "state": "open"}}, claims={
+                44: claim("dot", "gpt") + [{"id": 9, "body": "Branch or PR: PR #20", "author_association": "OWNER"}]})
+            fake.issues[44]["parent_issue_url"] = "https://api.github.com/repos/%s/issues/%d" % (pr.DEFAULT_REPO, parent)
+            fake.body += "\nParts: #41"
+            with mock.patch.object(pr, "linked_job_issues", lambda *_: ([12], [44])):
+                self.assertEqual(self.builders(fake)[0], expected, parent)
+        # Its claim is still no proof of the job this PR did.
+        fake = named()
+        fake.links, fake.body = [], "Parts: #41\nRisky: yes"
+        self.assertIn("no linked job issue with a claim", run(fake, *L("critic", "grok", "grok"))[2])
+
+    def test_a_pr_into_a_part_s_own_branch_counts(self):
+        """What happened with PR #105: one seat's PR went into another seat's working branch, and that went into a section."""
+        claude, gpt = built_by("duet", "claude"), built_by("dot", "gpt")
+        fake = self.section(part_pr(40, claude, ref="work"))
+        fake.parts["work"] = [part_pr(41, claude, ref="more")]
+        fake.parts["more"] = [part_pr(42, gpt, ref="work")]
+        self.assertEqual(self.builders(fake), self.BOTH)
+        fake.parts["more"] = [part_pr(42, "No builder lines.")]
+        self.assertIn("Cannot tell who built part PR #42", run(fake, *L("critic", "grok", "grok"))[2])
+        # Bringing main in brings no parts, and a branch in another repo is another branch.
+        for part in ({"ref": "main"}, {"ref": "work", "home": "someone/questing"}, {"ref": "work", "merged": False}):
+            fake = self.section(part_pr(40, claude, **part))
+            fake.parts[part["ref"]] = [part_pr(41, gpt)]
+            self.assertEqual(self.builders(fake), (["duet"], ["claude"]), part)
+
+    def test_a_section_inside_the_section_names_its_jobs_the_same_way(self):
+        """PR #40 brings section/y into section/x, and its text only names #41. No part PR brought #41 or its part #42 in."""
+        def nested(text="Parts: #41", lines=built_by("duet", "claude"), **part):
+            fake = self.section(part_pr(40, "%s\n%s" % (text, lines), **{"ref": "section/y", **part}),
+                                issues={n: self.DONE for n in (41, 42, 43)})
+            fake.subs = {41: [self.sub(42)], 42: [self.sub(43)]}
+            return fake
+        for num in (41, 42, 43):
+            for deeper in (False, True):  # or section/z names it, one more section down
+                fake = nested("Parts: none" if deeper else "Parts: #41")
+                if deeper:
+                    fake.parts["section/y"] = [part_pr(45, "Parts: #41\n" + built_by("duet", "claude"), ref="section/z")]
+                fake.issue_comments[num] = claim("dot", "gpt")
+                self.assertEqual(self.builders(fake), self.BOTH, (num, deeper))
+        # An ordinary part, or a branch with that name in another repo, only mentions it.
+        for part in ({"ref": "part"}, {"home": "someone/questing"}):
+            fake = nested(**part)
+            fake.issue_comments[41] = claim("dot", "gpt")
+            self.assertEqual(self.builders(fake), (["duet"], ["claude"]), part)
+        # A person's claim on it bars people. It still doesn't say who built the part that names it.
+        fake = nested()
+        fake.issue_comments[41] = claim("boss", "human")
+        self.assertIn("built by a person", run(fake, *L("critic", "friend", "human"))[2])
+        fake = nested(lines="")
+        fake.issue_comments[41] = claim("dot", "gpt")
+        self.assertIn("Cannot tell who built part PR #40", run(fake, *L("critic", "grok", "grok"))[2])
+        # An open part of #41 that talks about this PR counts, whatever its note says.
+        fake = nested()
+        fake.issues[44] = {"labels": [], "state": "open",
+                           "parent_issue_url": "https://api.github.com/repos/%s/issues/41" % pr.DEFAULT_REPO}
+        fake.issue_comments[44] = claim("dot", "gpt") + [{"id": 9, "body": "Branch or PR: PR #20", "author_association": "OWNER"}]
+        with mock.patch.object(pr, "linked_job_issues", lambda repo, num, token: ([12], [44]) if num == 24 else ([], [])):
+            self.assertEqual(self.builders(fake)[0], ["dot", "duet"])
+        # The gate and the lease go by the same list.
+        fake = nested()
+        fake.issue_comments[42] = claim("dot", "gpt")
+        fake.comments = self.passes(("dot-2", "gpt"), ("dot-3", "gpt"))
+        self.assertEqual(self.not_covered(fake), [(r, "gpt") for r in pr.GATE_ROLES])
+        fake.comments = self.passes(("dot", "gpt"), ("duet-26", "claude"))
+        builders = pr.builder_info(pr.DEFAULT_REPO, 24, "test-token")
+        for role in pr.GATE_ROLES:
+            for seat, reason in (("dot", "seat"), ("dot-2", "")):
+                result = {"verdict": "pass", "seat": seat, "provider": "gpt", "model": "gpt-6.3-astra"}
+                self.assertEqual(pr.why_not_counted(role, result, builders, True), reason)
+            fake.comments = []
+            self.assertIn("Seat dot built PR", run(fake, *L(role, "dot", "gpt"))[2])
+        fake.issues[42] = {"labels": [{"name": "who:human"}], "state": "closed"}
+        self.assertIn("built by a person", run(fake, *L("critic", "friend", "human"))[2])
+
+    def test_a_finished_part_counts_whatever_state_the_job_above_it_is_in(self):
+        """#42 is a part of the section's job, and #43 a part of #42. No part PR brought #43 in."""
+        def tree(who, root, *above, claimed=43, leaf=("closed", "completed")):
+            inner = [part_pr(40, "Parts: #41\n" + built_by("duet", "claude"), ref="section/y")] if root == "nested" else []
+            fake = self.section(*inner, issues={n: self.DONE for n in (41, 42, 43)}, claims={claimed: claim(*who)})
+            if root == "named":
+                fake.body += "\nParts: #41"
+            fake.subs = {12 if root == "own" else 41: [self.sub(42, above[0], reason=above[1])],
+                         42: [self.sub(43, leaf[0], reason=leaf[1]), self.sub(42, "open"), self.sub(12, "open")]}
+            return fake
+        gpt, alone = ("dot", "gpt"), (["duet"], ["claude"])
+        for root in ("own", "named", "nested"):
+            for above in (("closed", "completed"), ("open", "reopened"), ("open", None)):
+                fake = tree(gpt, root, *above)
+                self.assertEqual(self.builders(fake), self.BOTH, (root, above))
+                fake.comments = self.passes(("dot-2", "gpt"), ("dot-3", "gpt"))
+                self.assertEqual(self.not_covered(fake), [(r, "gpt") for r in pr.GATE_ROLES])
+                fake.comments = []
+                for role in pr.GATE_ROLES:
+                    self.assertIn("Seat dot built PR", run(fake, *L(role, "dot", "gpt"))[2])
+                person = tree(("boss", "human"), root, *above)
+                self.assertIn("built by a person", run(person, *L("critic", "friend", "human"))[2])
+            # One that was opened again was finished once. One that never was is not in the section yet.
+            self.assertEqual(self.builders(tree(gpt, root, "open", None, leaf=("open", "reopened"))), self.BOTH, root)
+            self.assertEqual(self.builders(tree(gpt, root, "open", "reopened", claimed=42)), self.BOTH, root)
+            self.assertEqual(self.builders(tree(gpt, root, "open", None, leaf=("open", None))), alone, root)
+            self.assertEqual(self.builders(tree(gpt, root, "open", None, claimed=42)), alone, root)
+            # Unless it talks about this PR. Then its seat counts at any level, whatever its note says.
+            fake = tree(gpt, root, "open", None, leaf=("open", None))
+            fake.issues[43] = {"labels": [], "state": "open",
+                               "parent_issue_url": "https://api.github.com/repos/%s/issues/42" % pr.DEFAULT_REPO}
+            fake.issue_comments[43].append({"id": 9, "body": "Branch or PR: PR #20", "author_association": "OWNER"})
+            with mock.patch.object(pr, "linked_job_issues", lambda repo, num, token: ([12], [43]) if num == 24 else ([], [])):
+                self.assertEqual(self.builders(fake)[0], ["dot", "duet"], root)
+
+    # Every state a sub-issue can be in, and whether its work is in the section once it is in that state.
+    STATES = {"done": ("closed", "completed", True), "dropped": ("closed", "not_planned", True), "old": ("closed", None, True),
+              "again": ("open", "reopened", True), "never": ("open", None, False)}
+
+    def family(self, way, home=pr.DEFAULT_REPO):
+        """A section with one big family of jobs. The top job has a sub-issue in each state, and so has each of those, three
+        levels down. Every sub-issue has its own seat, named after the states on the way to it: "again-never" was never
+        finished and sits under one that was opened again. Returns the section, and each seat's issue and if it counts.
+        """
+        duet = built_by("duet", "claude")
+        text, links, parts = {
+            "the section's own job": ("", {}, {}),
+            "a job the section names": ("Parts: #41", {}, {}),
+            "a job a part PR finishes": ("", {}, {"section/x": [part_pr(40, "Fixes #41\n" + duet)]}),
+            "a job a part PR is part of": ("", {}, {"section/x": [part_pr(40, "Part of #41\n" + duet)]}),
+            "a job GitHub links to a part PR": ("", {40: [41]}, {"section/x": [part_pr(40, duet)]}),
+            "a job a section inside it names": ("", {}, {"section/x": [part_pr(40, "Parts: #41\n" + duet, ref="section/y")]}),
+            "a job named by a section inside a part": ("", {}, {
+                "section/x": [part_pr(40, duet, ref="work/a")],
+                "work/a": [part_pr(44, "Parts: #41\n" + duet, ref="section/y")]}),
+        }[way]
+        fake, seats = self.section(issues={41: self.DONE}), {}
+        fake.body, fake.part_links = fake.body + "\n" + text, links
+        fake.parts.update(parts)
+        level = [(12 if way == "the section's own job" else 41, "")]
+        for _ in range(3):
+            below = []
+            for parent, name in level:
+                fake.subs[parent] = []
+                for word, (state, reason, counts) in self.STATES.items():
+                    number, seat = 100 + len(seats), (name + "-" + word).strip("-")
+                    seats[seat] = number, counts
+                    fake.issues[number] = {"labels": [], "state": state}
+                    fake.issue_comments[number] = claim(seat, "gpt" if counts else "grok")
+                    fake.subs[parent].append(self.sub(number, state, home, reason))
+                    below.append((number, seat))
+            level = below
+        return fake, seats
+
+    WAYS = ("the section's own job", "a job the section names", "a job a part PR finishes", "a job a part PR is part of",
+            "a job GitHub links to a part PR", "a job a section inside it names", "a job named by a section inside a part")
+
+    def test_only_a_jobs_own_state_decides_if_its_builder_counts(self):
+        for way in self.WAYS:
+            fake, seats = self.family(way)
+            self.assertEqual(len(seats), 5 + 25 + 125)
+            built = {seat for seat, (_, counts) in seats.items() if counts}
+            found, companies = self.builders(fake)
+            self.assertEqual(set(found), built | {"duet"}, way)
+            self.assertEqual(companies, ["claude", "gpt"], way)
+            # The lease and the gate go by the same list.
+            for role, seat in zip(pr.GATE_ROLES, ("never-done", "again-never-old", "dropped-again")):
+                self.assertIn("Seat %s built PR" % seat, run(fake, *L(role, seat, "gpt"))[2], way)
+            fake.comments = self.passes(("dot-2", "gpt"), ("dot-3", "gpt"))
+            self.assertEqual(self.not_covered(fake), [(role, "gpt") for role in pr.GATE_ROLES], way)
+            # Jobs under an issue in another repo are the section PR's to name, as the README says.
+            self.assertEqual(self.builders(self.family(way, home="someone/else")[0]), (["duet"], ["claude"]), way)
+
+    def test_only_a_jobs_own_state_decides_if_a_person_built_it(self):
+        for way in self.WAYS:
+            for above in self.STATES:
+                for own, (_, _, counts) in self.STATES.items():
+                    fake, seats = self.family(way)
+                    fake.issues[seats[above + "-" + own][0]]["labels"] = [{"name": "who:human"}]
+                    said = run(fake, *L("critic", "friend", "human"))[2]
+                    self.assertEqual("built by a person" in said, counts, (way, above, own))
+
+    def test_a_mention_does_not_say_who_built_a_part(self):
+        fake = self.section(part_pr(40, "Like #30, a small fix."), issues={30: self.DONE}, claims={30: claim("duet", "claude")})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual((code, fake.posted), (1, []))
+        self.assertIn("Cannot tell who built part PR #40", err)
+
+    def test_more_than_a_hundred_parts_are_all_read(self):
+        own = [part_pr(n, built_by("duet", "claude")) for n in range(100, 200)]
+        self.assertEqual(self.builders(self.section(*own)), (["duet"], ["claude"]))
+        self.assertEqual(self.builders(self.section(*own, part_pr(40, built_by("dot", "gpt")))), self.BOTH)
+        fake = self.section(issues={30: self.DONE}, claims={30: claim("dot", "gpt")})
+        fake.subs[12] = [self.sub(n, state="open") for n in range(100, 200)] + [self.sub(30)]
+        self.assertEqual(self.builders(fake), self.BOTH)
+
+    def test_a_parts_claim_is_no_proof_of_the_sections_own_job(self):
+        fake = self.section(part_pr(40, "Fixes #30"), issues={30: self.DONE}, claims={12: [], 30: claim("dot", "gpt")})
+        code, _, err = run(fake, *L("critic", "grok", "grok"))
+        self.assertEqual((code, fake.posted), (1, []))
+        self.assertIn("no linked job issue with a claim", err)
+
+    def test_a_part_job_that_does_not_exist_is_passed_over(self):
+        fake = self.section(part_pr(40, "Fixes #99\n" + built_by("dot", "gpt")))
+        fake.subs[99] = pr.Refused("GitHub said 404", 404)
+        self.assertEqual(self.builders(fake), self.BOTH)
+
+    def test_a_part_that_was_never_merged_did_not_build_the_section(self):
+        self.assertEqual(self.builders(self.section(part_pr(40, built_by("dot", "gpt"), merged=False))), (["duet"], ["claude"]))
+
+    def test_a_section_merged_into_this_one_brings_its_builders(self):
+        fake = self.section(part_pr(40, built_by("duet", "claude"), ref="section/y"))
+        fake.parts["section/y"] = [part_pr(41, built_by("dot", "gpt")), part_pr(42, built_by("duet", "claude"), ref="section/x")]
+        self.assertEqual(self.builders(fake), self.BOTH)
+        # A fork can call its branch anything.
+        fake.parts["section/x"][0]["head"]["repo"]["full_name"] = "someone/else"
+        self.assertEqual(self.builders(fake), (["duet"], ["claude"]))
+
+    def test_a_finished_part_issue_counts_and_an_open_one_does_not(self):
+        for state, home, expected in (("closed", pr.DEFAULT_REPO, self.BOTH), ("open", pr.DEFAULT_REPO, (["duet"], ["claude"])),
+                                      ("closed", "someone/else", (["duet"], ["claude"]))):
+            fake = self.section(issues={30: {"labels": [], "state": state, "closed_at": "2026-12-26T10:00:00Z"}},
+                                claims={30: claim("dot", "gpt")})
+            fake.subs[12] = [self.sub(30, state, home)]
+            self.assertEqual(self.builders(fake), expected, (state, home))
+
+    def test_only_a_section_going_into_main_reads_its_parts(self):
+        fake = self.section(part_pr(40, built_by("dot", "gpt")))
+        fake.branch = "work"
+        fake.parts["work"] = fake.parts["section/x"]
+        self.assertEqual(self.builders(fake), (["duet"], ["claude"]))
+        fake.branch, fake.base = "section/x", "section/z"
+        self.assertEqual(self.builders(fake), (["duet"], ["claude"]))
+
+    def test_a_part_that_says_nowhere_who_built_it_is_refused(self):
+        for body, claims in (("", {}), ("Fixes #30", {}), ("Builder seat: dot", {}), ("Builder provider: gpt", {}),
+                             ("Fixes #30", {30: claim("dot", "gpt", assoc="NONE")})):
+            fake = self.section(part_pr(40, body), issues={30: {"labels": []}}, claims=claims)
+            code, _, err = run(fake, *L("critic", "dot-2", "gpt"))
+            self.assertEqual((code, fake.posted), (1, []), body)
+            self.assertIn("Cannot tell who built part PR #40", err)
+
+    DONE = {"labels": [], "state": "closed", "closed_at": "2026-12-26T10:00:00Z"}
+
+    def sub(self, number, state="closed", home=pr.DEFAULT_REPO, reason=None):
+        return {"number": number, "state": state, "state_reason": reason, "repository_url": "https://api.github.com/repos/" + home}
+
+    def test_a_job_that_only_github_links_to_a_part_counts(self):
+        fake = self.section(part_pr(40), issues={30: self.DONE}, claims={30: claim("dot", "gpt")})
+        fake.part_links[40] = [30]
+        self.assertEqual(self.builders(fake), self.BOTH)
+        # It counts next to the builder lines in the part's text too.
+        fake.parts["section/x"][0]["body"] = built_by("duet", "claude")
+        self.assertEqual(self.builders(fake), self.BOTH)
+        # The seat that did that job can't check the section, and a fresh one of its company can.
+        self.assertEqual(run(fake, *L("critic", "dot", "gpt"))[0], 1)
+        self.assertEqual(run(fake, *L("critic", "dot-2", "gpt"))[0], 0)
+
+    def test_a_parts_links_that_cannot_be_read_are_refused(self):
+        fake = self.section(part_pr(40, built_by("dot", "gpt")))
+        fake.part_links[40] = pr.Refused("GitHub said 502", 502)
+        code, _, err = run(fake, *L("critic", "dot-2", "gpt"))
+        self.assertEqual((code, fake.posted), (1, []))
+        self.assertIn("Could not read who built the parts", err)
+
+    def test_the_finished_parts_of_a_parts_own_job_count(self):
+        """A section inside the section: its job #30 has the finished part #31, which has its own finished part #32."""
+        fake = self.section(part_pr(40, "Fixes #30\n" + built_by("duet", "claude"), ref="section/y"),
+                            issues={n: self.DONE for n in (30, 31, 32)}, claims={32: claim("dot", "gpt")})
+        fake.subs = {30: [self.sub(31)], 31: [self.sub(32), self.sub(30)]}
+        self.assertEqual(self.builders(fake), self.BOTH)
+        fake.subs[31] = [self.sub(32, state="open")]
+        self.assertEqual(self.builders(fake), (["duet"], ["claude"]))
+
+    def test_a_job_that_the_pr_is_part_of_brings_its_company_too(self):
+        fake = self.section(issues={30: self.DONE}, claims={30: claim("dot", "gpt")},
+                            comments=self.passes(("grok", "grok"), ("dot-2", "gpt")))
+        fake.body += "\nPart of #30"
+        self.assertEqual(self.builders(fake), self.BOTH)
+        fake.comments = self.passes(("dot-2", "gpt"), ("dot-3", "gpt"))
+        self.assertEqual(self.not_covered(fake), [(r, "gpt") for r in pr.GATE_ROLES])
+        # It is still no proof of the job this PR did.
+        fake.links, fake.body = [], "Part of #30\nRisky: yes"
+        self.assertIn("no linked job issue with a claim", run(fake, *L("critic", "grok", "grok"))[2])
+
+    def test_a_person_can_have_built_a_part(self):
+        person = {"labels": [{"name": "who:human"}], "state": "closed", "closed_at": "2026-12-26T10:00:00Z"}
+        named = self.section(part_pr(40, "Fixes #30"), issues={30: person}, claims={30: []})
+        finished = self.section(issues={30: person}, claims={30: []})
+        finished.subs[12] = [self.sub(30)]
+        for fake in (named, finished):
+            self.assertEqual(self.builders(fake), (["duet"], ["claude", "human"]))
+        # A part that says so in its own lines, or in the claim on its job, with a name.
+        body = self.section(part_pr(40, built_by("boss", "human")))
+        claimed = self.section(part_pr(40, "Fixes #30"), issues={30: self.DONE}, claims={30: claim("boss", "human")})
+        # No part PR brought #41 in: the section names it, or names the job that it is a part of. Or the section says it.
+        direct, nested, own = (self.section(issues={41: self.DONE, 42: self.DONE}, claims={41: claim("boss", "human")}) for _ in range(3))
+        direct.body += "\nParts: #41"
+        nested.body += "\nParts: #42"
+        nested.subs[42] = [self.sub(41)]
+        own.body += "\n" + built_by("boss", "human")
+        for fake in (named, finished, body, claimed, direct, nested, own):
+            code, _, err = run(fake, *L("critic", "friend", "human"))
+            self.assertEqual((code, fake.posted), (1, []))
+            self.assertIn("built by a person", err)
+            result = {"verdict": "pass", "seat": "friend", "provider": "human", "model": "human"}
+            builders = pr.builder_info(pr.DEFAULT_REPO, 24, "test-token")
+            self.assertEqual(pr.why_not_counted("critic", result, builders, True), "person")  # the gate asks this too
+            self.assertEqual(run(fake, *L("critic", "grok", "grok"))[0], 0)
+
+    def test_a_person_who_built_a_job_this_pr_is_part_of_checks_no_part_of_it(self):
+        person = {"labels": [{"name": "who:human"}]}
+        fake = FakeGitHub(body="Fixes #12\nPart of #30\nRisky: yes", issues={12: {"labels": []}, 30: person},
+                          issue_comments={12: claim("duet", "claude")})
+        code, _, err = run(fake, *L("critic", "friend", "human"))
+        self.assertEqual((code, fake.posted), (1, []))
+        self.assertIn("built by a person", err)
+
+    def test_a_part_needs_more_than_its_own_word_that_a_nameless_person_built_it(self):
+        for claims in ({}, {30: [{"id": 1, "body": "Builder provider: human", "author_association": "OWNER"}]}):
+            fake = self.section(part_pr(40, "Fixes #30\nBuilder provider: human"), issues={30: {"labels": []}}, claims=claims)
+            code, _, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual((code, fake.posted), (1, []))
+            self.assertIn("Cannot tell who built part PR #40", err)
+
+    def test_a_part_record_with_a_piece_missing_is_refused(self):
+        """A record that can't be read must not make the list of builders shorter."""
+        def without(record, *keys):
+            return {k: v for k, v in record.items() if k not in keys}
+        part, sub = part_pr(40, built_by("dot", "gpt")), self.sub(30)
+        inner = part_pr(40, built_by("dot", "gpt"), ref="section/y")
+        for bad in (None, "40", without(part, "number"), without(part, "merged_at"), without(part, "head"), without(part, "body"),
+                    dict(part, number="40"), dict(part, merged_at=True), dict(part, merged_at="soon"), dict(part, body=7),
+                    dict(part, head={}), dict(part, head={"ref": None}), dict(part, head={"ref": ""}), dict(part, head={"ref": "work"}), dict(inner, head={"ref": "section/y"}),
+                    *(dict(inner, head={"ref": "section/y", "repo": repo})
+                      for repo in ({}, {"full_name": None}, {"full_name": ""}, {"full_name": "questing"}, {"full_name": "a/b/c"}))):
+            fake = self.section(bad)
+            code, _, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual((code, fake.posted), (1, []), bad)
+            self.assertIn("Could not read who built the parts", err)
+        for bad in (None, 30, without(sub, "number"), without(sub, "state"), without(sub, "repository_url"), without(sub, "state_reason"),
+                    dict(sub, number=None), dict(sub, state="done"), dict(sub, repository_url="somewhere")):
+            fake = self.section(issues={30: self.DONE}, claims={30: claim("dot", "gpt")})
+            fake.subs[12] = [bad]
+            code, _, err = run(fake, *L("critic", "grok", "grok"))
+            self.assertEqual((code, fake.posted), (1, []), bad)
+            self.assertIn("Could not read who built the parts", err)
+        # GitHub gives no repository for a fork that was deleted, and no text for a PR without one.
+        fake = self.section(dict(inner, head={"ref": "section/y", "repo": None}),
+                            dict(part_pr(41, "", merged=False), body=None))
+        self.assertEqual(self.builders(fake), self.BOTH)
+
+    def test_a_pr_without_its_branches_is_refused(self):
+        """It could be a section, so its builders are unknown."""
+        def broken(end, value):
+            fake = self.section(part_pr(40, built_by("dot", "gpt")))
+            def answer(method, path, token, body=None):
+                found = fake(method, path, token, body)
+                return dict(found, **{end: value}) if path.endswith("/pulls/24") else found
+            return fake, answer
+        for end in ("base", "head"):
+            for value in (None, "main", {}, {"ref": None}, {"ref": ""}, {"ref": " "}, {"ref": 7}):
+                if end == "head" and isinstance(value, dict):
+                    value = dict(value, sha=HEAD)
+                fake, pr.api = broken(end, value)
+                with self.assertRaises(pr.Refused, msg=(end, value)) as err:
+                    pr.builder_info(pr.DEFAULT_REPO, 24, "t")
+                self.assertIn("without a branch name", str(err.exception))
+                self.assertEqual(fake.posted, [])
+
+    def test_unreadable_parts_are_refused(self):
+        for broken in ("/pulls?state=closed", "/sub_issues"):
+            for answer in ("error", "not a list"):
+                fake = self.section(part_pr(40, built_by("dot", "gpt")))
+
+                def api(method, path, token, body=None, fake=fake):
+                    if broken in path:
+                        if answer == "error":
+                            raise pr.Refused("GitHub said 502", 502)
+                        return {}
+                    return fake(method, path, token, body)
+
+                code, _, err = run(api, *L("critic", "dot-2", "gpt"))
+                self.assertEqual((code, fake.posted), (1, []), broken)
+                self.assertIn("Could not read who built the parts", err)
+
+    def not_covered(self, fake):
+        """What the gate says no reviewer from another company has checked, by role."""
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        return re.findall(r"risky \((\w+)\).*Not covered yet: what (.*) built", out)
+
+    def passes(self, *who):
+        return [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
+                for n, (seat, provider) in enumerate(who, 1) for i, role in enumerate(pr.GATE_ROLES)]
+
+    def test_two_companies_built_it_so_fresh_seats_of_both_can_check_it(self):
+        part = part_pr(40, built_by("dot", "gpt"))
+        for who, left in (((("duet-26", "claude"), ("dot-2", "gpt")), None),
+                          ((("duet-26", "claude"), ("duet-27", "claude")), "claude"),
+                          ((("dot-2", "gpt"), ("dot-3", "gpt")), "gpt"),
+                          ((("grok", "grok"), ("duet-26", "claude")), None),
+                          ((("boss", "human"), ("duet-26", "claude")), None)):
+            fake = self.section(part, comments=self.passes(*who))
+            self.assertEqual(self.not_covered(fake), [(r, left) for r in pr.GATE_ROLES] if left else [], who)
+        for seat, provider in (("dot", "gpt"), ("duet", "claude")):
+            self.assertEqual(run(self.section(part), *L("critic", seat, provider))[0], 1, seat)
+        for seat, provider in (("dot-2", "gpt"), ("duet-26", "claude")):
+            code, _, err = run(self.section(part), *L("critic", seat, provider))
+            self.assertEqual(code, 0, err)
+
+    def test_a_third_review_must_cover_what_is_left(self):
+        part = part_pr(40, built_by("dot", "gpt"))
+        two = self.passes(("duet-26", "claude"), ("duet-27", "claude"))
+        code, _, err = run(self.section(part, comments=two), *L("critic", "duet-28", "claude"))
+        self.assertEqual(code, 1)
+        self.assertIn("another company than claude", err)
+        code, _, err = run(self.section(part, comments=two), *L("critic", "dot-2", "gpt"))
+        self.assertEqual(code, 0, err)
+        both = self.passes(("duet-26", "claude"), ("dot-2", "gpt"))
+        self.assertEqual(run(self.section(part, comments=both), *L("critic", "grok", "grok"))[0], 1)
+
+    def test_one_company_built_every_part_so_it_still_needs_another(self):
+        part = part_pr(40, built_by("duet-3", "claude"))
+        own = self.passes(("duet-26", "claude"), ("duet-27", "claude"))
+        self.assertEqual(self.not_covered(self.section(part, comments=own)), [(r, "claude") for r in pr.GATE_ROLES])
+        mixed = self.passes(("duet-26", "claude"), ("dot", "gpt"))
+        self.assertEqual(self.not_covered(self.section(part, comments=mixed)), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

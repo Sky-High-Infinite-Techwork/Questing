@@ -1,0 +1,14 @@
+# Sends the code while every answer is lost, then sends the same code again once answers come back.
+# Both are in one file, because the server takes a used code again for only two minutes.
+appId: ${APP_ID}
+---
+- runFlow:
+    file: type-code.yaml
+    env:
+      THEN: "That didn.t send.*"
+- evalScript: ${http.get(STOP_LOSING)}
+- assertVisible: ${CODE}
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: 'Where do you live\?'
+    timeout: 60000

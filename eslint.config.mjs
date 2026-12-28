@@ -33,6 +33,19 @@ export default defineConfig([
       ],
     },
   },
+  {
+    files: ["app/**/*.tsx"],
+    ignores: ["app/ui/typed-input.tsx"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "JSXOpeningElement[name.name='TextInput']",
+          message: "Use TypedInput from app/ui/typed-input.tsx, so no typed letter gets lost.",
+        },
+      ],
+    },
+  },
   { rules: { "no-empty": ["error", { allowEmptyCatch: false }] } },
   prettier,
 ]);
