@@ -28,6 +28,19 @@ export function createTestPayments(
   // Once a control names a hold that isn't there, every call fails, so a typo can't hide.
   let mistake: Error | null = null;
 
+  let lastTurn: Promise<unknown> = Promise.resolve();
+
+  /** Takes the new controls and ends holds. If the ledger fails, the next call tries again. */
+  async function takeIn() {
+    waiting.push(...(await takeControls()));
+    for (;;) {
+      const next = waiting.find((control) => control.do === "expire");
+      if (!next) return;
+      if (!(await expire(next.hold))) mistake = new Error("no hold to end: " + next.hold);
+      waiting.splice(waiting.indexOf(next), 1);
+    }
+  }
+
   /** Says whether a control is waiting for this call, and uses it up. */
   function spend(
     action: "decline_next" | "go_down_next" | "lose_next_reply",
@@ -40,12 +53,10 @@ export function createTestPayments(
   }
 
   async function answer<T>(call: keyof Payments, work: () => Promise<T>): Promise<T> {
-    for (const control of await takeControls()) {
-      if (control.do !== "expire") waiting.push(control);
-      else if (!(await expire(control.hold))) {
-        mistake = new Error("no hold to end: " + control.hold);
-      }
-    }
+    // One call at a time, so none can slip past a control that another is still putting in place.
+    const turn = lastTurn.then(takeIn);
+    lastTurn = turn.catch(() => undefined);
+    await turn;
     if (mistake) throw mistake;
     if (spend("go_down_next", call)) throw new Error("payments are down");
     if (!spend("lose_next_reply", call)) return work();

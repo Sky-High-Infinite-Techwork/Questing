@@ -7,7 +7,8 @@ import { ServiceRefusal, type Hold, type RefusalReason } from "../slots.ts";
 import { createMemoryLedger, type Ledger } from "./ledger.ts";
 import { createTestPayments, type PaymentControl } from "./stand-in.ts";
 
-function setUp() {
+/** Work on the slow hold takes longer, so calls on other holds overtake it. */
+function setUp(slowHold?: string) {
   const controls: PaymentControl[] = [];
   const saves: Hold[] = [];
   const memory = createMemoryLedger();
@@ -15,6 +16,7 @@ function setUp() {
     // Answers late, like a database, so calls made together overlap.
     change: async (id, change) => {
       await new Promise(setImmediate);
+      if (id === slowHold) await new Promise(setImmediate);
       return memory.change(id, (before) => {
         const after = change(before);
         if (after && after !== before) saves.push(after);
@@ -178,6 +180,61 @@ await test("ending a hold that isn't there fails every call, so a typo can't hid
     await assert.rejects(payments.findHold("job"), /no hold to end: job/);
   }
   assert.deepEqual(history(), ["held"]);
+});
+
+await test("a call made at the same moment waits until every control is in place", async () => {
+  const { payments, controls, history } = setUp("hold:old");
+  const old = await payments.hold("old", 190);
+  const id = await payments.hold("job", 290);
+  await payments.capture(id);
+  const before = history();
+
+  controls.push({ do: "expire", hold: old }, { do: "decline_next", call: "payout" });
+  const [read, paid] = await Promise.allSettled([
+    payments.readHold(old),
+    payments.payout(id, "worker"),
+  ]);
+  assert.ok(read.status === "fulfilled" && paid.status === "rejected");
+  assert.equal(read.value?.state, "expired");
+  refusal("declined")(paid.reason);
+  assert.deepEqual(history(), [...before, "expired"]);
+  // The no is used up, so the next try pays.
+  await payments.payout(id, "worker");
+  assert.deepEqual(history(), [...before, "expired", "paid worker"]);
+});
+
+await test("a mistake stops a call made at the same moment too", async () => {
+  const { payments, controls, history } = setUp();
+  const id = await payments.hold("job", 290);
+  await payments.capture(id);
+  controls.push({ do: "expire", hold: "typo" });
+  const both = await Promise.allSettled([payments.readHold(id), payments.payout(id, "worker")]);
+  for (const call of both) {
+    assert.ok(call.status === "rejected");
+    assert.match(String(call.reason), /no hold to end: typo/);
+  }
+  assert.deepEqual(history(), ["held", "captured"]);
+});
+
+await test("controls still count when the ledger fails while one is put in place", async () => {
+  const memory = createMemoryLedger();
+  const controls: PaymentControl[] = [];
+  let isDown = false;
+  const ledger: Ledger = {
+    change: async (id, change) => {
+      if (isDown) throw new Error("ledger is down");
+      return memory.change(id, change);
+    },
+  };
+  const payments = createTestPayments(ledger, () => controls.splice(0));
+  const old = await payments.hold("old", 190);
+  const id = await payments.hold("job", 290);
+  controls.push({ do: "expire", hold: old }, { do: "decline_next", call: "capture" });
+  isDown = true;
+  await assert.rejects(payments.capture(id), /ledger is down/);
+  isDown = false;
+  await assert.rejects(payments.capture(id), refusal("declined"));
+  assert.equal((await payments.readHold(old))?.state, "expired");
 });
 
 await test("a key that keeps failing holds nothing, and a second key makes one hold", async () => {
