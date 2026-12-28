@@ -1,6 +1,7 @@
 // Everything one journey needs: an empty database, the real migrations, the made-up people, and the
 // real built server. It always starts its own database, so it can never touch another one.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { connectDatabase } from "../../server/prisma/client.ts";
 import { startPostgres } from "./postgres.ts";
+import { relayPort } from "./relay.ts";
 import { seedWorld } from "./seed/world.ts";
 import { freePort, waitUntil } from "./wait.ts";
 
@@ -19,6 +21,9 @@ const next = fromServer.resolve("next/dist/bin/next");
 const prisma = fromServer.resolve("prisma/build/index.js");
 
 const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/** Made up for each run. The host's own key never reaches a journey. */
+export const jobsKey = randomUUID();
 
 export interface World {
   readonly serverUrl: string;
@@ -94,7 +99,10 @@ export async function startWorld(
         env: cleanEnv({
           DATABASE_URL: postgres.url,
           QUESTING_COMMIT: commit,
+          QUESTING_JOBS_KEY: jobsKey,
           QUESTING_SITE: "test",
+          // File links lead back through the relay, so losing the signal stops them too.
+          QUESTING_PUBLIC_URL: `http://localhost:${String(relayPort)}`,
           QUESTING_TEXTS_FILE: textsFile,
           ...settings,
         }),

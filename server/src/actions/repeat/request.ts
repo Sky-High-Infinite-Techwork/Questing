@@ -4,13 +4,13 @@ import { createHash } from "node:crypto";
 import type { Action, ActionResult, CommonFailure } from "@questing/shared/action";
 
 import type { ActionRequest, Prisma, PrismaClient } from "../../../prisma/generated/client.ts";
-import type { SignedInPerson } from "../handlers.ts";
+import type { OutsidePerson } from "../handlers.ts";
 import { refuse } from "../refuse.ts";
 
 export interface WriteRequest<Handler> {
   readonly name: string;
   readonly handler: Handler;
-  readonly person: SignedInPerson;
+  readonly person: OutsidePerson;
   /** The input as it came in. A repeat must match this one, so a newer server can tidy differently. */
   readonly sent: unknown;
   readonly input: unknown;
