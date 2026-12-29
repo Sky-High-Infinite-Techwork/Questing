@@ -1,4 +1,5 @@
 """Offline tests for the job dispatcher. Run: python3 tools/dispatcher/test_dispatch.py"""
+import argparse
 import contextlib
 import copy
 import http.client
@@ -258,6 +259,7 @@ class FakeGitHub:
         self.issues = []
         self.comments = {}
         self.events = {}
+        self.timelines = {}  # by pull request number
         self.checks = {"total_count": 2, "check_runs": [
             {"name": "soft-checks", "status": "completed", "conclusion": "success"},
             {"name": "full-checks", "status": "completed", "conclusion": "success"}]}
@@ -310,6 +312,8 @@ class FakeGitHub:
             return listed
         if "/events?" in path:
             return self.events.get(int(path.split("/issues/")[1].split("/")[0]), [])
+        if "/timeline?" in path:
+            return self.timelines.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if path.endswith("/pulls/28"):
             pull = self.pulls[0] if self.pulls else {}
             head = dict(pull.get("head") or {"sha": HEAD})
@@ -334,12 +338,16 @@ class FakeGitHub:
     def age(self, minutes):
         """Let time pass: everything on this GitHub gets this much older."""
         def older(item):
-            for key in ("created_at", "updated_at"):
+            if item.get("committer"):
+                at = dispatch.pr.parse_time(item["committer"]["date"]) - timedelta(minutes=minutes)
+                item["committer"]["date"] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
+            for key in ("created_at", "updated_at", "submitted_at", "merged_at", "closed_at"):
                 if item.get(key):
                     at = dispatch.pr.parse_time(item[key]) - timedelta(minutes=minutes)
                     item[key] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        for group in [self.pulls, self.closed, self.issues] + list(self.comments.values()) + list(self.events.values()):
+        for group in ([self.pulls, self.closed, self.issues] + list(self.comments.values()) + list(self.events.values())
+                      + list(self.timelines.values())):
             for item in group:
                 older(item)
 
@@ -468,6 +476,18 @@ class MainTests(unittest.TestCase):
                                   "labels": [{"name": n} for n in ["claimed", "orch:dot"] + list(extra)]},
                                  **changes)]
 
+    def on_pull(self, minutes, event="committed", **extra):
+        """Something happens on pull request 28. GitHub moves the pull request's updated time for all of it."""
+        item = {"event": event}
+        if event == "committed":
+            item["committer"] = {"date": ago(minutes)}
+        else:
+            item["created_at"] = ago(minutes)
+        item.update(extra)
+        self.fake.timelines.setdefault(28, []).append(item)
+        for pull in self.fake.pulls + self.fake.closed:
+            pull["updated_at"] = ago(minutes)
+
     def run_main(self):
         """Run once. Returns the jobs that got a notice, and checks that nothing but notices was written."""
         before = copy.deepcopy([i["labels"] for i in self.fake.issues])
@@ -522,7 +542,8 @@ class MainTests(unittest.TestCase):
                 self.fake.events[12] = [{"event": "assigned", "created_at": ago(150)}]
                 self.fake.issues[0]["updated_at"] = ago(150)
             if what == "pull":
-                self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(150))]
+                self.fake.pulls = [self.pull(body="Fixes #12")]
+                self.on_pull(150)
             self.assertEqual(self.run_main(), [12], what)
             self.assertEqual(self.run_main(), [], what)
 
@@ -550,16 +571,19 @@ class MainTests(unittest.TestCase):
         for base in ("main", "section/accounts"):
             where = {"ref": base, "repo": {"full_name": dispatch.pr.DEFAULT_REPO}}
             self.stuck()
-            self.fake.pulls = [self.pull(body="Fixes #12", base=where, draft=True, updated_at=ago(5))]
+            self.fake.timelines = {}
+            self.fake.pulls = [self.pull(body="Fixes #12", base=where, draft=True, created_at=ago(400))]
+            self.on_pull(5)
             self.assertEqual(self.run_main(), [], base)
-            self.fake.pulls[0]["updated_at"] = ago(180)
+            self.fake.timelines = {}
+            self.on_pull(180)
             self.assertEqual(self.run_main(), [12], base)
             self.fake.comments = {}
 
     def test_a_pull_request_that_moves_during_the_run_counts_as_work(self):
         self.stuck()
         self.fake.pulls = [self.pull(body="Fixes #12", draft=True, updated_at=ago(180))]
-        self.fake.after_list = lambda: self.fake.pulls[0].update(updated_at=ago(0))
+        self.fake.after_list = lambda: self.on_pull(0)
         self.assertEqual(self.run_main(), [])
 
     def test_a_pull_request_that_moves_right_after_the_notice_keeps_the_claim(self):
@@ -569,7 +593,7 @@ class MainTests(unittest.TestCase):
 
         def post(repo, number, token, body):
             result = old(repo, number, token, body)
-            self.fake.pulls[0]["updated_at"] = ago(0)
+            self.on_pull(0)
             return result
 
         dispatch.pr.post_comment = post
@@ -602,14 +626,15 @@ class MainTests(unittest.TestCase):
             self.fake.comments = {}
             self.stuck()
             self.comment(170, "Handoff note\n" + line)
-            pull = self.pull(body="No job named", draft=True, updated_at=ago(5))
+            pull = self.pull(body="No job named", draft=True)
             pull["head"]["ref"] = "work"
             self.fake.pulls = [pull]
+            self.on_pull(5)
             self.assertEqual(self.run_main(), [], line)
 
     def test_a_merge_counts_as_work(self):
         self.stuck()
-        self.fake.closed = [self.pull(body="Fixes #12", state="closed", updated_at=ago(30))]
+        self.fake.closed = [self.pull(body="Fixes #12", state="closed", updated_at=ago(30), merged_at=ago(30))]
         self.assertEqual(self.run_main(), [])
 
     def test_an_edited_handoff_note_counts_as_work(self):
@@ -619,16 +644,19 @@ class MainTests(unittest.TestCase):
 
     def test_other_jobs_and_outsiders_do_not_count_as_work(self):
         self.stuck()
-        self.fake.pulls = [self.pull(body="Fixes #123", draft=True, updated_at=ago(5)),
-                           self.pull(body="Fixes #12", draft=True, updated_at=ago(5), author_association="NONE")]
+        self.fake.pulls = [self.pull(body="Fixes #123", draft=True, created_at=ago(5)),
+                           self.pull(body="Fixes #12", draft=True, created_at=ago(5), author_association="NONE")]
+        self.on_pull(5)
         self.comment(5, "still working", author_association="NONE")
         self.fake.events[12] = [{"event": "subscribed", "created_at": ago(5)}]
         self.assertEqual(self.run_main(), [12])
 
     def test_a_read_that_fails_reports_nothing(self):
-        for path in ("/events?", "/pulls?state=closed", "/pulls?state=open&per_page", "/issues/12", "labels=claimed"):
+        for path in ("/events?", "/pulls?state=closed", "/pulls?state=open&per_page", "/issues/12", "labels=claimed",
+                     "/timeline?"):
             self.fake.comments = {}
             self.stuck()
+            self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(5))]
             self.fake.fail = path
             self.assertEqual(self.run_main(), [], path)
 
@@ -641,7 +669,7 @@ class MainTests(unittest.TestCase):
         issue, comments = self.fake.issues[0], self.fake.comments[12]
         now = datetime.now(timezone.utc)
         self.assertFalse(dispatch.nothing_to_report(issue, comments, [], now))
-        self.assertIsNone(dispatch.stuck_notice(issue, comments, [], [], now))
+        self.assertIsNone(dispatch.stuck_notice(issue, comments, [], [], {}, now))
         self.assertEqual(self.run_main(), [])
 
     def test_outside_comments_never_hold_off_or_repeat_a_notice_over_72_hours(self):
@@ -660,6 +688,54 @@ class MainTests(unittest.TestCase):
                     told.append(minute)
                 self.fake.age(15)
             self.assertEqual(told, [120, 42 * 60], every)  # once per quiet spell, 2 hours in
+
+    def test_a_linked_pull_request_gives_one_notice_per_quiet_spell_over_72_hours(self):
+        """Outside words on the pull request neither hold off a notice nor repeat it. Team work starts a new spell."""
+        work = {"commit": {}, "check-in": {"event": "commented", "author_association": "MEMBER", "body": "[dot] Check-in"},
+                "review": {"event": "reviewed", "author_association": "MEMBER"}}
+        for name, item in work.items():
+            for every in (0, 60, 180):
+                self.fake.comments, self.fake.timelines = {}, {}
+                self.stuck(updated_at=ago(0), created_at=ago(0))
+                self.fake.pulls = [self.pull(body="Fixes #12", draft=True, created_at=ago(0), updated_at=ago(0))]
+                told = []
+                for minute in range(0, 72 * 60, 15):
+                    if every and minute % every == 0:
+                        self.on_pull(0, "commented", author_association="NONE", body="any news?")
+                    if minute == 40 * 60:
+                        self.on_pull(0, **item)
+                    if self.run_main():
+                        told.append(minute)
+                    self.fake.age(15)
+                self.assertEqual(told, [120, 42 * 60], (name, every))
+
+    def test_only_real_work_on_a_pull_request_counts(self):
+        own = wake.build_ask(argparse.Namespace(pr=28, sha=HEAD, to="duet", sender=dispatch.SENDER, round=1,
+                                                roles=["critic"], details="", repo="", dry_run=False, wait=False))
+        cases = [
+            (True, "commented", {"author_association": "MEMBER", "body": "[dot] Check-in"}),
+            (True, "commented", {"author_association": "MEMBER", "body": "x", "created_at": ago(300), "updated_at": ago(5)}),
+            (True, "reviewed", {"author_association": "COLLABORATOR", "created_at": None, "submitted_at": ago(5)}),
+            (True, "merged", {}), (True, "head_ref_force_pushed", {}), (True, "ready_for_review", {}), (True, "committed", {}),
+            (False, "commented", {"author_association": "NONE", "body": "any news?"}),
+            (False, "reviewed", {"author_association": "NONE", "created_at": None, "submitted_at": ago(5)}),
+            (False, "commented", {"author_association": "MEMBER", "body": own}),
+            (False, "cross-referenced", {}), (False, "labeled", {}), (False, "subscribed", {}),
+            (False, "committed", {"committer": {"date": ago(-600)}}),
+        ]
+        for counts, event, extra in cases:
+            self.fake.comments, self.fake.timelines = {}, {}
+            self.stuck()
+            self.fake.pulls = [self.pull(body="Fixes #12", draft=True, created_at=ago(400))]
+            self.on_pull(5, event, **extra)
+            self.assertEqual(self.run_main(), [] if counts else [12], (event, extra))
+
+    def test_an_untouched_pull_request_costs_no_timeline_read(self):
+        self.stuck()
+        self.fake.pulls = [self.pull(body="Fixes #12", draft=True, created_at=ago(400), updated_at=ago(400))]
+        self.comment(180)
+        self.assertEqual(self.run_main(), [12])
+        self.assertFalse([path for path in self.fake.reads if "/timeline" in path])
 
     def test_a_reported_or_held_job_skips_the_full_read(self):
         self.stuck()

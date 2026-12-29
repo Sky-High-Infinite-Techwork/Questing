@@ -48,6 +48,10 @@ STUCK_MARK = "<!-- questing-stuck -->"
 NOTICE_SECONDS = 60
 # Watching or mentioning a job is not work on it.
 QUIET_EVENTS = ("mentioned", "subscribed", "unsubscribed")
+# What counts as work on a linked pull request. Labels are left out, because an ask from this script sets one.
+PULL_WORK = ("committed", "head_ref_force_pushed", "merged", "closed", "reopened", "ready_for_review",
+             "convert_to_draft", "added_to_merge_queue")
+PULL_WORDS = ("commented", "reviewed")  # these count only from a trusted account
 # The token shares its hourly GitHub calls with everything else its account does, so the last ones are left alone.
 CALLS_LEFT_FOR_OTHERS = 1000
 # A refused ask costs up to about 50 reads. It waits this long, then twice as long each time, up to the longest wait.
@@ -343,32 +347,65 @@ def last_notice(comments):
     return newest(pr.parse_time(c.get("created_at")) for c in comments if is_notice(c))
 
 
-def last_move(issue, comments, events, pulls):
+def own_ask(comment):
+    """This script's own review ask. It is not work by the team."""
+    body = comment.get("body") or ""
+    return body.startswith("[wake ") and "Asked by seat %s." % SENDER in body
+
+
+def pull_moves(timeline, now):
+    """The times of real work in a pull request's timeline: new commits, state changes, and words from the team."""
+    times = []
+    for item in timeline:
+        if item.get("event") in PULL_WORDS:
+            if pr.trusted(item) and not own_ask(item):
+                times += [item.get(key) for key in ("created_at", "updated_at", "submitted_at")]
+        elif item.get("event") in PULL_WORK:
+            times += [item.get("created_at"), (item.get("committer") or {}).get("date")]
+    # A commit carries its author's clock. A time that has not come yet would hold off the notice for as long as it says.
+    return [at for at in map(pr.parse_time, times) if at and at <= now]
+
+
+def last_move(issue, comments, events, pulls, timelines=None, now=None):
     """When somebody on the team last did something on this job or its pull requests.
 
-    The job's own updated time is never used, because anyone's comment moves it.
+    An updated time is never used, on the job or on a pull request, because anyone's comment moves it.
+    timelines: {pull request number: its timeline}. Without them, only what the pull request list proves is counted.
     """
+    now = now or datetime.now(timezone.utc)
     moved = [pr.parse_time(issue.get("created_at"))]
     moved += [pr.parse_time(c.get(key)) for c in comments if pr.trusted(c) and not is_notice(c)
               for key in ("created_at", "updated_at")]
     moved += [pr.parse_time(e.get("created_at")) for e in events if e.get("event") not in QUIET_EVENTS]
-    moved += [pr.parse_time(pull.get("updated_at")) for pull in linked_pulls(issue.get("number"), comments, pulls)]
+    for pull in linked_pulls(issue.get("number"), comments, pulls):
+        moved += [pr.parse_time(pull.get(key)) for key in ("created_at", "merged_at", "closed_at")]
+        moved += pull_moves((timelines or {}).get(pull.get("number")) or [], now)
     return newest(moved)
+
+
+def changed_pulls(issue, comments, pulls, since):
+    """Linked pull requests that something touched after this time. It may be anyone, so their timelines decide."""
+    found = []
+    for pull in linked_pulls(issue.get("number"), comments, pulls):
+        changed = pr.parse_time(pull.get("updated_at"))
+        if not changed or not since or changed > since:
+            found.append(pull)
+    return found
 
 
 def nothing_to_report(issue, comments, pulls, now):
     """True when the comments and pull requests alone show that no notice is due, so the full read can be skipped."""
-    last, reported = last_move(issue, comments, [], pulls), last_notice(comments)
+    last, reported = last_move(issue, comments, [], pulls, now=now), last_notice(comments)
     if last and minutes_since(last, now) < STUCK_MINUTES:
         return True
-    if not reported or (last and last >= reported):
+    if not reported or (last and last >= reported) or changed_pulls(issue, comments, pulls, reported):
         return False
     # Every event moves the job's updated time. If that has not moved since the notice, there was no event either.
     changed = pr.parse_time(issue.get("updated_at"))
     return bool(changed and (changed - reported).total_seconds() <= NOTICE_SECONDS)
 
 
-def stuck_notice(issue, comments, events, pulls, now):
+def stuck_notice(issue, comments, events, pulls, timelines, now):
     """The notice to post for a claimed job nobody has moved for 2 hours, or None.
 
     Each quiet spell is reported once. New work after a notice starts a new spell.
@@ -376,7 +413,7 @@ def stuck_notice(issue, comments, events, pulls, now):
     labels = issue_labels(issue)
     if issue.get("pull_request") or issue.get("state") != "open" or "claimed" not in labels or held(labels):
         return None
-    last, reported = last_move(issue, comments, events, pulls), last_notice(comments)
+    last, reported = last_move(issue, comments, events, pulls, timelines, now), last_notice(comments)
     if not last or minutes_since(last, now) < STUCK_MINUTES or (reported and reported > last):
         return None
     return ("%s\nThis job looks stuck. Nothing has moved on it, or on its pull requests, since %s UTC. "
@@ -481,7 +518,10 @@ def report_stuck(repo, token):
             issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
             if not isinstance(issue, dict):
                 raise pr.Refused("the job was unreadable")
-            note = stuck_notice(issue, comments, events, pulls, datetime.now(timezone.utc))
+            # Only a pull request touched after the last known work can change the answer.
+            timelines = {pull["number"]: pages("/repos/%s/issues/%d/timeline?per_page=100" % (repo, pull["number"]), token)
+                         for pull in changed_pulls(issue, comments, pulls, last_move(issue, comments, events, pulls))}
+            note = stuck_notice(issue, comments, events, pulls, timelines, datetime.now(timezone.utc))
             if not note:
                 continue
             if paused(repo, token):

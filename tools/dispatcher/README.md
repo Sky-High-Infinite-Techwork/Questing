@@ -9,6 +9,10 @@ It never changes a claim, an owner or a job's labels. It stays silent while an o
 - **The second reviewer on a risky pull request.** It fills one place for each role. The other place is still asked for by hand, with `tools/post-result/wake.py send`.
 - **A pull request with no reviewer left.** After every seat was asked, or after round 6, it says nothing. Issue #464 covers what happens then.
 
+## What counts as work on a job
+
+Team comments and edits, and the job's own events. On a linked pull request: opening it, new commits, state changes such as a merge, and comments or reviews from the team. A pull request's updated time only prompts a closer look, because anyone's comment moves it. The dispatcher's own asks and labels don't count.
+
 ## On and off
 
 It is off until the Actions secret `DISPATCHER_BOT_TOKEN` exists on this repository. Only Skyy adds it. Never paste a token into a chat, an issue or a file.
@@ -29,7 +33,7 @@ GitHub counts calls per account, not per token, and a normal account gets 5,000 
 | Every run | 3 |
 | Each ready pull request into main | 2 |
 | Scheduled runs only: the claimed jobs | 1 for the list and 2 for the pull requests, then 1 for each job that is not on hold |
-| Scheduled runs only: a job that needs the full read | 5 more |
+| Scheduled runs only: a job that needs the full read | 5 more, and 1 for each linked pull request that something touched since the last known work |
 | An ask, sent or refused | about 15 to 50, more for a big pull request |
 
 It keeps this low in four ways:
