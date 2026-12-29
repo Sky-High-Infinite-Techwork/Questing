@@ -2,6 +2,7 @@
 import * as contracts from "@questing/shared/actions/accounts";
 import { isJobType } from "@questing/shared/job-types";
 import { isServiceTown } from "@questing/shared/service-area";
+import { accountStanding } from "@questing/shared/standing";
 
 import type { PrismaClient } from "../../prisma/generated/client.ts";
 import { registerActions, type RegisteredActions } from "../actions/handlers.ts";
@@ -26,6 +27,10 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
         return takeTurn(db, phone, async (tx) => {
           const isStillOpen = (await tx.profile.count({ where: { accountId, phone } })) > 0;
           if (!isStillOpen) return refuse("not_signed_in");
+          // The server refuses a closed account before any action runs. This one closed since then.
+          if ((await readStanding(tx, accountId)) === accountStanding.enum.closed) {
+            return refuse("account_closed");
+          }
           await tx.waitlistEntry.upsert({
             where: { phone },
             create: { phone, town },

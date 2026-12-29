@@ -4,6 +4,7 @@ import { words } from "@questing/shared/fields";
 
 import type { Prisma, PrismaClient } from "../../../prisma/generated/client.ts";
 import { inTransaction } from "../../actions/repeat/request.ts";
+import { takeTurn } from "../codes.ts";
 import { markNumber } from "./number-mark.ts";
 import { findStanding } from "./refuse-when-paused.ts";
 
@@ -35,19 +36,22 @@ interface Why extends Change {
   readonly why: string;
 }
 
+type Work = (tx: Prisma.TransactionClient) => Promise<Changed>;
+
 /** "already" means it was like that before. "not_allowed" is anyone but an admin who may decide this. */
 type Changed = "done" | "already" | "no_account" | "not_allowed";
 
 export function createStandingChanges({ db, clock, numberKey, endOpenPosts }: Setup) {
   /**
-   * Locks the account before anything else, and so does an action that asks refuseWhenPaused. A post
+   * Locks the account before any other row, and so does an action that asks refuseWhenPaused. A post
    * or a booking then either finishes first or sees the change. Other rows can still point at the account.
    */
   function change(
     { accountId, adminId }: Change,
     work: (tx: Prisma.TransactionClient, now: Date) => Promise<Changed>,
+    run = (all: Work) => inTransaction(db, all),
   ): Promise<Changed> {
-    return inTransaction(db, async (tx) => {
+    return run(async (tx) => {
       const locked = await tx.$queryRaw<unknown[]>`
         SELECT 1 FROM "Account" WHERE "id" = ${accountId}::uuid FOR NO KEY UPDATE`;
       if (locked.length === 0) return "no_account";
@@ -65,8 +69,8 @@ export function createStandingChanges({ db, clock, numberKey, endOpenPosts }: Se
   }
 
   /** Null once the account is deleted. */
-  const findProfile = (tx: Prisma.TransactionClient, accountId: string) =>
-    tx.profile.findUnique({ where: { accountId }, select: { phone: true } });
+  const findProfile = (from: Prisma.TransactionClient, accountId: string) =>
+    from.profile.findUnique({ where: { accountId }, select: { phone: true } });
 
   return {
     pause: ({ reason, why, ...who }: Why) =>
@@ -87,10 +91,11 @@ export function createStandingChanges({ db, clock, numberKey, endOpenPosts }: Se
       }),
 
     /** The person stays signed in, so they can read why and appeal. */
-    close: ({ reason, why, ...who }: Why) =>
-      change(who, async (tx, now) => {
+    async close({ reason, why, ...who }: Why): Promise<Changed> {
+      const { accountId, adminId } = who;
+      const work = async (tx: Prisma.TransactionClient, now: Date): Promise<Changed> => {
         if (!numberKey) throw new Error("Set QUESTING_NUMBER_KEY before closing an account");
-        const { accountId, adminId } = who;
+        // Looked up again, because the account can be deleted while this waits.
         const profile = await findProfile(tx, accountId);
         if (!profile) return "no_account";
         const standing = await findStanding(tx, accountId);
@@ -108,7 +113,12 @@ export function createStandingChanges({ db, clock, numberKey, endOpenPosts }: Se
         await tx.waitlistEntry.deleteMany({ where: { phone: profile.phone } });
         await endOpenPosts(tx, accountId, "account_closed");
         return "done";
-      }),
+      };
+      // In the number's turn, so joining the waitlist at the same moment can't put it back.
+      const number = await findProfile(db, accountId);
+      if (!number) return change(who, work);
+      return change(who, work, (all) => takeTurn(db, number.phone, all));
+    },
 
     /** Ends a pause or a closing. If an appeal is waiting, this is its answer. */
     open: (who: Change) =>
