@@ -353,8 +353,8 @@ def opening_message(pull, issues, box, setup, role):
     with open(os.path.join(ROOT, "QUALITY.md"), encoding="utf-8") as fh:
         quality = fh.read().split("## One real example")[0]
     parts = ["<team_quality_bar>\n%s\n</team_quality_bar>" % quality,
-             "<pull_request>\n%s\n\n%s\n</pull_request>" % (pull["title"], pull.get("body") or "")]
-    parts += ["<job_issue>\n%s\n\n%s\n</job_issue>" % (i["title"], i.get("body") or "") for i in issues]
+             "<pull_request>\n%s\n\n%s\n</pull_request>" % (pull["title"], pull["body"] or "")]
+    parts += ["<job_issue>\n%s\n\n%s\n</job_issue>" % (i["title"], i["body"] or "") for i in issues]
     parts += ["<changed_files>\n%s</changed_files>" % box.stat, "<setup>\n%s\n</setup>" % setup]
     return "\n\n".join(parts) + "\n\nStart with the %s role: %s" % (role, role_brief(role))
 
@@ -402,6 +402,14 @@ def check_allowed(paths, names, texts, diffs=None):
         raise Stopped(why)
 
 
+def whole(record, what):
+    """The record, when GitHub sent its title and its text. GitHub sends null for an empty text, so a missing one was not read."""
+    if not isinstance(record.get("title"), str) or not isinstance(record.get("body", 0), (str, type(None))):
+        raise Stopped("GitHub sent %s without its title or text, so it can't be cleared for an outside model. "
+                      "%s. %s" % (what, limits.RULE, limits.WHO))
+    return record
+
+
 def parts_under(issue, token):
     """Every job under this issue, at every level. One that can't be read ends the review."""
     parts, unread = {}, [issue["number"]]
@@ -410,8 +418,7 @@ def parts_under(issue, token):
             for sub in board.plain_list("/repos/%s/issues/%d/sub_issues?" % (REPO, unread.pop()), "the parts of a job", token):
                 if board.sub_issue_repo(sub) != REPO.lower():
                     raise board.Refused("a part is in another repo")
-                if not isinstance(sub.get("title"), str) or not isinstance(sub.get("body", 0), (str, type(None))):
-                    raise board.Refused("GitHub sent a part without its title or text")
+                whole(sub, "a part of job #%d" % issue["number"])
                 if sub["number"] not in parts:
                     parts[sub["number"]] = sub
                     unread.append(sub["number"])
@@ -425,7 +432,8 @@ def linked_jobs(pull, pr, token):
     """(the jobs this pull request finishes, the text around them, the titles of every job and section it may belong to).
 
     The text around them is the text of their sections and of every part under them. It is checked, and the model is not
-    given it. So a pull request can't pass by naming a section and leaving out a job in it.
+    given it, even for a part the pull request names too. So a pull request can't pass by naming a section and leaving out
+    a job in it.
 
     A section's pull request finishes its own section too. That one has no parent, and it has parts. GitHub leaves the
     parent out when there is none, so only the parts prove that it is a section.
@@ -435,7 +443,7 @@ def linked_jobs(pull, pr, token):
     """
     strict, loose = board.linked_job_issues(REPO, pr, token)
     sure = set(board.strict_body_refs(REPO, pull.get("body"))) | set(strict or [])
-    issues, around, titles = [], {}, []
+    issues, around, titles, under = [], {}, [], set()
     for number in sorted(sure | set(loose) | set(board.body_issue_refs(pull.get("body")))):
         try:
             issue = board.api("GET", "/repos/%s/issues/%d" % (REPO, number), token)
@@ -446,12 +454,13 @@ def linked_jobs(pull, pr, token):
         if "pull_request" in issue or (
                 number not in sure and board.builds_other_pr(board.claim_history(REPO, number, token), pull, pr)):
             continue
-        titles.append(issue["title"])
+        titles.append(whole(issue, "job #%d" % number)["title"])
         parts = parts_under(issue, token) if number in sure else []
         titles += [p["title"] for p in parts]
-        around.update(("job #%d" % p["number"], p["body"]) for p in parts)
+        around.update(("job #%d, as a part" % p["number"], p["body"]) for p in parts)
+        under.update(p["number"] for p in parts)
         if parts and issue.get("parent_issue_url") is None:
-            around["section #%d" % number] = issue.get("body")
+            around["section #%d" % number] = issue["body"]
             continue
         if number in sure:
             issues.append(issue)
@@ -467,13 +476,15 @@ def linked_jobs(pull, pr, token):
             if "pull_request" in section:
                 raise Stopped("the section of job #%d is a pull request, so it can't be cleared for an outside model. "
                               "%s. %s" % (number, limits.RULE, limits.WHO))
-            titles.append(section["title"])
+            titles.append(whole(section, "the section of job #%d" % number)["title"])
             if number in sure:
-                around["section #%s" % parent.group(1)] = section.get("body")
+                around["section #%s" % parent.group(1)] = section["body"]
         elif number in sure:
             raise Stopped("can't tell which section job #%d belongs to, so it can't be cleared for an outside model. "
                           "%s. %s" % (number, limits.RULE, limits.WHO))
-    return issues, around, titles
+    # Only now is every part known, whichever order the links came in.
+    around.update(("job #%d" % i["number"], i["body"]) for i in issues if i["number"] in under)
+    return [i for i in issues if i["number"] not in under], around, titles
 
 
 def review(a):
@@ -489,12 +500,13 @@ def review(a):
         raise Stopped("PR #%d is closed, or comes from a fork" % a.pr)
     if a.post and not a.final and pull["base"]["ref"] == "main":
         raise Stopped("a pass on a pull request into main counts only when it is final. Add --final")
+    whole(pull, "PR #%d" % a.pr)
     issues, around, titles = linked_jobs(pull, a.pr, token)
     if not issues and not around:
         raise Stopped("can't tell which job this pull request belongs to, so it can't be cleared for an outside model. "
                       "%s. %s" % (limits.RULE, limits.WHO))
     # The text around the jobs is only read here. The model is not given it.
-    texts = {"its description": pull.get("body"), **around, **{"job #%d" % i["number"]: i.get("body") for i in issues}}
+    texts = {"its description": pull["body"], **around, **{"job #%d" % i["number"]: i["body"] for i in issues}}
     names = [pull["title"], pull["head"]["ref"], pull["base"]["ref"]] + titles
     paths = board.list_files(REPO, a.pr, token)
     if len(paths) != pull.get("changed_files"):  # GitHub lists at most 3,000 files

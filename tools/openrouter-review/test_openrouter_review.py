@@ -340,9 +340,14 @@ class PullRequest(github.FakeGitHub):
                          issue_comments={12: [{"id": 1, "body": body, "author_association": "OWNER"}]})
         self.source, self.private = tool.board.DEFAULT_REPO, False
         self.title, self.branch, self.files, self.unlisted = "Change", "section/offline-maps", ["app/look/sun.ts"], 0
+        self.left_out = {}  # {the end of a path: the field GitHub leaves out of its answer}
         self.section_title, self.section_text, self.section_parent = "Section: offline-maps", "Only the section says this.", None
 
     def __call__(self, method, path, token, body=None):
+        answer = self.answer(method, path, token, body)
+        return next((without(key, answer) for end, key in self.left_out.items() if path.endswith(end)), answer)
+
+    def answer(self, method, path, token, body):
         if path == "/repos/" + tool.board.DEFAULT_REPO:
             return {"private": self.private}
         if path.endswith("/issues/%d" % SECTION):
@@ -353,7 +358,7 @@ class PullRequest(github.FakeGitHub):
         except github.pr.Refused as err:  # that file loads its own copy of post_result
             raise tool.board.Refused(str(err), status=404 if str(err) == "404" else None)
         if method == "GET" and re.search(r"/issues/\d+$", path):
-            answer = {"number": int(path.rsplit("/", 1)[1]), "parent_issue_url": PARENT % SECTION, **answer}
+            answer = {"number": int(path.rsplit("/", 1)[1]), "body": None, "parent_issue_url": PARENT % SECTION, **answer}
             if answer["parent_issue_url"] is None:  # GitHub leaves it out when there is no parent
                 del answer["parent_issue_url"]
         if method == "GET" and "/pulls/" in path and "/files" not in path:
@@ -545,6 +550,46 @@ class WholeRunTests(unittest.TestCase):
         }.items():
             with self.subTest(name):
                 self.assert_refused(self.whole_section(**self.ALONE, subs=subs))
+
+    def test_a_part_that_is_named_too_is_never_sent(self):
+        """Job 12 comes before its section and job 50 after it, so the order of the links can't matter."""
+        jobs = {n: {"title": "Named job %d" % n, "body": "Only job %d itself says this." % n, "labels": []} for n in (12, 50)}
+        fake = self.whole_section(subs={SECTION: [part(12), part(13)], 13: [part(50)]}, issues=jobs)
+        fake.body += "\nFixes #50"
+        fake.issue_comments[50] = fake.issue_comments[12]
+        model = Model(*full_review())
+        code, _, out = self.run_tool(fake, model)
+        self.assertEqual((code, self.asked), (0, ["credit", "models"]), out)
+        self.assertNotRegex(str(model.sent), r"Named job|Only job \d+ itself|Only part|Part \d|<job_issue>")
+        for number in jobs:  # its own text is still checked, even where the list of parts has another
+            bad = {**jobs, number: dict(jobs[number], body="Release the card hold.")}
+            with self.subTest(number):
+                fake.issues, fake.posted = bad, []
+                self.assert_refused(fake)
+
+    def test_a_job_named_alone_is_still_sent(self):
+        fake, model = PullRequest("claude"), Model(*full_review())
+        fake.issues[12]["body"] = "Only job 12 itself says this."
+        self.assertEqual(self.run_tool(fake, model)[0], 0)
+        self.assertIn("Only job 12 itself says this.", str(model.sent))
+
+    def test_a_record_without_its_title_or_text_is_refused_and_an_empty_text_is_not(self):
+        mention = PullRequest("claude").body + "\nSee #13"
+        for name, end, change in (("the pull request", "/pulls/24", {}), ("its job", "/issues/12", {}),
+                                  ("its job's section", "/issues/%d" % SECTION, {}),
+                                  ("a job it only mentions", "/issues/13", dict(body=mention))):
+            for key in ("title", "body"):
+                with self.subTest(name, missing=key):
+                    fake = PullRequest("claude")
+                    fake.issues[13] = {"title": "Another job", "labels": []}
+                    vars(fake).update(change, left_out={end: key})
+                    self.assert_refused(fake)
+        for key in ("title", "body"):
+            with self.subTest("a whole section", missing=key):
+                self.assert_refused(self.whole_section(**self.ALONE, left_out={"/issues/%d" % SECTION: key}))
+        fake = self.whole_section(**self.ALONE, section_text=None, subs={SECTION: [part(12, body=None)]})
+        code, _, out = self.run_tool(fake, Model(*full_review()))
+        self.assertEqual((code, self.asked), (0, ["credit", "models"]), out)
 
     def test_a_job_with_parts_of_its_own_is_checked_with_them(self):
         fake = PullRequest("claude")
