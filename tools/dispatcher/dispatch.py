@@ -27,7 +27,7 @@ SEAT_PROVIDER = {"dot": "gpt", "duet": "claude", "grok": "grok"}
 BOARD_SIDE = {"dot": "GPT", "duet": "Claude", "grok": "Grok"}
 LABEL_OWNER = {"orch:grok": "grok", "orch:duet": "duet", "orch:dot": "dot"}
 # A job with one of these labels is not a stuck claim the dispatcher may release.
-HOLD_LABELS = ("who:human", "review", "blocked", "evaluation")
+HOLD_LABELS = ("who:human", "review", "blocked", "evaluation", "needs-skyy")
 # Different company first. Same company only when no other company can take the job.
 ORDER = ("duet", "dot", "grok")
 SENDER = "dispatcher"
@@ -73,7 +73,7 @@ def seat_capped(seat, status_text):
 
 
 def held(labels):
-    """True when the job is waiting on a person, a check, a block, or evaluation."""
+    """True when the job is waiting on a person, a check, a block, evaluation, or Skyy."""
     return any(name in labels for name in HOLD_LABELS)
 
 
@@ -242,11 +242,16 @@ def trusted_pull(pull):
     return True
 
 
+def claim_owners(labels):
+    """Every owner label on the job, sorted. More than one is ambiguous."""
+    return tuple(sorted(label for label in labels if label in LABEL_OWNER))
+
+
 def claim_owner(labels):
-    for label in labels:
-        if label in LABEL_OWNER:
-            return LABEL_OWNER[label]
-    return None
+    owners = claim_owners(labels)
+    if len(owners) != 1:
+        return None
+    return LABEL_OWNER[owners[0]]
 
 
 def stuck_claim(issue, now):
@@ -257,6 +262,8 @@ def stuck_claim(issue, now):
     updated = issue.get("updated_at") or ""
     age = minutes_since(pr.parse_time(updated), now)
     if age is None or age < STUCK_MINUTES:
+        return None
+    if len(claim_owners(labels)) > 1:
         return None
     owner = claim_owner(labels)
     nxt = next_seat(issue.get("body") or "", issue.get("status_text") or "",
@@ -297,18 +304,29 @@ def release_comment(comments):
     return found
 
 
-def claimed_after(comments, release):
-    """True when a trusted claim was posted after this release."""
+def comment_follows(comment, release):
+    """True when comment is after release. Comment ids break a same-second tie. None means the order is unknown."""
+    at = pr.parse_time((comment or {}).get("created_at"))
     released_at = pr.parse_time((release or {}).get("created_at"))
+    if at and released_at and at != released_at:
+        return at > released_at
+    cid, rid = (comment or {}).get("id"), (release or {}).get("id")
+    if isinstance(cid, int) and isinstance(rid, int):
+        return cid > rid
+    return None
+
+
+def claimed_after(comments, release):
+    """True when a trusted claim was posted after this release, or the order cannot be told."""
     for comment in comments or []:
         if not pr.trusted(comment):
             continue
-        at = pr.parse_time(comment.get("created_at"))
-        if not at or (released_at and at <= released_at):
+        follows = comment_follows(comment, release)
+        if follows is False:
             continue
         body = comment.get("body") or ""
         first = body.splitlines()[0] if body else ""
-        if "Builder seat:" in body or "claim" in first.lower():
+        if follows is None or "Builder seat:" in body or "claim" in first.lower():
             return True
     return False
 
@@ -319,14 +337,20 @@ def release_owner(release):
 
 
 def claimed_label_after(events, release):
-    """True when the claimed label was added after this release. Labels can land before the claim comment."""
+    """True when the claimed label was added after this release, or the timing is too close to tell.
+
+    Labels can land before the claim comment. GitHub times are whole seconds, so a claimed
+    event in the same second as the release is ambiguous and counts as a new claim.
+    """
     released_at = pr.parse_time((release or {}).get("created_at"))
     for event in events or []:
         if not isinstance(event, dict) or event.get("event") != "labeled":
             continue
         label = ((event.get("label") or {}).get("name") or "")
+        if label != "claimed":
+            continue
         at = pr.parse_time(event.get("created_at"))
-        if label == "claimed" and at and released_at and at > released_at:
+        if not at or not released_at or at >= released_at:
             return True
     return False
 
@@ -338,7 +362,7 @@ def claim_changed_after(comments, events, release):
 
 def unfinished_release(labels, comments, events=()):
     """Finish only a release this dispatcher started for the current claim and did not finish."""
-    if held(labels):
+    if held(labels) or len(claim_owners(labels)) > 1:
         return False
     release = release_comment(comments)
     if not release or claim_changed_after(comments, events, release):
@@ -439,8 +463,14 @@ def release_still_current(repo, token, number, seen_labels, action, now, started
         return False
     if not isinstance(issue, dict) or not isinstance(events, list):
         return False
+    if issue.get("state") != "open":
+        return False
     labels = issue_labels(issue)
     if "claimed" not in labels or held(labels):
+        return False
+    owners = claim_owners(labels)
+    seen_owners = claim_owners(seen_labels)
+    if len(owners) > 1 or len(seen_owners) > 1:
         return False
     current = claim_owner(labels)
     seen = claim_owner(seen_labels)
@@ -449,15 +479,23 @@ def release_still_current(repo, token, number, seen_labels, action, now, started
     in_progress = started or bool(action.get("retry")) or bool(
         release and not claim_changed_after(comments, events, release))
     if in_progress:
-        if current and seen and current != seen:
+        if owners and owners != seen_owners:
             return False
         if not release:
             return False
-        released_at = pr.parse_time(release.get("created_at"))
-        later = [c for c in comments
-                 if released_at and pr.parse_time(c.get("created_at")) and pr.parse_time(c.get("created_at")) > released_at]
-        return not claim_changed_after(comments, events, release) and not recent_seat_activity(later, now)
-    if current != seen:
+        later = []
+        for comment in comments:
+            if comment is release or (comment.get("body") or "").startswith("<!-- questing-release"):
+                continue
+            follows = comment_follows(comment, release)
+            if follows is None and pr.trusted(comment):
+                return False
+            if follows:
+                later.append(comment)
+        # A comment after this release is new activity, even when the clock says it is old.
+        spoke = any(pr.trusted(comment) for comment in later)
+        return not claim_changed_after(comments, events, release) and not spoke
+    if owners != seen_owners:
         return False
     age = minutes_since(pr.parse_time(issue.get("updated_at")), now)
     if age is None or age < STUCK_MINUTES:
@@ -510,8 +548,9 @@ def finish_release(repo, token, number, labels, action):
     now_labels = fresh_labels(repo, token, number)
     if now_labels is None:
         raise pr.Refused("the claim could not be read again. Nothing more was written.")
+    expected = set(claim_owners(labels))
     for label in list(now_labels):
-        if label in LABEL_OWNER:
+        if label in expected:
             guard(started)
             pr.api("DELETE", "/repos/%s/issues/%d/labels/%s" % (repo, number, label), token)
     now_labels = fresh_labels(repo, token, number)

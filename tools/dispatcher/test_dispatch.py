@@ -248,7 +248,8 @@ class FakeGitHub:
             number = int(path.rsplit("/", 1)[-1])
             issue = next((item for item in self.issues if item.get("number") == number), {"number": number, "body": ""})
             labels = self.labels.get(number, [lb.get("name") for lb in issue.get("labels") or [] if isinstance(lb, dict)])
-            return dict(issue, labels=[{"name": name} for name in labels], state="open",
+            return dict(issue, labels=[{"name": name} for name in labels],
+                        state=issue.get("state") or "open",
                         updated_at=issue.get("updated_at") or self.updated)
         if "/check-runs" in path:
             return self.checks
@@ -632,6 +633,120 @@ class MainTests(unittest.TestCase):
         dispatch.main([])
         self.assertIn("claimed", self.fake.labels[12])
         self.assertIn("evaluation", self.fake.labels[12])
+        self.assertEqual(self.fake.writes, [])
+
+    def test_closed_ambiguous_and_needs_skyy_claims_are_not_released(self):
+        self.stuck_dot()
+        self.fake.issues[0]["state"] = "closed"
+        dispatch.main([])
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
+        self.assertEqual(self.fake.writes, [])
+
+        self.fake = FakeGitHub()
+        dispatch.pr.api = self.fake.api
+        dispatch.pr.list_comments = self.fake.comments_for
+        dispatch.pr.post_comment = self.fake.post
+        self.stuck_dot(["needs-skyy"])
+        dispatch.main([])
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "needs-skyy"])
+        self.assertEqual(self.fake.writes, [])
+
+        self.fake = FakeGitHub()
+        dispatch.pr.api = self.fake.api
+        dispatch.pr.list_comments = self.fake.comments_for
+        dispatch.pr.post_comment = self.fake.post
+        self.stuck_dot(["orch:duet"])
+        dispatch.main([])
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "orch:duet"])
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_same_second_change_stops_before_the_label_writes(self):
+        def release_stamp():
+            release = [c for c in self.fake.comments[12] if "questing-release" in (c.get("body") or "")][-1]
+            return release
+
+        def after_comment(change):
+            self.fake = FakeGitHub()
+            dispatch.pr.api = self.fake.api
+            dispatch.pr.list_comments = self.fake.comments_for
+            self.stuck_dot()
+            old = self.fake.post
+
+            def post(repo, number, token, body):
+                result = old(repo, number, token, body)
+                if "questing-release" in body:
+                    change()
+                return result
+
+            dispatch.pr.post_comment = post
+            dispatch.main([])
+            self.assertEqual([w[0] for w in self.fake.writes], ["COMMENT"])
+
+        def checkin():
+            release = release_stamp()
+            self.fake.comments[12].append({
+                "id": 99, "author_association": "MEMBER", "created_at": release["created_at"],
+                "body": "[dot] Check-in: still working"})
+
+        after_comment(checkin)
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
+
+        def claimed_event():
+            release = release_stamp()
+            self.fake.events[12] = [{"event": "labeled", "created_at": release["created_at"],
+                                     "label": {"name": "claimed"}}]
+
+        after_comment(claimed_event)
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
+
+        def second_owner():
+            self.fake.labels[12] = ["claimed", "orch:dot", "orch:duet"]
+            self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
+
+        after_comment(second_owner)
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "orch:duet"])
+        self.assertNotIn("ready", self.fake.labels[12])
+
+        def close_issue():
+            self.fake.issues[0]["state"] = "closed"
+
+        after_comment(close_issue)
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
+
+        def hold_for_skyy():
+            self.fake.labels[12] = ["claimed", "orch:dot", "needs-skyy"]
+            self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
+
+        after_comment(hold_for_skyy)
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "needs-skyy"])
+
+    def test_a_retry_stops_on_a_same_second_check_in(self):
+        self.stuck_dot()
+        self.fake.fail_at = 2
+        dispatch.main([])
+        release = [c for c in self.fake.comments[12] if "questing-release" in (c.get("body") or "")][-1]
+        self.fake.comments[12].append({
+            "id": 99, "author_association": "MEMBER", "created_at": release["created_at"],
+            "body": "[dot] Check-in: still working"})
+        self.fake.writes.clear()
+        dispatch.main([])
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
+        self.assertEqual(self.fake.writes, [])
+
+        self.fake = FakeGitHub()
+        dispatch.pr.api = self.fake.api
+        dispatch.pr.list_comments = self.fake.comments_for
+        dispatch.pr.post_comment = self.fake.post
+        self.stuck_dot()
+        self.fake.fail_at = 2
+        dispatch.main([])
+        release = [c for c in self.fake.comments[12] if "questing-release" in (c.get("body") or "")][-1]
+        self.fake.events[12] = [{"event": "labeled", "created_at": release["created_at"],
+                                 "label": {"name": "claimed"}}]
+        self.fake.issues[0]["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.fake.writes.clear()
+        dispatch.main([])
+        self.assertIn("claimed", self.fake.labels[12])
         self.assertEqual(self.fake.writes, [])
 
     def test_main_posts_through_the_real_wake_send(self):
