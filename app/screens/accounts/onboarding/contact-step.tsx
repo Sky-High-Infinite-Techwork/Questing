@@ -173,6 +173,7 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
         onChangeText={(typed) => {
           change({ phone: phoneDigits(typed) });
         }}
+        isNumber
         inputMode="tel"
         autoComplete="off"
         placeholder="(307) 555-0100"

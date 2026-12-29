@@ -23,7 +23,7 @@ const pat = { phone: "+13075550101" };
 interface Answer {
   ok: boolean;
   code?: string;
-  data?: { accountId?: string; sessionToken?: string; expiresAt?: string };
+  data?: { accountId?: string; sessionToken?: string; endKey?: string; expiresAt?: string };
 }
 
 type World = ReturnType<typeof makeWorld>;
@@ -231,15 +231,21 @@ await accountsTest(
   },
 );
 
-await accountsTest("the database never holds a code or a token as it was sent", async (world) => {
-  const { sessionToken } = await world.signUp();
-  const stored = JSON.stringify([
-    await world.db.loginCode.findMany({ select: { codeHash: true } }),
-    await world.db.session.findMany(),
-  ]);
-  assert.equal(stored.includes(world.newestCode()), false);
-  assert.equal(stored.includes(sessionToken ?? ""), false);
-});
+await accountsTest(
+  "the database never holds a code, a token or an end key as it was sent",
+  async (world) => {
+    const { sessionToken, endKey } = await world.signUp();
+    const stored = JSON.stringify([
+      await world.db.loginCode.findMany({ select: { codeHash: true } }),
+      await world.db.session.findMany(),
+    ]);
+    assert.equal(stored.includes(world.newestCode()), false);
+    for (const secret of [sessionToken, endKey]) {
+      assert.ok(secret);
+      assert.equal(stored.includes(secret), false);
+    }
+  },
+);
 
 await accountsTest(
   "a sign-in lasts while it is used, and ends after 90 days unused",
@@ -259,4 +265,21 @@ await accountsTest("a deleted account and a made-up token are not signed in", as
   assert.equal(await world.isSignedIn("made-up"), false);
   await world.db.account.update({ where: { id: accountId }, data: { deletedAt: new Date() } });
   assert.equal(await world.isSignedIn(sessionToken), false);
+});
+
+await accountsTest("a log-in waits for a database that answers slowly", async (world) => {
+  await world.send("requestLogInCode", pat);
+  const code = world.newestCode();
+  // The test database has one connection, so this keeps the log-in waiting for its turn.
+  const busy = world.db.$transaction((tx) => tx.$queryRaw`SELECT pg_sleep(3)::text`);
+  const [answer] = await Promise.all([world.send("logIn", { ...pat, code }), busy]);
+  assert.equal(answer.ok, true);
+});
+
+await accountsTest("one slow answer from the database does not undo a turn", async (world) => {
+  const slow = takeTurn(world.db, pat.phone, async (tx) => {
+    await tx.$queryRaw`SELECT pg_sleep(6)::text`;
+    return makeCode(tx, pat.phone, new Date());
+  });
+  assert.notEqual(await slow, null);
 });

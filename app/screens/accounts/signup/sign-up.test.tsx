@@ -95,6 +95,12 @@ function held<T>(answer: T) {
   return { promise, release };
 }
 
+test("the welcome shows no terms until Skyy signs them off", async () => {
+  await open();
+  expect(screen.getByText("Waiting for sign-off")).toBeOnTheScreen();
+  expect(screen.queryByText(/you agree/)).toBeNull();
+});
+
 test("a new person signs up with their name, number and code", async () => {
   const { actions, onSignedIn } = await openDetails();
   expect(screen.getByRole("header", { name: "Let’s get you set up" })).toBeVisible();
@@ -206,6 +212,16 @@ test("a code that did not send stays, and Continue sends it again", async () => 
   await tap("Continue");
   expect(actions.signUp).toHaveBeenCalledTimes(2);
   expect(onSignedIn).toHaveBeenCalledTimes(1);
+});
+
+test("pasted words don't stay in the code box", async () => {
+  await openCode();
+  const box = () => screen.getByLabelText("6-digit code");
+  await fireEvent(box(), "focus");
+  await type("6-digit code", "code");
+  expect(box()).toHaveDisplayValue("");
+  await type("6-digit code", "code 482");
+  expect(box()).toHaveDisplayValue("482");
 });
 
 test("Continue with part of a code asks for the rest", async () => {

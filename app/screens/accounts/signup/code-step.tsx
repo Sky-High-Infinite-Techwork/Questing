@@ -1,8 +1,9 @@
 // The six boxes for the code from the text message.
-import { Pressable, StyleSheet, TextInput, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
+import { TypedInput } from "../../../ui/typed-input";
 
 export const CODE_LENGTH = 6;
 const places = Array.from({ length: CODE_LENGTH }, (_, place) => place);
@@ -40,7 +41,7 @@ export function CodeStep({ code, isChecking, onChange, onResend }: Props) {
           ))}
         </View>
         {/* One clear input lies over the boxes, so pasting and the phone's own code fill work. */}
-        <TextInput
+        <TypedInput
           accessibilityLabel="6-digit code"
           value={code}
           onChangeText={(typed) => {

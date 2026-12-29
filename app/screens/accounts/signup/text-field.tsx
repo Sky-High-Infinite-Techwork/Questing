@@ -1,18 +1,12 @@
 // The box a person types in, with its name above it.
-import { type RefObject, useRef } from "react";
-import {
-  Pressable,
-  StyleSheet,
-  TextInput,
-  type TextInputInstance,
-  type TextInputProps,
-  View,
-} from "react-native";
+import { type ComponentProps, type RefObject, useRef } from "react";
+import { Pressable, StyleSheet, type TextInputInstance, View } from "react-native";
 
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
+import { TypedInput } from "../../../ui/typed-input";
 
-interface FieldProps extends TextInputProps {
+interface FieldProps extends ComponentProps<typeof TypedInput> {
   label: string;
   /** Fixed words in front of what is typed. */
   start?: string;
@@ -39,7 +33,7 @@ export function Field({ label, start, input, ...rest }: FieldProps) {
             {start}
           </Text>
         )}
-        <TextInput
+        <TypedInput
           ref={field}
           accessibilityLabel={label}
           placeholderTextColor={`${colors.muted}CC`}

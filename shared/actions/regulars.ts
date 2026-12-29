@@ -78,5 +78,5 @@ export const endRegular = defineAction({
 export const setFavorite = defineAction({
   input: z.object({ personId: id, favorite: z.boolean() }),
   output: z.object({ personId: id, favorite: z.boolean() }),
-  failures: ["is_yourself"],
+  failures: ["id_not_verified", "is_yourself"],
 });

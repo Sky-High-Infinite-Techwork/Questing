@@ -33,7 +33,7 @@ interface Sent {
 }
 
 function repeatTest(name: string, run: (world: World, t: TestContext) => Promise<void>) {
-  return test(name, (t) =>
+  return test(name, { timeout: 60_000 }, (t) =>
     withTestDatabase(({ db, poster, worker }) => run(makeWorld(db, { poster, worker }), t)),
   );
 }

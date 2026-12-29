@@ -45,10 +45,11 @@ for (const file of files) {
   const world = await startWorld();
   const relay = createRelay(world.serverUrl);
   try {
-    await relay.open();
     phone.setNetwork(true);
     phone.setReduceMotion(true);
     phone.installFresh();
+    // Not before, or the last words of the app from the journey before would reach this one's server.
+    await relay.open();
     const { journey } = (await import(`./${file}`)) as { journey: PhoneJourney };
     await journey(phoneTools({ device, phone, world, relay, proof: folder }));
     console.info(`passed: ${file}`);
@@ -63,6 +64,14 @@ for (const file of files) {
         : `::error::The simulated ${kind} stopped by itself during ${file}. That is most likely the machine, not the app.`,
     );
     console.error(hide(inspect(error)));
+    try {
+      // Printed too, because the job's log is the only proof a cloud session can read.
+      console.error(hide(phone.whyAppStopped()));
+    } catch {
+      console.error("The phone didn't say why the app stopped.");
+    }
+    // The server logs no names, numbers or messages. This says why the app got "Something went wrong".
+    console.error(hide(`What the server printed:\n${world.serverLog()}`));
   } finally {
     // Stopping the world takes its texts away.
     const codes = codesIn(world.textsFile);

@@ -2,7 +2,7 @@
 import type { Action, ActionResult } from "@questing/shared/action";
 
 import type { Prisma, PrismaClient } from "../../../prisma/generated/client.ts";
-import type { WriteHandler } from "../handlers.ts";
+import type { SignedInPerson, WriteHandler } from "../handlers.ts";
 import {
   findAnswer,
   keyOf,
@@ -14,7 +14,7 @@ import {
 
 export async function runOnce(
   db: PrismaClient,
-  request: WriteRequest<WriteHandler<Action>>,
+  request: WriteRequest<WriteHandler<Action>> & { readonly person: SignedInPerson },
 ): Promise<ActionResult<Action>> {
   const { handler, person, input, requestId, happenedAt, arrivedAt, checkResult } = request;
   const earlier = await findAnswer(db, request);

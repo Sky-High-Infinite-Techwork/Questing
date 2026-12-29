@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { type AndroidFile, androidProblems } from "./android-file.ts";
+import { showsWords } from "./android-screen.ts";
 import { type IPhoneFile, iPhoneProblems } from "./iphone-file.ts";
 import { readSettings } from "./settings.ts";
 
@@ -44,6 +45,7 @@ const good: AndroidFile = {
   summary: `package: name='${id}' versionCode='1203' versionName='0.1.0' compileSdkVersion='36'
 uses-permission: name='android.permission.INTERNET'
 uses-permission: name='android.permission.VIBRATE'
+uses-permission: name='android.permission.CAMERA'
 uses-permission: name='android.permission.ACCESS_FINE_LOCATION'
 uses-permission: name='${id}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
 application-label:'Questing Test'
@@ -103,8 +105,8 @@ const wrongApps: [what: string, file: AndroidFile, message: RegExp][] = [
   ["a debugger allowed", add("summary", "application-debuggable"), /debugger is true/],
   [
     "a new permission",
-    add("summary", "uses-permission-sdk-23: name='android.permission.CAMERA'"),
-    /asks for android\.permission\.CAMERA/,
+    add("summary", "uses-permission-sdk-23: name='android.permission.RECORD_AUDIO'"),
+    /asks for android\.permission\.RECORD_AUDIO/,
   ],
   [
     "a permission from Expo's own project",
@@ -140,6 +142,8 @@ const goodIPhone: IPhoneFile = {
     DTPlatformName: "iphoneos",
     NSAppTransportSecurity: { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: true },
     NSLocationWhenInUseUsageDescription: "To show quests nearby",
+    NSCameraUsageDescription: "To take a photo",
+    NSPhotoLibraryUsageDescription: "To pick a photo",
   },
   config: { extra: { site: "test", commit } },
   chips: "arm64",
@@ -179,8 +183,8 @@ const wrongIPhones: [what: string, file: IPhoneFile, message: RegExp][] = [
   ],
   [
     "a new question",
-    withInfo({ NSCameraUsageDescription: "To take a photo" }),
-    /ask for NSCameraUsageDescription/,
+    withInfo({ NSMicrophoneUsageDescription: "To record a sound" }),
+    /ask for NSMicrophoneUsageDescription/,
   ],
   ["no icon name", withInfo({ CFBundleIcons: undefined }), /no icon/],
   ["no icon picture", { ...goodIPhone, pictures: ["Logo"] }, /no icon/],
@@ -198,3 +202,13 @@ for (const [what, file, message] of wrongIPhones) {
     assert.equal(problems.length, 1);
   });
 }
+
+await test("an older Android app counts as open once it shows words of its own", () => {
+  const node = (text: string, app: string) =>
+    `<node index="0" text="${text}" resource-id="" class="android.widget.TextView" package="${app}" />`;
+  const clock = node("3:42", "com.android.systemui");
+  assert.equal(showsWords(clock + node("Good morning", id), id), true);
+  assert.equal(showsWords(clock + node("", id), id), false);
+  assert.equal(showsWords(node("Good morning", `${id}.other`), id), false);
+  assert.equal(showsWords("ERROR: could not get idle state.", id), false);
+});

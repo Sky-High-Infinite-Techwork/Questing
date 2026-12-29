@@ -67,6 +67,7 @@ export function DetailsStep({ isNew, details, onChange }: Props) {
         onChangeText={(typed) => {
           onChange({ phone: phoneDigits(typed) });
         }}
+        isNumber
         inputMode="tel"
         autoComplete="tel"
         placeholder="(307) 555-0100"

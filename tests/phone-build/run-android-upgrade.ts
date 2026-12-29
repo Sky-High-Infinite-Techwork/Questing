@@ -2,11 +2,14 @@
 // the saved data is still there and the app shows the new commit:
 // `node run-android-upgrade.ts <device id> <older app file> <new app file> <folder for proof>`.
 import { execFileSync } from "node:child_process";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { phones } from "../journeys/phones.ts";
+import { showsWords } from "./android-screen.ts";
 import { readSettings } from "./settings.ts";
+import { turnOnRoot } from "./simulated-root.ts";
 
 const [device, older, newer, proof] = parseArgs({ allowPositionals: true }).positionals;
 if (!device || !older || !newer || !proof) {
@@ -14,9 +17,9 @@ if (!device || !older || !newer || !proof) {
 }
 const { id, commit, buildNumber } = readSettings(process.env);
 const phone = phones.android(device, newer);
-const run = (program: string, ...words: string[]) =>
-  execFileSync(program, words, { encoding: "utf8", timeout: 180_000 });
-const adb = (...words: string[]) => run("adb", "-s", device, ...words);
+const run = (program: string, words: string[], timeout = 180_000) =>
+  execFileSync(program, words, { encoding: "utf8", timeout });
+const adb = (...words: string[]) => run("adb", ["-s", device, ...words]);
 const installedBuild = () =>
   Number(/versionCode=(\d+)/.exec(adb("shell", "dumpsys", "package", id))?.[1]);
 const waitForVersion = (version: string) => {
@@ -27,10 +30,19 @@ const waitForVersion = (version: string) => {
     timeout: 600_000,
   });
 };
+/** The older app can open on a screen that is gone from this code, so no taps from here fit it. */
+async function waitForAnyWords() {
+  const latest = Date.now() + 120_000;
+  let screen = "";
+  while (!showsWords(screen, id)) {
+    if (Date.now() > latest) throw new Error(`The older app showed no words. Last seen: ${screen}`);
+    await wait(2000);
+    screen = adb("exec-out", "uiautomator", "dump", "/dev/tty");
+  }
+}
 
 // Only a simulated phone allows this. It lets the run look inside the app's own folder.
-adb("root");
-adb("wait-for-device");
+await turnOnRoot((words, timeout) => run("adb", ["-s", device, ...words], timeout));
 phone.setReduceMotion(true);
 phones.android(device, older).installFresh();
 const olderBuild = installedBuild();
@@ -38,7 +50,7 @@ if (!(olderBuild < buildNumber)) {
   throw new Error(`Build ${String(olderBuild)} isn't older than build ${String(buildNumber)}.`);
 }
 phone.openApp();
-waitForVersion("");
+await waitForAnyWords();
 const saved = `/data/data/${id}/files/saved-by-build-${String(olderBuild)}`;
 adb("shell", `mkdir -p ${saved}`);
 phone.closeApp();
