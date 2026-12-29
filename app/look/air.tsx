@@ -165,6 +165,11 @@ export function FallingAir({ scene: { air, land }, height }: AirProps) {
     ));
 }
 
+/** Snow over a picture, whatever the season. Leave it out when Reduce Motion is on. */
+export function Snowfall({ height }: { height: number }) {
+  return <Falling kind={KINDS.snow} color="#FFFFFF" amount={0.85} height={height} />;
+}
+
 const CLOUDS = [
   { top: -20, size: 1.15, crossings: 2 },
   { top: -4, size: 0.85, crossings: 3 },
