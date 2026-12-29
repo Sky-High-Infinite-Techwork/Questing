@@ -136,6 +136,7 @@ jobs:
             echo "::notice::This branch doesn't have main's refresh-iphone-app.sh yet, so this is a full build and nothing is kept."
             exit 0
           fi
+          if [ "$BRANCH_REPO" != "$GITHUB_REPOSITORY_ID" ]; then echo 'A fork never reuses parts, so this is a full build.'; exit 0; fi
           # Any trouble or doubt here means a full build, never a failed run.
           kept=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=100" | jq --raw-output --arg branch "$BRANCH" --argjson repo "$BRANCH_REPO" \
             '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == $branch and .workflow_run.head_repository_id == $repo)] | max_by(.created_at) // empty | "\(.id) \(.digest) \(.workflow_run.id) \(.workflow_run.head_sha) \(.created_at)"') || kept=''

@@ -19,6 +19,9 @@ spec.loader.exec_module(pr)
 
 HEAD = "a" * 40
 OLD = "b" * 40
+# What each company builds on in these tests. None of them is a top model.
+BUILT_ON = {"claude": "claude-opus-5-6", "gpt": "gpt-6", "grok": "grok-4.7", "human": "human",
+            "openrouter": "moonshotai/kimi-k3.1-pro"}
 BODY = "Part 1 of 1.\nBuilder seat: claude-2\nBuilder provider: claude\nBuilder model: sonnet\nRisky: no"
 
 
@@ -354,7 +357,7 @@ class Tests(unittest.TestCase):
     def test_builder_from_linked_issue_claim(self):
         fake = FakeGitHub(body="Part 1 of 2. Handoff note: #12\nRisky: no",
                           issues={12: {"labels": [{"name": "claimed"}], "body": ""}},
-                          issue_comments={12: [{"id": 1, "body": "[duet] Claim\nBuilder seat: duet\nBuilder provider: claude\nBuilder model: x", "author_association": "OWNER"}]})
+                          issue_comments={12: [{"id": 1, "body": "[duet] Claim\nBuilder seat: duet\nBuilder provider: claude\nBuilder model: claude-opus-5-6", "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("probe", "duet", "claude"))
         self.assertEqual(code, 1)
         self.assertIn("linked issue claim", err)
@@ -379,7 +382,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_risky_allows_two_checker_seats(self):
-        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x\nRisky: yes"
+        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes"
         fake = FakeGitHubMain(body=body)
         code, _, _ = run(fake, *L("shield", "claude-3", "claude"))
         self.assertEqual(code, 0)
@@ -421,7 +424,7 @@ class Tests(unittest.TestCase):
         self.assertIn("Gate: role results are ready", out)
 
     def test_gate_risky_same_provider_not_enough(self):
-        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x\nRisky: yes"
+        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes"
         cs = []
         i = 1
         for role in ("critic", "shield", "probe"):
@@ -433,7 +436,7 @@ class Tests(unittest.TestCase):
         self.assertIn("different company than the builder, or a human", out)
 
     def test_gate_risky_counts_each_seat_once(self):
-        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x\nRisky: yes"
+        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes"
         repeats, i = [], 1
         for role in ("critic", "shield", "probe"):
             for _ in range(2):
@@ -450,7 +453,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
     def test_repeated_pass_leaves_room_for_second_seat(self):
-        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x\nRisky: yes"
+        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes"
         roles = ("critic", "shield", "probe")
         fake = FakeGitHubMain(body=body)
         for role in roles:
@@ -482,7 +485,7 @@ class Tests(unittest.TestCase):
                 if not final and age == 0:
                     continue  # the second seat still holds its lease, and can post again with --final itself
                 with self.subTest(company=company, final=final, age=age):
-                    fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nBuilder model: x\nRisky: yes")
+                    fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes")
                     for role in pr.GATE_ROLES:
                         for seat, provider in (("first", "claude"), ("second", company)):
                             fake.comments.append(lease_comment(len(fake.comments), role, HEAD, seat, provider, age))
@@ -507,7 +510,7 @@ class Tests(unittest.TestCase):
         comments = [result_comment(i, "critic", HEAD, seat, "claude", "pass")
                     for i, seat in enumerate(("first", "second"))]
         race = pr.build_lease("critic", HEAD, "other", "grok", 24, True)
-        fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nBuilder model: x\nRisky: yes",
+        fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes",
                           comments=comments, race=race)
         code, _, err = run(fake, *L("critic", "dot", "gpt"))
         self.assertEqual(code, 1)
@@ -516,7 +519,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(run(fake, *R("critic", "other", "grok", "pass"), "--final")[0], 0)
 
     def test_risky_failure_cannot_be_displaced(self):
-        fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nBuilder model: x\nRisky: yes")
+        fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes")
         for role in pr.GATE_ROLES:
             for seat in ("first", "second"):
                 fake.comments.append(result_comment(len(fake.comments), role, HEAD, seat, "claude", "pass"))
@@ -528,7 +531,7 @@ class Tests(unittest.TestCase):
         self.assertIn("critic: fail by dot", out)
 
     def test_gate_risky_with_human_ready(self):
-        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x\nRisky: yes"
+        body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes"
         cs = []
         i = 1
         for role in ("critic", "shield", "probe"):
@@ -684,13 +687,15 @@ class Tests(unittest.TestCase):
                     fake = FakeGitHub()
                     code, _, err = run(fake, *(L(role, "checker-1", provider) + ["--model", model]))
                     self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
+                    known = pr.known_model(model, (provider,))
                     if not good:
-                        self.assertIn("top model named in full (for %s: " % provider, err)
+                        self.assertIn("top model named in full (for %s: " % provider if known else
+                                      "%s is not a model this tool knows for %s" % (model, provider), err)
                     fake = with_lease(FakeGitHub(), role, "checker-1", provider)
                     code, _, err = run(fake, *R(role, "checker-1", provider, "pass", model=model))
                     self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
                     if not good:
-                        self.assertIn("must be done again on one", err)
+                        self.assertIn("must be done again on one" if known else "Name the model that really did the check", err)
                     # A fail is never turned away.
                     fake = with_lease(FakeGitHub(), role, "checker-1", provider)
                     self.assertEqual(run(fake, *R(role, "checker-1", provider, "fail", model=model))[0], 0)
@@ -859,9 +864,9 @@ class Tests(unittest.TestCase):
 
 
     def test_body_cannot_hide_claimed_builder(self):
-        fake = FakeGitHub(body="Part 1 of 2. #12\nBuilder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no",
+        fake = FakeGitHub(body="Part 1 of 2. #12\nBuilder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                           issues={12: {"labels": [], "body": ""}},
-                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                 "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
         self.assertEqual(code, 1)
@@ -869,9 +874,9 @@ class Tests(unittest.TestCase):
 
     def spoof_fake(self, mode):
         """A PR whose body names a false builder, linked to job issue #12 claimed by claude-2."""
-        spoof = "Part 1 of 2. #12\nBuilder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no"
+        spoof = "Part 1 of 2. #12\nBuilder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no"
         issues = {} if mode == "missing" else {12: {"labels": [], "body": ""}}
-        claim = {12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+        claim = {12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                        "author_association": "OWNER"}]}
 
         class Lookup(FakeGitHub):
@@ -930,10 +935,10 @@ class Tests(unittest.TestCase):
 
     def test_links_to_other_repos_or_discussions_are_not_job_issues(self):
         foreign = graphql_response(closing=[(12, pr.DEFAULT_REPO), (800, "another/project")])
-        fake = ExplicitGraphQL(foreign, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no",
+        fake = ExplicitGraphQL(foreign, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                                issues={12: {"labels": [], "body": ""},
                                        800: {"labels": [{"name": "orch:grok"}], "body": ""}},
-                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                      "author_association": "OWNER"}]})
         code, out, err = run(fake, *L("critic", "grok", "grok"))
         self.assertEqual(code, 0, out + err)
@@ -987,9 +992,9 @@ class Tests(unittest.TestCase):
 
     def test_linked_pull_request_is_not_a_job_issue(self):
         fake = FakeGitHub(body="Follows #9\nFixes #12",
-                          issues={9: {"labels": [], "body": "Builder seat: grok\nBuilder provider: grok\nBuilder model: x", "pull_request": {}},
+                          issues={9: {"labels": [], "body": "Builder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7", "pull_request": {}},
                                   12: {"labels": [], "body": ""}},
-                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                 "author_association": "OWNER"}]})
         code, out, err = run(fake, *L("critic", "grok", "grok"))
         self.assertEqual(code, 0, out + err)
@@ -999,7 +1004,7 @@ class Tests(unittest.TestCase):
         response = graphql_response(closing=[(12, pr.DEFAULT_REPO), (800, "another/project")])
         fake = ExplicitGraphQL(response, body="See https://gitlab.com/org/project/-/issues/800",
                                issues={12: {"labels": [], "body": ""}},
-                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                      "author_association": "OWNER"}]})
         code, out, err = run(fake, *L("critic", "grok", "grok"))
         self.assertEqual(code, 0, out + err)
@@ -1013,9 +1018,9 @@ class Tests(unittest.TestCase):
 
     def test_same_repo_issue_link_forms_still_find_the_claim(self):
         response = graphql_response(closing=[12])
-        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no",
+        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                                issues={12: {"labels": [], "body": ""}},
-                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                      "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
         self.assertEqual(code, 1)
@@ -1028,9 +1033,9 @@ class Tests(unittest.TestCase):
         response = graphql_response(closing=[12], timeline=[
             {"__typename": "CrossReferencedEvent",
              "source": {"__typename": "PullRequest", "number": 9}}])
-        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no",
+        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                                issues={12: {"labels": [], "body": ""}},
-                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                      "author_association": "OWNER"}]})
         code, out, err = run(fake, *L("critic", "grok", "grok"))
         self.assertEqual(code, 0, out + err)
@@ -1084,9 +1089,9 @@ class Tests(unittest.TestCase):
             self.assertEqual(fake.posted, [], repr(bad))
 
     def test_graphql_linked_issue_finds_builder(self):
-        fake = FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no",
+        fake = FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                           issues={12: {"labels": [], "body": ""}},
-                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                 "author_association": "OWNER"}]})
         fake.links = [12]
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
@@ -1116,9 +1121,9 @@ class Tests(unittest.TestCase):
             self.assertEqual(fake.posted, [], repr(links))
 
     def test_body_spoof_does_not_hide_graphql_linked_builder(self):
-        fake = FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no",
+        fake = FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                           issues={12: {"labels": [], "body": ""}},
-                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                 "author_association": "OWNER"}]})
         fake.links = [12]
         code, _, err = run(fake, *L("shield", "claude-2", "claude"))
@@ -1168,8 +1173,8 @@ class Tests(unittest.TestCase):
                              "subject": {"__typename": "Issue", "number": 12, "repository": repo}}],
                             "pageInfo": {"hasNextPage": False}}}}}}
                 return super().__call__(method, path, token, body)
-        fake = Timeline(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no", issues={12: {"labels": [], "body": ""}},
-                        issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+        fake = Timeline(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no", issues={12: {"labels": [], "body": ""}},
+                        issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                               "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
         self.assertEqual(code, 1)
@@ -1198,10 +1203,10 @@ class Tests(unittest.TestCase):
 
     def test_section_branch_body_ref_allows_non_builder_and_refuses_builder(self):
         fake = ExplicitGraphQL(graphql_response(closing=[]),
-                               body="Part 1 of 2.\nFixes #12\nBuilder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no",
+                               body="Part 1 of 2.\nFixes #12\nBuilder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                                base="section/posting",
                                issues={12: {"labels": [], "body": ""}},
-                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                      "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
         self.assertEqual(code, 1)
@@ -1214,9 +1219,9 @@ class Tests(unittest.TestCase):
         response = graphql_response(closing=[], timeline=[
             {"__typename": "ConnectedEvent",
              "subject": {"__typename": "Issue", "number": 12, "repository": repo}}])
-        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no",
+        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                                issues={12: {"labels": [], "body": ""}},
-                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                      "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
         self.assertEqual(code, 1)
@@ -1354,14 +1359,14 @@ class Tests(unittest.TestCase):
         """A risky GPT-built PR with two Claude passes per role. Claude's own job, #13, mentions the PR in its note."""
         mention = {"__typename": "CrossReferencedEvent",
                    "source": {"__typename": "Issue", "number": 13, "repository": {"nameWithOwner": pr.DEFAULT_REPO}}}
-        claim = "Builder seat: %s\nBuilder provider: %s\nBuilder model: x"
+        claim = "Builder seat: %s\nBuilder provider: %s\nBuilder model: %s"
         passes = [result_comment(10 + i, role, HEAD, seat, "claude", "pass")
                   for i, (role, seat) in enumerate((r, s) for r in pr.GATE_ROLES for s in ("duet", "claude-3"))]
         return ExplicitGraphQL(graphql_response(closing=[12], timeline=[mention]), comments=passes,
-                               body="Fixes #12\n%s\nBuilder seat: dot\nBuilder provider: gpt\nBuilder model: x\nRisky: yes" % body_ref,
+                               body="Fixes #12\n%s\nBuilder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: yes" % body_ref,
                                issues={12: {"labels": ["orch:dot"]}, 13: {"labels": ["orch:duet"]}},
-                               issue_comments={12: [{"id": 1, "body": claim % ("dot", "gpt"), "author_association": "OWNER"}],
-                                               13: [{"id": 2, "body": claim % ("duet", "claude"), "author_association": "OWNER"},
+                               issue_comments={12: [{"id": 1, "body": claim % ("dot", "gpt", "gpt-6"), "author_association": "OWNER"}],
+                                               13: [{"id": 2, "body": claim % ("duet", "claude", "claude-opus-5-6"), "author_association": "OWNER"},
                                                     {"id": 3, "body": note, "author_association": "OWNER"}]})
 
     def check_mention(self, note, counts):
@@ -1425,9 +1430,9 @@ class Tests(unittest.TestCase):
                              "subject": {"__typename": "Issue", "number": 12, "repository": repo}}],
                             "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}
                 return super().__call__(method, path, token, body)
-        fake = Pages(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: x\nRisky: no",
+        fake = Pages(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                      issues={12: {"labels": [], "body": ""}},
-                     issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                     issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                            "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
         self.assertEqual(code, 1)
@@ -1454,14 +1459,14 @@ class Tests(unittest.TestCase):
                      "See [job](#12)\nRisky: no"):
             fake = ExplicitGraphQL(graphql_response(closing=[]), body=body,
                                    issues={12: {"labels": [], "body": ""}},
-                                   issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                                   issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                          "author_association": "OWNER"}]})
             code, _, err = run(fake, *L("critic", "grok", "grok"))
             self.assertEqual(code, 1, body)
             self.assertIn("no linked job issue with a claim", err, body)
         fake = ExplicitGraphQL(graphql_response(closing=[]), body="Fixes #12\nRisky: no",
                                issues={12: {"labels": [], "body": ""}},
-                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                               issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                      "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
         self.assertEqual(code, 1)
@@ -1474,7 +1479,7 @@ class Tests(unittest.TestCase):
                                body="Fixes #12\nFixes #13\nRisky: no",
                                issues={12: {"labels": [{"name": "who:human"}], "body": ""},
                                        13: {"labels": [], "body": ""}},
-                               issue_comments={13: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                               issue_comments={13: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                      "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "brother", "human"))
         self.assertEqual(code, 1)
@@ -1513,7 +1518,7 @@ class Tests(unittest.TestCase):
 
 
     def test_whole_line_fixes_is_strict_and_other_hash_refs_are_not(self):
-        claim = {12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x", "author_association": "OWNER"}]}
+        claim = {12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6", "author_association": "OWNER"}]}
         issue = {12: {"labels": [], "body": ""}}
         fake = ExplicitGraphQL(graphql_response(closing=[]), body="Fixes #12\nRisky: no",
                                issues=issue, issue_comments=claim)
@@ -1854,7 +1859,7 @@ class Tests(unittest.TestCase):
         body = BODY + "\nFixes #12"
         fake = FakeGitHub(comments=cs, body=body, base="section/posting",
                           issues={12: {"labels": [{"name": "speed-fix"}]}},
-                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: x",
+                          issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                 "author_association": "OWNER"}]}, checks=self.OK_CHECKS)
         code, out, _ = run(fake, "gate", "--pr", "24")
         self.assertEqual(code, 1, out)
@@ -2257,7 +2262,7 @@ class SectionIntoMain(unittest.TestCase):
                         self.assertIn("different model", run(fake, *(L(role, "claude-4", "claude") + ["--model", "sonnet"]))[2])
                         self.assertEqual(fake.posted, [])
                         with_lease(fake, role, "claude-4", "claude")
-                        for model in ("sonnet", "Sonnet 5"):
+                        for model in ("sonnet", "Sonnet 5.6"):
                             code, _, err = run(fake, *(R(role, "claude-4", "claude", "pass", model=model) + ["--notes", notes[role]]))
                             self.assertEqual(code, 1)
                             self.assertIn("different model", err)
@@ -2444,7 +2449,7 @@ class OtherPullRequests(unittest.TestCase):
 
 
 def claim(seat, provider, assoc="OWNER"):
-    return [{"id": 1, "body": "Builder seat: %s\nBuilder provider: %s\nBuilder model: m" % (seat, provider),
+    return [{"id": 1, "body": "Builder seat: %s\nBuilder provider: %s\nBuilder model: %s" % (seat, provider, BUILT_ON.get(provider, "gpt-6")),
              "author_association": assoc}]
 
 
@@ -2454,7 +2459,132 @@ def part_pr(number, body="", merged=True, ref="part", home=pr.DEFAULT_REPO):
 
 
 def built_by(seat, provider):
-    return "Builder seat: %s\nBuilder provider: %s\nBuilder model: m" % (seat, provider)
+    return "Builder seat: %s\nBuilder provider: %s\nBuilder model: %s" % (seat, provider, BUILT_ON.get(provider, "gpt-6"))
+
+
+class SameModel(unittest.TestCase):
+    """A model doesn't check its own work, however its name is written, unless no other company can."""
+    ALONE = "No other company: GPT and Grok are out of usage."
+
+    def test_each_model_has_one_id(self):
+        for name, model in (("claude-opus-5-6", "claude-opus-5-6"), ("Claude Opus 5.6", "claude-opus-5-6"), ("opus-5.6", "claude-opus-5-6"),
+                            ("opus-5-6", "claude-opus-5-6"), (" Opus ", "claude-opus-5-6"), ("claude-opus-5-6[1m]", "claude-opus-5-6"),
+                            ("Fable 5.2", "claude-fable-5-2"), ("sonnet", "claude-sonnet-5-6"), ("GPT-6.3 Astra", "gpt-6.3-astra"),
+                            ("gpt-6-3-astra", "gpt-6.3-astra"), ("GPT-6", "gpt-6"), ("grok-bot", "grok-4.7"), ("Grok", "grok-4.7"),
+                            ("grok-4.7-high-fast", "grok-4.7"), ("human", "human"),
+                            ("moonshotai/kimi-k3.1-pro", "moonshotai/kimi-k3.1-pro"), ("moonshotai/kimi-k3.1-pro:free", "moonshotai/kimi-k3.1-pro")):
+            self.assertEqual(pr.known_model(name), model, name)
+        for name in ("", None, "banana", "opus-9", "claude", "claude-opus-5-6 or so", "gpt-6, gpt-5", "x opus", "openrouter/auto",
+                     "anthropic/claude-opus-5-6", "moonshotai/", "moonshotai/kimi k3"):
+            self.assertEqual(pr.known_model(name), "", name)
+        # Only Claude's models may have Claude's name in front or its long context mark behind.
+        for name in ("claude-gpt-6", "claude gpt 6.3 astra", "claude-grok", "claude-grok-4.7", "claude-human", "gpt-6[1m]", "GPT-6.3 Astra [1m]",
+                     "grok-4.7[1m]", "human[1m]", "moonshotai/kimi-k3.1-pro[1m]", "claude-claude-opus-5-6", "claude-opus-5-6[1m][1m]", "[1m]"):
+            for providers in (pr.PROVIDERS,) + tuple((provider,) for provider in pr.PROVIDERS):
+                self.assertEqual(pr.known_model(name, providers), "", (name, providers))
+        self.assertEqual(pr.known_model("opus", ("gpt", "grok")), "")
+        self.assertEqual(pr.known_model("moonshotai/kimi-k3.1-pro", ("gpt",)), "")
+
+    def test_no_name_stands_for_two_models(self):
+        for provider, models in pr.KNOWN_MODELS.items():
+            for model, others in models.items():
+                for name in (model,) + others:
+                    self.assertEqual(pr.known_model(name), model)
+        for provider, models in pr.FINAL_MODELS.items():
+            for model in models:
+                self.assertEqual(pr.known_model(model, (provider,)), model)
+
+    def test_another_way_to_write_the_builders_model_is_still_that_model(self):
+        for built in ("claude-opus-5-6", "Claude Opus 5.6", "opus"):
+            for named in ("claude-opus-5-6", "Opus 5.6", "opus-5-6", "opus"):
+                for risky in ("no", "yes"):
+                    with self.subTest(built=built, named=named, risky=risky):
+                        body = "Builder seat: duet\nBuilder provider: claude\nBuilder model: %s\nRisky: %s" % (built, risky)
+                        fake = FakeGitHub(body=body, branch="section/x")
+                        told = "Model claude-opus-5-6 built PR #24"
+                        self.assertIn(told, run(fake, *(L("plan-check", "duet-2", "claude") + ["--model", named]))[2])
+                        with_lease(fake, "plan-check", "duet-2", "claude")
+                        post = R("plan-check", "duet-2", "claude", "pass", model=named) + ["--notes", PLAN + "\n" + self.ALONE]
+                        self.assertIn(told, run(fake, *post)[2])
+                        self.assertEqual(fake.posted, [])
+                        fake = FakeGitHub(body=body, branch="section/x", comments=[result_comment(
+                            1, "plan-check", HEAD, "duet-2", "claude", "pass", model=named, notes=PLAN + "\n" + self.ALONE)])
+                        self.assertIn("plan-check: needs 1 pass, has 0 (a pass used the builder's model", run(fake, "gate", "--pr", "24")[1])
+
+    def built(self, risky, *others, **kw):
+        """A PR that GPT built on its top model, maybe with parts by others."""
+        text = "Builder seat: dot\nBuilder provider: gpt\nBuilder model: GPT-6.3 Astra"
+        return FakeGitHub(body="\n".join((text,) + others + ("Risky: " + risky,)), **kw)
+
+    def test_a_company_checks_its_own_model_only_when_it_says_why_no_other_could(self):
+        for risky in ("no", "yes"):
+            for role in pr.GATE_ROLES:
+                rest = PROBE_NOTES if role == "probe" else "Read it all."
+                for line, good in ((self.ALONE, True), ("- **No other company:** Grok is at 95%.", True), ("", False),
+                                   ("No other company:", False), ("No other company: n/a", False),
+                                   ("No other company: <why none could>", False)):
+                    with self.subTest(role, risky=risky, line=line):
+                        notes = rest + "\n" + line
+                        fake = self.built(risky)
+                        code, _, err = run(fake, *(L(role, "dot-2", "gpt") + ["--model", "gpt-6.3-astra"]))
+                        self.assertEqual(code, 0, err)
+                        code, _, err = run(fake, *(R(role, "dot-2", "gpt", "pass") + ["--notes", notes]))
+                        self.assertEqual((code, len(fake.posted)), (0, 2) if good else (1, 1), err)
+                        if not good:
+                            self.assertIn("another company must do this %s" % role, err)
+                        # The gate reads one that was posted by hand the same way.
+                        fake = self.built(risky, comments=[result_comment(1, role, HEAD, "dot-2", "gpt", "pass", notes=notes)])
+                        out = run(fake, "gate", "--pr", "24")[1]
+                        self.assertEqual("%s: %s" % (role, "ok" if risky == "no" else "needs 2 pass, has 1") in out, good, out)
+                        self.assertEqual("a pass used the builder's model" in out, not good, out)
+
+    def test_the_reason_never_replaces_the_other_company_on_a_risky_pr(self):
+        def passes(*who):
+            return [result_comment(10 * n + i, role, HEAD, seat, provider, "pass",
+                                   notes=(PROBE_NOTES if role == "probe" else "") + "\n" + self.ALONE)
+                    for n, (seat, provider) in enumerate(who) for i, role in enumerate(pr.GATE_ROLES)]
+        code, out, _ = run(self.built("yes", comments=passes(("dot-2", "gpt"), ("dot-3", "gpt"))), "gate", "--pr", "24")
+        self.assertEqual(code, 1)
+        self.assertIn("must be from a different company", out)
+        code, out, _ = run(self.built("yes", comments=passes(("dot-2", "gpt"), ("claude-3", "claude"))), "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+        code, out, _ = run(self.built("yes", comments=passes(("dot", "gpt"), ("claude-3", "claude"))), "gate", "--pr", "24")
+        self.assertEqual(code, 1)  # the builder's own seat never counts
+
+    def test_a_checker_on_a_risky_pr_that_others_helped_build_needs_no_reason(self):
+        claude = "Builder seat: duet\nBuilder provider: claude\nBuilder model: opus"
+        passes = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
+                  for n, (seat, provider) in enumerate((("dot-2", "gpt"), ("claude-3", "claude"))) for i, role in enumerate(pr.GATE_ROLES)]
+        code, out, _ = run(self.built("yes", claude, comments=passes), "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+        fake = self.built("yes", claude)
+        self.assertEqual(run(fake, *(L("critic", "dot-2", "gpt") + ["--model", "gpt-6.3-astra"]))[0], 0)
+        self.assertEqual(run(fake, *R("critic", "dot-2", "gpt", "pass"))[0], 0)
+        # A normal PR has one checker, so nobody else would cover GPT's part.
+        code, out, _ = run(self.built("no", claude, comments=passes[:3]), "gate", "--pr", "24")
+        self.assertEqual(code, 1)
+        self.assertIn("critic: needs 1 pass, has 0 (a pass used the builder's model", out)
+
+    def test_a_pass_on_a_model_the_tool_does_not_know_counts_for_nothing(self):
+        for model in ("banana", "claude-fable-5-2", "gpt-6 or so"):
+            with self.subTest(model):
+                fake = with_lease(FakeGitHub(branch="section/x"), "plan-check", "dot", "gpt")
+                code, _, err = run(fake, *(R("plan-check", "dot", "gpt", "pass", model=model) + ["--notes", PLAN]))
+                self.assertEqual((code, fake.posted), (1, []))
+                self.assertIn("%s is not a model this tool knows for gpt" % model, err)
+                fake = FakeGitHub(branch="section/x", comments=[
+                    result_comment(1, "plan-check", HEAD, "dot", "gpt", "pass", model=model, notes=PLAN)])
+                out = run(fake, "gate", "--pr", "24")[1]
+                self.assertIn("plan-check: needs 1 pass, has 0; the pass by dot does not count, because it names no model this tool "
+                              "knows for gpt: %s" % model, out)
+                self.assertEqual(run(fake, *L("plan-check", "dot-2", "gpt"))[0], 0)  # and it holds no place
+
+    def test_a_fail_counts_from_any_model(self):
+        for model in ("sonnet", "banana"):  # sonnet built it
+            for role in pr.CHECK_ROLES:
+                fake = with_lease(FakeGitHub(), role, "claude-3", "claude")
+                self.assertEqual(run(fake, *R(role, "claude-3", "claude", "fail", model=model))[0], 0)
+                self.assertIn("%s: fail by claude-3" % role, run(fake, "gate", "--pr", "24")[1])
 
 
 class WhoBuiltIt(unittest.TestCase):
@@ -2932,15 +3062,15 @@ class WhoBuiltIt(unittest.TestCase):
         good = built_by("dot", "gpt")
         for line, bad, told in (("Builder provider: gpt", "Builder provider:", "'Builder provider:' in %s is not filled in"),
                                 ("Builder seat: dot", "Builder seat:", "'Builder seat:' in %s is not filled in"),
-                                ("Builder model: m", "Builder model: ", "'Builder model:' in %s is not filled in"),
-                                ("Builder model: m", "Builder model: <model>", "'Builder model:' in %s is not filled in"),
-                                ("Builder model: m", "Builder model: TBD", "'Builder model:' in %s is not filled in"),
+                                ("Builder model: gpt-6", "Builder model: ", "'Builder model:' in %s is not filled in"),
+                                ("Builder model: gpt-6", "Builder model: <model>", "'Builder model:' in %s is not filled in"),
+                                ("Builder model: gpt-6", "Builder model: TBD", "'Builder model:' in %s is not filled in"),
                                 ("Builder provider: gpt", "Builder provider: claude, gpt", "'Builder provider: claude, gpt' in %s"),
                                 ("Builder provider: gpt", "Builder provider: claude/gpt", "'Builder provider: claude/gpt' in %s"),
                                 ("Builder provider: gpt", "Builder provider: gpt4", "'Builder provider: gpt4' in %s"),
                                 ("Builder seat: dot", "Builder seat: duet, dot", "'Builder seat: duet, dot' in %s is not one seat's"),
                                 ("Builder provider: gpt\n", "", "A builder in %s has no 'Builder provider:' line"),
-                                ("Builder model: m", "", "A builder in %s has no 'Builder model:' line"),
+                                ("Builder model: gpt-6", "", "A builder in %s has no 'Builder model:' line"),
                                 ("Builder seat: dot", "Builder seat: duet\nBuilder seat: dot", "A builder in %s has no 'Builder pro")):
             text = good.replace(line, bad)
             self.assertNotEqual(text, good)
@@ -2957,16 +3087,69 @@ class WhoBuiltIt(unittest.TestCase):
 
     def test_builder_lines_can_be_written_in_the_usual_ways(self):
         for text in ("- Builder seat: dot\r\n- Builder provider: GPT \r\n- Builder model: GPT-6.3 Astra\r\n",
-                     "**Builder seat:** dot\n**Builder provider:** gpt\n**Builder model:** `m`",
-                     "\u00a0Builder seat: dot\n-\u00a0Builder provider:\u00a0gpt\nBuilder model\u00a0: m",  # pasted from a page
-                     "Builder team: dot\n\nBuilder-provider: **gpt**\n\nBuilder model: moonshotai/kimi-k3.1-pro",
+                     "**Builder seat:** dot\n**Builder provider:** gpt\n**Builder model:** `gpt-6`",
+                     "\u00a0Builder seat: dot\n-\u00a0Builder provider:\u00a0gpt\nBuilder model\u00a0: gpt-6",  # pasted from a page
+                     "Builder team: dot\n\nBuilder-provider: **gpt**\n\nBuilder model: gpt 6.3",
                      built_by("dot", "gpt") + "\n" + built_by("duet", "claude")):
             self.assertEqual(self.builders(self.section(part_pr(40, text))), self.BOTH, text)
 
-    def test_every_model_on_a_line_counts(self):
-        fake = self.section(part_pr(40, "Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6, `gpt-6.3-astra`"))
-        self.builders(fake)
-        self.assertLessEqual({"gpt-6", "gpt-6.3-astra"}, pr.builder_info(pr.DEFAULT_REPO, 24, "t")[4])
+    def test_a_builders_model_must_be_one_that_the_tool_knows(self):
+        good = "Builder seat: dot\nBuilder provider: gpt\nBuilder model: %s"
+        for model in ("GPT 7", "gpt-6, `gpt-6.3-astra`", "gpt-6 (fast)", "claude-opus-5-6", "opus", "moonshotai/kimi-k3.1-pro"):
+            for own in (True, False):
+                with self.subTest(model, own=own):
+                    fake = self.plain(claims={12: claim("dot", "gpt")}, claimed=("dot", "gpt")) if own else self.section(
+                        part_pr(40, good % model))
+                    fake.body += "\n" + good % model if own else ""
+                    for action in (L("critic", "grok", "grok"), ("gate", "--pr", "24")):
+                        code, _, err = run(fake, *action)
+                        self.assertEqual((code, fake.posted), (1, []))
+                        self.assertIn("'Builder model: %s" % model.strip("`"), err)
+                        self.assertIn("the text of PR #%d is not a model this tool knows for gpt" % (24 if own else 40), err)
+
+    def said(self, text):
+        """The same builder lines in a part PR, in the PR's own text and in a claim: (where they stand, the fake GitHub)."""
+        own = self.plain(claims={12: claim("dot", "gpt")})
+        own.body += "\n" + text
+        claims = [{"id": 1, "body": text, "author_association": "OWNER"}]
+        return (("the text of PR #40", self.section(part_pr(40, text))), ("the text of PR #24", own),
+                ("a claim on issue #12", self.plain(claims={12: claims})))
+
+    def test_each_builders_model_is_checked_against_its_own_provider(self):
+        def lines(seat, provider, model):
+            return ["Builder seat: " + seat, "Builder provider: " + provider, "Builder model: " + model]
+        duet, dot = lines("duet", "claude", "claude-opus-5-6"), lines("dot", "gpt", "gpt-6")
+        kimi = lines("router", "openrouter", "moonshotai/kimi-k3.1-pro")
+        for good in (duet + dot, dot + duet, duet[::-1] + dot, duet + ["", "Some words."] + dot[::-1], duet + dot + kimi):
+            for where, fake in self.said("\n".join(good)):
+                with self.subTest(where, good=good):
+                    seats, provs = self.builders(fake)
+                    self.assertLessEqual({"duet", "dot"}, set(seats))
+                    self.assertLessEqual({"claude", "gpt"}, set(provs))
+        # Every model here belongs to one of the text's providers, only not to its own.
+        for bad, model, provider in (
+                (lines("duet", "claude", "gpt-6") + lines("dot", "gpt", "claude-opus-5-6"), "gpt-6", "claude"),
+                (duet + lines("dot", "gpt", "opus"), "opus", "gpt"),
+                (dot + lines("duet", "claude", "gpt-6")[::-1], "gpt-6", "claude"),
+                (kimi + lines("dot", "gpt", "moonshotai/kimi-k3.1-pro"), "moonshotai/kimi-k3.1-pro", "gpt"),
+                (duet + dot + lines("router", "openrouter", "gpt-6"), "gpt-6", "openrouter")):
+            for where, fake in self.said("\n".join(bad)):
+                for action in (L("critic", "grok", "grok"), ("gate", "--pr", "24")):
+                    with self.subTest(where, bad=bad, action=action[0]):
+                        code, _, err = run(fake, *action)
+                        self.assertEqual((code, fake.posted), (1, []))
+                        self.assertIn("'Builder model: %s' in %s is not a model this tool knows for %s." % (model, where, provider), err)
+
+    def test_builder_lines_that_do_not_stand_together_are_refused(self):
+        """Then nobody can tell whose provider and model is whose, also when every kind is there as often as the others."""
+        duet, dot = built_by("duet", "claude").split("\n"), built_by("dot", "gpt").split("\n")
+        for mixed in ([line for pair in zip(duet, dot) for line in pair], duet[:2] + dot + duet[2:], duet[:1] + dot[:1] + duet[1:] + dot[1:]):
+            for where, fake in self.said("\n".join(mixed)):
+                for action in (L("critic", "grok", "grok"), ("gate", "--pr", "24")):
+                    with self.subTest(where, mixed=mixed, action=action[0]):
+                        code, _, err = run(fake, *action)
+                        self.assertEqual((code, fake.posted), (1, []))
+                        self.assertIn("The builder lines in %s don't show which provider and model belong to which seat" % where, err)
 
     def test_a_claim_may_name_only_a_seat_that_is_known_in_full_elsewhere(self):
         short = [{"id": 1, "body": "Builder seat: duet", "author_association": "OWNER"}]
@@ -2977,7 +3160,7 @@ class WhoBuiltIt(unittest.TestCase):
         """A claim on the part's job, or another PR, can name the same seat. That doesn't complete this PR's own text."""
         duet, dot = built_by("duet", "claude"), built_by("dot", "gpt")
         full = duet + "\n" + dot
-        for left_out in ("Builder seat: dot", "Builder provider: gpt", "Builder provider: gpt\nBuilder model: m",
+        for left_out in ("Builder seat: dot", "Builder provider: gpt", "Builder provider: gpt\nBuilder model: gpt-6",
                          "Builder seat: dot\nBuilder provider: gpt"):
             short = duet + "\n" + dot.replace(left_out, "")
             told = "has no '%s:' line" % left_out.split(":")[0]
@@ -2997,7 +3180,7 @@ class WhoBuiltIt(unittest.TestCase):
         self.assertEqual(self.builders(fake), self.BOTH)
 
     def test_a_claim_that_names_a_company_or_model_without_a_seat_is_refused(self):
-        for text in ("Builder provider: gpt", "Builder model: m", "Builder seat: duet\nBuilder model: m"):
+        for text in ("Builder provider: gpt", "Builder model: gpt-6", "Builder seat: duet\nBuilder model: gpt-6"):
             odd = [{"id": 1, "body": text, "author_association": "OWNER"}]
             fake = self.plain(claimed=("duet", "claude"), issues={30: self.DONE}, claims={30: odd})
             fake.body += "\nFixes #30"
@@ -3048,7 +3231,7 @@ class WhoBuiltIt(unittest.TestCase):
         # Another builder's claim can be on the job it names, so only its own three lines say it.
         for body, claims in [("", {})] + [("\n".join(l for l in lines if l != left_out), {}) for left_out in lines] + [
                 # This seat is known in full from the section's own text, but the part still has to say it.
-                ("Builder seat: duet\nBuilder provider: claude", {}), ("Builder seat: duet\nBuilder model: m", {})] + [
+                ("Builder seat: duet\nBuilder provider: claude", {}), ("Builder seat: duet\nBuilder model: gpt-6", {})] + [
                 (text, {30: claim("duet", "claude")}) for text in ("Fixes #30", "Part of #30")]:
             fake = self.section(part_pr(40, body), issues={30: self.DONE}, claims=claims)
             code, _, err = run(fake, *L("critic", "dot-2", "gpt"))
