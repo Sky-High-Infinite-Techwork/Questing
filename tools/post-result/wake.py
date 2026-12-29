@@ -134,15 +134,18 @@ def asked_for(body):
 
 
 class Asks:
-    """This tool's asks to the seat on this head that led to no lease or result. role: count only asks for this role. at: the newest, None if there is none.
+    """This tool's asks to the seat on this head that led to no lease or result. at: the newest, None if there is none.
     count: how many. declined: the seat only answered the newest with a comment. waiting: too soon to ask again.
     unlabelled: the newest ask's comment, when the label that starts the seat never went on, so it started nobody.
 
     Hand-written asks are not counted, because a comment does not show whether it started anyone. The worst case is
-    one extra ask, and the leases stop double work. answered_at is the seat's last lease or result on this head: an
-    ask from before it was already answered."""
+    one extra ask, and the leases stop double work. work is what the seat did on this head: an ask from before its last
+    lease or result was already answered. role: count only the asks for this role, and only a lease or result for this
+    role answers them. What the seat did for another role says nothing about how long this one has waited."""
 
-    def __init__(self, comments, seat, sha, pull, answered_at=None, role=None):
+    def __init__(self, comments, seat, sha, pull, work=None, role=None):
+        last = work.last if work else None
+        answered_at = work.last_for.get(role) if work and role else last
         found = [(pr.parse_time(c.get("created_at")), c) for c in tool_asks(comments, seat, sha)
                  if role is None or role in asked_for(c["body"])]
         found = [(at, c) for at, c in found if at and not (answered_at and at <= answered_at)]
@@ -154,7 +157,8 @@ class Asks:
         replies = [pr.parse_time(c.get("created_at")) for c in comments if tag.match(c.get("body") or "")]
         replies = [t for t in replies if t and t > self.at]
         self.declined = bool(replies)
-        if SEATS[seat]["wake"] == "label" and not self.declined and not label_is_on(pull, seat):
+        if SEATS[seat]["wake"] == "label" and not self.declined and not label_is_on(pull, seat) and not (
+                last and last > self.at):  # it did something since, so the ask started it and the label came off after
             self.unlabelled = newest
             return
         # Another run of the seat can still take the lease a minute after one run declined.
@@ -164,11 +168,12 @@ class Asks:
 
 class Work:
     """What a seat did on this head. taken: each role it has, with what shows it, a live lease or a result.
-    last: its newest lease or result, dead or not. going: it is still working, so nobody should wake it again."""
+    last: its newest lease or result, dead or not. last_for: the same for each role. going: it is still
+    working, so nobody should wake it again."""
 
     def __init__(self, comments, seat, sha):
         posted = {c["id"]: pr.parse_time(c.get("created_at")) for c in comments}
-        self.taken, self.going, times = {}, False, []
+        self.taken, self.going, self.last_for = {}, False, {}
 
         def mine(items):
             return [i for i in items if is_seat(i["seat"], seat)]
@@ -179,8 +184,10 @@ class Work:
                 for item in items:
                     self.taken[role] = "%s %s by %s" % (role, kind, item["seat"])
             self.going = self.going or bool(live and not done)
-            times += [posted[i["id"]] for i in mine(pr.leases_for(comments, role, sha)) + done if posted[i["id"]]]
-        self.last = max(times) if times else None
+            times = [posted[i["id"]] for i in mine(pr.leases_for(comments, role, sha)) + done if posted[i["id"]]]
+            if times:
+                self.last_for[role] = max(times)
+        self.last = max(self.last_for.values(), default=None)
         # Just after a lease or a result it may be about to take its next role.
         self.going = self.going or bool(self.last and minutes_since(self.last) < START_MINUTES)
 
@@ -217,12 +224,12 @@ def next_for_role(role, risky, provs, section, comments, sha, pull, out, skip):
         return None
     tried = set(skip) | {seat_list.base(item["seat"] or "") for item in have}
     for seat in SEATS:
-        last = Work(comments, seat, sha).last
-        asks = Asks(comments, seat, sha, pull, last, role)
+        work = Work(comments, seat, sha)
+        asks = Asks(comments, seat, sha, pull, work, role)
         waited = minutes_since(asks.at) if asks.at and not asks.unlabelled else 0
         # The most asks is for the whole seat, like in do_send, so nobody is sent to a seat that can't be asked.
         if (asks.declined or waited >= seat_list.HAND_ON_MINUTES
-                or Asks(comments, seat, sha, pull, last).count >= MAX_ASKS):
+                or Asks(comments, seat, sha, pull, work).count >= MAX_ASKS):
             tried.add(seat)
     # On risky work, one of the two places must go to another company. Once it has, the builder's may take the other.
     other_has_it = any(item["provider"] and item["provider"] not in provs for item in have)
@@ -248,7 +255,10 @@ def next_step(a, builders, section, comments, sha, pull, skip=()):
         if step == "review" and seat not in SEATS:
             text += " Run the openrouter-review skill."
         elif step == "review":
-            asks = Asks(comments, seat, sha, pull, Work(comments, seat, sha).last)
+            work = Work(comments, seat, sha)
+            asks = Asks(comments, seat, sha, pull, work, role)
+            if not asks.at:  # not for this role, but an ask for another one still holds up a new ask
+                asks = Asks(comments, seat, sha, pull, work)
             if asks.at and not asks.unlabelled:
                 text += " It was asked %d minutes ago." % minutes_since(asks.at)
         says.setdefault(text, []).append(role)
@@ -413,7 +423,7 @@ def do_send(a, token):
     if work.going:
         raise pr.Refused("seat %s is still working on this head. Wait until its leases end, and at least %d minutes "
                          "after its last lease or result." % (a.to, START_MINUTES))
-    asks = Asks(comments, a.to, a.sha, pull, work.last)
+    asks = Asks(comments, a.to, a.sha, pull, work)
     if asks.waiting:
         raise pr.Refused("seat %s was already asked to review this head. Do not ask again yet. If it has not started "
                          "after %d minutes, another seat takes the check. One more ask can go out %d minutes after it "
@@ -491,7 +501,7 @@ def do_status(a, token):
         return 0
     if work.taken:
         print("Partly done: %s Not taken: %s." % (has, ", ".join(left)))
-    asks = Asks(comments, a.to, sha, pull, work.last)
+    asks = Asks(comments, a.to, sha, pull, work)
     waited = minutes_since(asks.at) if asks.at else 0
     if asks.at and not asks.unlabelled and not asks.declined and waited < START_MINUTES:
         print("Starting: asked %d minutes ago. Give it %d." % (waited, START_MINUTES))

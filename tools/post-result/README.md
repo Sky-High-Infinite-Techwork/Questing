@@ -277,7 +277,7 @@ The ask doesn't wait for `phone-journeys-iphone` and `phone-journeys-android`, s
 - duet starts on its label. If the ask went up and the label didn't, the same command within 5 minutes only adds the label, and posts no second ask.
 - `--out dot,grok` names seats that are out of usage now. They are not asked and not named as the next one. Usage is private, so the tool can't look it up.
 - It sends nothing, not even a missing label, to a seat that is out, is switched off in `seats.json`, or may not review this kind of work. It also sends nothing while every building seat is out.
-- Who is next is worked out for each role alone. A seat that finished the critic can still be named for the probe.
+- Who is next is worked out for each role alone. A seat that finished the critic can still be named for the probe. The 2 hours before a role moves on run from the ask for that role, and only a lease or result for that role stops them. The most asks, two, still counts for the whole seat.
 - `--dry-run` runs every check and prints the ask.
 
 See if the seat really started:

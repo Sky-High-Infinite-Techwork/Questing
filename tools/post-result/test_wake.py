@@ -350,6 +350,40 @@ class SendTests(unittest.TestCase):
             with self.subTest(seat, asks=len(asks)):
                 self.assertIn("Next: %s reviews it." % seat, next_for("probe", asks))
 
+    def test_a_result_for_one_role_never_restarts_the_clock_of_another(self):
+        """GPT's critic result 110 minutes ago hid that its probe had waited 130 minutes, so the probe never moved on."""
+        both = ("critic", "probe")
+
+        def probe_goes_to(comments, **board):
+            code, out = run(Board(comments, risky=True, **board), "status", "--pr", "28", "--to", "grok", "--roles",
+                            "probe")
+            self.assertEqual(code, 1, out)
+            return out.splitlines()[-1].split("Next: ")[1]
+
+        critic = result("duet", 110)
+        critic["body"] = critic["body"].replace("gpt-6.3-astra", "claude-fable-5-2").replace("gpt", "claude")
+        for roles in (("probe",), both):
+            for since in ([], [result("dot", 110)]):
+                with self.subTest(roles=roles, since=len(since)):
+                    self.assertEqual(probe_goes_to([ask(130, roles=roles)] + since), "grok reviews it.")
+            # The label that starts Claude's seat comes off once it has started. That never restarts the clock either.
+            with self.subTest("label off", roles=roles):
+                self.assertEqual(probe_goes_to([ask(130, to="duet", roles=roles), critic], **DOT_BUILT),
+                                 "grok reviews it.")
+        # Not 2 hours yet: it stays, with the time since the probe was asked and not since the critic result.
+        self.assertEqual(probe_goes_to([ask(90, roles=both), result("dot", 60)]),
+                         "dot reviews it. It was asked 90 minutes ago.")
+        # An answer with only a comment also counts for the probe, whatever the seat did for the critic after it.
+        self.assertEqual(probe_goes_to([ask(60, roles=("probe",)), comment("[Dot] No lease.", 50),
+                                        result("dot", 40)]), "grok reviews it.")
+        # A lease or result for the probe itself does answer it. The lease that ran out leaves the place open again.
+        dead = comment("%s\nSeat: dot\nProvider: gpt" % wake.pr.lease_marker("probe", HEAD), 125)
+        self.assertEqual(probe_goes_to([ask(130, roles=both), dead]), "dot reviews it.")
+        # The most asks still counts for the whole seat, and its result for any role starts that count again.
+        lost = [ask(100), ask(20)]
+        self.assertEqual(probe_goes_to(lost), "grok reviews it.")
+        self.assertEqual(probe_goes_to(lost + [result("dot", 10)]), "dot reviews it.")
+
     def test_the_second_place_on_a_risky_pr_can_go_to_the_builders_company(self):
         """Only once another company has the first place, and never to a seat that already did this role."""
         old = [ask(400), ask(200)]
