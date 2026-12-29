@@ -11,9 +11,13 @@ Options: `--roles critic,shield,probe`, `--model`, `--max-price` (dollars, defau
 
 ## What it refuses to check
 
-Sign-in, payments, the ID check and safety features. GPT, Grok or Claude checks those, whichever is from another company than the builder, or a human. The script stops before it asks OpenRouter anything, even for the price, and before it takes a lease. It refuses everything except a change where every file is on the short `ORDINARY` list in `limits.py`: how the app looks, the map and its tiles, plain lists, and the lessons. Posting, chat, profiles and most other sections are not on it, because they hold ID, block, dispute or pay rules. So this backup is for a small part of the work, on purpose.
+Sign-in, payments, the ID check and safety features. GPT, Grok or Claude checks those, whichever is from another company than the builder, or a human. The script stops before it asks OpenRouter anything, even for the price, and before it takes a lease. It refuses everything except a change where every file is on the short `ORDINARY` list in `limits.py`: how the app looks, the shared look pieces that only draw (named one by one), the map and its tiles, plain lists, and the lessons. Posting, chat, profiles and most other sections are not on it, because they hold ID, block, dispute or pay rules. So this backup is for a small part of the work, on purpose.
 
-As a second net, it also refuses when a branch, title, job, section, description or changed line names one of the four areas, or when the pull request has no confirmed job (a "Fixes #12" line or GitHub's own link), or that job is not under a section issue. The section's description is checked too. These can only add a refusal. There is no option to skip it. To add a place to the list, open a PR that another seat checks.
+As a second net, it also refuses when a branch, title, job, section, description or changed line names one of the four areas, or when the pull request has no confirmed job (a "Fixes #12" line or GitHub's own link), or that job is not under a section issue. The section's description is checked too, and never sent. These can only add a refusal. There is no option to skip it. To add a place to the list, open a PR that another seat checks.
+
+A whole section's pull request can be checked too, when every file in it is on the list. One file outside the list refuses all of it. That pull request links its own section issue, which has no parent. An issue without a parent counts as a section only when GitHub lists a sub-issue of it in this repo. If that can't be read, the script refuses.
+
+A new file in `app/ui/` is refused until someone reads it and adds its name to `LOOK_PIECES` in `limits.py`.
 
 The rule is about what gets checked, not what gets read. While it checks an ordinary change, the model may open other files in this public repo for context.
 

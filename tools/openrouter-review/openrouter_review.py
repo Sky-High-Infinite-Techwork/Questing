@@ -402,8 +402,27 @@ def check_allowed(paths, names, texts, diffs=None):
         raise Stopped(why)
 
 
+def is_section(issue, token):
+    """True when this issue is a section itself: it has no parent, and it has a sub-issue in this repo.
+
+    GitHub leaves the parent out when there is none, so only the sub-issues prove that it is a section.
+    """
+    if issue.get("parent_issue_url") is not None:
+        return False
+    try:
+        subs = board.plain_list("/repos/%s/issues/%d/sub_issues?" % (REPO, issue["number"]), "the section's parts", token)
+        homes = [board.sub_issue_repo(sub) for sub in subs]  # refuses one that can't be read
+    except board.Refused as err:
+        raise Stopped("can't tell if job #%d is a section (%s), so it can't be cleared for an outside model. "
+                      "%s. %s" % (issue["number"], err, limits.RULE, limits.WHO))
+    return REPO.lower() in homes
+
+
 def linked_jobs(pull, pr, token):
     """(the jobs this pull request finishes, their sections, the titles of every job and section it may belong to).
+
+    A section's pull request finishes its own section too. That one is a section here, not a job, so its text is
+    checked and the model is not given it.
 
     A job is confirmed only by a "Fixes #12" line or GitHub's own link. A mention proves nothing, but its title is still
     looked at, however it is written, unless its handoff note names another pull request. A list that can't be read ends the review.
@@ -421,9 +440,12 @@ def linked_jobs(pull, pr, token):
         if "pull_request" in issue or (
                 number not in sure and board.builds_other_pr(board.claim_history(REPO, number, token), pull, pr)):
             continue
+        titles.append(issue["title"])
+        if number in sure and is_section(issue, token):
+            sections.append(issue)
+            continue
         if number in sure:
             issues.append(issue)
-        titles.append(issue["title"])
         # Only a section in this repo. Another repo's issue with the same number would be the wrong text to check.
         parent = re.fullmatch(r"https://api\.github\.com/repos/%s/issues/(\d+)" % re.escape(REPO),
                               issue.get("parent_issue_url") or "", re.I)
@@ -459,7 +481,7 @@ def review(a):
     if a.post and not a.final and pull["base"]["ref"] == "main":
         raise Stopped("a pass on a pull request into main counts only when it is final. Add --final")
     issues, sections, titles = linked_jobs(pull, a.pr, token)
-    if not issues:
+    if not issues and not sections:
         raise Stopped("can't tell which job this pull request belongs to, so it can't be cleared for an outside model. "
                       "%s. %s" % (limits.RULE, limits.WHO))
     # A section's text is only read here. The model is not given it.
