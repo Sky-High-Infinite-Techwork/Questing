@@ -80,7 +80,12 @@ export function watchFirstStart(
 ): FirstStart {
   const file = join(folder, firstStartFile);
   const write = (...lines: string[]) => {
-    appendFileSync(file, `${lines.join("\n")}\n`);
+    try {
+      appendFileSync(file, `${lines.join("\n")}\n`);
+    } catch (error) {
+      // What was seen is lost, but the taps go on and the last line is still printed.
+      console.error(`The recording of the first start can't be saved: ${String(error)}`);
+    }
   };
   const stopping = new AbortController();
   /** Everything Maestro's helper has said so far. */

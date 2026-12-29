@@ -72,10 +72,15 @@ function reasonIn(report: string): string {
 /** Puts the end of Maestro's logs in the run's log, so nobody has to download anything to see them. */
 function printLogs(folder: string): void {
   const firstStart = join(folder, firstStartFile);
-  if (existsSync(firstStart))
-    console.error(
-      `--- the phone during Maestro's first start\n${readFileSync(firstStart, "utf8")}`,
-    );
+  if (existsSync(firstStart)) {
+    try {
+      const seen = readFileSync(firstStart, "utf8");
+      console.error(`--- the phone during Maestro's first start\n${seen}`);
+    } catch (error) {
+      // Only a help for reading the log. The taps' own error matters more.
+      console.error(`The recording of the first start can't be read: ${String(error)}`);
+    }
+  }
   for (const file of globSync("**/{report.xml,*.log}", { cwd: folder })) {
     const lines = readFileSync(join(folder, file), "utf8").trimEnd().split("\n");
     console.error(`--- the end of ${file}\n${lines.slice(-60).join("\n")}`);
@@ -185,22 +190,27 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     };
     const start = async () => {
       const watching = hasHelper ? undefined : phone.watchFirstStart?.(out);
-      const stopWatching = async (isGood: boolean) => {
-        if (watching === undefined) return;
-        console.info(await watching.stop());
-        if (!isGood) await watching.addPhoneLog();
+      /** The recording can hold a code too, so codes are hidden after it. If it breaks, they still are. */
+      const finish = async (isGood: boolean) => {
+        try {
+          if (watching === undefined) return;
+          console.info(await watching.stop());
+          if (!isGood) await watching.addPhoneLog();
+        } catch (error) {
+          console.error(`The recording of the first start broke: ${String(error)}`);
+        } finally {
+          hideOwnCodes();
+        }
       };
       // Ends at once with an error when Maestro can't start or takes too long.
       const ending = await runMaestro(words, (line) => hideCodes(line, codes())).catch(
         async (cause: unknown) => {
-          await stopWatching(false);
-          hideOwnCodes();
+          await finish(false);
           printLogs(out);
           throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
         },
       );
-      await stopWatching(ending.status === 0);
-      hideOwnCodes();
+      await finish(ending.status === 0);
       return ending;
     };
     let { status, said } = await start();
