@@ -1,20 +1,30 @@
-// The Posted side of Quests: the live posts, then the finished ones.
+// The Posted side of Quests: what waits on this phone, then the live posts, then the finished ones.
+import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 
+import { problems } from "../../outbox/problems";
+import type { Waiting } from "../../outbox/states";
+import { useOutbox, useWaiting } from "../../outbox/use-outbox";
 import { Text } from "../../theme/text";
 import { Bone, Skeleton } from "../../ui/skeleton";
 import { Empty, LoadProblem } from "../../ui/states";
+import { useToast } from "../../ui/toast";
 import { DonePosts } from "./done-posts";
 import { RegularJobs } from "./later-parts";
 import { Pages } from "./pages";
 import { PostCard } from "./post-card";
 import type { Posted } from "./use-posted";
+import { WaitingCard } from "./waiting-card";
+import { WaitingSheet } from "./waiting-sheet";
 
 export interface PostedLinks {
   onPostQuest: () => void;
   onOpenPost: (questId: string) => void;
   /** Opens the post on its day and time, because that day has passed. */
   onPickTime: (questId: string) => void;
+  /** Opens a post that is still on this phone in the form. Its id is the outbox's. */
+  onChangeWaiting: (id: number) => void;
+  onVerifyId: () => void;
 }
 
 interface Props extends PostedLinks {
@@ -22,17 +32,19 @@ interface Props extends PostedLinks {
   now: Date;
 }
 
-export function PostedSide({ posted, now, onPostQuest, onOpenPost, onPickTime }: Props) {
+export function PostedSide({ posted, now, onPostQuest, onOpenPost, onPickTime, ...links }: Props) {
   const { active, finished } = posted;
+  const waiting = useWaiting({ action: "postQuest" });
   const lists = [active, finished];
   const activePosts = active.status === "ready" ? active.data.posts : [];
   const finishedPosts = finished.status === "ready" ? finished.data.posts : [];
   const hasPosts = activePosts.length + finishedPosts.length > 0;
   const isLoading = active.status === "loading" || (finished.status === "loading" && !hasPosts);
-  const isEmpty = !hasPosts && lists.every((one) => one.status === "ready");
+  const isEmpty = !hasPosts && waiting.length === 0 && lists.every((one) => one.status === "ready");
 
   return (
     <View style={styles.side}>
+      <WaitingPosts waiting={waiting} now={now} {...links} />
       {lists.some(({ status }) => status === "failed" || status === "gone") && (
         <LoadProblem what="your quests" />
       )}
@@ -81,6 +93,76 @@ export function PostedSide({ posted, now, onPostQuest, onOpenPost, onPickTime }:
         </Text>
       )}
     </View>
+  );
+}
+
+interface WaitingProps extends Pick<PostedLinks, "onChangeWaiting" | "onVerifyId"> {
+  /** Oldest first. */
+  waiting: readonly Waiting[];
+  now: Date;
+}
+
+/** The posts still on this phone, newest first, and the sheet for one of them. */
+function WaitingPosts({ waiting, now, onChangeWaiting, onVerifyId }: WaitingProps) {
+  const outbox = useOutbox();
+  const showToast = useToast();
+  const [sheet, setSheet] = useState<{ id: number; isDeleting: boolean } | null>(null);
+  // It closes by itself once the post went through.
+  const open = waiting.find(({ id, state }) => id === sheet?.id && state.at !== "sent");
+
+  const close = () => {
+    setSheet(null);
+  };
+  const change = (id: number) => {
+    close();
+    onChangeWaiting(id);
+  };
+  const retry = async (id: number) => {
+    const problem = problems[await outbox.retry(id)];
+    if (problem) showToast(problem, "heads up");
+  };
+  const remove = async (id: number) => {
+    close();
+    const problem = problems[await outbox.remove(id)];
+    if (problem) showToast(problem, "heads up");
+    else showToast("Deleted");
+  };
+
+  return (
+    <>
+      {waiting.toReversed().map((one) => (
+        <WaitingCard
+          key={one.id}
+          waiting={one}
+          now={now}
+          onOpen={() => {
+            setSheet({ id: one.id, isDeleting: false });
+          }}
+          onChange={() => {
+            change(one.id);
+          }}
+          onRetry={() => void retry(one.id)}
+          onDelete={() => {
+            setSheet({ id: one.id, isDeleting: true });
+          }}
+          onVerifyId={onVerifyId}
+        />
+      ))}
+      <WaitingSheet
+        open={sheet && open ? { waiting: open, isDeleting: sheet.isDeleting } : null}
+        now={now}
+        onChange={() => {
+          if (sheet) change(sheet.id);
+        }}
+        onAsk={() => {
+          if (sheet) setSheet({ ...sheet, isDeleting: true });
+        }}
+        onDelete={() => {
+          if (sheet) void remove(sheet.id);
+        }}
+        onClose={close}
+      />
+    </>
   );
 }
 

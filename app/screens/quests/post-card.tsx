@@ -25,7 +25,7 @@ interface FrameProps {
   children?: ReactNode;
 }
 
-function PostFrame({ title, about, jobType, standing, open, action, children }: FrameProps) {
+export function PostFrame({ title, about, jobType, standing, open, action, children }: FrameProps) {
   const { card, colors } = useTheme();
   const [isPressed, setIsPressed] = useState(false);
   const press = {

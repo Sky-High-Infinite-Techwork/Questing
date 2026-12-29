@@ -1,5 +1,5 @@
 // What a card on the Posted side says: the line under its title, and where the post stands.
-import type { PostCard } from "@questing/shared/actions/posting";
+import type { PostCard, QuestDetails } from "@questing/shared/actions/posting";
 
 import { dayWords, payWords } from "../../ui/job-words";
 
@@ -17,6 +17,12 @@ export function aboutWords({ startsAt, pay, hiringMode, repeats }: Shown, now: D
   if (repeats) words.push(repeatWords[repeats]);
   if (hiringMode === "first_come") words.push("first come");
   return words.join(" · ");
+}
+
+/** The same line for a post that is still on this phone. */
+export function aboutUnsentWords(quest: QuestDetails, now: Date): string {
+  const pay = quest.kind === "paid" ? { cents: quest.payCents, unit: quest.payUnit } : null;
+  return aboutWords({ ...quest, pay, hiringMode: quest.hiring.mode }, now);
 }
 
 export interface Standing {

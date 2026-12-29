@@ -63,18 +63,32 @@ let outbox: Outbox;
 let reads: Reads;
 /** What the server has, by list, or by cursor for a later page. */
 let posts: Posts;
+let isIdVerified: boolean;
 
 const links = {
   onFindWork: jest.fn(),
   onPostQuest: jest.fn(),
   onOpenPost: jest.fn(),
   onPickTime: jest.fn(),
+  onChangeWaiting: jest.fn(),
+  onVerifyId: jest.fn(),
 };
 
 /** Answers the reads by what they ask for. Everything else goes to the stand-in server. */
 function answer(url: string, options: RequestInit & { headers?: Record<string, string> }) {
   const name = url.replace(`${server.address}/actions/`, "");
   if (!server.hasSignal) throw new TypeError("Network request failed");
+  if (name === "loadMyAccount") {
+    const data = {
+      accountId: idOf(99),
+      firstName: "Pat",
+      town: "Casper",
+      findsWork: true,
+      postsQuests: true,
+      isIdVerified,
+    };
+    return Promise.resolve(Response.json({ ok: true, data }));
+  }
   if (name !== "listMyPosts") return server.fetch(url, options);
   const input = JSON.parse(options.body as string) as Record<string, string | null>;
   const page = posts[input.cursor ?? input.show ?? ""];
@@ -90,6 +104,7 @@ beforeEach(async () => {
     active: { posts: [], nextCursor: null },
     finished: { posts: [], nextCursor: null },
   };
+  isIdVerified = true;
   server = createFakeServer();
   jest
     .spyOn(globalThis, "fetch")
@@ -133,6 +148,45 @@ const open = (first: Side = "posted") =>
         </ReadsContext>
       </ToastProvider>
     </NavigationContainer>,
+  );
+
+const post = (title = "Stack my firewood", key = idOf(50)) =>
+  act(() =>
+    outbox.enqueue(
+      "postQuest",
+      {
+        postKey: key,
+        fromExtraWorkId: null,
+        quest: {
+          title,
+          description: "Two cords by the shed.",
+          jobType: "Firewood",
+          kind: "paid",
+          payCents: 8000,
+          payUnit: "job",
+          startsAt: inHours(48),
+          endsAt: inHours(50),
+          place: {
+            address: "1 Elm Street",
+            town: "Casper",
+            state: "WY",
+            latitude: 42.8,
+            longitude: -106.3,
+          },
+          hiring: { mode: "apply", counterOffersAllowed: true },
+          audience: { kind: "everyone" },
+          repeats: null,
+          tools: [],
+          proof: { photos: true, video: false, note: false },
+          idVerifiedOnly: false,
+          needsCheck: false,
+          materials: "none",
+          workerMaterialsAllowed: false,
+          dontShowcase: false,
+        },
+      },
+      { questId: null, words: { name: "your quest" }, refreshes: ["listMyPosts"] },
+    ),
   );
 
 const press = (name: string | RegExp) => fireEvent.press(screen.getByRole("button", { name }));
@@ -227,4 +281,114 @@ test("with no signal the saved posts stay, under a line that says so", async () 
   await open();
   expect(await sees("Quest 1")).toBeOnTheScreen();
   expect(await sees("No signal. We’ll try again when you’re back online.")).toBeOnTheScreen();
+});
+
+test("a post made with no signal waits on top, and can be changed", async () => {
+  posts.active = { posts: [card(1)], nextCursor: null };
+  await open();
+  await sees("Quest 1");
+  server.hasSignal = false;
+  await post();
+  expect(await sees("Waiting to send.")).toBeOnTheScreen();
+  const titles = screen.getAllByText(/^(Stack my firewood|Quest 1)$/);
+  expect(titles[0]).toHaveTextContent("Stack my firewood");
+
+  await press("Change or delete Stack my firewood");
+  expect(
+    screen.getByText("Waiting to send. It posts by itself when you’re back online."),
+  ).toBeOnTheScreen();
+  await press("Change");
+  expect(links.onChangeWaiting).toHaveBeenCalledWith(outbox.list()[0]?.id);
+});
+
+test("the newest waiting post is on top, and a waiting post counts as one", async () => {
+  await open();
+  const none = "You haven’t posted a quest yet.";
+  await sees(none);
+  server.hasSignal = false;
+  await post("The first one", idOf(60));
+  await post("The second one", idOf(61));
+  const titles = await screen.findAllByText(/^The (first|second) one$/);
+  expect(titles[0]).toHaveTextContent("The second one");
+  expect(titles).toHaveLength(2);
+  expect(screen.queryByText(none)).toBeNull();
+});
+
+test("Delete asks once, Keep it keeps it, and then it is gone", async () => {
+  server.hasSignal = false;
+  await post();
+  await open();
+  await press("Change or delete Stack my firewood");
+  await press("Delete");
+  expect(screen.getByText("Delete this quest?")).toBeOnTheScreen();
+  expect(
+    screen.getByText("Stack my firewood. It hasn’t been posted, so nobody has seen it."),
+  ).toBeOnTheScreen();
+  await press("Keep it");
+  expect(outbox.list()).toHaveLength(1);
+
+  await press("Change or delete Stack my firewood");
+  await press("Delete");
+  await press("Delete");
+  expect(await sees("Deleted")).toBeOnTheScreen();
+  expect(outbox.list()).toHaveLength(0);
+});
+
+test("one that may have gone through can't be changed or deleted until we know", async () => {
+  server.losesAnswers = true;
+  await post();
+  await open();
+  expect(await sees("We’re checking if this went through.")).toBeOnTheScreen();
+  expect(screen.queryByRole("button", { name: /^Change or delete/ })).toBeNull();
+  await press(/^Open Stack my firewood/);
+  expect(screen.getByRole("button", { name: "Change" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+});
+
+test("a refused one gives the reason, and can be fixed, tried again or deleted", async () => {
+  server.says(refusal("starts_in_past", "The start time passed. Pick a new time."));
+  await post();
+  await open();
+  expect(await sees("That didn’t send. The start time passed. Pick a new time.")).toBeOnTheScreen();
+  await press("Fix, Stack my firewood");
+  expect(links.onChangeWaiting).toHaveBeenCalledTimes(1);
+  await press("Delete, Stack my firewood");
+  expect(screen.getByText("Delete this quest?")).toBeOnTheScreen();
+  await press("Keep it");
+
+  posts.active = { posts: [card(7)], nextCursor: null };
+  server.says({ ok: true, data: { questId: idOf(7), status: "open" } });
+  await press("Try again, Stack my firewood");
+  expect(await sees("Quest 7")).toBeOnTheScreen();
+  await waitFor(() => {
+    expect(screen.queryByText("Stack my firewood")).toBeNull();
+  });
+});
+
+test("one refused for a missing ID check leads to the check", async () => {
+  isIdVerified = false;
+  server.says(refusal("id_not_verified", "Verify your ID first."));
+  await post();
+  await open();
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "Verify ID" })).toBeOnTheScreen();
+  });
+  expect(screen.queryByRole("button", { name: /^Fix,/ })).toBeNull();
+  await press("Verify ID");
+  expect(links.onVerifyId).toHaveBeenCalled();
+});
+
+test("a post an older app saved still has a name, and can be deleted", async () => {
+  server.hasSignal = false;
+  await act(() =>
+    outbox.enqueue("postQuest", { postKey: idOf(51) } as never, {
+      questId: null,
+      words: { name: "your quest" },
+      refreshes: [],
+    }),
+  );
+  await open();
+  expect(screen.getByText("Your quest")).toBeOnTheScreen();
+  await press("Change or delete Your quest");
+  expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
 });
