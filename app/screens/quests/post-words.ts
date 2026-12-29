@@ -19,7 +19,7 @@ export function aboutWords({ startsAt, pay, hiringMode, repeats }: Shown, now: D
   return words.join(" · ");
 }
 
-interface Standing {
+export interface Standing {
   words: string;
   color: "accentText" | "muted" | "help" | "danger";
   /** The day has to change before anyone can do it. */

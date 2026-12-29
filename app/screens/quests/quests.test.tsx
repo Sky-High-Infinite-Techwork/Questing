@@ -67,6 +67,8 @@ let posts: Posts;
 const links = {
   onFindWork: jest.fn(),
   onPostQuest: jest.fn(),
+  onOpenPost: jest.fn(),
+  onPickTime: jest.fn(),
 };
 
 /** Answers the reads by what they ask for. Everything else goes to the stand-in server. */
@@ -117,7 +119,7 @@ afterEach(async () => {
 
 function Tab({ first }: { first: Side }) {
   const [side, setSide] = useState(first);
-  return <Quests side={side} onSide={setSide} endSpace={0} {...links} />;
+  return <Quests side={side} onSide={setSide} endSpace={0} isPaused={false} {...links} />;
 }
 
 const open = (first: Side = "posted") =>
@@ -134,7 +136,6 @@ const open = (first: Side = "posted") =>
   );
 
 const press = (name: string | RegExp) => fireEvent.press(screen.getByRole("button", { name }));
-const payLine = "You pay when you confirm the work is done.";
 const sees = (words: string | RegExp) => screen.findByText(words);
 
 test("Working has nothing yet and points to the map, and Posted is one tap away", async () => {
@@ -146,7 +147,7 @@ test("Working has nothing yet and points to the map, and Posted is one tap away"
   await press("Find work on the map");
   expect(links.onFindWork).toHaveBeenCalled();
   await fireEvent.press(screen.getByRole("tab", { name: "Posted" }));
-  expect(await sees(payLine)).toBeOnTheScreen();
+  expect(await sees("Quest 1")).toBeOnTheScreen();
   expect(screen.getByRole("tab", { name: "Posted" })).toBeSelected();
 });
 
@@ -157,6 +158,43 @@ test("someone who never posted is shown how to start", async () => {
     await fireEvent.press(button);
   }
   expect(links.onPostQuest).toHaveBeenCalledTimes(2);
+});
+
+test("live posts come first, then the finished ones, and each opens its post", async () => {
+  posts.active = {
+    posts: [card(1), card(2, { startsAt: inHours(-3), endsAt: inHours(-1) })],
+    nextCursor: null,
+  };
+  posts.finished = {
+    posts: [card(3, { status: "done", hiredFirstName: "Maya" }), card(4, { status: "canceled" })],
+    nextCursor: null,
+  };
+  await open();
+  expect(await sees("Live · no offers yet")).toBeOnTheScreen();
+  expect(await sees("Done")).toBeOnTheScreen();
+  expect(screen.getByText("You pay when you confirm the work is done.")).toBeOnTheScreen();
+
+  await press(/^Open Quest 1\./);
+  await press(/^Open Quest 3\. Done\. Maya/);
+  await press(/^Open Quest 4\. .*Canceled/);
+  expect(links.onOpenPost.mock.calls).toEqual([[idOf(1)], [idOf(3)], [idOf(4)]]);
+  await press("Pick a new time for Quest 2");
+  expect(links.onPickTime).toHaveBeenCalledWith(idOf(2));
+  expect(links.onOpenPost).toHaveBeenCalledTimes(3);
+});
+
+test("a long list comes a page at a time, and a page that fails can be tried again", async () => {
+  posts.active = { posts: [card(1)], nextCursor: "next" };
+  posts.next = "broken";
+  await open();
+  await sees("Quest 1");
+  await press("Show more");
+  expect(await sees("Couldn’t load the rest of your quests.")).toBeOnTheScreen();
+  expect(screen.getByText("Quest 1")).toBeOnTheScreen();
+  posts.next = { posts: [card(2)], nextCursor: null };
+  await press("Try again");
+  expect(await sees("Quest 2")).toBeOnTheScreen();
+  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
 });
 
 test("a first load that fails says so once, and a pull tries again", async () => {
@@ -173,20 +211,20 @@ test("a first load that fails says so once, and a pull tries again", async () =>
   await act(() => {
     refreshControl.props.onRefresh();
   });
-  expect(await sees(payLine)).toBeOnTheScreen();
+  expect(await sees("Quest 1")).toBeOnTheScreen();
   expect(screen.queryByText("Couldn’t load your quests.")).toBeNull();
 });
 
 test("with no signal the saved posts stay, under a line that says so", async () => {
   posts.active = { posts: [card(1)], nextCursor: null };
   const { unmount } = await open();
-  await sees(payLine);
+  await sees("Quest 1");
   await waitFor(() => {
     expect(screen.queryByText("Updating.")).toBeNull();
   });
   await unmount();
   server.hasSignal = false;
   await open();
-  expect(await sees(payLine)).toBeOnTheScreen();
+  expect(await sees("Quest 1")).toBeOnTheScreen();
   expect(await sees("No signal. We’ll try again when you’re back online.")).toBeOnTheScreen();
 });

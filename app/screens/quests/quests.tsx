@@ -2,6 +2,7 @@
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useNow } from "../../look/use-view";
 import { Text } from "../../theme/text";
 import { useTheme } from "../../theme/theme";
 import { StatusLine } from "../../ui/status-line";
@@ -18,11 +19,14 @@ interface Props extends PostedLinks {
   onFindWork: () => void;
   /** Room at the end, so the last card scrolls clear of the tab bar. */
   endSpace: number;
+  /** Set while Quests is out of sight. */
+  isPaused: boolean;
 }
 
-export function Quests({ side, onSide, onFindWork, endSpace, ...links }: Props) {
+export function Quests({ side, onSide, onFindWork, endSpace, isPaused, ...links }: Props) {
   const { colors } = useTheme();
   const { top } = useSafeAreaInsets();
+  const now = useNow(isPaused);
   // Loaded on both sides, so Posted is there at once.
   const posted = usePosted();
   const isPosted = side === "posted";
@@ -49,7 +53,7 @@ export function Quests({ side, onSide, onFindWork, endSpace, ...links }: Props) 
       {isPosted ? (
         <>
           <StatusLine {...updateOf(posted)} />
-          <PostedSide posted={posted} {...links} />
+          <PostedSide posted={posted} now={now} {...links} />
         </>
       ) : (
         <WorkingSide onFindWork={onFindWork} />
