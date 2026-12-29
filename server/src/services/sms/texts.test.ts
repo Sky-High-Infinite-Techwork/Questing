@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { chooseTexts, createTestTexts, type Text } from "./texts.ts";
@@ -31,6 +31,9 @@ await test("each text is delivered once, with its zeroes, and never leaves the c
   assert.deepEqual(delivered, [first]);
   await texts.sendCode(second.phone, second.code);
   assert.deepEqual(delivered, [first, second]);
+  const notice = { phone: first.phone, words: "Your number was changed." };
+  await texts.sendNotice(notice.phone, notice.words);
+  assert.deepEqual(delivered, [first, second, notice]);
   assert.equal(connect.mock.callCount(), 0);
 });
 
@@ -118,13 +121,16 @@ await test("every server but a test one with somewhere to deliver refuses all te
       QUESTING_SITE: "test",
       QUESTING_TEXTS_FILE: "",
     }),
+    "test, with only spaces": chooseTexts({ QUESTING_SITE: "test", QUESTING_TEXTS_FILE: "  " }),
+    "test, with part of a path": chooseTexts({
+      QUESTING_SITE: "test",
+      QUESTING_TEXTS_FILE: relative(process.cwd(), file),
+    }),
   };
+  const noService = { message: "There is no texts service on this server" };
   for (const [name, texts] of Object.entries(refusals)) {
-    await assert.rejects(
-      texts.sendCode(first.phone, first.code),
-      { message: "There is no texts service on this server" },
-      name,
-    );
+    await assert.rejects(texts.sendCode(first.phone, first.code), noService, name);
+    await assert.rejects(texts.sendNotice(first.phone, "Hello"), noService, name);
   }
   assert.deepEqual(delivered, []);
   assert.deepEqual(await readdir(folder), []);

@@ -33,7 +33,7 @@ One security result for the exact head SHA, from a seat other than the builder, 
 6. Decide pass or fail. Name leftover risk even on a pass.
 7. Speed: review the whole PR, unless your own seat already posted a full result with this role on an earlier head of it. Open that result and check it is real first. Then:
    - After a fix, review what changed since that head and the code it calls, and re-check every earlier finding.
-   - After main came in, look at what main brought. If it is only notes or team tools, and the PR's own changes are the same, re-check the earlier findings. If it touched the app, the server, shared code, packages, the phone tests or the build, check again that the PR works with it, before you post on the new head.
+   - After main came in, run main's copy of the gate first. An old pass that still counts needs no new check. When you do check, look at what main brought. If it is only notes or team tools, and the PR's own changes are the same, re-check the earlier findings. If it touched the app, the server, shared code, packages, the phone tests or the build, check again that the PR works with it, before you post on the new head.
 8. Post the result with role shield. On any PR into main, add `--final`, or a pass is not posted and does not count.
 
 ## Example of good work
@@ -123,10 +123,10 @@ python3 tools/post-result/post_result.py result --pr <pr> --role shield --sha <s
 
 Add `--final` on every PR into main, once you have done the full check. A pass there does not count without it.
 The result always names the model used, so anyone can check it.
-The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head.
+The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head. If only main came in, a posted result still counts, and the script says so.
 It refuses a check from the seat that built the PR. On a normal PR, it refuses a check that used the builder's model.
 Use `--dry-run` to check without posting.
-A result counts only for the SHA it names. A new push needs a new result.
+A result counts for the SHA it names. It still counts on a new head when only main came in and the gate says so. Any other push needs a new result.
 
 Before a merge, anyone can run `python3 tools/post-result/post_result.py gate --pr <pr>`. It reads the results on the current head and says if they are ready.
 

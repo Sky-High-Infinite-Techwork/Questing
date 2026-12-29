@@ -32,14 +32,23 @@ export interface Services {
     /** The same, by the hold's id. */
     readHold(id: string): Promise<Hold | null>;
   };
-  sms: { sendCode(phone: string, code: string): Promise<void> };
+  sms: {
+    sendCode(phone: string, code: string): Promise<void>;
+    /**
+     * Texts plain words, such as "your number was changed". There is no key, so repeating an unclear
+     * one can text twice.
+     */
+    sendNotice(phone: string, words: string): Promise<void>;
+  };
   push: { send(person: string, message: string): Promise<void> };
   email: {
     /**
      * Sends one email for each key. It resolves when the email was accepted, which doesn't mean it
-     * arrived. It rejects with an "invalid" ServiceRefusal for a blank key, or for a key that was used
-     * for a different email. Any other error is unclear: it may have been sent, so repeat the same
-     * call. A provider forgets a key after a day, so stop repeating before then.
+     * arrived. It rejects with an "invalid" ServiceRefusal for a blank key, address, subject or text,
+     * for a line break or other control character in the address or subject, and for a key that was
+     * used for a different email, even one that failed. Any other error is unclear: it may have been
+     * sent, so repeat the same call. A provider forgets a key after a day, so stop repeating before
+     * then. It may never answer, so give it a time limit. Running out of time is unclear too.
      */
     send(key: string, message: Email): Promise<void>;
   };

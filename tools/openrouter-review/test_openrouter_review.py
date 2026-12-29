@@ -524,6 +524,16 @@ class WholeRunTests(unittest.TestCase):
             code, _, out = self.run_tool(fake, model)
             self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
 
+    def test_an_outside_check_from_before_main_came_in_still_counts(self):
+        old = "e" * 40
+        for answer, stopped in ((("all", ""), True), (("none", "it is a new commit"), False)):
+            fake, model = PullRequest("claude"), Model(*full_review())
+            fake.comments.append(github.result_comment(51, "probe", old, "openrouter-minimax", "openrouter", "pass", model=MINIMAX))
+            with mock.patch.object(tool.board, "judge_older", return_value={old: answer}):
+                _, _, out = self.run_tool(fake, model)
+            self.assertEqual("already has this version" in out, stopped, out)
+            self.assertEqual(model.sent == [], stopped, out)
+
     def test_a_second_outside_check_never_starts(self):
         busy = github.lease_comment(50, "critic", HEAD, "openrouter-minimax", "openrouter")
         done = github.result_comment(51, "probe", HEAD, "openrouter-minimax", "openrouter", "pass", model=MINIMAX)
