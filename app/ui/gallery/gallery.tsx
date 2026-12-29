@@ -1,5 +1,6 @@
 // Every shared part in every state, on one long screen, to look at and to try with a screen reader.
 // It is only in the app when EXPO_PUBLIC_QUESTING_GALLERY is 1. A normal build leaves it out.
+import { jobTypes } from "@questing/shared/job-types";
 import { type ReactNode, useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -8,6 +9,7 @@ import { Text } from "../../theme/text";
 import { ThemeProvider, useTheme } from "../../theme/theme";
 import { Button } from "../button";
 import { Field } from "../field";
+import { JobPicture } from "../job-picture";
 import { SendingLine } from "../sending-line";
 import { Sheet } from "../sheet";
 import { Bone, Skeleton, SkeletonRows } from "../skeleton";
@@ -79,6 +81,14 @@ function Parts() {
         <SendingLine
           sending={{ at: "late", since: minutesAgo(60 * 50), onSend: nothing, onRemove: nothing }}
         />
+      </Section>
+      <Section title="Kinds of work">
+        <View style={styles.row}>
+          {jobTypes.map((jobType) => (
+            <JobPicture key={jobType} jobType={jobType} width={56} height={56} radius={18} />
+          ))}
+        </View>
+        <JobPicture jobType="Fencing" width={312} height={390} />
       </Section>
       <Section title="Loading">
         <SkeletonRows label="Loading your quests" count={3} />

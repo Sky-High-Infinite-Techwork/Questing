@@ -14,6 +14,7 @@ For every screen in the app. The parts are in this folder. Use them before you m
 | `LoadProblem` | A first load that failed, with nothing older to show |
 | `StatusLine` | How the last update went, when older things are still on screen. Give it `savedAt` |
 | `WaitingLine`, in `app/outbox/` | On a thing that is saved on this phone and hasn't gone out. It draws `SendingLine`, and its buttons work |
+| `JobPicture` | The scene for a kind of work. 56 by 56 with corners of 18 on a card, or as wide as the screen at the top of a quest |
 | `useToast` | What just happened. Never for something a person must act on. The screen needs a `ToastProvider` above it |
 | `words` | The lines every section says the same way. A screen with its own line in the design uses its own |
 
