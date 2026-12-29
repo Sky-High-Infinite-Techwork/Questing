@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 import { hideCodes } from "./hide-codes.ts";
 
 /** How one file of taps ended. */
-export interface Ending {
+interface Ending {
   readonly isGood: boolean;
   /** Maestro's own words for what went wrong. */
   readonly reason: string;
@@ -58,7 +58,9 @@ function parse(words: string): unknown {
 function wordsIn(result: unknown): { words: string; isError: boolean } {
   const { content, isError } = isObject(result) ? result : {};
   const parts = Array.isArray(content) ? (content as unknown[]) : [];
-  const words = parts.map((part) => (isObject(part) ? String(part.text ?? "") : "")).join("\n");
+  const words = parts
+    .map((part) => (isObject(part) && typeof part.text === "string" ? part.text : ""))
+    .join("\n");
   return { words, isError: isError !== undefined && isError !== null && isError !== false };
 }
 
@@ -107,6 +109,11 @@ export function createMaestro(
     to.write(`${hideCodes(line, [...codes])}\n`);
   };
 
+  /** Makes the next taps start a new Maestro, unless that happened already. */
+  const forget = (program: Open["program"]) => {
+    if (open?.program === program) open = undefined;
+  };
+
   function start(): Open {
     logs ??= mkdtempSync(join(tmpdir(), "maestro-"));
     // The relay is in this program, so nothing here may stop it from answering the app.
@@ -121,7 +128,7 @@ export function createMaestro(
     let ended: Error | undefined;
     const end = (error: Error) => {
       ended ??= error;
-      if (open?.program === program) open = undefined;
+      forget(program);
       for (const { reject } of waiting.values()) reject(ended);
       waiting.clear();
     };
@@ -146,7 +153,11 @@ export function createMaestro(
       }
       waiting.delete(question);
       if ("result" in answer) asker.resolve(answer.result);
-      else asker.reject(new Error(`Maestro refused: ${JSON.stringify(answer.error)}`));
+      else {
+        // Its words can hold a code, so they are printed and never put in the error.
+        print(process.stderr, line);
+        asker.reject(new Error("Maestro refused what it was asked. Its words are in the log."));
+      }
     });
     const tell = (message: object) => {
       program.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -203,7 +214,7 @@ export function createMaestro(
   }
 
   /** Asks Maestro to use one of its tools, but never waits longer than `limit`. */
-  async function use(tool: string, limit: number, details: object): Promise<unknown> {
+  async function callTool(tool: string, limit: number, details: object): Promise<unknown> {
     open ??= start();
     const { ask, program } = open;
     let timer: NodeJS.Timeout | undefined;
@@ -217,7 +228,7 @@ export function createMaestro(
       return await Promise.race([answer, tooLong]);
     } catch (error) {
       // It may still be tapping, so it can't be used for anything else.
-      if (open?.program === program) open = undefined;
+      forget(program);
       answer.catch(() => undefined);
       await stop(program);
       throw error;
@@ -228,10 +239,10 @@ export function createMaestro(
 
   return {
     run: async (file, values) =>
-      endingOf(file, await use("run", limits.run, { files: [file], env: values })),
+      endingOf(file, await callTool("run", limits.run, { files: [file], env: values })),
     look: async () => {
       if (!open) return undefined;
-      const { words, isError } = wordsIn(await use("inspect_screen", limits.look, {}));
+      const { words, isError } = wordsIn(await callTool("inspect_screen", limits.look, {}));
       return isError ? undefined : words;
     },
     saveLogs: (folder) => {

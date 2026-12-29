@@ -79,8 +79,9 @@ function wordsIn(part: unknown): string[] {
 function wordsOnScreen(folder: string): string[] {
   try {
     const { elements } = JSON.parse(readFileSync(join(folder, "screen.json"), "utf8")) as {
-      elements: unknown;
+      elements?: unknown;
     };
+    if (elements === undefined) throw new Error("It has no part that lists the screen.");
     return [...new Set(wordsIn(elements))];
   } catch {
     return ["Maestro's copy of the screen can't be read."];

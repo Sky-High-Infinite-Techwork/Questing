@@ -6,23 +6,65 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { mock, test } from "node:test";
+import { inspect } from "node:util";
 import { crc32, deflateSync } from "node:zlib";
 
-import { phoneTools } from "./phone-journey.ts";
+import { createMaestro, type Maestro } from "./maestro.ts";
+import { phoneTools, type PhoneTools } from "./phone-journey.ts";
 import { phones } from "./phones.ts";
 import { readPng } from "./pixels.ts";
 import { createRelay } from "./relay.ts";
 import { freePort } from "./wait.ts";
 
-/** Runs one file of taps with a stand-in for Maestro, which asks the relay like the app would. */
+/**
+ * A stand-in for `maestro mcp`. `taps` is the inside of its "run" tool, and gives what went wrong, if anything.
+ * It asks the relay like the app would.
+ */
+const standIn = (runner: string, relayUrl: string, taps: string) => `#!${runner}
+const fs = require("node:fs");
+const { join } = require("node:path");
+const relay = "${relayUrl}/posted";
+const logs = join(process.env.XDG_STATE_HOME, "maestro", "tests", "2026-12-27");
+fs.mkdirSync(logs, { recursive: true });
+fs.appendFileSync(__filename + ".starts", "x");
+const starts = fs.readFileSync(__filename + ".starts", "utf8").length;
+const text = (words, isError) => ({ content: [{ type: "text", text: words }], isError });
+const ended = (file, env, error) =>
+  text(JSON.stringify({ success: !error, results: [{ file, success: !error, error }], env_vars: env }), !!error || undefined);
+let screen = { ui_schema: { abbreviations: { txt: "text" } }, elements: [] };
+const run = async ({ files: [file], env }) => {
+  const ending = await (async () => { ${taps} })();
+  return typeof ending === "object" ? ending : ended(file, env, ending);
+};
+const tools = { run, inspect_screen: () => text(JSON.stringify(screen)) };
+require("node:readline").createInterface(process.stdin).on("line", async (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const answer = method === "initialize" ? {} : await tools[params.name](params.arguments);
+  const part = answer.refused ? { error: { message: answer.refused } } : { result: answer };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, ...part }));
+});`;
+
+interface Seen {
+  /** What the app asked for. */
+  readonly asked: string[];
+  /** How often Maestro was started. */
+  readonly starts: number;
+}
+
+/** Runs taps with a stand-in for Maestro. `journey` is one file of taps, unless the test says more. */
 async function tapsWith(
-  standIn: (relayUrl: string) => string,
+  taps: string,
   {
     runner = process.execPath,
     isOn = true,
     code = "",
     values = {},
     look = () => undefined,
+    limits,
+    journey = async (tools) => {
+      await tools.taps("smoke/tabs.yaml", values);
+    },
   }: {
     runner?: string;
     isOn?: boolean;
@@ -31,8 +73,10 @@ async function tapsWith(
     values?: Record<string, string>;
     /** Sees the folder for proof once the taps ended, before it goes. */
     look?: (folder: string) => void;
+    limits?: Parameters<typeof createMaestro>[1];
+    journey?: (tools: PhoneTools, maestro: Maestro) => Promise<void>;
   } = {},
-) {
+): Promise<Seen> {
   const folder = mkdtempSync(join(tmpdir(), "taps-"));
   const server = createServer((_, reply) => reply.end("{}")).listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -40,9 +84,13 @@ async function tapsWith(
   const port = await freePort();
   const relay = createRelay(serverUrl, port);
   const path = process.env.PATH ?? "";
+  const maestro = createMaestro("none", limits);
+  const startsFile = join(folder, "maestro.starts");
   try {
-    const script = `#!${runner}\n${standIn(`http://127.0.0.1:${String(port)}/posted`)}`;
-    writeFileSync(join(folder, "maestro"), script);
+    writeFileSync(
+      join(folder, "maestro"),
+      standIn(runner, `http://127.0.0.1:${String(port)}`, taps),
+    );
     chmodSync(join(folder, "maestro"), 0o755);
     process.env.PATH = `${folder}${delimiter}${path}`;
     if (code) writeFileSync(join(folder, "texts"), JSON.stringify({ phone: "+13075550120", code }));
@@ -51,6 +99,9 @@ async function tapsWith(
       ...phones.iphone("none", "none"),
       commitInApp: () => undefined,
       isOn: () => isOn,
+      screenshot: (file: string) => {
+        writeFileSync(file, "a picture");
+      },
       smallPicture: (file: string) => Buffer.from(`small ${readFileSync(file, "utf8")}`),
     };
     const world = {
@@ -60,15 +111,18 @@ async function tapsWith(
       serverLog: () => "",
       stop: () => undefined,
     };
-    const tools = phoneTools({ device: "none", phone, world, relay, proof: folder });
     try {
-      await tools.taps("smoke/tabs.yaml", values);
+      await journey(phoneTools({ maestro, phone, world, relay, proof: folder }), maestro);
     } finally {
       look(join(folder, "1-smoke-tabs.yaml"));
     }
-    return relay.seen.map(({ path: asked }) => asked);
+    return {
+      asked: relay.seen.map(({ path: asked }) => asked),
+      starts: readFileSync(startsFile, "utf8").length,
+    };
   } finally {
     process.env.PATH = path;
+    await maestro.close();
     await relay.close();
     server.close();
     server.closeAllConnections();
@@ -77,102 +131,157 @@ async function tapsWith(
 }
 
 await test("the server answers the app while the taps run", async () => {
-  const asked = await tapsWith(
-    (url) => `fetch("${url}", { signal: AbortSignal.timeout(5000) })
-      .then(({ ok }) => process.exit(ok ? 0 : 1), () => process.exit(1));`,
+  const { asked } = await tapsWith(
+    `const { ok } = await fetch(relay, { signal: AbortSignal.timeout(5000) });
+    return ok ? undefined : "no answer";`,
   );
   assert.deepEqual(asked, ["/posted"]);
 });
 
+await test("every file of taps uses the same Maestro, until it is closed", async () => {
+  const names: string[] = [];
+  const { starts } = await tapsWith(`fs.appendFileSync(join(logs, "maestro.log"), file + "\\n");`, {
+    journey: async ({ taps }, maestro) => {
+      await taps("smoke/tabs.yaml");
+      await taps("smoke/home.yaml");
+      await maestro.close();
+      await taps("smoke/welcome.yaml");
+    },
+    look: (first) => {
+      for (const name of ["1-smoke-tabs", "2-smoke-home", "3-smoke-welcome"])
+        names.push(readFileSync(join(first, "..", `${name}.yaml`, "maestro.log"), "utf8"));
+    },
+  });
+  assert.equal(starts, 2);
+  // Each folder of proof has only what was logged during its own taps.
+  assert.deepEqual(
+    names.map((name) => name.replace(/^.*\.maestro\//, "")),
+    ["smoke/tabs.yaml\n", "smoke/home.yaml\n", "smoke/welcome.yaml\n"],
+  );
+  assert.ok(names.every((name) => name.trim().split("\n").length === 1));
+});
+
 await test("taps that fail stop the journey, and name their file and Maestro's reason", async () => {
-  const report = `<testsuites><failure>App crashed (SIGABRT)</failure></testsuites>`;
   await assert.rejects(
-    tapsWith(
-      () => `const file = process.argv[process.argv.indexOf("--output") + 1];
-        require("node:fs").writeFileSync(file, "${report}");
-        process.exit(1);`,
-    ),
+    tapsWith(`return "App crashed (SIGABRT)";`),
     /smoke\/tabs\.yaml failed\. App crashed \(SIGABRT\)/,
   );
   await assert.rejects(
-    tapsWith(() => "process.exit(1);"),
+    tapsWith(`return { isError: true };`),
     /smoke\/tabs\.yaml failed\. Maestro gave no reason/,
   );
 });
+
+// Each one has a sign of success in it.
+for (const [what, answer] of [
+  ["calls itself an error", `{ ...ended(file, env), isError: true }`],
+  [
+    "says one part failed",
+    `text(JSON.stringify({ success: true, results: [{ file, success: false }] }))`,
+  ],
+  [
+    "says the whole failed",
+    `text(JSON.stringify({ success: false, results: [{ file, success: true }] }))`,
+  ],
+  ["ran nothing", `text(JSON.stringify({ success: true, results: [] }))`],
+  ["ran other taps", `ended("/other/home.yaml", env)`],
+  [
+    "ran more than was asked",
+    `text(JSON.stringify({ success: true, results: [{ file, success: true }, { file, success: true }] }))`,
+  ],
+  ["isn't in the known form", `text("success: true")`],
+  ["is empty", `{}`],
+] as const) {
+  await test(`an answer that ${what} is never a pass`, async () => {
+    await assert.rejects(tapsWith(`return ${answer};`), /smoke\/tabs\.yaml failed\./);
+  });
+}
 
 await test("taps that fail say what the screen showed and what the app asked for, without the code", async () => {
   const code = "482913";
   const printed = await printedBy(() =>
     tapsWith(
-      (url) => `
-        const fs = require("node:fs");
-        const { dirname, join } = require("node:path");
-        const out = dirname(process.argv[process.argv.indexOf("--output") + 1]);
-        const steps = join(out, "2026-12-27", "log-in", "screen-hierarchy");
-        fs.mkdirSync(steps, { recursive: true });
-        const save = (step, ...children) =>
-          fs.writeFileSync(join(steps, "step-" + step + "-assertCondition.json"), JSON.stringify({ children }));
-        save("009", { attributes: { text: "An earlier screen" } });
-        save(
-          "010",
-          { attributes: { text: "That didn’t send." } },
-          { attributes: { accessibilityText: "Code ${code}" } },
-          { attributes: { text: "4" }, children: [{ attributes: { text: "48291" } }] },
-        );
-        fs.writeFileSync(join(out, "screen.png"), "a picture");
-        fetch("${url}/actions/send-code").then(() => (process.exitCode = 1));`,
+      `screen.elements = [
+        { txt: "That didn’t send.", b: "[0,0][9,9]" },
+        { a11y: "Code " + env.CODE },
+        { txt: "4", c: [{ txt: "48291" }] },
+      ];
+      await fetch(relay + "/actions/send-code");
+      return "Not there";`,
       { code, values: { CODE: code } },
     ),
   );
-  assert.match(printed, /on the screen\nThat didn’t send\.\nCode \[code\]\n/);
+  assert.match(printed, /on the screen\nThat didn’t send\.\nCode \[code\]\n---/);
   assert.match(printed, /during these taps\nGET \/posted\/actions\/send-code\n/);
   assert.ok(!printed.includes(code));
   assert.ok(!printed.includes("base64"), "A picture taken with a code on hand was printed.");
 });
 
-await test("taps that fail without a code print the last picture, made small", async () => {
-  const printed = await printedBy(() =>
-    tapsWith(
-      () => `
-        const { dirname, join } = require("node:path");
-        const out = dirname(process.argv[process.argv.indexOf("--output") + 1]);
-        require("node:fs").writeFileSync(join(out, "screen.png"), "a picture");
-        process.exitCode = 1;`,
-    ),
-  );
+await test("taps that fail without a code print a picture, made small", async () => {
+  const printed = await printedBy(() => tapsWith(`screen = ""; return "Not there";`));
   assert.match(printed, /in base64\nc21hbGwgYSBwaWN0dXJl\n/);
-  assert.match(printed, /Maestro didn't save the screen\./);
+  assert.match(printed, /Maestro's copy of the screen can't be read\./);
 });
 
+const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
+
 await test("a Maestro that can't start stops the journey, with no timer left behind", async () => {
-  const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
   const before = timers();
-  await assert.rejects(
-    tapsWith(() => "", { runner: "/no/such/program" }),
-    /Maestro couldn't start/,
-  );
+  await assert.rejects(tapsWith("", { runner: "/no/such/program" }), /Maestro couldn't start/);
   assert.equal(timers(), before);
 });
 
-/** A Maestro that asks the relay, so each start is counted, then says `words` and fails until start `good`. */
-const failsUntil = (good: number, words: string) => (url: string) => `
-  const fs = require("node:fs");
-  const file = __filename + ".starts";
-  const start = (fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0) + 1;
-  fs.writeFileSync(file, String(start));
-  fetch("${url}?" + start).then(() => {
-    if (start >= ${String(good)}) return;
-    console.error("${words}");
-    process.exitCode = 1;
-  });`;
-const notFound = "Device none was requested, but it is not connected.";
+const quick = { run: 1500, look: 1500, close: 200 };
+for (const [what, taps, reason, limits] of [
+  ["stops by itself", `if (starts === 1) process.exit(0);`, /stopped by itself/, undefined],
+  [
+    "refuses",
+    `if (starts === 1) return { refused: "No " + env.CODE };`,
+    /Maestro refused what it was asked/,
+    undefined,
+  ],
+  // It doesn't close when it is asked to either.
+  [
+    "takes too long",
+    `if (starts === 1) { setInterval(() => undefined, 1000); await new Promise(() => undefined); }`,
+    /took longer than 1\.5 seconds/,
+    quick,
+  ],
+] as const) {
+  await test(`a Maestro that ${what} fails its taps, and the next taps get a new one`, async () => {
+    const before = timers();
+    const code = "482913";
+    const { starts } = await tapsWith(taps, {
+      code,
+      ...(limits && { limits }),
+      journey: async (tools) => {
+        const printed = await printedBy(() => tools.taps("smoke/tabs.yaml", { CODE: code }));
+        assert.match(printed, /couldn't start or finish/);
+        assert.match(printed, reason);
+        assert.ok(!printed.includes(code));
+        await tools.taps("smoke/tabs.yaml");
+      },
+    });
+    assert.equal(starts, 2);
+    assert.equal(timers(), before);
+  });
+}
 
-await test("a Maestro that didn't find a phone that is on starts once more, and only then", async () => {
-  assert.equal((await tapsWith(failsUntil(2, notFound))).length, 2);
-  await assert.rejects(tapsWith(failsUntil(3, notFound)), /smoke\/tabs\.yaml failed/);
+/** Asks the relay, so each try is counted, then fails with `words` until try `good`. */
+const failsUntil = (good: number, words: string) => `
+  globalThis.tries = (globalThis.tries ?? 0) + 1;
+  await fetch(relay + "?" + tries);
+  if (tries < ${String(good)}) return ${words};`;
+const notFound = `text("Failed to run flow: Device with id none is not connected", true)`;
+
+await test("taps are tried once more when Maestro didn't find a phone that is on, and only then", async () => {
+  assert.equal((await tapsWith(failsUntil(2, notFound))).asked.length, 2);
+  await assert.rejects(tapsWith(failsUntil(3, notFound)), /failed\. .*is not connected/);
   // A phone that stopped, and any failure after that, still end the journey at once.
   await assert.rejects(tapsWith(failsUntil(2, notFound), { isOn: false }), /failed/);
-  await assert.rejects(tapsWith(failsUntil(2, "Assertion is false")), /failed/);
+  await assert.rejects(tapsWith(failsUntil(2, `"Assertion is false"`)), /failed/);
+  // Taps that had started never run twice, even when the phone got lost during them.
+  await assert.rejects(tapsWith(failsUntil(2, `"Device with id none is not connected"`)), /failed/);
 });
 
 /** Everything the run prints to its public log while `work` runs, and what it threw. */
@@ -189,33 +298,31 @@ async function printedBy(work: () => Promise<unknown>): Promise<string> {
   try {
     await work();
   } catch (error) {
-    printed += String(error);
+    // With its cause, as the run prints it.
+    printed += inspect(error);
   } finally {
     for (const { mock: write } of kept) write.restore();
   }
   return printed;
 }
 
-/** A Maestro that shows the code everywhere it can: in both outputs, its report, a log and a picture. */
-const showsCode = (status: number) => () => `
-  const fs = require("node:fs");
-  const { dirname, join } = require("node:path");
-  const code = process.argv.find((word) => word.startsWith("CODE=")).slice(5);
-  const report = process.argv[process.argv.indexOf("--output") + 1];
-  fs.writeFileSync(report, "<failure>No " + code + " on the screen</failure>");
-  fs.writeFileSync(join(dirname(report), "maestro.log"), "Input text " + code);
-  fs.writeFileSync(join(dirname(report), "step-006-inputText-" + code + ".json"), "{}");
-  fs.writeFileSync(join(dirname(report), "screen.png"), "a picture");
-  console.error("Typed " + code);
-  process.stdout.write("Typing " + code.slice(0, 3));
-  setTimeout(() => {
-    process.stdout.write(code.slice(3) + " now");
-    process.exitCode = ${String(status)};
-  }, 50);`;
+/** A Maestro that shows the code everywhere it can: in both outputs, its answer, a log and a log's name. */
+const showsCode = (error: string) => `
+  const code = env.CODE;
+  fs.writeFileSync(join(logs, "maestro.log"), "Input text " + code);
+  fs.writeFileSync(join(logs, "typed-" + code + ".log"), "");
+  fs.appendFileSync(join(logs, "typed-" + code + ".log"), "x");
+  console.log("Said " + code);
+  process.stderr.write("Typing " + code.slice(0, 3));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  process.stderr.write(code.slice(3) + " now\\n");
+  // The last words come before the answer.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return ${error};`;
 
-for (const [ending, status] of [
-  ["work", 0],
-  ["fail", 1],
+for (const [ending, error] of [
+  ["work", "undefined"],
+  ["fail", `"No " + code + " on the screen"`],
 ] as const) {
   await test(`a sign-in code stays out of the log and the proof when the taps ${ending}`, async () => {
     const code = "482913";
@@ -223,29 +330,29 @@ for (const [ending, status] of [
     let files: string[] = [];
     const look = (folder: string) => {
       files = globSync("*", { cwd: folder }).sort();
-      proof = ["report.xml", "maestro.log"]
-        .map((name) => readFileSync(join(folder, name), "utf8"))
-        .join("\n");
+      proof = files.map((name) => readFileSync(join(folder, name), "utf8")).join("\n");
     };
     const printed = await printedBy(() =>
-      tapsWith(showsCode(status), { code, values: { CODE: code }, look }),
+      tapsWith(showsCode(error), { code, values: { CODE: code }, look }),
     );
     // The hidden words are there, so the code reached Maestro and was found.
     assert.match(printed, /Typing \[code\] now/);
-    assert.match(printed, /Typed \[code\]/);
-    assert.match(proof, /No \[code\] on the screen[^]*Input text \[code\]/);
-    if (status !== 0) assert.match(printed, /failed\. No \[code\] on the screen/);
-    assert.ok(!`${printed}${proof}`.includes(code));
-    // No picture is left, and Maestro named one file after the code.
-    assert.deepEqual(files, ["maestro.log", "report.xml", "step-006-inputText-[code].json"]);
+    assert.match(printed, /Said \[code\]/);
+    assert.match(proof, /"CODE":"\[code\]"/);
+    assert.match(proof, /Input text \[code\]/);
+    if (ending === "fail") assert.match(printed, /failed\. No \[code\] on the screen/);
+    assert.ok(!`${printed}${proof}${files.join()}`.includes(code));
+    // No picture is left.
+    const always = ["answer.json", "maestro.log", "typed-[code].log"];
+    assert.deepEqual(files, ending === "fail" ? [...always, "screen.json"].sort() : always);
   });
 }
 
-await test("taps that were given no code keep their pictures", async () => {
+await test("taps that fail and were given no code keep their picture", async () => {
   let pictures: string[] = [];
   const look = (folder: string) => (pictures = globSync("*.png", { cwd: folder }));
   await printedBy(() =>
-    tapsWith(showsCode(0), { code: "482913", values: { CODE: "Afton" }, look }),
+    tapsWith(`return "Not there";`, { code: "482913", values: { CODE: "Afton" }, look }),
   );
   assert.deepEqual(pictures, ["screen.png"]);
 });
@@ -303,7 +410,7 @@ async function watch(phone: keyof typeof phones, screens: readonly Buffer[]) {
   const left = [...screens];
   try {
     const tools = phoneTools({
-      device: "none",
+      maestro: createMaestro("none"),
       phone: {
         ...phones[phone]("none", "none"),
         commitInApp: () => undefined,
