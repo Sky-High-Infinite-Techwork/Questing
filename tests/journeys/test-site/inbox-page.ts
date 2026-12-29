@@ -15,6 +15,19 @@ export async function openInbox(url: string, password: string): Promise<string> 
   return page.text();
 }
 
+/**
+ * Checks for words on a page. A run's log is public and the page can hold a code, so a failure names the
+ * words and never carries the page. The usual assert.match would print all of it.
+ */
+export function assertShows(page: string, words: RegExp): void {
+  assert.ok(words.test(page), `The page doesn't show ${String(words)}.`);
+}
+
+/** The same, for words that must not be there. */
+export function assertLacks(page: string, words: RegExp): void {
+  assert.ok(!words.test(page), `The page shows ${String(words)}.`);
+}
+
 /** The newest code a person sees on the page. */
 export function codeOn(page: string): string {
   const seen = page.replace(/<(script|style)[^]*?<\/\1>|<[^>]*>/g, " ");
