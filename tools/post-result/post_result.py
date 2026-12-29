@@ -73,6 +73,10 @@ RISKY_LINE = re.compile(r"^[ \t]*(?:[-*][ \t]*)?risky[ \t]*:[ \t]*\**[ \t]*(yes|
 NOTE_PR_LINE = re.compile(r"^[\s>#*-]*branch(?: or pr)?[\s*]*:.*", re.I | re.M)
 NOTE_WAITS_FOR = re.compile(r"\b(?:depends on|blocked by|waits? for|after|before)\s+(?:PR\s*)?#?\d+", re.I)
 NOTE_PR_NAME = re.compile(r"/pull/\d+|\bPRs?\s*#?\d+", re.I)
+# The whole line of a job that just started: "Branch or PR: claude/my-branch, no PR yet". Any other word on it could mean
+# that the work goes in through someone else's PR. A branch needs a slash here, so "none" or "n/a" is not taken for one.
+NOTE_NO_PR_YET = re.compile(
+    r"[\s>#*-]*branch(?: or pr)?[\s*]*:[\s*]*(`?)[a-z0-9][\w.-]+(?:/[a-z0-9][\w.-]*)+\1, no PR(?: yet)?\.?\s*", re.I)
 FINAL_ROLES = ("critic", "shield", "probe")
 # The top models. A final critic, shield or probe pass counts only when it names one of its provider's, in full. This
 # proves the name, not which model really ran. Change a line here when a provider's top model changes.
@@ -238,8 +242,8 @@ def builder_info(repo, pr, token, fail_closed=True):
     The exclusion set is every seat named in a claim on a job this PR did: GitHub's closing and
     connected issues, and the ones the PR body says it finishes or is part of. Any other issue of this
     repo that the body names, or that mentions the PR, counts too, unless it is clearly another job:
-    not a part (sub-issue) of a linked job, and its handoff note names a different PR or another merged
-    PR finished it. A 'Builder seat:' line in the PR body can add a builder,
+    not a part (sub-issue) of a linked job, and its handoff note names a different PR, or says that it is still open on
+    another branch with no PR yet, or another merged PR finished it. A 'Builder seat:' line in the PR body can add a builder,
     but it is never proof on its own.
     A PR that takes other PRs' work into main, like a section, also counts everyone who built one of
     its parts, and every issue that its body names. See brings_parts and section_parts.
@@ -323,7 +327,7 @@ def builder_info(repo, pr, token, fail_closed=True):
         if num not in ours and not is_part_of(issue, roots | tree):
             # Another job that only talks about this PR, or that this PR only talks about, did not build it.
             names_other, noted = other_prs_in_notes(claim_comments, pull, pr)
-            if names_other:
+            if names_other or issue.get("state") == "open" and has_no_pr_yet(claim_comments, pull):
                 continue
             if issue.get("state") == "closed":
                 try:
@@ -418,6 +422,17 @@ def other_prs_in_notes(comments, pull, pr):
 def builds_other_pr(comments, pull, pr):
     """True when a trusted handoff note says that this job is another PR's. The OpenRouter reviewer asks this too."""
     return other_prs_in_notes(comments, pull, pr)[0]
+
+
+def has_no_pr_yet(comments, pull):
+    """True when every 'Branch or PR:' line that the team wrote on a job names another branch and says "no PR yet".
+
+    Such a job only just started, so it did not build this PR. One line that says anything else, or that has this PR's
+    branch anywhere in it, like origin/<branch>, gives False, so the job still counts as a builder.
+    """
+    branch = ((pull.get("head") or {}).get("ref") or "").lower()
+    lines = [line for c in comments if trusted(c) for line in NOTE_PR_LINE.findall(c["body"])]
+    return bool(branch and lines) and all(NOTE_NO_PR_YET.fullmatch(line) and branch not in line.lower() for line in lines)
 
 
 def done_by_other_pr(repo, num, pull, noted, token):

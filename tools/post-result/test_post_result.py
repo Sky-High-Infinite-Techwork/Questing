@@ -1419,7 +1419,7 @@ class Tests(unittest.TestCase):
                   for i, (role, seat) in enumerate((r, s) for r in pr.GATE_ROLES for s in ("duet", "claude-3"))]
         return ExplicitGraphQL(graphql_response(closing=[12], timeline=[mention]), comments=passes,
                                body="Fixes #12\n%s\nBuilder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: yes" % body_ref,
-                               issues={12: {"labels": ["orch:dot"]}, 13: {"labels": ["orch:duet"]}},
+                               issues={12: {"labels": ["orch:dot"]}, 13: {"labels": ["orch:duet"], "state": "open"}},
                                issue_comments={12: [{"id": 1, "body": claim % ("dot", "gpt", "gpt-6"), "author_association": "OWNER"}],
                                                13: [{"id": 2, "body": claim % ("duet", "claude", "claude-opus-5-6"), "author_association": "OWNER"},
                                                     {"id": 3, "body": note, "author_association": "OWNER"}]})
@@ -1447,10 +1447,40 @@ class Tests(unittest.TestCase):
                      "Next step: merge #24 first.", "Branch or PR:\n#24", "Branch or PR: y, not open yet. See #24."):
             self.check_mention(note, 1)
 
+    def test_job_that_just_started_on_another_branch_is_not_the_builder(self):
+        # Dec 29, 2026: a new job's note said to keep another PR's merge hold. That PR lost its passes and left the queue.
+        for note in ("Branch or PR: claude/new-job, no PR yet\nNext step: keep the merge hold on #24.",
+                     "- **Branch or PR:** `dot/e13-p7k4`, no PR yet.", "Branch or PR: section/y, no PR", "Branch: a1/b.c_d/e2, No PR yet  "):
+            self.check_mention(note, 0)
+
+    def test_job_that_just_started_still_counts_when_its_note_may_mean_this_pr(self):
+        for line in ("work, no PR yet", "`work`, no PR yet", "origin/work, no PR yet", "Claude/WORK, no PR yet",
+                     "claude/new-job, no PR yet, see #24", "claude/new-job, no PR yet. Goes in with section/z.",
+                     "claude/new-job, no PR of its own", "claude/new-job, no PR yet\nBranch or PR: work", "claude/new-job",
+                     "claude/new-job, no PR yet\nBranch or PR: claude/new-job, ships in another PR", "no PR yet", "none, no PR yet",
+                     "n/a, no PR yet", "claude/new-job, not open yet", "claude/new-job and work, no PR yet", ", no PR yet",
+                     "`claude/new-job, no PR yet", "\nclaude/new-job, no PR yet"):
+            self.check_mention("Branch or PR: " + line, 1)
+
+    def test_no_pr_yet_never_clears_a_job_this_pr_did(self):
+        note = "Branch or PR: claude/new-job, no PR yet"
+        for body_ref in ("Fixes #13", "Part of #13"):
+            fake = self.mentioned_by(note, body_ref=body_ref)
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1, body_ref)
+        part = self.mentioned_by(note)
+        part.issues[13]["parent_issue_url"] = "https://api.github.com/repos/%s/issues/12" % pr.DEFAULT_REPO
+        finished = self.mentioned_by(note)
+        finished.issues[13]["state"] = "closed"  # finished work got in through some PR, so the note is out of date
+        for fake in (part, finished):
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
+            fake.comments = []
+            self.assertEqual(run(fake, *L("critic", "duet", "claude"))[0], 1)
+
     def test_outside_comment_cannot_clear_a_builder(self):
-        fake = self.mentioned_by("Branch or PR: PR #25.")
-        fake.issue_comments[13][1]["author_association"] = "NONE"
-        self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
+        for note in ("Branch or PR: PR #25.", "Branch or PR: claude/new-job, no PR yet"):
+            fake = self.mentioned_by(note)
+            fake.issue_comments[13][1]["author_association"] = "NONE"
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1, note)
 
     def test_part_of_the_linked_section_counts_when_it_mentions_the_section_pr(self):
         note = "Branch or PR: posting-duet, PR #20.\nMy part ships in section PR #24."
