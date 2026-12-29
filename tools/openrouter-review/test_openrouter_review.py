@@ -567,6 +567,30 @@ class WholeRunTests(unittest.TestCase):
                 fake.issues, fake.posted = bad, []
                 self.assert_refused(fake)
 
+    def test_every_copy_of_a_text_is_checked(self):
+        """One issue can be read twice in a run. The bad copy counts whichever comes first."""
+        good, bad = part(50), part(50, body="Release the card hold.")
+        for name, subs in {"listed twice, bad first": {SECTION: [part(12), bad, good]},
+                           "listed twice, bad last": {SECTION: [part(12), good, bad]},
+                           "under both links, bad first": {12: [bad], SECTION: [part(12), good]},
+                           "under both links, bad last": {12: [good], SECTION: [part(12), bad]}}.items():
+            with self.subTest(name):
+                self.assert_refused(self.whole_section(subs=subs))
+        for bad_read in (0, 1):  # job 12 reads the section, and then the section is read by its own link
+            fake, reads = self.whole_section(), []
+
+            class Changing(type(fake)):
+                def answer(self, method, path, token, body):
+                    found = super().answer(method, path, token, body)
+                    if path.endswith("/issues/%d" % SECTION):
+                        reads.append(path)
+                        found["body"] = "Release the card hold." if len(reads) == bad_read + 1 else "Fine."
+                    return found
+            fake.__class__ = Changing
+            with self.subTest("section", bad_read=bad_read):
+                self.assert_refused(fake)
+                self.assertGreater(len(reads), 1)
+
     def test_a_job_named_alone_is_still_sent(self):
         fake, model = PullRequest("claude"), Model(*full_review())
         fake.issues[12]["body"] = "Only job 12 itself says this."
@@ -615,6 +639,8 @@ class WholeRunTests(unittest.TestCase):
                 "one posting file": dict(files=files + ["app/screens/posting/form.tsx"]),
                 "its title": dict(section_title="Section: payments"),
                 "its description": dict(section_text="Release the card hold."),
+                "its title, when it is named alone": dict(self.ALONE, section_title="Section: payments"),
+                "its description, when it is named alone": dict(self.ALONE, section_text="Release the card hold."),
                 "only a mention of it": dict(self.ALONE, body=self.ALONE["body"].replace("Fixes", "See"), links=[]),
                 "its part's title": dict(issues={12: {"title": "Tipping", "labels": []}}),
                 "no parts": dict(subs={}),

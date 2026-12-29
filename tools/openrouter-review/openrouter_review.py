@@ -411,21 +411,22 @@ def whole(record, what):
 
 
 def parts_under(issue, token):
-    """Every job under this issue, at every level. One that can't be read ends the review."""
-    parts, unread = {}, [issue["number"]]
+    """Every job under this issue, at every level. One that can't be read ends the review. One listed twice is given twice."""
+    parts, seen, unread = [], set(), [issue["number"]]
     try:
         while unread:
             for sub in board.plain_list("/repos/%s/issues/%d/sub_issues?" % (REPO, unread.pop()), "the parts of a job", token):
                 if board.sub_issue_repo(sub) != REPO.lower():
                     raise board.Refused("a part is in another repo")
                 whole(sub, "a part of job #%d" % issue["number"])
-                if sub["number"] not in parts:
-                    parts[sub["number"]] = sub
+                parts.append(sub)
+                if sub["number"] not in seen:
+                    seen.add(sub["number"])
                     unread.append(sub["number"])
     except board.Refused as err:
         raise Stopped("can't read every part of job #%d (%s), so it can't be cleared for an outside model. "
                       "%s. %s" % (issue["number"], str(err).rstrip("."), limits.RULE, limits.WHO))
-    return list(parts.values())
+    return parts
 
 
 def linked_jobs(pull, pr, token):
@@ -444,6 +445,11 @@ def linked_jobs(pull, pr, token):
     strict, loose = board.linked_job_issues(REPO, pr, token)
     sure = set(board.strict_body_refs(REPO, pull.get("body"))) | set(strict or [])
     issues, around, titles, under = [], {}, [], set()
+
+    def keep(what, text):
+        """One issue can be read more than once here. Every copy is checked, so none may replace another."""
+        around[what] = "%s\n%s" % (around.get(what, ""), text or "")
+
     for number in sorted(sure | set(loose) | set(board.body_issue_refs(pull.get("body")))):
         try:
             issue = board.api("GET", "/repos/%s/issues/%d" % (REPO, number), token)
@@ -457,10 +463,11 @@ def linked_jobs(pull, pr, token):
         titles.append(whole(issue, "job #%d" % number)["title"])
         parts = parts_under(issue, token) if number in sure else []
         titles += [p["title"] for p in parts]
-        around.update(("job #%d, as a part" % p["number"], p["body"]) for p in parts)
-        under.update(p["number"] for p in parts)
+        for p in parts:
+            keep("job #%d" % p["number"], p["body"])
+            under.add(p["number"])
         if parts and issue.get("parent_issue_url") is None:
-            around["section #%d" % number] = issue["body"]
+            keep("section #%d" % number, issue["body"])
             continue
         if number in sure:
             issues.append(issue)
@@ -478,12 +485,14 @@ def linked_jobs(pull, pr, token):
                               "%s. %s" % (number, limits.RULE, limits.WHO))
             titles.append(whole(section, "the section of job #%d" % number)["title"])
             if number in sure:
-                around["section #%s" % parent.group(1)] = section["body"]
+                keep("section #%s" % parent.group(1), section["body"])
         elif number in sure:
             raise Stopped("can't tell which section job #%d belongs to, so it can't be cleared for an outside model. "
                           "%s. %s" % (number, limits.RULE, limits.WHO))
     # Only now is every part known, whichever order the links came in.
-    around.update(("job #%d" % i["number"], i["body"]) for i in issues if i["number"] in under)
+    for i in issues:
+        if i["number"] in under:
+            keep("job #%d" % i["number"], i["body"])
     return [i for i in issues if i["number"] not in under], around, titles
 
 
