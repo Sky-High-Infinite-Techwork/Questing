@@ -15,6 +15,7 @@ For every screen in the app. The parts are in this folder. Use them before you m
 | `StatusLine` | How the last update went, when older things are still on screen. Give it `savedAt` |
 | `WaitingLine`, in `app/outbox/` | On a thing that is saved on this phone and hasn't gone out. It draws `SendingLine`, and its buttons work |
 | `JobPicture` | The scene for a kind of work. 56 by 56 with corners of 18 on a card, or as wide as the screen at the top of a quest |
+| `GlassButton` | A round button with an icon, over a picture, such as Back. `label` is what a screen reader says |
 | `useToast` | What just happened. Never for something a person must act on. The screen needs a `ToastProvider` above it |
 | `words` | The lines every section says the same way. A screen with its own line in the design uses its own |
 

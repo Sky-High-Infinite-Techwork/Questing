@@ -9,6 +9,8 @@ import { Text } from "../../theme/text";
 import { ThemeProvider, useTheme } from "../../theme/theme";
 import { Button } from "../button";
 import { Field } from "../field";
+import { GlassButton } from "../glass-button";
+import { Icon } from "../icon";
 import { JobPicture } from "../job-picture";
 import { SendingLine } from "../sending-line";
 import { Sheet } from "../sheet";
@@ -89,6 +91,15 @@ function Parts() {
           ))}
         </View>
         <JobPicture jobType="Fencing" width={312} height={390} />
+      </Section>
+      <Section title="A button over a picture">
+        <View style={[styles.sky, { backgroundColor: colors.accent }]}>
+          <GlassButton
+            label="Look out"
+            onPress={nothing}
+            icon={(color) => <Icon name="warning" color={color} size={20} />}
+          />
+        </View>
       </Section>
       <Section title="Loading">
         <SkeletonRows label="Loading your quests" count={3} />
