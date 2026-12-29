@@ -21,6 +21,19 @@ export function closeAccount(
     // A saved request can hold what the person typed.
     await tx.actionRequest.deleteMany({ where: { accountId } });
     await tx.waitlistEntry.deleteMany({ where: { phone } });
+    // Being under 18 is not what a pause was about. Only a closing by an admin leaves something.
+    await tx.standing.deleteMany({ where: { accountId, closedAt: null } });
+    await tx.standing.updateMany({
+      where: { accountId },
+      data: {
+        side: null,
+        sideSentAt: null,
+        appeal: null,
+        appealedAt: null,
+        appealAdminId: null,
+        appealDecidedAt: null,
+      },
+    });
     await tx.account.update({ where: { id: accountId }, data: { deletedAt: now } });
   });
 }
