@@ -686,7 +686,7 @@ def seat_problem(seat, provider):
     another company, so an AI's seat has one spelling. A person picks a name that is no AI's."""
     seat = seat or ""
     if provider not in PROVIDERS:
-        return "%s is not a company this tool knows" % (provider or "none")
+        return "%s is not a company this tool knows" % ((provider or "")[:60] or "none")
     if not SEAT_RE.fullmatch(seat):
         return "a seat name is lowercase letters, digits and dashes, like dot-2"
     if provider == "human":
@@ -796,6 +796,17 @@ def field(body, name):
     return m.group(1).lower() if m else None
 
 
+def whole_line(body, name):
+    """All that a line says, so nothing after the first word goes unseen."""
+    m = re.search(r"^%s:[ \t]*(.*)" % name, body, re.M)
+    return m.group(1).strip().lower() if m else ""
+
+
+def signed_wrong(body):
+    """Why a lease or result is not signed by a seat of its company, or "". Both lines must hold one name and nothing else."""
+    return seat_problem(whole_line(body, "Seat"), whole_line(body, "Provider"))
+
+
 def result_text(body):
     """What a result says to the people who read it. A hidden comment proves nothing, so it is taken out. What follows one
     that spans lines stays on its own line. A fail is read as it is, because it blocks wherever it stands."""
@@ -810,7 +821,7 @@ def leases_for(comments, role, sha):
     found = []
     for c in comments:
         body = c.get("body") or ""
-        if marker in body and not seat_problem(field(body, "Seat"), field(body, "Provider")):
+        if marker in body and not signed_wrong(body):
             found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
                           "at": c.get("created_at")})
     return found
@@ -889,9 +900,7 @@ def filled_in(name, body):
 
 
 def model_line(body):
-    """The whole Model line of a result, so nothing after the name goes unseen."""
-    named = re.search(r"^Model:[ \t]*(.*)", body, re.M)
-    return named.group(1).strip().lower() if named else ""
+    return whole_line(body, "Model")
 
 
 def result_prefix(role, sha):
@@ -911,7 +920,7 @@ def why_incomplete(role, body):
             return weak
     if role in CHECK_ROLES and field(body, "Verdict") == "pass" and not known_model(model_line(body), (field(body, "Provider"),)):
         return "it names no model this tool knows for %s: %s" % (field(body, "Provider"), model_line(body)[:60] or "none")
-    wrong = seat_problem(field(body, "Seat"), field(body, "Provider")) if field(body, "Verdict") == "pass" else ""
+    wrong = signed_wrong(body) if field(body, "Verdict") == "pass" else ""
     if wrong:
         return wrong
     missing = left_out(role, body)

@@ -2792,6 +2792,40 @@ class SeatNames(unittest.TestCase):
             fake = FakeGitHub(comments=[lease_comment(5, "critic", HEAD, seat, provider)])
             self.assertEqual(run(fake, *L("critic", "grok", "grok"))[0], code, seat)
 
+    # Each line is read to its end, and an empty one takes nothing from the line below it.
+    HALF_READ = (("Seat: dot-3", "Seat: dot 3"), ("Seat: dot-3", "Seat: dot-3, duet"), ("Seat: dot-3", "Seat:\ndot-3"), ("Seat: dot-3", "Seat:"),
+                 ("Provider: gpt", "Provider: gpt claude"), ("Provider: gpt", "Provider:\ngpt"), ("Provider: gpt", "Provider: gpt / claude"))
+
+    def test_a_lease_counts_only_when_its_seat_and_provider_lines_are_read_whole(self):
+        for old, new in (("", ""), ("Seat: dot-3", "Seat:  DOT-3 \r")) + self.HALF_READ:
+            with self.subTest(new):
+                lease = lease_comment(5, "critic", HEAD, "dot-3", "gpt")
+                self.assertIn(old, lease["body"])
+                lease["body"] = lease["body"].replace(old, new, 1) if old else lease["body"]
+                good = (old, new) not in self.HALF_READ
+                self.assertEqual([found["seat"] for found in pr.leases_for([lease], "critic", HEAD)], ["dot-3"] if good else [])
+                self.assertEqual(run(FakeGitHub(comments=[lease]), *L("critic", "grok", "grok"))[0], 1 if good else 0)
+                self.assertEqual(run(FakeGitHub(comments=[lease]), *R("critic", "dot", "gpt", "pass"))[0], 1)
+
+    def test_a_result_counts_only_when_its_seat_and_provider_lines_are_read_whole(self):
+        def gate(old, new, verdict="pass"):
+            passes = [result_comment(i, role, HEAD, "dot-2", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES)]
+            second = [result_comment(10 + i, role, HEAD, "dot-3", "gpt", verdict) for i, role in enumerate(pr.GATE_ROLES)]
+            for c in second:
+                self.assertIn(old, c["body"])
+                c["body"] = c["body"].replace(old, new, 1)
+            code, out, _ = run(FakeGitHub(comments=passes + second, body=BODY.replace("Risky: no", "Risky: yes")), "gate", "--pr", "24")
+            return code, out
+        self.assertEqual(gate("Seat: dot-3", "Seat: dot-3")[0], 0)
+        for old, new in self.HALF_READ + (("Seat: dot-3", "Seat: dot-2"), ("Seat: dot-3", "Seat: dot-02")):
+            with self.subTest(new):
+                code, out = gate(old, new)
+                self.assertEqual(code, 1)
+                self.assertIn("critic: needs 2 pass, has 1", out)
+                code, out = gate(old, new, "fail")
+                self.assertEqual(code, 1)
+                self.assertIn("fail", out)
+
     def test_builder_lines_need_a_seat_of_their_company(self):
         for seat, provider in (("dot", "claude"), ("duet-1", "claude"), ("builder", "gpt"), ("duet", "human")):
             fake = FakeGitHub(body=built_by(seat, provider) + "\nRisky: no")

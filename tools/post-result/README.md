@@ -46,7 +46,7 @@ A seat belongs to one company, and the script knows which. The list is `AI_SEATS
 - An AI's seat is a name from that list. A second session adds a number from 2 up, like `dot-2` or `duet-14`. No other spelling counts, so `dot-1`, `dot-02` and `dot2` are refused.
 - An OpenRouter seat is `openrouter-<maker>`, with no number.
 - A person picks any other name, in lowercase letters, digits and dashes. It can't be an AI's name, also not with a number or more words behind it, like `claude-code`.
-- The script refuses a lease, a result or builder lines with a seat that doesn't fit the company. If a lease or a pass like that was posted by hand, it doesn't count and holds no place. A fail still blocks.
+- The script refuses a lease, a result or builder lines with a seat that doesn't fit the company. If a lease or a pass like that was posted by hand, it doesn't count and holds no place. Its `Seat:` and `Provider:` lines must each hold one name and nothing after it. A fail still blocks.
 - Add a new AI seat to the list before its first job. That is a small PR like any other. Take no seat off the list, because merged PRs still name it.
 
 ## Known models
