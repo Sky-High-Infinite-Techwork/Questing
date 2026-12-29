@@ -6,7 +6,9 @@ import io
 import itertools
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -183,6 +185,23 @@ class SendTests(unittest.TestCase):
         self.assertEqual(ours, set(os.listdir(links)))
         for name in ours:
             self.assertEqual(os.readlink(os.path.join(links, name)), "../../.agents/skills/" + name)
+
+    def test_the_health_check_finds_only_unpinned_actions_from_outside_github(self):
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        with open(os.path.join(root, ".agents", "skills", "main-health-check", "SKILL.md"), encoding="utf-8") as fh:
+            command = re.search(r"pinned by commit: `([^`]+)`", fh.read()).group(1)
+        lines = ["permissions:", "  statuses: write", "steps:", "  - uses: actions/checkout@v6",
+                 "  - uses: someone/pinned@" + "a" * 40 + " # v1", "  - uses: someone/loose@v1",
+                 "  - name: Named", "    uses: someone/named@main"]
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, ".github", "workflows"))
+            for name in ("one.yml", "two.yml"):
+                with open(os.path.join(folder, ".github", "workflows", name), "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(lines if name == "one.yml" else lines[:5]) + "\n")
+            found = subprocess.run(["bash", "-c", command], cwd=folder, capture_output=True, text=True, check=False)
+        self.assertEqual(found.stderr, "")
+        self.assertEqual([line.split(":", 2)[:2] for line in found.stdout.splitlines()],
+                         [[".github/workflows/one.yml", "6"], [".github/workflows/one.yml", "8"]])
 
     def test_dot_label_already_on_is_left_alone(self):
         board = Board(labels=["wake:dot"])
