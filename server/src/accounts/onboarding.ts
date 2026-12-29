@@ -7,6 +7,7 @@ import type { PrismaClient } from "../../prisma/generated/client.ts";
 import { registerActions, type RegisteredActions } from "../actions/handlers.ts";
 import { refuse } from "../actions/refuse.ts";
 import { inTransaction } from "../actions/repeat/request.ts";
+import { readStanding } from "./standing/refuse-when-paused.ts";
 
 export function createOnboardingActions(db: PrismaClient): RegisteredActions {
   /** Null when the account closed right after the server checked who is asking. */
@@ -81,7 +82,15 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
         const isIdVerified = idVerifiedAt !== null;
         return {
           ok: true,
-          data: { accountId, firstName, town, findsWork, postsQuests, isIdVerified },
+          data: {
+            accountId,
+            firstName,
+            town,
+            findsWork,
+            postsQuests,
+            isIdVerified,
+            standing: await readStanding(db, accountId),
+          },
         };
       },
     },

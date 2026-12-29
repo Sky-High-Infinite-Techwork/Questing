@@ -27,6 +27,7 @@ type Answer = ActionResult<Action>;
 const passing: ReadonlySet<string> = new Set<CommonFailure>([
   "not_signed_in",
   "too_many_tries",
+  "account_closed",
   "server_error",
   "update_needed",
   "still_running",

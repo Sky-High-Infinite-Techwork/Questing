@@ -8,6 +8,8 @@ export type CommonFailure =
   | "not_found"
   | "bad_input"
   | "too_many_tries"
+  /** An admin closed this account, and it can only send what shared/standing.ts lists. Nothing ran. */
+  | "account_closed"
   | "server_error"
   /** The app is too old. Nothing ran. */
   | "update_needed"

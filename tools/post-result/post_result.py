@@ -14,7 +14,7 @@ built the PR, or when it cannot tell which seat built it.
 It never prints the token.
 
 Examples:
-  python3 tools/post-result/post_result.py lease  --pr 24 --role probe --sha <40-char sha> --seat grok --provider grok
+  python3 tools/post-result/post_result.py lease  --pr 24 --role probe --sha <40-char sha> --seat grok --provider grok --model grok-4.7 --proof setting
   python3 tools/post-result/post_result.py result --pr 24 --role probe --sha <40-char sha> --seat brother --provider human \
       --verdict pass --file findings.md
   python3 tools/post-result/post_result.py gate   --pr 24
@@ -73,6 +73,12 @@ FINAL_MODELS = {
     "grok": ("grok-4.7",),
     "human": ("human",),
     "openrouter": ("moonshotai/kimi-k3.1-pro", "minimax/minimax-m4", "z-ai/glm-5.4"),  # as in openrouter_review.py
+}
+# Owner settings that count as model proof when a run has no record of its own.
+# GPT: Vin's task setting, accepted by Skyy, Dec 27, 2026. Grok: Skyy's Grok setting, accepted Dec 28, 2026, 6:29 AM MT.
+SETTING_PROOF = {
+    "gpt": "gpt-6.3-astra",
+    "grok": "grok-4.7",
 }
 # Every model a builder or a checker may name: one id each, and the other ways it is written. Case, spaces, dots and a
 # leading "claude-" make no difference. Add a new model before its first job. Never remove one, and never move a short name
@@ -840,7 +846,7 @@ def results_for(comments, role, sha):
     return found
 
 
-def build_lease(role, sha, seat, provider, pr, risky, model=None):
+def build_lease(role, sha, seat, provider, pr, risky, model=None, proof=None):
     lines = [
         lease_marker(role, sha),
         "### Lease: %s on PR #%d" % (role, pr),
@@ -851,6 +857,8 @@ def build_lease(role, sha, seat, provider, pr, risky, model=None):
     ]
     if model:
         lines.append("Model: %s" % model)
+    if proof:
+        lines.append("Proof: %s" % proof)
     lines += [
         "Taken: %s" % utc_now(),
         "",
@@ -980,6 +988,25 @@ def check_top_model(a):
                       "must be done again on one. Nothing was posted." % (a.role, weak))
 
 
+def check_confirmed_model(a):
+    """Refuse a final review lease when the seat's model is not confirmed, before any review work starts."""
+    if a.role not in FINAL_ROLES:
+        return
+    if not a.model:
+        raise Refused("A final %s lease needs --model, so an unconfirmed model is refused before the review. "
+                      "Nothing was posted." % a.role)
+    proof = (getattr(a, "proof", None) or "").strip().lower()
+    if proof not in ("own", "setting"):
+        raise Refused("A final %s lease needs --proof own (this run's record) or --proof setting (the owner's "
+                      "setting). Nothing was posted." % a.role)
+    if proof == "setting":
+        allowed = SETTING_PROOF.get(a.provider)
+        if a.model != allowed:
+            raise Refused("The owner's setting counts as proof only for GPT (%s) and Grok (%s). This %s lease "
+                          "names %s. Nothing was posted."
+                          % (SETTING_PROOF["gpt"], SETTING_PROOF["grok"], a.provider, a.model))
+
+
 def review_slots(a, comments, builders, risky, posting=False):
     """Return competing leases and capacity for this role on this exact tip."""
     providers = builders[1]
@@ -1039,6 +1066,8 @@ def do_lease(a, token):
     builders = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
     into_main = base_ref(a.repo, a.pr, token) == "main"
     risky = bool(builders[3]) and into_main
+    if into_main and a.role in FINAL_ROLES:
+        check_confirmed_model(a)
     if a.model:
         check_model(a, builders, risky)
         if into_main:
@@ -1056,7 +1085,7 @@ def do_lease(a, token):
         raise Refused("The %s lease on %s is already held by %s. Skip this job, unless that lease is dead "
                       "(no update for 30 minutes), in which case say so on the PR first."
                       % (a.role, a.sha[:8], ", ".join(str(l["seat"]) for l in existing)))
-    body = build_lease(a.role, a.sha, a.seat, a.provider, a.pr, risky, a.model)
+    body = build_lease(a.role, a.sha, a.seat, a.provider, a.pr, risky, a.model, getattr(a, "proof", None))
     if a.dry_run:
         print(body)
         print("\nDry run. Nothing was posted.")
@@ -1142,6 +1171,21 @@ SPEED_AFTER_RE = re.compile(r"After: median ([0-9.]+) s over (\d+) runs")
 SPEED_BEFORE_SHA_RE = re.compile(r"Before: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{0,40})\)")
 SPEED_AFTER_SHA_RE = re.compile(r"After: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{7,40})\)")
 SPEED_MIN_RUNS = 3
+# One gain can't be timed locally: how long a job waits to be claimed. Such a PR says so on this line, and its speed-fix
+# issue stays open until the live number is under budget (Skyy, Dec 28, 2026). See "Speed proof" in the README.
+# Four spaces or a tab in front make a line an example in Markdown, so it doesn't count.
+OWN_LINE = r"^ {0,3}(?:[-*] {1,4})?"
+LIVE_PROOF_LINE = re.compile(OWN_LINE + r"speed proof[ \t]*:[ \t]*live\b(.*)$", re.I | re.M)
+LIVE_PROOF_FORM = "Speed proof: live, after <what has to be on first>"
+# The waits Skyy's yes covers. Adding another one needs its own yes.
+LIVE_STAGES = ("claim_wait_min",)
+MAX_PR_COMMITS = 250  # GitHub lists no more than this for one PR
+SPEED_ISSUE_TITLE = re.compile(r"Speed fix: (\w+) is over budget\b")  # how stage_metrics.py names them
+DECISION_LINK = re.compile(OWN_LINE + r"decision[ \t]*:[ \t]*https://github\.com/SkyyPlayz/Questing-Ops/blob/[0-9a-f]{40}/01-goals/"
+                           r"DECISIONS\.md(?:\?plain=1)?#L[1-9]\d*\s*$", re.I | re.M)
+# Hidden notes and code blocks. A fence closes only on a line of its own that is at least as long.
+NOT_SHOWN = re.compile(r"<!--.*?(?:-->|\Z)|^[ \t]*(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*\r?$|\Z)|<(pre|code)\b.*?(?:</\2>|\Z)",
+                       re.S | re.M | re.I)
 OK_CHECK_CONCLUSIONS = ("success", "skipped", "neutral")
 # The job in review-gate.yml that runs this gate. It can't wait for itself. Its answer is the review-gate status.
 GATE_JOB = "review-gate-run"
@@ -1155,8 +1199,10 @@ LOCAL_REF_RE = re.compile(
     r"(?:(?<![\w/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b)|(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))"
     r"|(?:\bGH-(\d+)\b)", re.I)
 # GitHub's own closing words, and "Part of", which is how a part PR names its job here.
-JOB_REF_RE = re.compile(r"\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|part\s+of(?:\s+issue)?)\b[\s:*_]*"
-                        r"((?:https://github\.com/|GH-|[\w.-]+/[\w.-]+#|#)[\w./-]*)", re.I)
+CLOSING_WORDS = r"fix(?:e[sd])?|close[sd]?|resolve[sd]?"
+REF_AFTER = r"\b(?:%s)\b[\s:*_]*((?:https://github\.com/|GH-|[\w.-]+/[\w.-]+#|#)[\w./-]*)"
+JOB_REF_RE = re.compile(REF_AFTER % (CLOSING_WORDS + r"|part\s+of(?:\s+issue)?"), re.I)
+CLOSING_REF_RE = re.compile(REF_AFTER % CLOSING_WORDS, re.I)
 
 
 LINKED_ISSUES_QUERY = """query($owner: String!, $name: String!, $pr: Int!, $closingAfter: String, $timelineAfter: String) {
@@ -1324,9 +1370,9 @@ def issue_refs(repo, body):
     return local_issue_refs(repo, MARKDOWN_LINK.sub(r" \1 ", body or ""))
 
 
-def job_refs(repo, body):
+def job_refs(repo, body, pattern=JOB_REF_RE):
     """Issues of this repo that a PR body says it finishes, or is part of. They can't be passed over as another job."""
-    refs = (m.group(1) for m in JOB_REF_RE.finditer(MARKDOWN_LINK.sub(r" \1 ", body or "")))
+    refs = (m.group(1) for m in pattern.finditer(MARKDOWN_LINK.sub(r" \1 ", body or "")))
     return sorted(set(n for ref in refs for n in local_issue_refs(repo, ref)))
 
 
@@ -1396,6 +1442,67 @@ def speed_proof_problems(comments, sha, base_shas=()):
     elif not any(base.startswith(b.group(1)) for base in base_shas if base):
         problems.append("speed-fix: the before benchmark was measured on %s, not on this PR's base (%s)"
                         % (b.group(1), ", ".join(base[:12] for base in base_shas if base)))
+    return problems
+
+
+def live_proof_line(pull):
+    """The PR body's 'Speed proof: live' line, or None. A line people can't see on the PR doesn't count."""
+    return LIVE_PROOF_LINE.search(NOT_SHOWN.sub("", pull.get("body") or ""))
+
+
+def live_proof_problems(repo, pr, pull, line, token):
+    """What still stops this PR from proving its speed live. Empty list means it may skip the local benchmark.
+
+    Only the benchmark is skipped. Every speed-fix issue the PR names or closes, in its body, title, commits or sidebar, has to
+    be a wait that can be proven live, open, and still open after the merge, because that issue is what holds the live proof.
+    """
+    problems = []
+    if not re.match(r"\W*after\s+\w", line.group(1), re.I):
+        problems.append("speed-fix: the live proof line must say what has to be on first, like '%s'" % LIVE_PROOF_FORM)
+    body = pull.get("body") or ""
+    if not DECISION_LINK.search(NOT_SHOWN.sub("", body)):
+        problems.append("speed-fix: a live proof needs a link to Skyy's yes, on a line of its own like 'Decision: <link>', to its line "
+                        "in Questing-Ops 01-goals/DECISIONS.md at a full commit")
+    texts = [pull.get("title") or "", body]
+    commits = plain_list("/repos/%s/pulls/%d/commits?" % (repo, pr), "commits on this PR", token)
+    if len(commits) >= MAX_PR_COMMITS:
+        raise Refused("GitHub lists only the first %d commits of PR #%d, so the rest can't be checked for the speed issues they "
+                      "name. Gate not ready." % (MAX_PR_COMMITS, pr))
+    for commit in commits:
+        try:
+            texts.append(commit["commit"]["message"] or "")
+        except (KeyError, TypeError):
+            raise Refused("GitHub sent a commit on PR #%d that could not be read. Gate not ready." % pr)
+    closed = set(linked_job_issues(repo, pr, token)[0] or [])  # also sees an issue linked in the sidebar
+    named = set()
+    for text in texts:
+        closed |= set(job_refs(repo, text, CLOSING_REF_RE))
+        named |= set(local_issue_refs(repo, text)) | set(job_refs(repo, text))
+    issues = []
+    for num in sorted(named | closed):
+        try:
+            issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
+        except Refused as err:
+            if is_gone(err):
+                continue
+            raise Refused("Could not read linked issue #%d to check the live speed proof (%s). Gate not ready." % (num, err))
+        if "speed-fix" in label_names(issue) and "pull_request" not in issue:
+            issues.append((num, issue))
+    in_body = local_issue_refs(repo, NOT_SHOWN.sub("", body))
+    if not any(num in in_body for num, _ in issues):
+        problems.append("speed-fix: a live proof must name its speed-fix issue in the PR body, like 'Part of #N'. That issue holds "
+                        "the live proof")
+    for num, issue in issues:
+        stage = SPEED_ISSUE_TITLE.match(issue.get("title") or "")
+        if not stage or stage.group(1) not in LIVE_STAGES:
+            problems.append("speed-fix: #%d needs the benchmark. Only %s can be proven live"
+                            % (num, ", ".join(LIVE_STAGES)))
+        if issue.get("state") != "open":
+            problems.append("speed-fix: #%d is not open. It has to stay open until its live number is under budget" % num)
+        if num in closed:
+            problems.append("speed-fix: merging this PR would close #%d, which has to stay open until its live number is under "
+                            "budget. Write 'Part of #%d', and give this PR a job issue of its own to finish. Look in the "
+                            "title, the body, the commit messages and the sidebar" % (num, num))
     return problems
 
 
@@ -1698,8 +1805,15 @@ def look_at_gate(a, token):
         if any(f.startswith(".github/workflows/") for f in files):
             print("workflows: this PR changes them, so read that part of the diff before you trust a green check")
     if is_speed_fix(a.repo, pull, token):
-        speed = speed_proof_problems(comments, sha, base_commits(a.repo, pull, token)) + ci_problems(a.repo, sha, token, base)
-        print("speed-fix: %s" % ("benchmark proof and CI ok" if not speed else "; ".join(speed)))
+        live = live_proof_line(pull)
+        if live:
+            speed = live_proof_problems(a.repo, a.pr, pull, live, token)
+        else:
+            speed = speed_proof_problems(comments, sha, base_commits(a.repo, pull, token))
+        speed += ci_problems(a.repo, sha, token, base)
+        proven = ("live proof line and CI ok. Nothing was timed: open the decision link and check that it covers this job. The "
+                  "speed-fix issue stays open until its live number is under budget" if live else "benchmark proof and CI ok")
+        print("speed-fix: %s" % (proven if not speed else "; ".join(speed)))
         problems.extend(speed)
     if into_main:  # everything above has to be about one commit
         now = get_pull(a.repo, a.pr, token)
@@ -1740,6 +1854,8 @@ def main(argv=None):
     p.add_argument("--provider", choices=PROVIDERS, help="claude, gpt, grok, human or openrouter")
     p.add_argument("--model", help="the model you used, in full, like claude-fable-5-2. A final check needs a top model. "
                    "Use 'human' if you are a person")
+    p.add_argument("--proof", choices=("own", "setting"),
+                   help="how the model is confirmed. own: this run's record. setting: GPT's or Grok's owner setting")
     p.add_argument("--final", action="store_true", help="this is the full check of a PR into main. A critic, shield or probe pass there needs it")
     p.add_argument("--verdict", choices=VERDICTS, help="required for result")
     p.add_argument("--file", help="markdown file with the findings, added under the result")

@@ -10,8 +10,13 @@ const oneOffer = z.object({ offerId: id });
 const questNow = oneQuest.extend({ status: questStatus });
 const newOffer = oneQuest.extend({ note: words(500).nullable() });
 
-/** What can stop a worker from taking a quest. The first two open their own screens. */
-const cannotTake = ["id_not_verified", "background_check_needed", "quest_closed"] as const;
+/** What can stop a worker from taking a quest. All but the last open their own screens. */
+const cannotTake = [
+  "id_not_verified",
+  "account_paused",
+  "background_check_needed",
+  "quest_closed",
+] as const;
 
 export const applyToQuest = defineAction({
   input: newOffer,
@@ -43,7 +48,7 @@ export const hire = defineAction({
     amountCents: cents.min(1).nullable(),
   }),
   output: questNow,
-  failures: ["offer_gone", "price_changed", "already_booked", "hold_failed"],
+  failures: ["account_paused", "offer_gone", "price_changed", "already_booked", "hold_failed"],
 });
 
 export const declineOffer = defineAction({
@@ -84,14 +89,20 @@ export const listOffers = defineAction({
   failures: [],
 });
 
-/** Tells others someone is on the way. It does not claim the quest. */
+/**
+ * Tells others someone is on the way. It does not claim the quest. It is for first-come quests, where
+ * nobody is booked yet, so a pause always refuses it and never stops someone who is booked.
+ */
 export const markOnMyWay = defineAction({
   input: oneQuest.extend({ from: position }),
   output: oneQuest.extend({ arrivesAt: moment }),
-  failures: ["id_not_verified", "quest_closed"],
+  failures: ["id_not_verified", "account_paused", "quest_closed"],
 });
 
-/** Checks the worker is there and starts the job. On a first-come quest this is the claim. */
+/**
+ * Checks the worker is there and starts the job. On a first-come quest this is the claim, and only
+ * then can the answer be "account_paused". A paused worker still starts a job they were booked for.
+ */
 export const startQuest = defineAction({
   input: oneQuest.extend({
     /** Proves nothing by itself, because it doesn't say how exact or how old it is. */

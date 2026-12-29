@@ -151,10 +151,12 @@ class FakeGitHub:
                 for n, other in self.merged_prs.items()], path)
         if method == "GET" and path.rsplit("/pulls/", 1)[-1] in map(str, self.merged_prs):
             return self.merged_prs[int(path.rsplit("/", 1)[1])]
+        if method == "GET" and "/pulls/24/commits?" in path:
+            return self.page([{"commit": {"message": m}} for m in getattr(self, "messages", ["Do it"])], path)
         if method == "GET" and "/pulls/" in path:
             return {"head": {"sha": self.head, "ref": self.branch, "label": "a:" + self.branch, "repo": {"id": 1}},
                     "created_at": "2026-12-27T10:00:00Z", "state": self.state, "merged": self.merged,
-                    "body": self.body,
+                    "body": self.body, "title": getattr(self, "title", "A change"),
                     "base": {"ref": self.base, "sha": getattr(self, "base_sha", "b" * 40)},
                     "changed_files": len(self.files), "labels": [{"name": n} for n in self.labels]}
         if method == "GET" and "/check-runs" in path:
@@ -246,8 +248,11 @@ def with_lease(fake, role, seat, provider):
     return fake
 
 
-def L(role, seat, provider, sha=HEAD):
-    return ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
+def L(role, seat, provider, sha=HEAD, model=None, proof="own"):
+    args = ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
+    if role in pr.FINAL_ROLES:
+        args += ["--model", model or top_model(seat, provider), "--proof", proof]
+    return args
 
 
 def R(role, seat, provider, verdict, sha=HEAD, model=None, final=True):
@@ -680,12 +685,36 @@ class Tests(unittest.TestCase):
               ("grok", "grok-4.7-high-fast", False), ("human", "gpt-6.3-astra", False),
               ("claude", "claude-opus-5-6", False), ("claude", "fable", False), ("claude", "made-up", False))
 
+    def test_unconfirmed_model_is_refused_before_a_final_lease(self):
+        fake = FakeGitHub()
+        code, _, err = run(fake, "lease", "--pr", "24", "--role", "critic", "--sha", HEAD,
+                           "--seat", "grok", "--provider", "grok")
+        self.assertEqual(code, 1)
+        self.assertIn("unconfirmed model", err)
+        self.assertEqual(fake.posted, [])
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "grok", "grok", model="grok-4"))
+        self.assertEqual(code, 1)
+        self.assertIn("not a model this tool knows", err)
+        self.assertEqual(fake.posted, [])
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "claude-3", "claude", proof="setting"))
+        self.assertEqual(code, 1)
+        self.assertIn("owner's setting counts as proof only for GPT", err)
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "grok", "grok", proof="setting"))
+        self.assertEqual(code, 0, err)
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("probe", "dot", "gpt", proof="setting"))
+        self.assertEqual(code, 0, err)
+        self.assertIn("Proof: setting", fake.posted[0]["body"])
+
     def test_only_a_top_model_can_take_or_post_a_final_check(self):
         for provider, model, good in self.MODELS:
             for role in pr.GATE_ROLES:
                 with self.subTest(provider=provider, model=model, role=role):
                     fake = FakeGitHub()
-                    code, _, err = run(fake, *(L(role, "checker-1", provider) + ["--model", model]))
+                    code, _, err = run(fake, *L(role, "checker-1", provider, model=model))
                     self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
                     known = pr.known_model(model, (provider,))
                     if not good:
@@ -1888,6 +1917,141 @@ class Tests(unittest.TestCase):
                            "gate", "--pr", "24")
         self.assertEqual(code, 1, out)
         self.assertIn("full-checks test job did not run and pass", out)
+
+    DECISION = "https://github.com/SkyyPlayz/Questing-Ops/blob/%s/01-goals/DECISIONS.md#L413" % ("c" * 40)
+    LIVE = "\nFixes #12\nPart of #19\nSpeed proof: live, after the dispatcher\nDecision: " + DECISION
+    CLAIM_WAIT = {"number": 19, "state": "open", "labels": [{"name": "speed-fix"}],
+                  "title": "Speed fix: claim_wait_min is over budget (median 95.3 vs 30)"}
+
+    def live_gate(self, extra=None, issue=None, title="A change", messages=("Do it",), links=(12,), comments=None,
+                  checks=None, issues=None, base="section/posting", files=None, github=FakeGitHub):
+        """The gate on a PR that finishes job 12 and is part of speed-fix issue 19."""
+        claim = {"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
+                 "author_association": "OWNER"}
+        fake = github(body=BODY + (self.LIVE if extra is None else extra), base=base, files=files,
+                      issues={12: {"labels": []}, 19: dict(self.CLAIM_WAIT, **(issue or {})), **(issues or {})},
+                      issue_comments={12: [claim]}, comments=comments, checks=self.OK_CHECKS if checks is None else checks)
+        fake.title, fake.messages, fake.links = title, list(messages), list(links)
+        code, out, err = run(fake, "gate", "--pr", "24")
+        return code, out + err
+
+    def test_live_speed_proof_skips_only_the_benchmark(self):
+        code, out = self.live_gate()
+        self.assertEqual(code, 0, out)
+        self.assertIn("speed-fix: live proof line and CI ok", out)
+        code, out = self.live_gate(self.LIVE.replace("Speed proof: live, after the dispatcher\n", ""))
+        self.assertEqual(code, 1, out)
+        self.assertIn("no before and after benchmark", out)
+        for checks in ([], [dict(self.OK_CHECKS[0], conclusion="failure")], [dict(self.OK_CHECKS[0], status="in_progress")]):
+            code, out = self.live_gate(checks=checks)
+            self.assertEqual(code, 1, out)
+            self.assertIn("speed-fix: ", out)
+
+    def test_live_speed_proof_into_main_still_needs_every_review(self):
+        passes = [result_comment(i, role, HEAD, "grok", "grok", "pass") for i, role in enumerate(pr.GATE_ROLES, 1)]
+        self.assertEqual(self.live_gate(base="main", comments=passes)[0], 0)
+        for i, role in enumerate(pr.GATE_ROLES):
+            code, out = self.live_gate(base="main", comments=passes[:i] + passes[i + 1:])
+            self.assertEqual(code, 1, out)
+            self.assertIn("- %s: needs 1 pass" % role, out)
+        code, out = self.live_gate(base="main", comments=passes, files=["tools/post-result/post_result.py"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("- critic: needs 2 pass", out)
+        self.assertEqual(self.live_gate(base="main", comments=passes, checks=[dict(self.OK_CHECKS[0], name="soft-checks")])[0], 1)
+        builder = [result_comment(i, role, HEAD, "claude-2", "claude", "pass") for i, role in enumerate(pr.GATE_ROLES, 1)]
+        self.assertEqual(self.live_gate(base="main", comments=builder)[0], 1)
+
+    def test_live_speed_proof_refused_when_a_command_can_time_it(self):
+        for title in ("Speed fix: ci_min is over budget (median 59 vs 15)", "Speed fix: build_min is over budget",
+                      "Speed fix: review_rounds is over budget", "Speed fix: review_wait_min is over budget",
+                      "Speed fix: queue_wait_min is over budget", "Make claim_wait_min shorter", "", None):
+            code, out = self.live_gate(issue={"title": title})
+            self.assertEqual(code, 1, (title, out))
+            self.assertIn("#19 needs the benchmark", out)
+        ci = dict(self.CLAIM_WAIT, number=20, title="Speed fix: ci_min is over budget (median 59 vs 15)")
+        # One live wait doesn't cover the other issue, wherever the PR names it.
+        for change in ({"extra": self.LIVE + "\nPart of #20"}, {"links": (12, 20)}, {"title": "Part of #20"},
+                       {"messages": ["One", "Two\n\nCloses #20"]}, {"messages": ["Part of #20"]},
+                       {"title": "Speed up CI (#20)"}, {"messages": ["Improve CI for #20"]}, {"messages": ["One\n\nSee GH-20"]},
+                       {"messages": ["See https://github.com/%s/issues/20" % pr.DEFAULT_REPO]}, {"messages": ["Fixes#20"]}, {"messages": ["Part of#20"]}):
+            code, out = self.live_gate(issues={20: ci}, **change)
+            self.assertEqual(code, 1, (change, out))
+            self.assertIn("#20 needs the benchmark", out)
+        code, out = self.live_gate(issues={20: ci}, title="Like other/repo#20", messages=["As in https://github.com/other/repo/issues/20"])
+        self.assertEqual(code, 0, out)  # another repo's issue
+
+    def test_live_speed_proof_keeps_its_issue_open(self):
+        self.assertIn("#19 is not open", self.live_gate(issue={"state": "closed"})[1])
+        url = "https://github.com/%s/issues/19" % pr.DEFAULT_REPO
+        for change in ({"extra": self.LIVE.replace("Part of #19", "Closes #19")}, {"extra": self.LIVE + "\nIt resolves " + url},
+                       {"title": "Fix #19"}, {"messages": ["One"] * 100 + ["Two\n\nFixes: #19"]}, {"links": (12, 19)}):
+            code, out = self.live_gate(**change)
+            self.assertEqual(code, 1, (change, out))
+            self.assertIn("would close #19", out)
+
+    def test_live_speed_proof_needs_its_line_its_decision_and_its_issue(self):
+        line = "Speed proof: live, after the dispatcher"
+        for old, new, want in (
+                (line, "Speed proof: live", "must say what has to be on first"),
+                (line, "Speed proof: live, after", "must say what has to be on first"),
+                (self.DECISION, "Skyy said yes", "needs a link to Skyy's yes"),
+                (self.DECISION, self.DECISION.replace("c" * 40, "main"), "needs a link to Skyy's yes"),
+                (self.DECISION, self.DECISION.split("#")[0], "needs a link to Skyy's yes"),
+                (self.DECISION, "<!-- %s -->" % self.DECISION, "needs a link to Skyy's yes"),
+                (line, "<!-- %s -->" % line, "no before and after benchmark"),
+                (line, "<!--\n%s\n-->" % line, "no before and after benchmark"),
+                (line, "```\n%s\n```" % line, "no before and after benchmark"),
+                (line, "````\n```\n%s\n````" % line, "no before and after benchmark"),
+                (line, "```\n```text\n%s\n```" % line, "no before and after benchmark"),
+                (line, "```\n    ```\n%s\n```" % line, "no before and after benchmark"),
+                (line, "<pre>\n%s\n</pre>" % line, "no before and after benchmark"),
+                (line, "\n    " + line, "no before and after benchmark"),
+                (line, "\n\t" + line, "no before and after benchmark"),
+                (line, "\n-     " + line, "no before and after benchmark"),
+                (line, "> " + line, "no before and after benchmark"),
+                ("Decision: " + self.DECISION, "\n    Decision: " + self.DECISION, "needs a link to Skyy's yes"),
+                ("Decision: " + self.DECISION, "An example is " + self.DECISION, "needs a link to Skyy's yes"),
+                (line, "This has no `%s` line" % line, "no before and after benchmark"),
+                ("Part of #19", "Speed-fix: yes", "must name its speed-fix issue")):
+            code, out = self.live_gate(self.LIVE.replace(old, new))
+            self.assertEqual(code, 1, (new, out))
+            self.assertIn(want, out)
+        code, out = self.live_gate(self.LIVE.replace("Part of #19", "Speed-fix: yes"), messages=["Part of #19"])
+        self.assertEqual(code, 1, out)  # a commit alone doesn't name it
+        self.assertIn("must name its speed-fix issue in the PR body", out)
+        self.assertIn("must name its speed-fix issue in the PR body",
+                      self.live_gate(self.LIVE.replace("Part of #19", "<!-- Part of #19 -->"))[1])
+
+    def test_live_speed_proof_reads_the_lines_the_way_people_write_them(self):
+        for extra in (self.LIVE.replace("\n", "\r\n") + "\r\n", self.LIVE.replace("\nSpeed", "\n- Speed").replace("\nDecision", "\n- Decision"),
+                      "\n```\nnpm test\n```" + self.LIVE + "\n<!-- a note -->"):
+            code, out = self.live_gate(extra)
+            self.assertEqual(code, 0, (extra, out))
+
+    def test_live_speed_proof_is_never_ready_on_an_answer_it_could_not_read(self):
+        class NoCommits(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                return {} if "/pulls/24/commits?" in path else super().__call__(method, path, token, body)
+
+        class BadCommit(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                return [{}] if "/pulls/24/commits?" in path else super().__call__(method, path, token, body)
+        for change in ({"github": NoCommits}, {"github": BadCommit}, {"messages": ["One"] * pr.MAX_PR_COMMITS}):
+            code, out = self.live_gate(**change)
+            self.assertEqual(code, 1, out)
+            self.assertNotIn("Gate: ready", out)
+        self.assertEqual(self.live_gate(messages=["One"] * (pr.MAX_PR_COMMITS - 1))[0], 0)
+
+    def test_speed_issues_have_the_title_the_live_proof_reads(self):
+        path = os.path.join(HERE, "..", "stage-metrics", "stage_metrics.py")
+        found = importlib.util.spec_from_file_location("stage_metrics", path)
+        metrics = importlib.util.module_from_spec(found)
+        found.loader.exec_module(metrics)
+        metrics.api = lambda *call: []
+        self.assertLessEqual(set(pr.LIVE_STAGES), set(metrics.STAGE_HINTS))
+        for stage in metrics.STAGE_HINTS:
+            made = metrics.maybe_open_speed_issue("o/r", "t", {"over_budget": [(2.0, stage, 60, 30, 2)], "window": 10}, dry_run=True)
+            self.assertEqual(pr.SPEED_ISSUE_TITLE.match(made["title"]).group(1), stage)
 
     def test_a_deleted_issue_is_no_speed_fix_link(self):
         for gone, answer in ((404, False), (410, False), (502, "Could not read linked issue #19")):

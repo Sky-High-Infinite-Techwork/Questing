@@ -27,12 +27,14 @@ const safety = ["checkIn", "reportAccident", "sendSilentPanic", "startTripShare"
 
 const openToAnyone = [
   // Signing up, signing in and your own account.
+  "appealClosing",
   "deleteAccount",
   "finishIdCheck",
   "finishOnboarding",
   "joinWaitlist",
   "loadFlags",
   "loadMyAccount",
+  "loadMyStanding",
   "logIn",
   "requestDataExport",
   "requestLogInCode",
@@ -40,6 +42,7 @@ const openToAnyone = [
   "signOut",
   "signUp",
   "startIdCheck",
+  "tellYourSide",
   // Your own profile, settings, files and maps.
   "addTool",
   "deleteArea",
