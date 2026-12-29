@@ -67,7 +67,10 @@ function makeWorld(db: Database) {
     return (await (await answerAction(request, name, setup)).json()) as Answer;
   }
 
-  const newestCode = () => texts.at(-1)?.code ?? assert.fail("No code was texted");
+  const newestCode = () => {
+    const text = texts.at(-1);
+    return text && "code" in text ? text.code : assert.fail("No code was texted");
+  };
   return {
     db,
     send,
