@@ -270,6 +270,7 @@ class FakeGitHub:
         self.lost = None  # (a piece of a path, the error that breaks the connection there)
         self.calls_left = 5000
         self.reads = []
+        self.history = {28: [{"event": "committed", "committer": {"date": ago(600)}}]}
 
     def api(self, method, path, token, body=None):
         if method == "GET" and path != "/rate_limit":  # GitHub doesn't count that one
@@ -308,6 +309,8 @@ class FakeGitHub:
                 change, self.after_list = self.after_list, None
                 change()
             return listed
+        if "/timeline?" in path:
+            return self.history.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if "/events?" in path:
             return self.events.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if path.endswith("/pulls/28"):
@@ -334,12 +337,15 @@ class FakeGitHub:
     def age(self, minutes):
         """Let time pass: everything on this GitHub gets this much older."""
         def older(item):
-            for key in ("created_at", "updated_at"):
+            for key in ("created_at", "updated_at", "submitted_at", "merged_at", "date"):
                 if item.get(key):
                     at = dispatch.pr.parse_time(item[key]) - timedelta(minutes=minutes)
                     item[key] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
+            for inner in ([item["committer"]] if "committer" in item else []) + item.get("comments", []):
+                older(inner)
 
-        for group in [self.pulls, self.closed, self.issues] + list(self.comments.values()) + list(self.events.values()):
+        for group in [self.pulls, self.closed, self.issues] + [
+                g for kind in (self.comments, self.events, self.history) for g in kind.values()]:
             for item in group:
                 older(item)
 
@@ -468,6 +474,12 @@ class MainTests(unittest.TestCase):
                                   "labels": [{"name": n} for n in ["claimed", "orch:dot"] + list(extra)]},
                                  **changes)]
 
+    def push(self, minutes):
+        """The team pushes a commit to pull request 28."""
+        self.fake.history[28].append({"event": "committed", "committer": {"date": ago(minutes)}})
+        for pull in self.fake.pulls:
+            pull["updated_at"] = ago(minutes)
+
     def run_main(self):
         """Run once. Returns the jobs that got a notice, and checks that nothing but notices was written."""
         before = copy.deepcopy([i["labels"] for i in self.fake.issues])
@@ -522,7 +534,8 @@ class MainTests(unittest.TestCase):
                 self.fake.events[12] = [{"event": "assigned", "created_at": ago(150)}]
                 self.fake.issues[0]["updated_at"] = ago(150)
             if what == "pull":
-                self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(150))]
+                self.fake.pulls = [self.pull(body="Fixes #12")]
+                self.push(150)
             self.assertEqual(self.run_main(), [12], what)
             self.assertEqual(self.run_main(), [], what)
 
@@ -550,16 +563,17 @@ class MainTests(unittest.TestCase):
         for base in ("main", "section/accounts"):
             where = {"ref": base, "repo": {"full_name": dispatch.pr.DEFAULT_REPO}}
             self.stuck()
-            self.fake.pulls = [self.pull(body="Fixes #12", base=where, draft=True, updated_at=ago(5))]
+            self.fake.pulls = [self.pull(body="Fixes #12", base=where, draft=True)]
+            self.push(5)
             self.assertEqual(self.run_main(), [], base)
-            self.fake.pulls[0]["updated_at"] = ago(180)
+            self.fake.history[28].pop()
             self.assertEqual(self.run_main(), [12], base)
             self.fake.comments = {}
 
     def test_a_pull_request_that_moves_during_the_run_counts_as_work(self):
         self.stuck()
         self.fake.pulls = [self.pull(body="Fixes #12", draft=True, updated_at=ago(180))]
-        self.fake.after_list = lambda: self.fake.pulls[0].update(updated_at=ago(0))
+        self.fake.after_list = lambda: self.push(0)
         self.assertEqual(self.run_main(), [])
 
     def test_a_pull_request_that_moves_right_after_the_notice_keeps_the_claim(self):
@@ -569,7 +583,7 @@ class MainTests(unittest.TestCase):
 
         def post(repo, number, token, body):
             result = old(repo, number, token, body)
-            self.fake.pulls[0]["updated_at"] = ago(0)
+            self.push(0)
             return result
 
         dispatch.pr.post_comment = post
@@ -602,14 +616,15 @@ class MainTests(unittest.TestCase):
             self.fake.comments = {}
             self.stuck()
             self.comment(170, "Handoff note\n" + line)
-            pull = self.pull(body="No job named", draft=True, updated_at=ago(5))
+            pull = self.pull(body="No job named", draft=True)
             pull["head"]["ref"] = "work"
             self.fake.pulls = [pull]
+            self.push(5)
             self.assertEqual(self.run_main(), [], line)
 
     def test_a_merge_counts_as_work(self):
         self.stuck()
-        self.fake.closed = [self.pull(body="Fixes #12", state="closed", updated_at=ago(30))]
+        self.fake.closed = [self.pull(body="Fixes #12", state="closed", updated_at=ago(30), merged_at=ago(30))]
         self.assertEqual(self.run_main(), [])
 
     def test_an_edited_handoff_note_counts_as_work(self):
@@ -626,8 +641,9 @@ class MainTests(unittest.TestCase):
         self.assertEqual(self.run_main(), [12])
 
     def test_a_read_that_fails_reports_nothing(self):
-        for path in ("/events?", "/pulls?state=closed", "/pulls?state=open&per_page", "/issues/12", "labels=claimed"):
+        for path in ("/events?", "/pulls?state=closed", "/pulls?state=open&per_page", "/issues/12", "labels=claimed", "/timeline?"):
             self.fake.comments = {}
+            self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(180))]
             self.stuck()
             self.fake.fail = path
             self.assertEqual(self.run_main(), [], path)
@@ -640,8 +656,8 @@ class MainTests(unittest.TestCase):
         self.comment(100, "me too", author_association="NONE")
         issue, comments = self.fake.issues[0], self.fake.comments[12]
         now = datetime.now(timezone.utc)
-        self.assertFalse(dispatch.nothing_to_report(issue, comments, [], now))
-        self.assertIsNone(dispatch.stuck_notice(issue, comments, [], [], now))
+        self.assertFalse(dispatch.nothing_to_report(issue, comments, [], None, now))
+        self.assertIsNone(dispatch.stuck_notice(issue, comments, [], [], None, now))
         self.assertEqual(self.run_main(), [])
 
     def test_outside_comments_never_hold_off_or_repeat_a_notice_over_72_hours(self):
@@ -660,6 +676,89 @@ class MainTests(unittest.TestCase):
                     told.append(minute)
                 self.fake.age(15)
             self.assertEqual(told, [120, 42 * 60], every)  # once per quiet spell, 2 hours in
+
+    def test_a_pull_request_moves_the_clock_only_with_team_work_over_72_hours(self):
+        """An outsider comments on the linked pull request, which moves its updated time. The team pushes once."""
+        for every in (0, 60, 180):
+            self.fake.comments = {}
+            self.stuck(updated_at=ago(0), created_at=ago(0))
+            self.fake.pulls = [self.pull(body="Fixes #12", created_at=ago(0), updated_at=ago(0))]
+            self.fake.history[28] = [{"event": "committed", "committer": {"date": ago(0)}}]
+            told = []
+            for minute in range(0, 72 * 60, 15):
+                if every and minute % every == 0:
+                    self.fake.history[28].append({"event": "commented", "author_association": "NONE",
+                                                  "created_at": ago(0), "updated_at": ago(0), "body": "any news?"})
+                    self.fake.pulls[0]["updated_at"] = ago(0)
+                if minute == 40 * 60:
+                    self.push(0)
+                if self.run_main():
+                    told.append(minute)
+                self.fake.age(15)
+            self.assertEqual(told, [120, 42 * 60], every)
+
+    def test_only_verified_work_on_a_pull_request_counts(self):
+        at = ago(5)
+        work = [{"event": "commented", "author_association": "MEMBER", "created_at": at, "body": "Fixed"},
+                {"event": "commented", "author_association": "MEMBER", "created_at": ago(300), "updated_at": at},
+                {"event": "reviewed", "author_association": "COLLABORATOR", "submitted_at": at},
+                {"event": "line-commented", "comments": [{"author_association": "MEMBER", "created_at": at}]},
+                {"event": "committed", "committer": {"date": at}},
+                {"event": "committed", "committer": {"date": ago(-600)}}]
+        work += [{"event": name, "created_at": at} for name in dispatch.WORK_EVENTS]
+        other = [{"event": "commented", "author_association": "NONE", "created_at": at, "updated_at": at},
+                 {"event": "reviewed", "author_association": "NONE", "submitted_at": at},
+                 {"event": "line-commented", "comments": [{"author_association": "NONE", "created_at": at}]}]
+        other += [{"event": name, "created_at": at} for name in
+                  ("cross-referenced", "referenced", "mentioned", "subscribed", "renamed", "comment_deleted")]
+        for item, told in [(item, []) for item in work] + [(item, [12]) for item in other]:
+            self.fake.comments = {}
+            self.stuck()
+            self.fake.pulls = [self.pull(body="Fixes #12", updated_at=at)]
+            self.fake.history[28] = [{"event": "committed", "committer": {"date": ago(600)}}, item]
+            self.assertEqual(self.run_main(), told, item)
+
+    def test_an_old_pull_request_does_not_hide_work_on_a_newer_one(self):
+        self.stuck()
+        self.comment(300)
+        self.fake.pulls = [self.pull(number=29, body="Fixes #12", updated_at=ago(500)), self.pull(body="Fixes #12")]
+        self.fake.history[29] = [{"event": "committed", "committer": {"date": ago(500)}}]
+        self.fake.history[28].append({"event": "committed", "committer": {"date": ago(5)}})
+        self.fake.pulls[1]["updated_at"] = ago(5)
+        self.assertEqual(self.run_main(), [])
+
+    def test_a_commit_dated_in_the_future_does_not_hold_off_a_notice(self):
+        self.stuck()
+        self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(180))]
+        self.fake.history[28] = [{"event": "committed", "committer": {"date": ago(-6000)}}]
+        self.assertEqual(self.run_main(), [12])
+
+    def test_an_outsider_naming_the_job_is_not_work(self):
+        self.stuck(updated_at=ago(5))
+        self.fake.events[12] = [{"event": name, "created_at": ago(5)} for name in ("referenced", "renamed", "mentioned")]
+        self.assertEqual(self.run_main(), [12])
+
+    def test_an_empty_pull_request_history_is_a_failed_read(self):
+        self.stuck()
+        self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(5))]
+        self.fake.history = {}
+        self.assertEqual(self.run_main(), [])
+
+    def test_a_pull_request_history_is_read_only_when_it_could_matter(self):
+        def reads():
+            self.fake.reads.clear()
+            self.run_main()
+            return len([path for path in self.fake.reads if "/timeline" in path])
+
+        self.stuck()
+        self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(180))]
+        self.assertEqual(reads(), 1)  # the full read uses the same answer
+        self.fake.age(180)
+        self.assertEqual(reads(), 0)  # nothing on it is newer than the notice
+        self.fake.comments = {}
+        self.stuck()
+        self.comment(150)
+        self.assertEqual(reads(), 0)  # nothing on it is newer than the check-in
 
     def test_a_reported_or_held_job_skips_the_full_read(self):
         self.stuck()

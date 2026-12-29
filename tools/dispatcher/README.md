@@ -29,6 +29,7 @@ GitHub counts calls per account, not per token, and a normal account gets 5,000 
 | Every run | 3 |
 | Each ready pull request into main | 2 |
 | Scheduled runs only: the claimed jobs | 1 for the list and 2 for the pull requests, then 1 for each job that is not on hold |
+| Scheduled runs only: a linked pull request that changed since the job's last known work | 1 more, or 1 for each 100 things that happened on it |
 | Scheduled runs only: a job that needs the full read | 5 more |
 | An ask, sent or refused | about 15 to 50, more for a big pull request |
 

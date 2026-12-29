@@ -46,8 +46,10 @@ USAGE_RE = re.compile(r"Grok,\s*weekly[^|]*\|\s*([0-9]+(?:\.[0-9]+)?)\s*%", re.I
 STUCK_MARK = "<!-- questing-stuck -->"
 # Posting a notice moves the job's own updated time. A move later than this is something else, so it is looked at.
 NOTICE_SECONDS = 60
-# Watching or mentioning a job is not work on it.
-QUIET_EVENTS = ("mentioned", "subscribed", "unsubscribed")
+# Only these events are work. Anyone can cause the others, for example by naming the job, or by renaming one they opened.
+WORK_EVENTS = ("assigned", "unassigned", "labeled", "unlabeled", "milestoned", "demilestoned", "merged",
+               "ready_for_review", "convert_to_draft", "review_requested", "review_request_removed", "review_dismissed",
+               "head_ref_force_pushed", "base_ref_changed", "added_to_merge_queue", "removed_from_merge_queue")
 # The token shares its hourly GitHub calls with everything else its account does, so the last ones are left alone.
 CALLS_LEFT_FOR_OTHERS = 1000
 # A refused ask costs up to about 50 reads. It waits this long, then twice as long each time, up to the longest wait.
@@ -343,22 +345,48 @@ def last_notice(comments):
     return newest(pr.parse_time(c.get("created_at")) for c in comments if is_notice(c))
 
 
-def last_move(issue, comments, events, pulls):
+def work_times(items):
+    """When the team did each of these things. Takes comments, reviews, commits and events, and leaves out the rest.
+
+    A GitHub "updated" time on a job or a pull request is never proof of work, because anyone's comment moves it.
+    """
+    found = []
+    for item in items:
+        event = item.get("event", "commented")  # a plain comment list names no event
+        if event == "commented" and pr.trusted(item) and not is_notice(item):
+            found += [item.get("created_at"), item.get("updated_at")]
+        elif event == "reviewed" and pr.trusted(item):
+            found.append(item.get("submitted_at"))
+        elif event == "line-commented":
+            found += [c.get("created_at") for c in item.get("comments") or [] if pr.trusted(c)]
+        elif event == "committed":  # only the team can push to a linked pull request
+            found.append((item.get("committer") or {}).get("date"))
+        elif event in WORK_EVENTS:
+            found.append(item.get("created_at"))
+    return [pr.parse_time(at) for at in found]
+
+
+def last_move(issue, comments, events, pulls, history):
     """When somebody on the team last did something on this job or its pull requests.
 
-    The job's own updated time is never used, because anyone's comment moves it.
+    history(pull) reads what happened on one pull request. Its updated time only says whether that read is worth it:
+    nothing on a pull request is newer than its updated time. So one that has not changed since the last known work, or
+    since the last notice, is not read.
     """
-    moved = [pr.parse_time(issue.get("created_at"))]
-    moved += [pr.parse_time(c.get(key)) for c in comments if pr.trusted(c) and not is_notice(c)
-              for key in ("created_at", "updated_at")]
-    moved += [pr.parse_time(e.get("created_at")) for e in events if e.get("event") not in QUIET_EVENTS]
-    moved += [pr.parse_time(pull.get("updated_at")) for pull in linked_pulls(issue.get("number"), comments, pulls)]
-    return newest(moved)
+    last = newest([pr.parse_time(issue.get("created_at"))] + work_times(comments) + work_times(events))
+    linked = [(pr.parse_time(pull.get("updated_at")), pull) for pull in linked_pulls(issue.get("number"), comments, pulls)]
+    for changed, pull in sorted((pair for pair in linked if pair[0]), key=lambda pair: pair[0], reverse=True):
+        if changed < newest([last, last_notice(comments)]):
+            break
+        times = [pr.parse_time(pull.get(key)) for key in ("created_at", "merged_at")] + work_times(history(pull))
+        # A commit carries the clock of the machine that made it, which can run ahead.
+        last = newest([last] + [min(at, changed) for at in times if at])
+    return last
 
 
-def nothing_to_report(issue, comments, pulls, now):
+def nothing_to_report(issue, comments, pulls, history, now):
     """True when the comments and pull requests alone show that no notice is due, so the full read can be skipped."""
-    last, reported = last_move(issue, comments, [], pulls), last_notice(comments)
+    last, reported = last_move(issue, comments, [], pulls, history), last_notice(comments)
     if last and minutes_since(last, now) < STUCK_MINUTES:
         return True
     if not reported or (last and last >= reported):
@@ -368,7 +396,7 @@ def nothing_to_report(issue, comments, pulls, now):
     return bool(changed and (changed - reported).total_seconds() <= NOTICE_SECONDS)
 
 
-def stuck_notice(issue, comments, events, pulls, now):
+def stuck_notice(issue, comments, events, pulls, history, now):
     """The notice to post for a claimed job nobody has moved for 2 hours, or None.
 
     Each quiet spell is reported once. New work after a notice starts a new spell.
@@ -376,7 +404,7 @@ def stuck_notice(issue, comments, events, pulls, now):
     labels = issue_labels(issue)
     if issue.get("pull_request") or issue.get("state") != "open" or "claimed" not in labels or held(labels):
         return None
-    last, reported = last_move(issue, comments, events, pulls), last_notice(comments)
+    last, reported = last_move(issue, comments, events, pulls, history), last_notice(comments)
     if not last or minutes_since(last, now) < STUCK_MINUTES or (reported and reported > last):
         return None
     return ("%s\nThis job looks stuck. Nothing has moved on it, or on its pull requests, since %s UTC. "
@@ -456,6 +484,21 @@ def job_pulls(repo, token):
     return pages("/repos/%s/pulls?state=open&per_page=100" % repo, token) + closed
 
 
+def pull_histories(repo, token):
+    """A reader for what happened on a pull request. It reads each one again only after its updated time moved."""
+    known = {}
+
+    def read(pull):
+        key = (pull.get("number"), pull.get("updated_at"))
+        if key not in known:
+            known[key] = pages("/repos/%s/issues/%d/timeline?per_page=100" % (repo, key[0]), token)
+            if not known[key]:  # every pull request has a commit, so an empty answer is a failed read
+                raise pr.Refused("the history of PR #%d was unreadable" % key[0])
+        return known[key]
+
+    return read
+
+
 def report_stuck(repo, token):
     """Post one notice on each stuck job. Changes nothing else. Returns how many were posted."""
     try:
@@ -463,7 +506,7 @@ def report_stuck(repo, token):
     except pr.Refused as err:
         print("Dispatcher could not read claimed jobs: %s" % err)
         return 0
-    posted, seen = 0, None
+    posted, seen, history = 0, None, pull_histories(repo, token)
     for job in jobs:
         number = job.get("number")
         if job.get("pull_request") or held(issue_labels(job)):
@@ -472,7 +515,7 @@ def report_stuck(repo, token):
             comments = pr.list_comments(repo, number, token)
             if seen is None:
                 seen = job_pulls(repo, token)
-            if nothing_to_report(job, comments, seen, datetime.now(timezone.utc)):
+            if nothing_to_report(job, comments, seen, history, datetime.now(timezone.utc)):
                 continue
             # The lists may be old by now, so everything is read again right before the notice.
             comments = pr.list_comments(repo, number, token)
@@ -481,7 +524,7 @@ def report_stuck(repo, token):
             issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
             if not isinstance(issue, dict):
                 raise pr.Refused("the job was unreadable")
-            note = stuck_notice(issue, comments, events, pulls, datetime.now(timezone.utc))
+            note = stuck_notice(issue, comments, events, pulls, history, datetime.now(timezone.utc))
             if not note:
                 continue
             if paused(repo, token):
