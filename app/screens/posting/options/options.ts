@@ -45,11 +45,11 @@ export const newOptions: Options = {
 };
 
 /** Only a paid job that workers apply for has a price to counter. */
-function canCounter({ kind, hiringMode }: Job): boolean {
+export function canCounter({ kind, hiringMode }: Job): boolean {
   return kind === "paid" && hiringMode === "apply";
 }
 
-function needsCheck(options: Options, { jobType }: Job): boolean {
+export function needsCheck(options: Options, { jobType }: Job): boolean {
   return options.needsCheck || alwaysNeedsBackgroundCheck(jobType);
 }
 
