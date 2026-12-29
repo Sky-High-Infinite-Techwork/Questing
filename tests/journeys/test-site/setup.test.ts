@@ -35,5 +35,5 @@ await test("a machine that refuses its list of addresses is told the one the jou
   const refuse = () => {
     throw new Error("uv_interface_addresses returned Unknown system error 1");
   };
-  assert.equal(startCommand(refuse), `${site.startCommand} -- --hostname 127.0.0.1`);
+  assert.equal(startCommand(refuse), `${site.startCommand} --hostname 127.0.0.1`);
 });

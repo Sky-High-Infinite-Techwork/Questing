@@ -47,6 +47,7 @@ export function hostSettings(databaseUrl: string, changes: Settings = {}): Setti
     DATABASE_URL: databaseUrl,
     TEST_INBOX_PASSWORD: "a-made-up-password",
     RENDER_GIT_COMMIT: "3f786850e387550fdab836ed7e6dc881de23001b",
+    RENDER_EXTERNAL_URL: "https://questing-test.example",
     ...changes,
   };
 }
@@ -93,16 +94,19 @@ export function startCommand(listAddresses: () => unknown = networkInterfaces): 
     console.info(
       "This machine refuses its list of addresses: starting the test site on 127.0.0.1.",
     );
-    return `${command} -- --hostname 127.0.0.1`;
+    return `${command} --hostname 127.0.0.1`;
   }
 }
 
-/** Runs the start command until `visit` is done with the site. A site that refuses to start is an error. */
+/**
+ * Runs the start command until `visit` is done with the site. `visit` can also ask what the site has
+ * printed. A site that refuses to start is an error.
+ */
 export async function withSite(
   settings: Settings,
-  visit: (url: string) => Promise<void>,
+  visit: (url: string, siteLog: () => string) => Promise<void>,
 ): Promise<void> {
-  // Its own process group, so stopping it also stops what npm started.
+  // Its own process group, so stopping it also stops what it started.
   const site = spawn("sh", ["-c", startCommand()], {
     cwd: repo,
     env: { ...settings, NODE_ENV: "production", PORT: anyPort },
@@ -113,8 +117,8 @@ export async function withSite(
   };
   process.once("exit", stop);
   try {
-    const { url } = await whenAnswering("The test site", site, readSetup().healthCheckPath);
-    await visit(url);
+    const { url, log } = await whenAnswering("The test site", site, readSetup().healthCheckPath);
+    await visit(url, log);
   } finally {
     process.off("exit", stop);
     stop();
