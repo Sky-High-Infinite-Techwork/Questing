@@ -150,8 +150,9 @@ export function appConfig(env: Env): ExpoConfig {
           },
         },
       ],
-      // The iOS system picker grants only the selected person.
-      ["expo-contacts", { contactsPermission: false }],
+      // The iPhone's own picker hands over one person and never asks this. Apple refuses an app that holds
+      // contact code without the words (ITMS-90683).
+      ["expo-contacts", { contactsPermission: "Questing gets only the person you pick." }],
       ["expo-secure-store", { faceIDPermission: false }],
       // Everything the app saves is encrypted. Without this the app refuses to save at all.
       ["expo-sqlite", { useSQLCipher: true }],
