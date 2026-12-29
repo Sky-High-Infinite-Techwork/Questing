@@ -4,7 +4,11 @@ import type { HiringMode, QuestKind, ToolSource } from "@questing/shared/choices
 import { jobSuggestions } from "@questing/shared/job-suggestions";
 import { alwaysNeedsBackgroundCheck, type JobType } from "@questing/shared/job-types";
 
-interface Tool {
+/** The most a quest can hold. The contract refuses more. */
+export const MOST_TOOLS = 50;
+export const LONGEST_TOOL = 60;
+
+export interface Tool {
   name: string;
   source: ToolSource;
 }
@@ -54,6 +58,10 @@ export function toolsFor({ tools }: Options, { jobType }: Job): Tool[] {
   return jobSuggestions[jobType].usualTools
     .slice(0, 1)
     .map((name) => ({ name, source: "worker_brings" }));
+}
+
+export function findTool(tools: Tool[], name: string): Tool | undefined {
+  return tools.find((tool) => tool.name.toLowerCase() === name.toLowerCase());
 }
 
 /** What the server gets. A choice that doesn't fit the job is sent as off. */
