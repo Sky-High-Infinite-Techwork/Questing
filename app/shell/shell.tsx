@@ -1,6 +1,10 @@
 // The app's frame: the four tabs, and the screens that open over them.
 // A section adds its screens here and in routes.ts, in a small PR of its own.
-import { type BottomTabBarProps, createBottomTabNavigator } from "@react-navigation/bottom-tabs";
+import {
+  type BottomTabBarProps,
+  type BottomTabScreenProps,
+  createBottomTabNavigator,
+} from "@react-navigation/bottom-tabs";
 import {
   DefaultTheme,
   NavigationContainer,
@@ -13,21 +17,24 @@ import {
   createNativeStackNavigator,
   type NativeStackScreenProps,
 } from "@react-navigation/native-stack";
-import type { ReactNode } from "react";
+import { type ReactNode, use } from "react";
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { BuildLine } from "../build-info/build-line";
+import { ReadsContext } from "../data/use-read";
 import { Home } from "../screens/home/home";
+import { Posted } from "../screens/posting/posted/posted";
 import { Quest } from "../screens/quest/quest";
+import { Quests } from "../screens/quests/quests";
 import { useSignIn } from "../session/use-sign-in";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
 import { Dock, useDockSpace } from "./dock";
-import type { Routes, TabName } from "./routes";
+import type { Routes, TabRoutes } from "./routes";
 
 const Stack = createNativeStackNavigator<Routes>();
-const Tab = createBottomTabNavigator<Record<TabName, undefined>>();
+const Tab = createBottomTabNavigator<TabRoutes>();
 
 export function Shell() {
   const { colorMode, colors } = useTheme();
@@ -49,11 +56,17 @@ export function Shell() {
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Tabs" component={Tabs} />
         <Stack.Screen name="Quest" component={QuestOverTabs} />
+        <Stack.Screen name="QuestPosted" component={QuestPosted} />
         <Stack.Group screenOptions={{ headerShown: true, headerBackTitle: "Back" }}>
           <Stack.Screen
             name="PostQuest"
             component={ComingSoonOverTabs}
             options={{ title: "Post a quest" }}
+          />
+          <Stack.Screen
+            name="YourPost"
+            component={ComingSoonOverTabs}
+            options={{ title: "Your post" }}
           />
           <Stack.Screen
             name="VerifyId"
@@ -73,7 +86,7 @@ function Tabs() {
     <Tab.Navigator tabBar={renderDock} screenOptions={{ headerShown: false }}>
       <Tab.Screen name="Home" component={HomeTab} />
       <Tab.Screen name="Map" component={ComingSoon} />
-      <Tab.Screen name="Quests" component={ComingSoon} />
+      <Tab.Screen name="Quests" component={QuestsTab} />
       <Tab.Screen name="Profile" component={ProfileComingSoon} />
     </Tab.Navigator>
   );
@@ -102,6 +115,43 @@ function HomeTab() {
   );
 }
 
+/** Quests reads saved answers, so it waits for the part that opens them for a signed-in person (#506). */
+function QuestsTab(props: BottomTabScreenProps<TabRoutes, "Quests">) {
+  return use(ReadsContext) ? <OpenQuests {...props} /> : <ComingSoon />;
+}
+
+function OpenQuests({ route, navigation: tabs }: BottomTabScreenProps<TabRoutes, "Quests">) {
+  const navigation = useNavigation<NavigationProp<Routes>>();
+  return (
+    <Quests
+      side={route.params?.side ?? "working"}
+      onSide={(side) => {
+        tabs.setParams({ side });
+      }}
+      onFindWork={() => {
+        tabs.navigate("Map");
+      }}
+      onPostQuest={() => {
+        navigation.navigate("PostQuest");
+      }}
+      onOpenPost={(questId) => {
+        navigation.navigate("YourPost", { questId });
+      }}
+      onPickTime={(questId) => {
+        navigation.navigate("YourPost", { questId, pickTime: true });
+      }}
+      onChangeWaiting={(outboxId) => {
+        navigation.navigate("PostQuest", { outboxId });
+      }}
+      onVerifyId={() => {
+        navigation.navigate("VerifyId");
+      }}
+      endSpace={useDockSpace()}
+      isPaused={!useIsFocused()}
+    />
+  );
+}
+
 function QuestOverTabs({ navigation, route }: NativeStackScreenProps<Routes, "Quest">) {
   return (
     <Quest
@@ -111,6 +161,20 @@ function QuestOverTabs({ navigation, route }: NativeStackScreenProps<Routes, "Qu
         navigation.popTo("Tabs", { screen: "Map" });
       }}
       isPaused={!useIsFocused()}
+    />
+  );
+}
+
+function QuestPosted({ route, navigation }: NativeStackScreenProps<Routes, "QuestPosted">) {
+  return (
+    <Posted
+      {...route.params}
+      onSeeQuests={() => {
+        navigation.popTo("Tabs", { screen: "Quests", params: { side: "posted" } });
+      }}
+      onHome={() => {
+        navigation.popTo("Tabs", { screen: "Home" });
+      }}
     />
   );
 }
