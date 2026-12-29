@@ -3,12 +3,14 @@ import io
 import os
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "post-result"))
+sys.path.insert(0, os.path.join(HERE, "..", "cheap-ask"))
+import cheap_ask_mcp  # noqa: E402
 import delay_check  # noqa: E402
 import usage  # noqa: E402
 
@@ -415,6 +417,75 @@ class Tests(unittest.TestCase):
         self.assertIn("Ask for Duet. Daily delay check 2026-12-28. Round 2.", joined)
         self.assertIn("Ask for Dot. Daily delay check 2026-12-28. Round 2.", joined)
         self.assertNotIn("Ask for Grok. Daily delay check 2026-12-28. Round 2.", joined)
+
+    def board_with_claude_rows(self, first, second):
+        return (
+            "| Claude | available | x | y | z |\n"
+            "| GPT | available | x | y | z |\n"
+            "| Grok | available | x | y | z |\n"
+            "%s\n"
+            "%s\n"
+            "| GPT, weekly, Codex | 97%% | later | now |\n"
+            "| Grok, weekly, shared plan | 6.3%% | later | now |"
+            % (first, second)
+        )
+
+    def test_provider_wide_row_wins_in_either_order(self):
+        wide = "| Claude, weekly, all models | 96% | later | now |"
+        model = "| Claude, weekly, Sonnet | 10% | later | now |"
+        for first, second in ((wide, model), (model, wide)):
+            status = self.board_with_claude_rows(first, second)
+            self.assertTrue(usage.both_near_limit(status, MORNING))
+            self.fake = FakeGitHub(status)
+            delay_check.pr.api = self.fake.api
+            self.run_at(MORNING)
+            joined = "\n".join(self.bodies())
+            self.assertIn("Skipped today.", joined)
+            self.assertNotIn("Ask for Duet", joined)
+
+    def test_cheap_ask_failure_logs_no_helper_details(self):
+        os.environ["OPENROUTER_API_KEY"] = "test-key"
+        old = cheap_ask_mcp.run_ask
+        sentinel = "SENTINEL the key has $12.3400 left"
+
+        def boom(*_args, **_kwargs):
+            raise cheap_ask_mcp.Refused(sentinel)
+
+        cheap_ask_mcp.run_ask = boom
+        self.stderr = io.StringIO()
+        try:
+            with redirect_stderr(self.stderr):
+                self.run_at(MORNING)
+        finally:
+            cheap_ask_mcp.run_ask = old
+        log = self.stdout.getvalue() + self.stderr.getvalue()
+        joined = "\n".join(self.bodies())
+        self.assertIn("Cheap ask skipped.", log)
+        self.assertNotIn("SENTINEL", log)
+        self.assertNotIn("$12.3400", log)
+        self.assertNotIn("SENTINEL", joined)
+        self.assertNotIn("$12.3400", joined)
+
+    def test_capped_claude_or_gpt_does_not_get_round_two(self):
+        cases = (
+            ("Duet", UNDER.replace("| Claude | available |", "| Claude | capped |").replace(
+                "| Claude, weekly, all models | 40%", "| Claude, weekly, all models | 96%")),
+            ("Dot", UNDER.replace("| GPT | available |", "| GPT | capped |").replace(
+                "| GPT, weekly, Codex | 16%", "| GPT, weekly, Codex | 96%")),
+        )
+        for tag, status in cases:
+            self.fake = FakeGitHub()
+            delay_check.pr.api = self.fake.api
+            self.run_at(MORNING)
+            self.fake.status = status
+            for name in ("Duet", "Dot", "Grok"):
+                self.fake.comments[50].append(reply(name))
+            self.run_at(MORNING)
+            joined = "\n".join(self.bodies())
+            self.assertNotIn("Ask for %s. Daily delay check 2026-12-28. Round 2." % tag, joined)
+            self.assertIn("> [%s] Slow reviews." % tag, joined)
+            other = "Dot" if tag == "Duet" else "Duet"
+            self.assertIn("Ask for %s. Daily delay check 2026-12-28. Round 2." % other, joined)
 
     def test_delayed_recovery_waits_after_the_last_round_one_ask(self):
         self.fake.fail_on_write = 3

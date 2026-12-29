@@ -20,8 +20,9 @@ NEAR_LIMIT = 95  # Claude and GPT skip the day at this used percent, or when cap
 STATUS_ROW = re.compile(
     r"^\|\s*(Claude|GPT|Grok)\s*\|\s*([a-z]+)\s*\|\s*([^|]+)\|", re.I | re.M)
 USAGE_ROW = re.compile(
-    r"^\|\s*(Claude|GPT|Grok),\s*weekly[^|]*\|\s*([0-9]+(?:\.[0-9]+)?)\s*%\s*\|\s*([^|]+)\|\s*([^|]+)\|",
+    r"^\|\s*((Claude|GPT|Grok),\s*weekly[^|]*)\|\s*([0-9]+(?:\.[0-9]+)?)\s*%\s*\|\s*([^|]+)\|\s*([^|]+)\|",
     re.I | re.M)
+PROVIDER_WIDE = re.compile(r"all models|shared plan|\bCodex\b", re.I)
 TIME_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?")
 
 
@@ -73,20 +74,31 @@ def side_status(status_text, side, now=None):
     return ""
 
 
+def provider_wide(label):
+    return bool(PROVIDER_WIDE.search(label or ""))
+
+
 def side_percent(status_text, side, now=None):
-    """Newest weekly percent whose reset is still ahead. Expired rows are ignored."""
+    """Newest current weekly percent. Provider-wide rows win over model-only rows."""
     now = utc_now(now)
+    current = []
+    for match in USAGE_ROW.finditer(status_text or ""):
+        if match.group(2).lower() != side.lower():
+            continue
+        if not still_current(match.group(4), now):
+            continue
+        current.append((provider_wide(match.group(1)), parse_board_time(match.group(5)),
+                        float(match.group(3))))
+    wide = [row for row in current if row[0]]
+    chosen = wide or current
     best = None
     best_seen = None
-    for match in USAGE_ROW.finditer(status_text or ""):
-        if match.group(1).lower() != side.lower():
-            continue
-        if not still_current(match.group(3), now):
-            continue
-        seen = parse_board_time(match.group(4))
+    for _wide, seen, percent in chosen:
         if best is None or (seen and (best_seen is None or seen >= best_seen)):
-            best = float(match.group(2))
+            best = percent
             best_seen = seen
+        elif seen is None and best_seen is None:
+            best = percent
     return best
 
 

@@ -78,6 +78,17 @@ def trusted_issue(issue):
     return assoc in pr.TRUSTED_ASSOCIATIONS
 
 
+def seat_stopped(seat, status_text, now=None):
+    """True when that seat is at its stop. Grok also sits out on a missing reading."""
+    if seat == "grok":
+        return usage.grok_capped(status_text, now)
+    if seat == "duet":
+        return usage.near_limit(status_text, "Claude", now)
+    if seat == "dot":
+        return usage.near_limit(status_text, "GPT", now)
+    raise ValueError("unknown seat")
+
+
 def woken_seats(status_text, now=None):
     seats = []
     for seat in wake.SEATS:
@@ -233,8 +244,8 @@ def ask_cheap(question, context=""):
         out = cheap_ask_mcp.run_ask(
             "Answer in a few short sentences. " + question,
             (facts + "\n\n" + context).strip(), 0.02, "low", dry_run=False)
-    except Exception as err:  # cheap-ask Refused or a network miss: skip, do not fail the day
-        print("Cheap ask skipped: %s" % err)
+    except Exception:  # cheap-ask Refused or a network miss: skip, do not fail the day
+        print("Cheap ask skipped.")
         return None
     text = (out or {}).get("text") if isinstance(out, dict) else None
     text = clean_quote((text or "").strip())
@@ -402,7 +413,7 @@ def run(now=None, repo=None, token=None):
         return 0
     clock_ready = local.hour >= 12 and round1_age_minutes(comments, local) >= ANSWER_MINUTES
     quote_seats = [seat for seat in wake.SEATS if seat_asked(comments, seat, 1)] or list(seats)
-    live = [seat for seat in seats if seat in woken_seats(status, local)]
+    live = [seat for seat in seats if not seat_stopped(seat, status, local)]
     if (mark_in(comments, ROUND1) or any(seat_asked(comments, seat, 1) for seat in seats)) and (
             not mark_in(comments, ROUND2)
             or any(not seat_asked(comments, seat, 2) for seat in live)
