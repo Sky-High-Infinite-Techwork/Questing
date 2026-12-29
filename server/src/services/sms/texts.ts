@@ -1,5 +1,6 @@
 // The texts service: which one the server gets, and the stand-in used until a real provider is added.
 import { appendFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 
 import type { Services } from "../slots.ts";
 
@@ -25,6 +26,7 @@ export function createTestTexts(deliver: DeliverText): Texts {
 /**
  * Picks the texts service from the server settings. Only a test server ever gets the stand-in. It
  * needs a place to deliver to: the one passed in, or else the file named in QUESTING_TEXTS_FILE.
+ * That name must be a full path, so a stray one can't fill the folder the server runs in.
  * Any other server refuses every text, so a forgotten setting can't save or show a code.
  */
 export function chooseTexts(
@@ -32,7 +34,7 @@ export function chooseTexts(
   deliver?: DeliverText,
 ): Texts {
   const file = settings.QUESTING_TEXTS_FILE;
-  const chosen = deliver ?? (file ? deliverToFile(file) : undefined);
+  const chosen = deliver ?? (file && isAbsolute(file) ? deliverToFile(file) : undefined);
   if (settings.QUESTING_SITE !== "test" || !chosen) return refuseTexts;
   return createTestTexts(chosen);
 }
