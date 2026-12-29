@@ -149,6 +149,16 @@ class Tests(unittest.TestCase):
         board = "| Grok | capped | x | y | z |\n| Grok, weekly, shared plan | 6.3% | later | now |"
         self.assertTrue(dispatch.grok_capped(board))
 
+    def test_a_capped_claude_row_is_not_asked(self):
+        board = "| Claude | capped | x | y | z |\n" + UNDER
+        self.assertEqual(dispatch.next_seat(GPT_BUILT, board), "grok")
+        actions = dispatch.decide(state([], body=GPT_BUILT), NOW, board)
+        self.assertEqual(actions[0]["to"], "grok")
+        self.assertIsNone(dispatch.next_seat(GPT_BUILT, board, skip=("grok",)))
+        self.assertFalse(dispatch.eligible("duet", GPT_BUILT, board))
+        grok_built = "Builder seat: grok\nBuilder provider: grok\nRisky: no"
+        self.assertEqual(dispatch.next_seat(grok_built, board), "dot")
+
     def test_outside_pull_request_is_not_asked(self):
         outsider = state([], author_association="NONE")
         self.assertEqual(dispatch.decide(outsider, NOW, UNDER), [])
@@ -425,7 +435,8 @@ class MainTests(unittest.TestCase):
                                  "updated_at": stamp(180), "body": ""}]
             self.fake.labels[12] = ["claimed", "orch:dot"]
             dispatch.main([])
-            later = (self.fake.clock + timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            later = self.fake.now_stamp()
+            self.fake.clock = self.fake.clock + timedelta(seconds=30)
             self.fake.comments[12].append({
                 "id": 91, "author_association": "MEMBER", "created_at": later,
                 "body": "[duet] Claim\nBuilder seat: duet\nBuilder provider: claude"})
@@ -433,8 +444,8 @@ class MainTests(unittest.TestCase):
             self.fake.issues[0]["labels"] = [{"name": "claimed"}, {"name": "orch:duet"}]
             self.fake.issues[0]["updated_at"] = stamp(190)
             self.fake.events[12] = [{"event": "labeled", "created_at": later, "label": {"name": "claimed"}}]
-            # Comment, ready, owner label, claimed label.
-            self.fake.fail_at = 3 if fail == "owner" else 4
+            # Comment, ready, owner label, claimed label. Earlier writes stay in the log.
+            self.fake.fail_at = len(self.fake.writes) + (3 if fail == "owner" else 4)
             dispatch.main([])
             self.fake.issues[0]["labels"] = [{"name": n} for n in self.fake.labels[12]]
             self.fake.issues[0]["updated_at"] = self.fake.now_stamp()
@@ -524,6 +535,103 @@ class MainTests(unittest.TestCase):
         self.fake.labels[12] = ["claimed", "orch:dot", "blocked"]
         dispatch.main([])
         self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "blocked"])
+        self.assertEqual(self.fake.writes, [])
+
+    def stuck_dot(self, extra=()):
+        labels = ["claimed", "orch:dot"] + list(extra)
+        self.fake.issues = [{"number": 12, "labels": [{"name": name} for name in labels],
+                             "updated_at": stamp(180), "body": ""}]
+        self.fake.labels[12] = list(labels)
+
+    def test_evaluation_claim_is_not_released(self):
+        self.stuck_dot(["evaluation"])
+        dispatch.main([])
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "evaluation"])
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_change_after_the_release_comment_stops_the_rest(self):
+        def after_comment(change):
+            self.fake = FakeGitHub()
+            dispatch.pr.api = self.fake.api
+            dispatch.pr.list_comments = self.fake.comments_for
+            dispatch.pr.post_comment = self.fake.post
+            dispatch.pr.pause_all_issues = lambda repo, token: list(self.fake.paused)
+            self.stuck_dot()
+            old = self.fake.post
+
+            def post(repo, number, token, body):
+                result = old(repo, number, token, body)
+                if "questing-release" in body:
+                    change()
+                return result
+
+            dispatch.pr.post_comment = post
+            dispatch.main([])
+
+        def checkin():
+            self.fake.comments.setdefault(12, []).append({
+                "id": 99, "author_association": "MEMBER",
+                "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "body": "[dot] Check-in: still working"})
+
+        after_comment(checkin)
+        self.assertIn("claimed", self.fake.labels[12])
+        self.assertIn("orch:dot", self.fake.labels[12])
+        self.assertNotIn("ready", self.fake.labels[12])
+        self.assertEqual([w[0] for w in self.fake.writes], ["COMMENT"])
+
+        after_comment(lambda: setattr(self.fake, "paused", [9]))
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
+        self.assertEqual([w[0] for w in self.fake.writes], ["COMMENT"])
+
+        def human():
+            self.fake.labels[12] = ["claimed", "orch:dot", "who:human"]
+            self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
+
+        after_comment(human)
+        self.assertIn("claimed", self.fake.labels[12])
+        self.assertIn("who:human", self.fake.labels[12])
+        self.assertNotIn("ready", self.fake.labels[12])
+        self.assertEqual([w[0] for w in self.fake.writes], ["COMMENT"])
+
+        def evaluation():
+            self.fake.labels[12] = ["claimed", "orch:dot", "evaluation"]
+            self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
+
+        after_comment(evaluation)
+        self.assertIn("claimed", self.fake.labels[12])
+        self.assertIn("evaluation", self.fake.labels[12])
+        self.assertNotIn("ready", self.fake.labels[12])
+        self.assertEqual([w[0] for w in self.fake.writes], ["COMMENT"])
+
+    def test_a_retry_stops_when_the_claim_changes_after_a_partial_release(self):
+        self.stuck_dot()
+        self.fake.fail_at = 2
+        dispatch.main([])
+        self.assertIn("claimed", self.fake.labels[12])
+        self.fake.comments.setdefault(12, []).append({
+            "id": 99, "author_association": "MEMBER",
+            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "body": "[dot] Check-in: still working"})
+        self.fake.writes.clear()
+        dispatch.main([])
+        self.assertIn("claimed", self.fake.labels[12])
+        self.assertIn("orch:dot", self.fake.labels[12])
+        self.assertEqual(self.fake.writes, [])
+
+        self.fake = FakeGitHub()
+        dispatch.pr.api = self.fake.api
+        dispatch.pr.list_comments = self.fake.comments_for
+        dispatch.pr.post_comment = self.fake.post
+        self.stuck_dot()
+        self.fake.fail_at = 2
+        dispatch.main([])
+        self.fake.labels[12] = ["claimed", "orch:dot", "evaluation"]
+        self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
+        self.fake.writes.clear()
+        dispatch.main([])
+        self.assertIn("claimed", self.fake.labels[12])
+        self.assertIn("evaluation", self.fake.labels[12])
         self.assertEqual(self.fake.writes, [])
 
     def test_main_posts_through_the_real_wake_send(self):

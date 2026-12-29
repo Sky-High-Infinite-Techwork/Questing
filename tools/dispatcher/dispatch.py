@@ -24,7 +24,10 @@ FULL_TEST_MINUTES = 30
 STUCK_MINUTES = 120
 GROK_CAP = 95  # Grok stops at 95% used
 SEAT_PROVIDER = {"dot": "gpt", "duet": "claude", "grok": "grok"}
+BOARD_SIDE = {"dot": "GPT", "duet": "Claude", "grok": "Grok"}
 LABEL_OWNER = {"orch:grok": "grok", "orch:duet": "duet", "orch:dot": "dot"}
+# A job with one of these labels is not a stuck claim the dispatcher may release.
+HOLD_LABELS = ("who:human", "review", "blocked", "evaluation")
 # Different company first. Same company only when no other company can take the job.
 ORDER = ("duet", "dot", "grok")
 SENDER = "dispatcher"
@@ -32,6 +35,7 @@ FULL_ROLES = ["critic", "shield", "probe"]
 ROLE_RE = re.compile(r"for the (.+?) roles?, marked final", re.I)
 ROUND_RE = re.compile(r"Round (\d+)\.")
 STATUS_RE = re.compile(r"^\|\s*Grok\s*\|\s*([a-z]+)\s*\|", re.I | re.M)
+BOARD_ROW = re.compile(r"^\|\s*(Claude|GPT|Grok)\s*\|\s*([a-z]+)\s*\|", re.I | re.M)
 USAGE_RE = re.compile(r"Grok,\s*weekly[^|]*\|\s*([0-9]+(?:\.[0-9]+)?)\s*%", re.I)
 def minutes_since(at, now):
     if not at:
@@ -50,6 +54,27 @@ def grok_capped(status_text):
     if not found:
         return True
     return float(found.group(1)) >= GROK_CAP
+
+
+def board_status(status_text, side):
+    """The status word on that side's board row, or empty when the row is missing."""
+    for match in BOARD_ROW.finditer(status_text or ""):
+        if match.group(1).lower() == side.lower():
+            return match.group(2).lower()
+    return ""
+
+
+def seat_capped(seat, status_text):
+    """True when this seat must not be asked. Grok stays off when usage cannot be read."""
+    if seat == "grok":
+        return grok_capped(status_text)
+    side = BOARD_SIDE.get(seat)
+    return bool(side) and board_status(status_text, side) == "capped"
+
+
+def held(labels):
+    """True when the job is waiting on a person, a check, a block, or evaluation."""
+    return any(name in labels for name in HOLD_LABELS)
 
 
 def builder_providers(body):
@@ -77,7 +102,7 @@ def eligible(seat, body, status_text, for_review=True):
         return False
     if for_review and is_risky(body) and SEAT_PROVIDER[seat] in set(builder_providers(body)):
         return False
-    if seat == "grok" and grok_capped(status_text):
+    if seat_capped(seat, status_text):
         return False
     return True
 
@@ -227,7 +252,7 @@ def claim_owner(labels):
 def stuck_claim(issue, now):
     """Release a bot claim idle for 2 hours. Never a person's claim, and never a job waiting on a check."""
     labels = set(issue.get("labels") or [])
-    if "claimed" not in labels or "who:human" in labels or "review" in labels or "blocked" in labels:
+    if "claimed" not in labels or held(labels):
         return None
     updated = issue.get("updated_at") or ""
     age = minutes_since(pr.parse_time(updated), now)
@@ -313,7 +338,7 @@ def claim_changed_after(comments, events, release):
 
 def unfinished_release(labels, comments, events=()):
     """Finish only a release this dispatcher started for the current claim and did not finish."""
-    if "who:human" in labels or "review" in labels:
+    if held(labels):
         return False
     release = release_comment(comments)
     if not release or claim_changed_after(comments, events, release):
@@ -353,9 +378,11 @@ def pages(path, token):
     found, page = [], 1
     while True:
         join = "&" if "?" in path else "?"
-        batch = pr.api("GET", "%s%spage=%d" % (path, join, page), token) or []
+        batch = pr.api("GET", "%s%spage=%d" % (path, join, page), token)
+        if batch is None:
+            batch = []
         if not isinstance(batch, list):
-            return found
+            raise pr.Refused("GitHub list was unreadable")
         found.extend(batch)
         if len(batch) < 100:
             return found
@@ -400,58 +427,98 @@ def recent_seat_activity(comments, now):
     return False
 
 
-def release_still_current(repo, token, number, seen_labels, action, now):
-    """Re-read pause, the issue and its comments. False means do not write."""
+def release_still_current(repo, token, number, seen_labels, action, now, started=False):
+    """Re-read pause, the issue, comments and label events. False means do not write."""
     if paused(repo, token):
         return False
     try:
         issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
         comments = pr.list_comments(repo, number, token)
+        events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, number), token)
     except pr.Refused:
         return False
-    if not isinstance(issue, dict):
+    if not isinstance(issue, dict) or not isinstance(events, list):
         return False
     labels = issue_labels(issue)
-    if "claimed" not in labels or "who:human" in labels or "review" in labels or "blocked" in labels:
+    if "claimed" not in labels or held(labels):
         return False
-    if claim_owner(labels) != claim_owner(seen_labels):
-        return False
-    if action.get("retry"):
-        release = release_comment(comments)
+    current = claim_owner(labels)
+    seen = claim_owner(seen_labels)
+    release = release_comment(comments)
+    # After this release has started, our own owner-label delete is allowed. A new owner is not.
+    in_progress = started or bool(action.get("retry")) or bool(
+        release and not claim_changed_after(comments, events, release))
+    if in_progress:
+        if current and seen and current != seen:
+            return False
         if not release:
             return False
         released_at = pr.parse_time(release.get("created_at"))
         later = [c for c in comments
                  if released_at and pr.parse_time(c.get("created_at")) and pr.parse_time(c.get("created_at")) > released_at]
-        return not claim_changed_after(comments, (), release) and not recent_seat_activity(later, now)
+        return not claim_changed_after(comments, events, release) and not recent_seat_activity(later, now)
+    if current != seen:
+        return False
     age = minutes_since(pr.parse_time(issue.get("updated_at")), now)
     if age is None or age < STUCK_MINUTES:
         return False
     return not recent_seat_activity(comments, now)
 
 
+def fresh_labels(repo, token, number):
+    """Current labels, or None when the issue cannot be read."""
+    try:
+        issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
+    except pr.Refused:
+        return None
+    if not isinstance(issue, dict):
+        return None
+    return issue_labels(issue)
+
+
 def finish_release(repo, token, number, labels, action):
     """Clear the stuck claim. Safe to call again if an earlier try stopped halfway."""
-    if not release_still_current(repo, token, number, labels, action, datetime.now(timezone.utc)):
-        raise pr.Refused("the claim changed before the release. Nothing was posted.")
-    comments = pr.list_comments(repo, number, token)
+    def guard(started):
+        if not release_still_current(repo, token, number, labels, action, datetime.now(timezone.utc), started):
+            raise pr.Refused("the claim changed before the release. Nothing more was written.")
+
+    guard(False)
     try:
+        comments = pr.list_comments(repo, number, token)
         events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, number), token)
     except pr.Refused:
-        events = []
+        raise pr.Refused("the claim could not be read again. Nothing more was written.")
     latest = release_comment(comments)
+    started = bool(action.get("retry"))
     if not latest or claim_changed_after(comments, events, latest):
+        guard(False)
         owner = action.get("owner") or claim_owner(labels)
         note = ("%s\nReleased: no update from the seat for 2 hours. Offered to %s."
                 % (release_mark(owner), action.get("next") or "the next eligible seat"))
         pr.post_comment(repo, number, token, note)
+        started = True
+    else:
+        started = True
     # Add ready before dropping claimed, so a failed write leaves a state the next run still lists.
-    if "ready" not in labels:
+    guard(started)
+    now_labels = fresh_labels(repo, token, number)
+    if now_labels is None:
+        raise pr.Refused("the claim could not be read again. Nothing more was written.")
+    if "ready" not in now_labels:
+        guard(started)
         pr.api("POST", "/repos/%s/issues/%d/labels" % (repo, number), token, {"labels": ["ready"]})
-    for label in labels:
+    now_labels = fresh_labels(repo, token, number)
+    if now_labels is None:
+        raise pr.Refused("the claim could not be read again. Nothing more was written.")
+    for label in list(now_labels):
         if label in LABEL_OWNER:
+            guard(started)
             pr.api("DELETE", "/repos/%s/issues/%d/labels/%s" % (repo, number, label), token)
-    if "claimed" in labels:
+    now_labels = fresh_labels(repo, token, number)
+    if now_labels is None:
+        raise pr.Refused("the claim could not be read again. Nothing more was written.")
+    if "claimed" in now_labels:
+        guard(started)
         pr.api("DELETE", "/repos/%s/issues/%d/labels/claimed" % (repo, number), token)
 
 
