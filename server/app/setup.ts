@@ -4,6 +4,7 @@ import { createAccountActions } from "../src/accounts/actions.ts";
 import { createEmailActions } from "../src/accounts/contact/change-email.ts";
 import { createEmailJobs } from "../src/accounts/contact/email-notices.ts";
 import { createNumberActions, createNumberJobs } from "../src/accounts/contact/change-number.ts";
+import { createPhoneActions } from "../src/accounts/contact/signed-in-phones.ts";
 import { createSignOutActions } from "../src/accounts/end-key/sign-out.ts";
 import { createIdActions } from "../src/accounts/id/actions.ts";
 import { createOnboardingActions } from "../src/accounts/onboarding.ts";
@@ -66,6 +67,7 @@ export const actions: RegisteredActions = {
   ...createAccountActions({ db, sms, clock, numberKey }),
   ...createNumberActions({ db, sms, clock, numberKey }),
   ...createEmailActions({ db, email, clock, publicUrl }),
+  ...createPhoneActions({ db, clock }),
   ...createSignOutActions(db),
   ...createOnboardingActions(db),
   ...createStandingActions(db),
