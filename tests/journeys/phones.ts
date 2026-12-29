@@ -1,6 +1,7 @@
 // What a run can do to each simulated phone. The rest of the run is the same for both.
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { globSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { relayPort } from "./relay.ts";
@@ -26,10 +27,19 @@ export interface Phone {
   readonly setNetwork: (isOn: boolean) => void;
   readonly setLook: (look: "light" | "dark") => void;
   readonly screenshot: (file: string) => void;
+  /**
+   * The top share of the screen where the phone draws its own clock and signal, with a little room.
+   * It fits the phones in phone-journeys.yml, so check it again when one of those changes.
+   */
+  readonly statusBar: number;
+  /** A picture made small enough to print in the run's log. Undefined where the machine can't. */
+  readonly smallPicture: (file: string) => Buffer | undefined;
   /** False when the simulated phone itself stopped, which is never the app's fault. */
   readonly isOn: () => boolean;
   /** What the phone itself logged. Empty where Maestro already saves it. */
   readonly log: () => string;
+  /** What the phone says about the app stopping by itself. It never holds more than made-up people. */
+  readonly whyAppStopped: () => string;
 }
 
 /** Runs one command. The first word is the program. */
@@ -54,6 +64,8 @@ export const phones = {
       },
       installFresh: () => {
         simctl("uninstall", appId);
+        // An iPhone keeps an app's secure store when the app is taken off.
+        simctl("keychain", "reset");
         simctl("install", app);
       },
       openApp: () => {
@@ -70,8 +82,29 @@ export const phones = {
       screenshot: (file) => {
         simctl("io", "screenshot", file);
       },
+      // 62 of the iPhone 17's 874 points.
+      statusBar: 0.075,
+      smallPicture: (file) => {
+        const small = `${file}.jpg`;
+        const jpeg = ["-s", "format", "jpeg", "-s", "formatOptions", "40"];
+        run("sips", ...jpeg, "--resampleHeightWidthMax", "600", file, "--out", small);
+        return readFileSync(small);
+      },
       isOn: () => run("xcrun", "simctl", "list", "devices", "booted").includes(device),
       log: () => "",
+      whyAppStopped: () => {
+        const folder = join(homedir(), "Library/Logs/DiagnosticReports");
+        const reports = globSync("*.ips", { cwd: folder })
+          .map((name) => readFileSync(join(folder, name), "utf8"))
+          .filter((report) => report.includes(appId));
+        const about = `eventMessage CONTAINS "${appId}" AND messageType != debug`;
+        const words = ["--last", "5m", "--style", "compact", "--predicate", about];
+        const lines = simctl("spawn", "log", "show", ...words)
+          .toString()
+          .split("\n");
+        // A crash report starts with what went wrong, and is far too long to print in full.
+        return [...reports.map((report) => report.slice(0, 6000)), ...lines.slice(-100)].join("\n");
+      },
     };
   },
 
@@ -107,8 +140,18 @@ export const phones = {
       screenshot: (file) => {
         writeFileSync(file, adb("exec-out", "screencap", "-p"));
       },
+      // 63 of the Pixel's 1920 pixels.
+      statusBar: 0.04,
+      smallPicture: () => undefined,
       isOn: () => run("adb", "devices").includes(`${device}\tdevice`),
       log: () => adb("logcat", "-d").toString(),
+      whyAppStopped: () => {
+        const stops = adb("shell", "dumpsys", "activity", "exit-info", appId).toString();
+        const tags = /\b(AndroidRuntime|DEBUG|ReactNativeJS|WM-\w+|lowmemorykiller|lmkd)\b/;
+        const lines = adb("logcat", "-d").toString().split("\n");
+        const about = lines.filter((line) => tags.test(line) || line.includes(appId));
+        return `${stops}\n${about.slice(-200).join("\n")}`;
+      },
     };
   },
 } as const;

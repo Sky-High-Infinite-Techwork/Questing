@@ -8,7 +8,10 @@ import { test, type TestContext } from "node:test";
 import type { Hold } from "../slots.ts";
 import { createMemoryLedger, type Ledger } from "./ledger.ts";
 import { choosePayments } from "./payments.ts";
-import type { PaymentControl } from "./stand-in.ts";
+import { createTestPayments, type PaymentControl } from "./stand-in.ts";
+
+// This is a test server, unless a test says otherwise.
+process.env.QUESTING_SITE = "test";
 
 async function setUpJourney(t: TestContext) {
   const folder = await mkdtemp(join(tmpdir(), "questing-payments-"));
@@ -38,6 +41,10 @@ await test("every server but a test one with a ledger refuses all payments", asy
       isLedgerUsed = true;
       return Promise.resolve(held);
     },
+    duringRound: (work) => {
+      isLedgerUsed = true;
+      return work("only");
+    },
   };
   const refusals = {
     "no setting": choosePayments({}),
@@ -64,6 +71,20 @@ await test("every server but a test one with a ledger refuses all payments", asy
   }
   assert.equal(isLedgerUsed, false);
   assert.deepEqual(await readdir(folder), []);
+});
+
+await test("the pretend service itself refuses to start on any server but a test one", (t) => {
+  t.after(() => (process.env.QUESTING_SITE = "test"));
+  const refused = { message: "Pretend payments only work on a test site" };
+  for (const site of ["live", "Test", ""]) {
+    process.env.QUESTING_SITE = site;
+    assert.throws(() => createTestPayments(createMemoryLedger()), refused, site);
+    // Settings that say "test" don't help when the server itself isn't one.
+    const settings = { QUESTING_SITE: "test" };
+    assert.throws(() => choosePayments(settings, createMemoryLedger()), refused, site);
+  }
+  delete process.env.QUESTING_SITE;
+  assert.throws(() => createTestPayments(createMemoryLedger()), refused);
 });
 
 await test("a journey's line makes one call fail, once", async (t) => {
@@ -123,12 +144,16 @@ await test("a line it doesn't know fails every call, so a typo can't hide", asyn
     { do: "go_down_next", call: ["hold"] },
     { do: "lose_next_reply", call: ["hold"] },
     { do: "repeat_error" },
+    { do: "repeat_error", key: 1 },
+    { do: "repeat_error", call: "hold" },
     { do: "expire", hold: 1 },
     { do: "decline_next", call: "hold", key: "job" },
   ];
-  for (const typo of typos) {
+  // The last field would win, so this one would quietly decline a capture.
+  const twice = '{"do":"decline_next","call":"hold","call":"capture"}';
+  for (const line of [...typos.map((typo) => JSON.stringify(typo)), twice]) {
     const { file, ledger, payments } = await setUpJourney(t);
-    await appendFile(file, JSON.stringify(typo) + "\n");
+    await appendFile(file, line + "\n");
     await assert.rejects(payments.hold("job", 100), /not a payments control/);
     await assert.rejects(payments.findHold("job"), /not a payments control/);
     assert.equal(await ledger.change("hold:job", (hold) => hold), null);

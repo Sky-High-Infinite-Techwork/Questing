@@ -1,5 +1,5 @@
 // Starts an empty Postgres 16 of our own in a temporary folder, and removes it at the end.
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { type ChildProcessByStdio, execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chownSync,
   cpSync,
@@ -12,6 +12,7 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import type { Readable } from "node:stream";
 
 import { freePort, waitUntil } from "./wait.ts";
 
@@ -30,14 +31,16 @@ export interface Postgres {
   stop(): void;
 }
 
-export async function startPostgres(lookIn = installFolders): Promise<Postgres> {
+export async function startPostgres(
+  lookIn = installFolders,
+  pickPort = freePort,
+): Promise<Postgres> {
   const installed = lookIn.find((folder) => existsSync(join(folder, "postgres")));
   const source = installed ?? findNpmCopy();
   const user = userForPostgres();
   const folder = mkdtempSync(join(tmpdir(), "journey-"));
   if (user) chownSync(folder, user.uid, user.gid);
   const data = join(folder, "data");
-  let log = "";
   let server: ReturnType<typeof spawn> | undefined;
   const stop = () => {
     // SIGQUIT is Postgres's "stop now". Its files are deleted next, so nothing needs saving.
@@ -53,24 +56,42 @@ export async function startPostgres(lookIn = installFolders): Promise<Postgres> 
       ["-D", data, "-U", "questing", "--auth=trust", "--encoding=UTF8", "--locale=C", "--no-sync"],
       { ...user, cwd: folder, stdio: "pipe" },
     );
-    const port = await freePort();
-    // Only this machine can connect. "-k" with nothing means no Unix socket, which some machines refuse.
-    const settings = ["-h", "127.0.0.1", "-p", String(port), "-k", "", "-c", "fsync=off"];
-    server = spawn(join(programs, "postgres"), ["-D", data, ...settings], {
-      ...user,
-      cwd: folder,
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    server.stderr?.on("data", (text: Buffer) => (log += text.toString()));
-    await waitUntil("Postgres to start", 30_000, () => {
-      if (server?.exitCode !== null) throw new Error(`Postgres stopped.\n${log}`);
-      return log.includes("database system is ready to accept connections");
-    });
-    return { url: `postgresql://questing@127.0.0.1:${String(port)}/postgres`, stop };
+    // Postgres can't pick its own port, so it gets a new one when another program was there first.
+    for (let tries = 0; tries < 5; tries++) {
+      const port = String(await pickPort());
+      // Only this machine can connect. "-k" with nothing means no Unix socket, which some machines refuse.
+      const settings = ["-h", "127.0.0.1", "-p", port, "-k", "", "-c", "fsync=off"];
+      const started = spawn(join(programs, "postgres"), ["-D", data, ...settings], {
+        ...user,
+        cwd: folder,
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      server = started;
+      if (await gotItsPort(started)) {
+        return { url: `postgresql://questing@127.0.0.1:${port}/postgres`, stop };
+      }
+    }
+    throw new Error("Every port Postgres was given was taken.");
   } catch (error) {
     stop();
     throw error;
   }
+}
+
+/** Waits until Postgres is ready. No means its port was taken. Stopping for any other reason is an error. */
+async function gotItsPort(server: ChildProcessByStdio<null, null, Readable>): Promise<boolean> {
+  const printed = { text: "", isAll: false };
+  server.stderr.on("data", (text: Buffer) => (printed.text += text.toString()));
+  // "close" comes once it stopped and the last of what it printed is in, so the reason is always there.
+  server.once("close", () => (printed.isAll = true));
+  await waitUntil(
+    "Postgres to start",
+    30_000,
+    () => printed.isAll || printed.text.includes("database system is ready to accept connections"),
+  );
+  if (!printed.isAll) return true;
+  if (printed.text.includes("Address already in use")) return false;
+  throw new Error(`Postgres stopped.\n${printed.text}`);
 }
 
 /** The folder of the npm copy for this machine. Its error says what to do when there is none. */

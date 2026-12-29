@@ -18,7 +18,7 @@ One QA result for the exact head SHA, from a seat other than the builder, posted
 5. Run the full checks for this PR.
 6. Start the app, or open the PR preview if there is one.
 7. Click through the user path the PR changes, as a real user would. For the big final pass, cover the whole section, start to finish, including the unhappy paths: empty input, errors, going back, and no signal. This is step 3 of "Section into main" in START-HERE.md. Run the automatic run-through tests too. If the section's main paths have none, that is a fail.
-8. Check that earlier review findings on this PR are really fixed.
+8. Check that earlier review findings on this PR are really fixed. For a fix, check the evidence for the cause, not only that the tests are green.
 8a. If the PR changes screens or styles, check the screens it touches in light and dark mode. Follow [accessibility-check](../accessibility-check/SKILL.md). Small text and low contrast are a fail (Skyy, Dec 27, 2026: "fix all of these").
 8b. If the PR changes words people see, check them against the wording rules in [compliance](../compliance/SKILL.md) step 5.
 9. Speed: start as soon as you are asked. Do not wait for the simulated phones to begin. Read the full-checks result on this head instead of running the whole suite again, and run only the tests for the changed area yourself. Hold only the posted result until both phones finish.
@@ -75,7 +75,7 @@ Work only stops if every seat is out of limits. Even then nothing merges. The wo
 The seat that built a PR never reviews it, QAs it, security-checks it or compliance-checks it.
 The checker must be a different seat from the builder.
 - Normal PR: any different seat that uses a different model is enough.
-- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. For example, if Claude built it, a GPT, Grok or human checker must pass.
+- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.

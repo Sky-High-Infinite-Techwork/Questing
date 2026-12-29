@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { parse } from "yaml";
 
-import { readSetup } from "./setup.ts";
+import { readSetup, startCommand } from "./setup.ts";
 
 interface PhoneBuild {
   readonly on: { readonly push: { readonly branches: string[]; readonly paths: string[] } };
@@ -24,4 +24,16 @@ await test("the test site deploys on the same changes as the phone apps", () => 
 await test("the test site is built with the same Node version as the phone apps", () => {
   const version = site.envVars.find(({ key }) => key === "NODE_VERSION")?.value;
   assert.equal(version, phoneBuild.env.NODE_VERSION);
+});
+
+await test("the test site starts with the setup file's own command", () => {
+  const listAddresses = () => ({});
+  assert.equal(startCommand(listAddresses), site.startCommand);
+});
+
+await test("a machine that refuses its list of addresses is told the one the journeys visit", () => {
+  const refuse = () => {
+    throw new Error("uv_interface_addresses returned Unknown system error 1");
+  };
+  assert.equal(startCommand(refuse), `${site.startCommand} -- --hostname 127.0.0.1`);
 });

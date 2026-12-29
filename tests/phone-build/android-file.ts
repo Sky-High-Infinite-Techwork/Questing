@@ -9,7 +9,21 @@ import { type ConfigInApp, configProblems, differences, type Expected } from "./
  * Everything the test app may ask the phone for. A new package can add one without anyone noticing,
  * so a section that needs another permission adds it here in the same pull request.
  */
-const allowedPermissions = ["android.permission.INTERNET", "android.permission.VIBRATE"];
+const allowedPermissions = [
+  "android.permission.INTERNET",
+  "android.permission.VIBRATE",
+  // Asked for when a person takes a photo for a quest.
+  "android.permission.CAMERA",
+  // Onboarding asks for these two, and says why first.
+  "android.permission.ACCESS_COARSE_LOCATION",
+  "android.permission.ACCESS_FINE_LOCATION",
+  "android.permission.POST_NOTIFICATIONS",
+  // What expo-notifications needs to show one. A person is never asked about these.
+  "android.permission.ACCESS_NETWORK_STATE",
+  "android.permission.RECEIVE_BOOT_COMPLETED",
+  "android.permission.WAKE_LOCK",
+  "com.google.android.c2dm.permission.RECEIVE",
+];
 
 /** The fingerprint of the debug certificate in every Expo project. It is public, so it proves nothing about who built the app. */
 const publicSignerPrint = "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c";

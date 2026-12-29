@@ -6,15 +6,16 @@ Any seat can run it from a normal terminal: a Grok, Claude or GPT agent, or a pe
 
 ## Who counts
 
-Only comments from repo owners, members and collaborators count as leases, results or claims. Comments from other accounts on this public repo are ignored. A lease dies after 30 minutes unless its seat posts an update: a PR comment whose first line starts with its seat in brackets, like `[claude-2]`.
+Only comments from repo owners, members and collaborators count as leases, results or claims. Comments from other accounts on this public repo are ignored. A lease dies after 30 minutes unless its seat posts an update: a PR comment whose first line starts with its seat in brackets, like `[claude-2]`. Each update must come within 30 minutes of the lease or of the last update that counted. A later one does not bring a dead lease back, so the seat takes a new lease.
 
 ## What it refuses
 
 - A SHA that is not the PR head any more.
 - A closed or merged PR.
 - For check roles (critic, shield, probe, compliance, plan-check, phone-check): a post from the seat that built the PR, or a PR where the builder seat is unknown.
-- For check roles on a normal PR, and for `plan-check` and `phone-check` on every PR: a result that used the builder's model. With `--model`, the lease is refused too. If such a pass is there already, it doesn't take the place, and another seat can do the check.
-- A final critic, shield or probe pass that doesn't name a top model. See "Top models" below. On a PR into main, the lease is refused too when `--model` names another model.
+- For check roles: a pass that used the builder's model, however its name is written. See "The builder's model" below. If such a pass is there already, it doesn't take the place, and another seat can do the check.
+- For check roles: a pass on a model that isn't on the list of known models, or that belongs to another provider. With `--model`, the lease is refused too.
+- A final critic, shield or probe pass that doesn't name a top model. See "Top models" below. On a PR into main, the lease is refused too when `--model` names another model. To post a fail from another model, take the lease without `--model`.
 - A lease when another seat already holds it. On a risky section-to-main PR, each check role has two lease slots, except plan-check and phone-check, which have one.
 - A check result (critic, shield, probe, compliance, plan-check, phone-check) when the seat holds no live lease for that role and tip.
 
@@ -25,15 +26,34 @@ Put these in the PR body, each on its own line:
 ```
 Builder seat: claude-2
 Builder provider: claude
-Builder model: sonnet
+Builder model: claude-sonnet-5-6
 Risky: no
 ```
 
-The script builds an exclusion set of builder seats. Candidate job issues are the issues GitHub closes for the PR, issues connected to it, and this repo's `#N` or `/issues/N` refs in the PR body. Issues that only mention the PR count too, unless the "Branch or PR" line of their handoff note names a different PR, like `PR #25`. A sub-issue of a linked job always counts when it mentions the PR. An unclear note counts. Extra candidates only exclude more seats. It reads each candidate's claims, including a seat named in a comment with no or unknown author association. A `Builder seat:` line in the PR body can add a builder, but it is never proof on its own. A human claim means any bot seat may check, and the `who:human` label is required for the gate to treat the builder as human.
+The script builds an exclusion set of builder seats. A PR's own jobs always count: the issues GitHub closes for it, issues connected to it, and the ones its body puts after a closing word or "Part of", like `Fixes #N` or `Part of #N`. Any other issue of this repo that the body names, or that mentions the PR, counts too, unless it is clearly another job: the "Branch or PR" line of its handoff note names a different PR, like `PR #25`, or it is closed and another PR with `Fixes #N` on its own line was merged into main or into the branch this PR goes into. If that PR was merged into any other branch, the "Branch or PR" line must name it, like `#25`. Dates don't matter. So give a claimed job its handoff note as soon as its PR is open. Until then it counts for every PR that it mentions. A sub-issue of a linked job always counts, and so does every issue named by a section PR into main, or by any other PR into main that brings in other PRs. An unclear note counts. An issue in another repo never counts, even with the same number. Extra candidates only exclude more seats. It reads each candidate's claims, including a seat named in a comment with no or unknown author association. A `Builder seat:` line in the PR body can add a builder, but it is never proof on its own. A human claim means any bot seat may check, and the `who:human` label is required for the gate to treat the builder as human.
 
-For a check role (critic, shield, probe, compliance, plan-check, phone-check), and for the gate, the script refuses when no candidate job issue has a claim, or when a lookup fails for a reason other than not found. The refusal says: Link the job issue: 'Fixes #N' in the PR body, or the Development sidebar. Put `Fixes #N` on its own line in the PR body. Roles that are not checks, like fix-round, are not blocked by this.
+For a check role (critic, shield, probe, compliance, plan-check, phone-check), and for the gate, the script refuses when no candidate job issue has a claim, or when a lookup fails for a reason other than not found. A deleted issue counts as not found. The refusal says: Link the job issue: 'Fixes #N' in the PR body, or the Development sidebar. Put `Fixes #N` on its own line in the PR body. It also refuses builder lines, in a PR it counts or in a claim, that don't say in full who built it: an empty line or one with a placeholder, two seats on one line, a builder without a seat, a provider and a model line there, a company that isn't exactly `claude`, `gpt`, `grok`, `human` or `openrouter`, or a model that company doesn't have on the list of known models. The answer must be on the same line. When several seats built it, give each its own three lines and keep those three together, because each model is checked against the provider in its own group. Only a claim may name just the seat, when another text the script reads gives that seat's provider and model. A label on the job is not such a text. The description of a PR may not, so every part PR lists all of its own builders in full. The refusal says which line to fix, and where. Roles that are not checks, like fix-round, are not blocked by this.
+
+A PR into main that brings in other PRs also counts everyone who built one of those parts, whatever its own text says. That is a section, or any other PR whose branch had PRs merged into it. The script reads every PR that was merged into the branch, and the claims on their jobs: the issues GitHub links to them, and the ones their text puts after a closing word or "Part of". If work went into the branch without a part PR of its own, name its job in the text of the PR into main, for example `Parts: #41, #42`. That includes a job that isn't finished yet and a job listed under an issue in another repo. It also reads the claims on the finished sub-issues of that PR's job, of every issue its text names and of those jobs, and on their finished sub-issues in turn, at every level. An open sub-issue in between doesn't hide the finished ones below it. A sub-issue that was opened again counts as finished, because the work it was closed for is still there. A branch that was merged into this one brings along the PRs that were merged into it. When any were, or when it is a section branch, every issue that its PR's text names is read the same way. Every part PR must say itself who built it, with `Builder seat:`, `Builder provider:` and `Builder model:` in its description. A claim on its job, or the `who:human` label there, doesn't stand in for them. If one is missing, the script refuses and names that PR: add the lines to its description, also after it was merged. For a part built by a person, the provider and model are `human`. When a person built any of it, with or without a part PR, no person may check the PR. If GitHub's answer about a part misses something the script needs, it refuses.
 
 On a PR into main, the script also looks at the changed files. If they touch workflows, login, payments or the database, the PR is treated as risky even if the body says `Risky: no`. If the file list cannot be read, the PR is treated as risky.
+
+## Known models
+
+Every `Builder model:` line, and every model a check names, must be one that the tool knows. The list is `KNOWN_MODELS` in `post_result.py`. It gives each model one id, so `claude-opus-5-6`, `Claude Opus 5.6` and `opus` are all the same model. Write one name on the line, with nothing after it. For OpenRouter, any `<maker>/<name>` counts when the maker is in `OUTSIDE_MAKERS`.
+
+- When a provider gets a new model, add it to the list before its first job. That is a small PR like any other. Until then, its builder lines and its passes are refused, and the refusal says so.
+- A short name like `opus` or `grok` means the model it stands for in the list. Keep it on that model when a newer one comes, because merged PRs still use it, and write new names in full.
+- Never remove a model. Merged PRs still name it.
+
+## The builder's model
+
+A model doesn't check its own work. This holds for critic, shield, probe, compliance, `plan-check` and `phone-check`, on normal and risky PRs.
+
+- On a risky PR that several companies built, critic, shield, probe and compliance are different: a fresh seat may use a model that built another part, because the reviewers together must cover every company's part. See "The gate check" below.
+- When no other company can do the check, a fresh session of the builder's company may do it on its top model (Skyy, Dec 27, 2026). Its findings say why on one line, with the answer on the same line: `No other company: <why none could>`. Without that line, or on any other model that built it, the pass isn't posted and doesn't count.
+- That line never replaces the second company on a risky PR into main. One of the two reviewers must still come from another company, or be a person.
+- A fail counts from any model. To post one from the builder's model, take the lease without `--model`.
 
 ## OpenRouter results
 
@@ -71,16 +91,19 @@ A final critic, shield or probe pass counts only when `--model` is one of its pr
 | human | `human` |
 | openrouter | the models in `tools/openrouter-review/openrouter_review.py` |
 
+- Names must match exactly. `claude-fable-5-2` counts, `fable` does not.
+- The builder's model can't check its own work. If the PR was built with a provider's only top model, its final checks need another provider or a person, unless none can. See "The builder's model" above.
 - Name the model that really did the check. If it wasn't a top model, do the check again on one. Never change only the name.
 - Sign only with a model that this exact run can show it used, such as its own session record. A task's setting or prompt shows only which model was asked for. If the run can't show its model, the seat says so, takes no lease and posts no result, and the place stays open.
-- GPT is the one exception (Skyy, Dec 27, 2026). When a GPT run has no evidence of its own, the top model set on the task that is running counts as proof. A default or empty setting, another task's setting, or a model named only in the prompt or the request does not. If anything points to another model, don't sign.
+- GPT is an exception (Skyy, Dec 27, 2026). When a GPT run has no evidence of its own, the top model set on the task that is running counts as proof. A default or empty setting, another task's setting, or a model named only in the prompt or the request does not. If anything points to another model, don't sign.
 - Every GPT result says what its model really rests on, on one line in its findings:
   - The task setting: `Model proof: Vin's task setting, GPT-6.3 Astra (accepted by Skyy, Dec 27, 2026).` Vin is the assistant that sets up GPT's tasks.
   - Its own evidence: `Model proof:` and which record shows it. That is enough alone. Don't name a setting the run didn't use as its proof.
+- Grok's setting counts too (Skyy, Dec 28, 2026), in the same way. A Grok result with no evidence of its own has this line: `Model proof: Skyy's Grok setting, Grok 4.7 (accepted by Skyy, Dec 28, 2026).`
 - **The tool sees only the name.** It can't tell which model really ran.
 - A pass with another name, posted another way, holds no place. The gate says which pass it left out and why.
 - A fail counts from any model.
-- When a provider's top model changes, change its line in the list and in this table. That is a PR like any other. For GPT, ask Skyy again whether the task setting still counts. For OpenRouter, change its own list too. A test keeps the two the same.
+- When a provider's top model changes, change its line in the list and in this table. That is a PR like any other. For GPT or Grok, ask Skyy again whether the setting still counts. For OpenRouter, change its own list too. A test keeps the two the same.
 
 A final probe pass must fill in these four lines in its findings, each with its answer on the same line:
 
@@ -129,13 +152,13 @@ Add `--dry-run` to check and print without posting.
 ## The gate check
 
 - On a PR into main, critic, shield and probe each need a pass on the current head from a seat other than the builder. Only a pass marked `Final: yes` counts, on a risky PR too, where both must be. It must also name a top model. The gate names each pass it left out, and why. A final probe pass also needs its four lines filled in, as above.
-- A risky PR into main needs two final passes per role, from two different seats. A seat that passes twice counts once. At least one passing reviewer must be from a different company than the builder, or a human.
+- A risky PR into main needs two final passes per role, from two different seats. A seat that passes twice counts once. At least one passing reviewer must be from a different company than the builder, or a human. When several companies built parts of a PR, which is usual for a section, the reviewers together must cover every part that way: a fresh GPT seat covers what Claude built, and a fresh Claude seat covers what GPT built. Two reviewers from one company never cover that company's own part. The gate names what is not covered yet.
 - A PR into a section branch needs no role results. The gate reads its checks instead: every check on the head must be finished and passing, and `soft-checks` or `full-checks` must be one of them. A fail result on the head still blocks.
 - A compliance fail blocks. A missing compliance result does not.
-- A section PR into main (only a branch whose name starts with `section/` counts as one) also needs one `plan-check` pass on the current head. **This proves only that a trusted seat recorded it.** The gate can't open the link or judge the plan. It never takes the proof from the PR's text. A pass that used the builder's model doesn't count here, on a risky PR too.
+- A section PR into main (only a branch whose name starts with `section/` counts as one) also needs one `plan-check` pass on the current head. **This proves only that a trusted seat recorded it.** The gate can't open the link or judge the plan. It never takes the proof from the PR's text. A pass that used the builder's model doesn't count here, on a risky PR too, unless it says why no other company could do it.
 - A PR into main that needs the simulated phones is ready only when `phone-journeys-iphone` and `phone-journeys-android` both passed on the current head. Failed, cancelled, unfinished, skipped or missing is not a pass, and neither is a run on an older commit. Only runs of `phone-journeys.yml` that were started for this PR, on the base it has now, count. While another PR from the same branch is open, a run can't be told apart for sure, so it doesn't count. If a phone ran more than once on this commit, its newest run that was not skipped counts. A skip alone is never a pass, and nothing is ready while a run of that workflow is unfinished.
 - Which PRs into main need the phones is the same rule as in `phone-journeys.yml`: a section, unless only Markdown changed, and any other change to the app, the server, the shared code or the phone run itself. The gate works this out from the changed files with its own copy of the rule, and a test keeps the two the same. Other PRs don't wait for a phone, but a phone that started on one anyway must pass. Asking for the phones on PRs that are not sections is Claude's pick (Dec 27, 2026), not a yes from Skyy.
-- A PR into main that changes `phone-journeys.yml`, or has too many files for GitHub to list them all, also needs one `phone-check` pass on the current head. Like the plan check, it proves only that a trusted seat recorded it. A pass that used the builder's model doesn't count here.
+- A PR into main that changes `phone-journeys.yml`, or has too many files for GitHub to list them all, also needs one `phone-check` pass on the current head. Like the plan check, it proves only that a trusted seat recorded it. A pass that used the builder's model doesn't count here, with the same exception.
 - If the gate says a phone did not run on this head, GitHub never started the workflow for this commit. That happens when a PR is pointed at another branch, has a merge conflict, has `[skip ci]` in its newest commit, comes from a fork and waits for approval, or was pushed during a GitHub outage. Fix the cause, then push a commit, or close and reopen the PR.
 - If it says a phone was skipped, the workflow ran but decided that this change doesn't need the phones. Look at its `phone-journeys-needed` job.
 - If it says a phone did not run for this PR on the base it has now, the commit's runs belong to another PR or an older base, or could. The workflow puts the PR's number and its base in each run's title. The gate counts a run only if the title is right, and it started after this PR last changed its base and while no other PR from the branch was open. Close any other PR from this branch, wait a minute, then close and reopen this PR to start a new run. A run from before the workflow had that title doesn't count either.
@@ -149,7 +172,7 @@ Add `--dry-run` to check and print without posting.
 
 `gate_check.py` runs the gate check on GitHub and posts the answer as the `review-gate` status on the PR's head. `.github/workflows/review-gate.yml` starts it, always from main's copy. It never runs code from a PR.
 
-It only reports for now. It is not a required check, so a red `review-gate` does not stop a merge yet. Run the gate check yourself before you queue a PR, as before.
+It is a required check on `main`, so a PR into main can't merge until `review-gate` is green. It does not cover section branches. Run the gate check yourself before you queue a PR, as before.
 
 - **success**: the reviews are in on this exact commit, and the simulated phones passed if it needs them.
 - **failure**: something is missing. The text says what.
@@ -193,12 +216,12 @@ The command checks every 15 seconds for up to 60 minutes to allow for queued job
 The ask doesn't wait for `phone-journeys-iphone` and `phone-journeys-android`, so a reviewer can find problems while they run. The merge still waits: the gate needs both phones to pass on the same head. The ask names the phones that are still running and tells the reviewer to hold the probe result until both have passed. A phone that is still running or has failed is never a reason on its own to post a failed probe, because a fail blocks that head for good.
 
 - **Both pass and the probe result is missing:** ask again with `--roles probe` and the same head and round. An ask for the probe alone waits for the phones.
-- **A phone fails for a reason that isn't the PR's:** run it again on the same head. The reviews still count, so it needs no new ask and no new round.
+- **A phone fails for a reason that isn't the PR's:** prove that reason first. A rerun can help find the cause, but it never counts as a pass until the cause is proven. If the cause can't be proven, open a job, and hold the affected change until the cause is proven and the required checks pass. Once the cause is proven, a pass on the same head counts. Run it again only if the newest run isn't green. The reviews still count, so it needs no new ask and no new round.
 - **A phone fails because of the PR:** push the fix, then use `send --wait` with the new head and the next round. Reviews of the old head don't count for it.
 - A phone that has already failed or was cancelled stops the ask, so no review is spent on that head.
 
 - `--to` is dot, duet or grok. `--roles` is critic, shield and probe unless you say otherwise. `--details` adds what changed since the last round.
-- It refuses when a field is missing, the head moved, a check failed or is unfinished (a running phone is fine), the PR is a draft or does not go into main, pause-all is on, or that seat could not take the lease: it built the PR, nothing proves who did, or every place is taken. A risky PR has two places for each role, so one other checker leaves room.
+- It refuses when a field is missing, the head moved, a check failed or is unfinished (a running phone is fine), the PR is a draft or does not go into main, pause-all is on, or that seat could not take the lease: it built the PR, nothing proves who did, or every place is taken. When that seat built only a part of a section, and another company built other parts, the ask names a fresh seat instead, like `dot-2`. A risky PR has two places for each role, so one other checker leaves room.
 - It refuses while the seat is still working on this head, and while an ask it wrote is waiting. It does not count asks written by hand, because a comment does not show whether it started anyone. So a seat asked by hand may get one extra ask, and the leases stop double work.
 - An ask that led to no lease or result can be sent once more on the same head, with the same round. The script refuses any other round on a head it already asked that seat about, because only a new commit starts a new round. It counts as declined 5 minutes after the seat answers on the PR with only a comment that starts with its tag, like `[Dot]`. It counts as lost after 75 minutes, because by then the seat's hourly run missed it too. The second ask needs `--details`: say what is different now, because the same ask gets the same answer. After two asks with no lease or result it refuses, so nobody is asked over and over.
 - It can't see an answer posted anywhere else, like on the job's issue. That ask counts as lost after 75 minutes.
