@@ -46,6 +46,7 @@ const commonFailures: Record<CommonFailure, true> = {
   not_found: true,
   bad_input: true,
   too_many_tries: true,
+  account_closed: true,
   server_error: true,
   update_needed: true,
   still_running: true,
