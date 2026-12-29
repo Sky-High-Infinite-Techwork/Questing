@@ -321,7 +321,8 @@ class PullRequest(github.FakeGitHub):
     """A risky section PR into main, built by one company, already passed by a second seat of that company."""
 
     def __init__(self, provider, native_pass=True):
-        body = "Fixes #12\nBuilder seat: builder-1\nBuilder provider: %s\nBuilder model: big\nRisky: yes" % provider
+        body = "Fixes #12\nBuilder seat: builder-1\nBuilder provider: %s\nBuilder model: %s\nRisky: yes" % (
+            provider, github.BUILT_ON[provider])
         passes = [github.result_comment(i, role, HEAD, "checker-2", provider, "pass") for i, role in enumerate(ROLES)]
         # What the gate also wants on a section PR. It is always here, so these tests turn on the reviews alone.
         plan = github.result_comment(20, "plan-check", HEAD, "checker-2", provider, "pass", final=False, notes=github.PLAN)
