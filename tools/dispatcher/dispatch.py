@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,7 +50,7 @@ NOTICE_SECONDS = 60
 # Only these events are work. Anyone can cause the others, for example by naming the job, or by renaming one they opened.
 WORK_EVENTS = ("assigned", "unassigned", "labeled", "unlabeled", "milestoned", "demilestoned", "merged",
                "ready_for_review", "convert_to_draft", "review_requested", "review_request_removed", "review_dismissed",
-               "head_ref_force_pushed", "base_ref_changed", "added_to_merge_queue", "removed_from_merge_queue")
+               "head_ref_force_pushed", "pushed", "base_ref_changed", "added_to_merge_queue", "removed_from_merge_queue")
 # The token shares its hourly GitHub calls with everything else its account does, so the last ones are left alone.
 CALLS_LEFT_FOR_OTHERS = 1000
 # A refused ask costs up to about 50 reads. It waits this long, then twice as long each time, up to the longest wait.
@@ -346,9 +347,11 @@ def last_notice(comments):
 
 
 def work_times(items):
-    """When the team did each of these things. Takes comments, reviews, commits and events, and leaves out the rest.
+    """When the team did each of these things. Takes comments, reviews and events, and leaves out the rest.
 
-    A GitHub "updated" time on a job or a pull request is never proof of work, because anyone's comment moves it.
+    Every time here is set by GitHub once and stays the same on each read. Two others are never proof of work: the
+    updated time of a job or a pull request, because anyone's comment moves it, and the date in a commit, because it
+    comes from the clock of the machine that made it.
     """
     found = []
     for item in items:
@@ -359,8 +362,6 @@ def work_times(items):
             found.append(item.get("submitted_at"))
         elif event == "line-commented":
             found += [c.get("created_at") for c in item.get("comments") or [] if pr.trusted(c)]
-        elif event == "committed":  # only the team can push to a linked pull request
-            found.append((item.get("committer") or {}).get("date"))
         elif event in WORK_EVENTS:
             found.append(item.get("created_at"))
     return [pr.parse_time(at) for at in found]
@@ -378,9 +379,9 @@ def last_move(issue, comments, events, pulls, history):
     for changed, pull in sorted((pair for pair in linked if pair[0]), key=lambda pair: pair[0], reverse=True):
         if changed < newest([last, last_notice(comments)]):
             break
-        times = [pr.parse_time(pull.get(key)) for key in ("created_at", "merged_at")] + work_times(history(pull))
-        # A commit carries the clock of the machine that made it, which can run ahead.
-        last = newest([last] + [min(at, changed) for at in times if at])
+        # Only the author and the team can close a pull request, and a merge closes it too.
+        last = newest([last] + [pr.parse_time(pull.get(key)) for key in ("created_at", "closed_at")]
+                      + work_times(history(pull)))
     return last
 
 
@@ -484,6 +485,22 @@ def job_pulls(repo, token):
     return pages("/repos/%s/pulls?state=open&per_page=100" % repo, token) + closed
 
 
+def last_push(pull, token):
+    """The last push to an open pull request, at the time GitHub received it. A list of one, or empty.
+
+    A closed one is left out: its closing is later than its pushes, and its branch may be in use for something else.
+    """
+    head = pull.get("head") or {}
+    repo = (head.get("repo") or {}).get("full_name")
+    if pull.get("state") != "open" or not repo:
+        return []
+    ref = urllib.parse.quote("refs/heads/%s" % head.get("ref"), safe="")
+    pushes = pr.api("GET", "/repos/%s/activity?ref=%s&per_page=1" % (repo, ref), token)
+    if not isinstance(pushes, list) or not pushes or not pr.parse_time(pushes[0].get("timestamp")):
+        raise pr.Refused("the pushes to PR #%s were unreadable" % pull.get("number"))
+    return [{"event": "pushed", "created_at": pushes[0]["timestamp"]}]
+
+
 def pull_histories(repo, token):
     """A reader for what happened on a pull request. It reads each one again only after its updated time moved."""
     known = {}
@@ -494,6 +511,7 @@ def pull_histories(repo, token):
             known[key] = pages("/repos/%s/issues/%d/timeline?per_page=100" % (repo, key[0]), token)
             if not known[key]:  # every pull request has a commit, so an empty answer is a failed read
                 raise pr.Refused("the history of PR #%d was unreadable" % key[0])
+            known[key] = known[key] + last_push(pull, token)
         return known[key]
 
     return read
