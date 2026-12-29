@@ -7,6 +7,7 @@ import type { PrismaClient } from "../../prisma/generated/client.ts";
 import { registerActions, type RegisteredActions } from "../actions/handlers.ts";
 import { refuse } from "../actions/refuse.ts";
 import { inTransaction } from "../actions/repeat/request.ts";
+import { takeTurn } from "./codes.ts";
 
 export function createOnboardingActions(db: PrismaClient): RegisteredActions {
   /** Null when the account closed right after the server checked who is asking. */
@@ -20,12 +21,17 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
         const profile = await findProfile(accountId);
         if (!profile) return refuse("not_signed_in");
         const { phone } = profile;
-        await db.waitlistEntry.upsert({
-          where: { phone },
-          create: { phone, town },
-          update: { town },
+        // In the number's turn, so an account closing at the same moment can't leave its number here.
+        return takeTurn(db, phone, async (tx) => {
+          const isStillOpen = (await tx.profile.count({ where: { accountId, phone } })) > 0;
+          if (!isStillOpen) return refuse("not_signed_in");
+          await tx.waitlistEntry.upsert({
+            where: { phone },
+            create: { phone, town },
+            update: { town },
+          });
+          return { ok: true, data: {} };
         });
-        return { ok: true, data: {} };
       },
     },
     finishOnboarding: {
