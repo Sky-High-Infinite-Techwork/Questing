@@ -25,6 +25,8 @@ export interface Phone {
   readonly closeApp: () => void;
   /** Turns the phone's own network off or on, where a simulated phone can do that. */
   readonly setNetwork: (isOn: boolean) => void;
+  /** Puts the people in a .vcf file in the phone's own contacts, where the app has a button to pick one. */
+  readonly addContacts: (file: string) => void;
   readonly setLook: (look: "light" | "dark") => void;
   readonly screenshot: (file: string) => void;
   /**
@@ -76,6 +78,9 @@ export const phones = {
       },
       // The simulator shares the Mac's network and has no airplane mode. The relay cuts the signal.
       setNetwork: () => undefined,
+      addContacts: (file) => {
+        simctl("addmedia", file);
+      },
       setLook: (look) => {
         simctl("ui", "appearance", look);
       },
@@ -134,6 +139,8 @@ export const phones = {
       setNetwork: (isOn) => {
         adb("shell", "cmd", "connectivity", "airplane-mode", isOn ? "disable" : "enable");
       },
+      // The app has no such button on Android yet, so there a person types.
+      addContacts: () => undefined,
       setLook: (look) => {
         adb("shell", "cmd", "uimode", "night", look === "dark" ? "yes" : "no");
       },

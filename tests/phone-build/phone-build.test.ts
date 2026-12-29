@@ -144,6 +144,7 @@ const goodIPhone: IPhoneFile = {
     NSLocationWhenInUseUsageDescription: "To show quests nearby",
     NSCameraUsageDescription: "To take a photo",
     NSPhotoLibraryUsageDescription: "To pick a photo",
+    NSContactsUsageDescription: "To pick a person",
   },
   config: { extra: { site: "test", commit } },
   chips: "arm64",

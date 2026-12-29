@@ -15,6 +15,8 @@ const allowedQuestions = [
   "NSCameraUsageDescription",
   // The phone's own picker never asks this. Apple wants the words in the app anyway.
   "NSPhotoLibraryUsageDescription",
+  // The same goes for the phone's own contact picker.
+  "NSContactsUsageDescription",
 ];
 
 type Values = Readonly<Record<string, unknown>>;

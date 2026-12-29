@@ -38,6 +38,8 @@ export interface PhoneTools {
   readonly taps: (file: string, values?: Readonly<Record<string, string>>) => Promise<void>;
   readonly cutSignal: () => Promise<void>;
   readonly bringSignalBack: () => Promise<void>;
+  /** Puts the people in a .vcf file in the iPhone's own contacts. Android types them instead. */
+  readonly addContacts: (file: string) => void;
   /** Turns the phone's Reduce Motion on or off, for the next time the app opens. It starts on. */
   readonly setReduceMotion: (isOn: boolean) => void;
   /**
@@ -213,6 +215,7 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     openApp: phone.openApp,
     closeApp: phone.closeApp,
     installFresh: phone.installFresh,
+    addContacts: phone.addContacts,
     setReduceMotion: phone.setReduceMotion,
     watchForMovement: async (name) => {
       const files = [1, 2, 3].map((number) => join(proof, `${name}-${String(number)}.png`));
