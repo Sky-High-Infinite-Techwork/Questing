@@ -339,6 +339,7 @@ await test("outages reject without effects and recovery allows a retry", async (
   await assert.rejects(services.payments.findHold("job"), outage);
   await assert.rejects(services.payments.readHold(id), outage);
   await assert.rejects(services.sms.sendCode("phone", "sample"), /offline/);
+  await assert.rejects(services.sms.sendNotice("phone", "Hello"), /offline/);
   await assert.rejects(services.push.send("person", "Hello"), /offline/);
   const message = { to: "person@example.com", subject: "Hi", text: "Hello" };
   await assert.rejects(services.email.send("key", message), outage);

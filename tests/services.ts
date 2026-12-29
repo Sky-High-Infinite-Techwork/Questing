@@ -74,6 +74,7 @@ export function fakeServices() {
     },
     sms: {
       sendCode: (phone, code) => call("sms", () => sms.sendCode(phone, code)),
+      sendNotice: (phone, words) => call("sms", () => sms.sendNotice(phone, words)),
     },
     push: {
       send: (person, message) =>

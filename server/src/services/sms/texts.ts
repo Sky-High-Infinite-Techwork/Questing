@@ -6,7 +6,8 @@ import type { Services } from "../slots.ts";
 
 type Texts = Services["sms"];
 
-export type Text = Readonly<{ phone: string; code: string }>;
+/** A code, or the words of a notice. */
+export type Text = Readonly<{ phone: string } & ({ code: string } | { words: string })>;
 
 /** Puts one text where a test can read it. If it fails, the text was not sent. */
 export type DeliverText = (text: Text) => void | Promise<void>;
@@ -19,6 +20,9 @@ export function createTestTexts(deliver: DeliverText): Texts {
   return {
     sendCode: async (phone, code) => {
       await deliver({ phone, code });
+    },
+    sendNotice: async (phone, words) => {
+      await deliver({ phone, words });
     },
   };
 }
@@ -39,9 +43,8 @@ export function chooseTexts(
   return createTestTexts(chosen);
 }
 
-const refuseTexts: Texts = {
-  sendCode: () => Promise.reject(new Error("There is no texts service on this server")),
-};
+const refuseText = () => Promise.reject(new Error("There is no texts service on this server"));
+const refuseTexts: Texts = { sendCode: refuseText, sendNotice: refuseText };
 
 /** One line of JSON for each text. Only the account that runs the server can read a file it makes. */
 function deliverToFile(file: string): DeliverText {

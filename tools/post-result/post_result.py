@@ -144,6 +144,23 @@ def get_token():
 
 
 def api(method, path, token, body=None):
+    """Call GitHub. A refused read of this repo's check results is tried once more with the spare token, if there is one.
+
+    GitHub has no "Checks" permission for fine-grained tokens, so the dispatcher's own token may not read them.
+    """
+    try:
+        return api_call(method, path, token, body)
+    except Refused as err:
+        spare = os.environ.get("CHECKS_READ_TOKEN", "").strip()
+        # The whole address, so a file that is named check-runs is not mistaken for the list.
+        repo = re.escape(os.environ.get("GITHUB_REPOSITORY", ""))
+        is_checks = re.fullmatch("/repos/%s/commits/[^/]+/check-runs" % repo, path.split("?", 1)[0], re.I)
+        if err.status != 403 or method != "GET" or not is_checks or spare in ("", token):
+            raise
+    return api_call(method, path, spare)
+
+
+def api_call(method, path, token, body=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(API + path, data=data, method=method)
     req.add_header("Accept", "application/vnd.github+json")

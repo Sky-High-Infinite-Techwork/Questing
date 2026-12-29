@@ -21,11 +21,13 @@ const madeUpNumber = /^\+1\d{3}55501\d{2}$/;
  */
 export function deliverToInbox(settings: Settings, db: Database): DeliverText | undefined {
   if (!inboxPassword(settings) || settings.QUESTING_TEXTS_FILE) return undefined;
-  return async ({ phone, code }) => {
+  return async (text) => {
+    const { phone } = text;
     // Throwing means the text failed, so a real person's number is never kept.
     if (!madeUpNumber.test(phone)) throw new Error("The test site only texts made-up numbers");
     await deleteOld(db);
-    await db.$executeRaw`INSERT INTO test_site.messages (sent_to, words) VALUES (${phone}, ${code})`;
+    const words = "code" in text ? text.code : text.words;
+    await db.$executeRaw`INSERT INTO test_site.messages (sent_to, words) VALUES (${phone}, ${words})`;
   };
 }
 
