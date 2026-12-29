@@ -268,6 +268,7 @@ def builder_info(repo, pr, token, fail_closed=True):
     strict = set(strict_linked or []) | set(strict_body_refs(repo, body))
     jobs = strict | set(job_refs(repo, body))
     named = set(issue_refs(repo, body))
+    in_text = named | set(issue_refs(repo, pull.get("title")))
     parts, part_jobs, finished_parts, tree = [], set(), set(), set()
     texts, claim_texts = [("the text of PR #%d" % pr, body)], []
     # A part can be finished long before its section's PR opens, and get there without a PR of its own. So every issue
@@ -325,9 +326,11 @@ def builder_info(repo, pr, token, fail_closed=True):
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
         if num not in ours and not is_part_of(issue, roots | tree):
-            # Another job that only talks about this PR, or that this PR only talks about, did not build it.
+            # Another job that only talks about this PR, or that this PR only talks about, did not build it. "No PR yet"
+            # clears only the first kind. Work can get into a PR without one of its own, and then this PR's text says so.
             names_other, noted = other_prs_in_notes(claim_comments, pull, pr)
-            if names_other or issue.get("state") == "open" and has_no_pr_yet(claim_comments, pull):
+            if names_other or (num not in in_text and issue.get("state") == "open"
+                               and has_no_pr_yet(claim_comments, pull)):
                 continue
             if issue.get("state") == "closed":
                 try:
@@ -428,11 +431,17 @@ def has_no_pr_yet(comments, pull):
     """True when every 'Branch or PR:' line that the team wrote on a job names another branch and says "no PR yet".
 
     Such a job only just started, so it did not build this PR. One line that says anything else, or that has this PR's
-    branch anywhere in it, like origin/<branch>, gives False, so the job still counts as a builder.
+    branch anywhere in it, like origin/<branch>, gives False, so the job still counts as a builder. So does a claim made
+    after the last line, because that builder has not said where its work goes.
     """
     branch = ((pull.get("head") or {}).get("ref") or "").lower()
-    lines = [line for c in comments if trusted(c) for line in NOTE_PR_LINE.findall(c["body"])]
-    return bool(branch and lines) and all(NOTE_NO_PR_YET.fullmatch(line) and branch not in line.lower() for line in lines)
+    lines, unsaid = [], False
+    for c in comments:
+        found = NOTE_PR_LINE.findall(c["body"]) if trusted(c) else []
+        lines += found
+        unsaid = not found and (unsaid or bool(builder_names(c["body"])[0]))
+    return bool(branch and lines) and not unsaid and all(
+        NOTE_NO_PR_YET.fullmatch(line) and branch not in line.lower() for line in lines)
 
 
 def done_by_other_pr(repo, num, pull, noted, token):

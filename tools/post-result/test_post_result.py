@@ -85,6 +85,7 @@ class FakeGitHub:
         self.checks = checks
         self.phone_runs = [phone_run()]
         self.events, self.other_prs = [], []
+        self.timeline = []  # the PR's own history, read only when GraphQL is refused
         self.parts, self.subs = {}, {}  # merged part PRs by the branch they went into, and sub-issues by their parent
         self.merged_prs = {}  # other PRs by their number. Every issue's history shows them all
         self.part_links = {}  # the jobs GitHub links to a part PR, by its number
@@ -145,6 +146,8 @@ class FakeGitHub:
             if isinstance(subs, Exception):
                 raise subs
             return self.page(subs, path)
+        if method == "GET" and "/issues/24/timeline?" in path:
+            return self.page(self.timeline, path)
         if method == "GET" and re.search(r"/issues/(?!24/)\d+/timeline\?", path):
             return self.page([{"event": "labeled"}] + [{"event": "cross-referenced", "source": {"issue": {
                 "number": n, "body": other["body"], "pull_request": {}, "repository": {"full_name": other["home"]}}}}
@@ -271,7 +274,7 @@ class ExplicitGraphQL(FakeGitHub):
         self.response = response
 
     def __call__(self, method, path, token, body=None):
-        if method == "POST" and path == "/graphql":
+        if method == "POST" and path == "/graphql" and self.response is not None:
             return self.response
         return super().__call__(method, path, token, body)
 
@@ -1475,6 +1478,48 @@ class Tests(unittest.TestCase):
             self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
             fake.comments = []
             self.assertEqual(run(fake, *L("critic", "duet", "claude"))[0], 1)
+        no_state = self.mentioned_by(note)
+        del no_state.issues[13]["state"]
+        self.assertEqual(run(no_state, "gate", "--pr", "24")[0], 1)
+
+    def test_no_pr_yet_never_clears_a_job_that_this_prs_own_text_names(self):
+        # Work can be merged by hand into someone else's branch and never get a PR of its own. Then the text names its job.
+        note = "Branch or PR: claude/new-job, no PR yet"
+        url = "https://github.com/%s/issues/13" % pr.DEFAULT_REPO
+        for text in ("", "Parts: #13", "Includes the work of #13.", "Builds on #13", "See [the job](%s)." % url, "- [x] #13"):
+            for graphql in (True, False):
+                fake = self.mentioned_by(note, body_ref=text)
+                if not graphql:
+                    fake.response = None
+                    fake.links = pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
+                    fake.timeline = [{"event": "cross-referenced", "source": {"issue": {
+                        "number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}]
+                if text:
+                    self.check_never_checks(fake, text)
+                else:  # a PR that names no other job, so the note clears it
+                    self.assertEqual(run(fake, "gate", "--pr", "24")[0], 0)
+        titled = self.mentioned_by(note)
+        titled.title = "Add the button (#13)"
+        self.check_never_checks(titled, "the title")
+
+    def check_never_checks(self, fake, what):
+        """Claude's passes don't count, and its seat gets no lease and can't post a pass."""
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 1, what)
+        self.assertIn("duet", out)
+        fake.comments = []
+        self.assertIn("built PR #24", run(fake, *L("critic", "duet", "claude"))[2], what)
+        fake = with_lease(fake, "critic", "duet", "claude")
+        self.assertIn("built PR #24", run(fake, *R("critic", "duet", "claude", "pass"))[2], what)
+        self.assertEqual(fake.posted, [], what)
+
+    def test_no_pr_yet_does_not_speak_for_a_seat_that_claims_later(self):
+        note = "Branch or PR: claude/new-job, no PR yet"
+        claim = "Builder seat: claude-9\nBuilder provider: claude\nBuilder model: claude-opus-5-6"
+        for later, counts in (([claim], 1), ([claim, "Any news?"], 1), ([claim + "\n" + note], 0), ([claim, note], 0)):
+            fake = self.mentioned_by(note)
+            fake.issue_comments[13] += [{"id": 4 + i, "body": b, "author_association": "OWNER"} for i, b in enumerate(later)]
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], counts, later)
 
     def test_outside_comment_cannot_clear_a_builder(self):
         for note in ("Branch or PR: PR #25.", "Branch or PR: claude/new-job, no PR yet"):
