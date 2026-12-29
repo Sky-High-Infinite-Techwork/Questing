@@ -328,9 +328,10 @@ def builder_info(repo, pr, token, fail_closed=True):
         if num not in ours and not is_part_of(issue, roots | tree):
             # Another job that only talks about this PR, or that this PR only talks about, did not build it. "No PR yet"
             # clears only the first kind. Work can get into a PR without one of its own, and then this PR's text says so.
+            # A reopened job was finished once, so its work may already be here.
             names_other, noted = other_prs_in_notes(claim_comments, pull, pr)
             if names_other or (num not in in_text and issue.get("state") == "open"
-                               and has_no_pr_yet(claim_comments, pull)):
+                               and issue.get("state_reason") != "reopened" and has_no_pr_yet(claim_comments, pull)):
                 continue
             if issue.get("state") == "closed":
                 try:

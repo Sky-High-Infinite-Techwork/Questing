@@ -1460,6 +1460,7 @@ class Tests(unittest.TestCase):
         for line in ("work, no PR yet", "`work`, no PR yet", "origin/work, no PR yet", "Claude/WORK, no PR yet",
                      "claude/new-job, no PR yet, see #24", "claude/new-job, no PR yet. Goes in with section/z.",
                      "claude/new-job, no PR of its own", "claude/new-job, no PR yet\nBranch or PR: work", "claude/new-job",
+                     "work, no PR yet\nBranch or PR: claude/new-job, no PR yet",
                      "claude/new-job, no PR yet\nBranch or PR: claude/new-job, ships in another PR", "no PR yet", "none, no PR yet",
                      "n/a, no PR yet", "claude/new-job, not open yet", "claude/new-job and work, no PR yet", ", no PR yet",
                      "`claude/new-job, no PR yet", "\nclaude/new-job, no PR yet"):
@@ -1474,7 +1475,9 @@ class Tests(unittest.TestCase):
         part.issues[13]["parent_issue_url"] = "https://api.github.com/repos/%s/issues/12" % pr.DEFAULT_REPO
         finished = self.mentioned_by(note)
         finished.issues[13]["state"] = "closed"  # finished work got in through some PR, so the note is out of date
-        for fake in (part, finished):
+        reopened = self.mentioned_by(note)
+        reopened.issues[13]["state_reason"] = "reopened"
+        for fake in (part, finished, reopened):
             self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
             fake.comments = []
             self.assertEqual(run(fake, *L("critic", "duet", "claude"))[0], 1)
@@ -1512,6 +1515,13 @@ class Tests(unittest.TestCase):
         fake = with_lease(fake, "critic", "duet", "claude")
         self.assertIn("built PR #24", run(fake, *R("critic", "duet", "claude", "pass"))[2], what)
         self.assertEqual(fake.posted, [], what)
+
+    def test_no_pr_yet_does_not_answer_the_openrouter_question(self):
+        # That reviewer skips a job only when its note names another PR. "No PR yet" names none.
+        fake = self.mentioned_by("Branch or PR: claude/new-job, no PR yet")
+        pull = {"head": {"ref": "work"}}
+        self.assertTrue(pr.has_no_pr_yet(fake.issue_comments[13], pull))
+        self.assertFalse(pr.builds_other_pr(fake.issue_comments[13], pull, 24))
 
     def test_no_pr_yet_does_not_speak_for_a_seat_that_claims_later(self):
         note = "Branch or PR: claude/new-job, no PR yet"
