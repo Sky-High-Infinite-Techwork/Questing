@@ -14,7 +14,7 @@ import { contracts, type ActionName, type ContractOf } from "./contracts";
 /** No answer came back. The server may still have done it, so an action must be safe to repeat. */
 type NoSignal = { ok: false; code: "no_signal"; message: string };
 
-type SendResult<A extends Action> = ActionResult<A> | NoSignal;
+export type SendResult<A extends Action> = ActionResult<A> | NoSignal;
 
 /** One tap. Every try of it sends the same two, so the server does it once. */
 interface Tap {
@@ -46,6 +46,7 @@ const commonFailures: Record<CommonFailure, true> = {
   not_found: true,
   bad_input: true,
   too_many_tries: true,
+  account_closed: true,
   server_error: true,
   update_needed: true,
   still_running: true,

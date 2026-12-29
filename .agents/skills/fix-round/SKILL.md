@@ -14,7 +14,7 @@ Every must-fix finding is fixed in one push, or the PR is stopped after two roun
 1. The seat that built the part fixes it first. If that seat posts no update for 30 minutes, any free seat may take the fix round.
 2. A fix round may use a cheaper model.
 3. Collect every finding for this tip: failed checks, and fail results from critic, shield, probe and compliance.
-4. For each finding, fix the cause, not just the symptom. Add or restore a test that fails before the fix and passes after.
+4. For each finding, follow "Fix the cause, not the symptom" in START-HERE.md. Add or restore a test that fails before the fix and passes after.
 5. Never weaken or skip a test to get green.
    For each finding, add one lesson line to [LESSONS.md](../../../LESSONS.md) in the same PR: date, what, why it happened, root cause. See that file for the format.
 6. Before you push, run the pre-flight check in QUALITY.md again on the new commit.
@@ -56,7 +56,7 @@ Work only stops if every seat is out of limits. Even then nothing merges. The wo
 The seat that built a PR never reviews it, QAs it, security-checks it or compliance-checks it.
 The checker must be a different seat from the builder.
 - Normal PR: any different seat that uses a different model is enough.
-- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. For example, if Claude built it, a GPT, Grok or human checker must pass.
+- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.

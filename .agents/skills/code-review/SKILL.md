@@ -19,6 +19,7 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    - The change does what the plan and the PR say.
    - It stays in scope. Extra changes are a finding.
    - Tests cover behavior, and no test was weakened, skipped or deleted.
+   - For a fix, check the evidence for the cause, not only that the tests are green.
    - No debug leftovers, dead code or copied code that should be shared.
    - The next change is not made harder.
    - Anything people will see that the design doesn't show has a design note in Questing-Ops. See "Changes the design doesn't show" in START-HERE.md. A missing note is a finding, and so is `Design note: pending` on a PR into main.
@@ -69,7 +70,7 @@ Work only stops if every seat is out of limits. Even then nothing merges. The wo
 The seat that built a PR never reviews it, QAs it, security-checks it or compliance-checks it.
 The checker must be a different seat from the builder.
 - Normal PR: any different seat that uses a different model is enough.
-- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. For example, if Claude built it, a GPT, Grok or human checker must pass.
+- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
@@ -99,8 +100,10 @@ A lease stops two seats from doing the same job on the same tip.
 2. Take the lease:
 
    ```
-   python3 tools/post-result/post_result.py lease --pr <pr> --role critic --sha <sha> --seat <your seat> --provider <your provider> --model <your model>
+   python3 tools/post-result/post_result.py lease --pr <pr> --role critic --sha <sha> --seat <your seat> --provider <your provider> --model <your model> --proof own
    ```
+
+   Grok may use `--proof setting` with `--model grok-4.7` when the run has no record of its own. GPT may do the same with `--model gpt-6.3-astra`.
 
 3. If the script says "Lease won", do the job.
 4. If it says the lease is held or lost, stop. Another seat is doing it.

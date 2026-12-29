@@ -67,6 +67,12 @@ jobs:
           if [ -d tools/stage-metrics ]; then
             python3 -m unittest discover -s tools/stage-metrics -p 'test_*.py' -v
           fi
+          if [ -d tools/dispatcher ]; then
+            python3 -m unittest discover -s tools/dispatcher -p 'test_*.py' -v
+          fi
+          if [ -d tools/daily-delay ]; then
+            python3 -m unittest discover -s tools/daily-delay -p 'test_*.py' -v
+          fi
       - name: Set up Node with dependency cache (when Foundation adds package.json)
         if: hashFiles('package.json') != '' && hashFiles('package-lock.json') != ''
         uses: actions/setup-node@v4
@@ -80,11 +86,32 @@ jobs:
           npm ci
           npm run lint --if-present
           npm run typecheck --if-present
+
+  # Beside the lint and type checks, not after them. One after the other they passed 5 minutes and were cut off.
+  soft-checks-tests:
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
+    runs-on: ubuntu-latest
+    # Stops a stuck run. It is not the aim: about 5 minutes is.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node with dependency cache (when Foundation adds package.json)
+        if: hashFiles('package.json') != '' && hashFiles('package-lock.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.18.0'  # The same as in soft-checks-run.
+          cache: npm
+      - name: Run app tests (when Foundation adds package.json)
+        if: hashFiles('package.json') != ''
+        run: |
+          if [ ! -f package-lock.json ]; then echo "::error::package.json exists but package-lock.json is missing. CI uses npm ci only."; exit 1; fi
+          npm ci
           npm test --if-present
 
   # Always reports. Docs-only pull requests pass here without running the heavy job.
   soft-checks:
-    needs: [changes, soft-checks-run]
+    needs: [changes, soft-checks-run, soft-checks-tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -125,10 +152,10 @@ jobs:
             exit 0
           fi
           fail=0
-          # Python tests only run when unittest discovery finds them: test_*.py under tools/post-result, tools/openrouter-review or tools/stage-metrics.
+          # Python tests only run when unittest discovery finds them: test_*.py under tools/post-result, tools/openrouter-review, tools/stage-metrics, tools/dispatcher or tools/daily-delay.
           is_test() { [[ "$1" =~ (^|/)(test_[^/]*\.py|[^/]*_test\.py|[^/]*\.(test|spec)\.[cm]?[jt]sx?)$ ]]; }
           runs_tests() {
-            [[ "$1" =~ ^tools/(post-result|openrouter-review|stage-metrics)/(.*/)?test_[^/]*\.py$ ]] || [[ "$1" =~ (^|/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$ ]]
+            [[ "$1" =~ ^tools/(post-result|openrouter-review|stage-metrics|dispatcher|daily-delay)/(.*/)?test_[^/]*\.py$ ]] || [[ "$1" =~ (^|/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$ ]]
           }
           while IFS=$'\t' read -r status p1 p2; do
             [ -z "$status" ] && continue
@@ -153,7 +180,7 @@ jobs:
             local ref="$1" tmp d n total=0
             tmp=$(mktemp -d)
             if [ -n "$ref" ]; then git archive "$ref" | tar -x -C "$tmp"; else git archive HEAD | tar -x -C "$tmp"; fi
-            for d in tools/post-result tools/openrouter-review tools/stage-metrics; do
+            for d in tools/post-result tools/openrouter-review tools/stage-metrics tools/dispatcher tools/daily-delay; do
               if [ -d "$tmp/$d" ]; then
                 if ! n=$(cd "$tmp" && python3 -c "import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1], pattern='test_*.py').countTestCases())" "$d" 2>/dev/null); then
                   echo "::error::Could not discover the Python tests in $d, so the test count is not proven." >&2
@@ -222,8 +249,9 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           HEAVY: ${{ needs.changes.outputs.heavy }}
           RUN: ${{ needs.soft-checks-run.result }}
+          TESTS: ${{ needs.soft-checks-tests.result }}
         run: |
-          echo "changes=$CHANGES heavy=$HEAVY soft-checks-run=$RUN"
+          echo "changes=$CHANGES heavy=$HEAVY soft-checks-run=$RUN soft-checks-tests=$TESTS"
           if [ "$CHANGES" != "success" ]; then
             echo "::error::Could not decide whether the change is docs-only."
             exit 1
@@ -232,8 +260,8 @@ jobs:
             echo "Docs-only change: heavy checks skipped."
             exit 0
           fi
-          if [ "$RUN" = "success" ]; then
+          if [ "$RUN" = "success" ] && [ "$TESTS" = "success" ]; then
             exit 0
           fi
-          echo "::error::soft-checks-run result: $RUN"
+          echo "::error::soft-checks-run result: $RUN, soft-checks-tests result: $TESTS"
           exit 1

@@ -415,7 +415,7 @@ def linked_jobs(pull, pr, token):
         try:
             issue = board.api("GET", "/repos/%s/issues/%d" % (REPO, number), token)
         except board.Refused as err:
-            if number not in sure and (err.status == 404 or str(err) == "404"):
+            if number not in sure and board.is_gone(err):
                 continue  # a number in the text that is no job
             raise
         if "pull_request" in issue or (
@@ -486,7 +486,7 @@ def review(a):
         print("PR #%d at %s, checked by %s as seat %s" % (a.pr, sha, model, seat), flush=True)
         setup = box.install()
         post = argparse.Namespace(repo=REPO, pr=a.pr, sha=sha, seat=seat, provider="openrouter", model=model,
-                                  final=a.final, file=None, dry_run=False, no_settle=False)
+                                  proof="own", final=a.final, file=None, dry_run=False, no_settle=False)
         for role in a.roles if a.post else ():
             post.role = role
             board.do_lease(post, token)

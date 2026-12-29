@@ -25,11 +25,11 @@ Any seat on any provider can do this job from the repo alone: Ranger (Grok), Dot
 ### Keep the parts list moving
 
 1. Read [PARTS.md](../../../PARTS.md). Note each part, its section, its blocked-by list and the files it owns.
-2. Only after Skyy says GO, make the issues. Make one issue per section, with its finished result at the top. Make each part a sub-issue of its section:
+2. Skyy said GO on Dec 25, 2026, so make any issue that is missing. Make one issue per section, with its finished result at the top. Make each part a sub-issue of its section:
    gh issue create --title "posting P2: post form screens" --body-file part.md --parent <section issue>
    Add the blocked-by links from PARTS.md:
    gh issue edit <part issue> --add-blocked-by <blocker issue>,<blocker issue>
-   Before GO, do not open build issues. You may still fix PARTS.md through a PR.
+   You may fix PARTS.md through a PR.
 3. Check merged blockers. List what is merged into main:
    gh pr list --base main --state merged --limit 100 --json number,title,headRefName
    A section is merged when its section/<short-name> PR into main is merged. A part inside the same section is merged when its part PRs are merged into the section branch.
@@ -59,7 +59,7 @@ Any seat on any provider can do this job from the repo alone: Ranger (Grok), Dot
 14. Route failures. A failed check or a fail result goes to the fix-round skill, back to the seat that built the part.
 15. Merge to main. Run python3 tools/post-result/post_result.py gate --pr <pr> from main's copy, not from the PR's branch, because a part PR can change the gate. The command for that is `git fetch origin main && git show origin/main:tools/post-result/post_result.py | python3 - gate --pr <pr>`. For a section PR, the gate wants a `plan-check` result and both simulated phones green on this exact head. It can't judge the plan check, so open its link, and see that the section issue has it too. Then check: the tip is the one reviewed, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Add the PR to the merge queue with gh pr merge <pr> --auto --match-head-commit <full sha>. Until required checks are turned on in the ruleset, merge with gh pr merge <pr> --squash --match-head-commit <full sha>.
 16a. Automatic speedups (Dec 25, 2026). After a section merges to main, tools/stage-metrics/stage_metrics.py measures stage times and opens a deduplicated speed-fix issue if a stage breaches budget. Zero Grok dependency.
-16b. Speed-fix proof (Dec 25, 2026). A speed-fix issue says: there's a 10x speedup in here, find it, prove it with the benchmark. The seat that takes it benchmarks the base commit and the PR head with tools/stage-metrics/bench.py (median of at least 3 runs, same command both times) and posts the proof comment from bench.py compare. Before merging a speed-fix PR, the gate must show the proof on the current head, a faster after median, and every CI check green. A speed-fix PR without that proof does not merge.
+16b. Speed-fix proof (Dec 25, 2026). A speed-fix issue says: there's a 10x speedup in here, find it, prove it with the benchmark. The seat that takes it benchmarks the base commit and the PR head with tools/stage-metrics/bench.py (median of at least 3 runs, same command both times) and posts the proof comment from bench.py compare. Before merging a speed-fix PR, the gate must show the proof on the current head, a faster after median, and every CI check green. A speed-fix PR without that proof does not merge. The claim wait (claim_wait_min) can't be timed locally, so it uses a live proof instead: see "Speed proof" in tools/post-result/README.md. Its speed-fix issue stays open until the live number is under budget.
 16. Never merge into release. main into release is Skyy only.
 17. If every seat is out of limits, stop. Leave PRs open. Nothing merges while nobody can check.
 4. Route checks. When a PR into main is ready, a free seat other than the builder takes each check role: critic, shield, probe, and compliance when needed. A risky section-to-main PR needs two checker seats, and the company rule below.
@@ -99,7 +99,7 @@ Work only stops if every seat is out of limits. Even then nothing merges. The wo
 The seat that built a PR never reviews it, QAs it, security-checks it or compliance-checks it.
 The checker must be a different seat from the builder.
 - Normal PR: any different seat that uses a different model is enough.
-- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. For example, if Claude built it, a GPT, Grok or human checker must pass.
+- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.

@@ -7,6 +7,7 @@ const refusals: Record<CommonFailure, { status: number; message: string }> = {
   not_found: { status: 404, message: "We couldn't find that. Update the app and try again." },
   bad_input: { status: 400, message: "Something is missing or not right. Check it and try again." },
   too_many_tries: { status: 429, message: "Too many tries. Wait a bit and try again." },
+  account_closed: { status: 403, message: "Your account is closed. Your account page says why." },
   // A handler can fail after it saved something, so this never says that nothing happened.
   server_error: {
     status: 500,

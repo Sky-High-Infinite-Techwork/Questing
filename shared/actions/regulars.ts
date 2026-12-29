@@ -21,6 +21,7 @@ export const hireAgain = defineAction({
   output: postQuest.output,
   failures: [
     "id_not_verified",
+    "account_paused",
     "outside_area",
     "starts_in_past",
     "worker_unavailable",
@@ -33,9 +34,10 @@ export const hireAgain = defineAction({
 export const makeRegular = defineAction({
   input: z.object({ questId: id, workerId: id }),
   output: oneRegular,
-  failures: ["not_repeating", "already_regular", "worker_gone"],
+  failures: ["account_paused", "not_repeating", "already_regular", "worker_gone"],
 });
 
+/** Only a yes books the worker, so only a yes can get "account_paused". */
 export const answerVisit = defineAction({
   input: z.object({
     visitId: id,
@@ -46,7 +48,7 @@ export const answerVisit = defineAction({
     ]),
   }),
   output: z.object({ visitId: id, answer: visitAnswer }),
-  failures: ["visit_filled", "visit_started"],
+  failures: ["account_paused", "visit_filled", "visit_started"],
 });
 
 /** The worker marks a coming date they cannot make, or takes that back. */
@@ -78,5 +80,5 @@ export const endRegular = defineAction({
 export const setFavorite = defineAction({
   input: z.object({ personId: id, favorite: z.boolean() }),
   output: z.object({ personId: id, favorite: z.boolean() }),
-  failures: ["is_yourself"],
+  failures: ["id_not_verified", "is_yourself"],
 });

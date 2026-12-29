@@ -1,4 +1,5 @@
-// The probe and plain http are only for the simulated phone run. A normal build must have neither.
+// The probe and plain http are only for the simulated phone run, and the gallery is only for looking
+// at the shared parts. A normal build must have none of them.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
@@ -64,6 +65,14 @@ await test("only the phone run's app holds the probe", async () => {
   const files = await filesInApp(normal);
   assert.ok(files.includes("/app/App.tsx"), "the export listed none of the app's files");
   assert.deepEqual(files.filter(isProbe), []);
+});
+
+await test("only a gallery build holds the gallery of shared parts", async () => {
+  const isGallery = (file: string) => file.startsWith("/app/ui/gallery/");
+  const files = (setting: string) =>
+    filesInApp({ ...normal, EXPO_PUBLIC_QUESTING_GALLERY: setting });
+  assert.ok((await files("1")).some(isGallery));
+  assert.deepEqual((await files("")).filter(isGallery), []);
 });
 
 await test("only the phone run's Android app allows plain http", async () => {

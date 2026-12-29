@@ -21,7 +21,10 @@ services:
       && npm run build --workspace server
       && node server/deploy/test/prepare.ts
       && npm run seed --workspace tests
-    startCommand: QUESTING_COMMIT=$RENDER_GIT_COMMIT npm start --workspace server
+    # File links lead to the public address. The start script also calls the timed work every minute.
+    startCommand: >-
+      QUESTING_COMMIT=$RENDER_GIT_COMMIT QUESTING_PUBLIC_URL=$RENDER_EXTERNAL_URL
+      node server/deploy/test/start.ts
     healthCheckPath: /build
     envVars:
       - key: QUESTING_SITE

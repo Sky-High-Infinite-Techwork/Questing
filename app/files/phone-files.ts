@@ -1,0 +1,216 @@
+// The photos in one person's folder: the ones they made, until the server has accepted what they
+// belong to, and copies of ones they opened, so those show with no signal. Each has a row and a file.
+// The file is written before its row and deleted after it, so a row never promises a file that isn't
+// there, and `tidyFiles` clears what a dead battery left behind.
+import { randomUUID } from "expo-crypto";
+import { Directory, File, Paths } from "expo-file-system";
+import { z } from "zod";
+
+import type { Database } from "../store/database";
+import type { Store } from "../store/people-store";
+
+const DAY = 24 * 60 * 60 * 1000;
+const MEGABYTE = 1024 * 1024;
+/** For the copies that can be loaded again. Photos that wait to be sent are never counted or deleted. */
+const COPIES_MEGABYTES = 300;
+
+export type FileStore = Pick<Store, "folder" | "read" | "write">;
+
+export interface PhoneFile {
+  /** Its name on this phone. What waits in the outbox uses this until the file was sent. */
+  readonly id: string;
+  /** The server's name for it. Null until it was sent. */
+  readonly fileId: string | null;
+  /** Its owner made it here, and the server hasn't accepted anything that uses it yet. */
+  readonly isWaiting: boolean;
+  readonly size: number;
+  /** When the server last said that this person may see it. */
+  readonly checkedAt: number;
+}
+
+const rowSchema = z
+  .object({
+    id: z.string(),
+    file_id: z.string().nullable(),
+    is_waiting: z.number(),
+    size: z.number(),
+    checked_at: z.number(),
+  })
+  .transform((row): PhoneFile => ({
+    id: row.id,
+    fileId: row.file_id,
+    isWaiting: row.is_waiting === 1,
+    size: row.size,
+    checkedAt: row.checked_at,
+  }));
+
+type AddResult = { ok: true; id: string } | { ok: false; why: "full" | "failed" };
+
+const folderOf = ({ folder }: Pick<Store, "folder">) => new Directory(folder, "files");
+
+/** The name ends in .jpg because the iPhone shows a picture only when it can tell its kind. */
+export function onDisk(store: Pick<Store, "folder">, id: string): File {
+  // The id becomes part of a path, so it must not be able to point anywhere else.
+  if (!/^[\w-]+$/.test(id)) throw new Error("That is not a file id.");
+  return new File(folderOf(store), `${id}.jpg`);
+}
+
+/** Keeps a clean photo until it is sent. Never rejects. */
+export async function addPhoto(store: FileStore, content: Uint8Array): Promise<AddResult> {
+  const id = randomUUID();
+  try {
+    makeFolder(store);
+    await onDisk(store, id).write(content);
+    await addRow(store, { id, fileId: null, isWaiting: true, size: content.length, checkedAt: 0 });
+    return { ok: true, id };
+  } catch {
+    deleteFromDisk(store, [id]);
+    return { ok: false, why: isNearlyFull() ? "full" : "failed" };
+  }
+}
+
+/** Less room than the largest photo needs. */
+export const isNearlyFull = () => Paths.availableDiskSpace < 25 * MEGABYTE;
+
+/** For a copy that `onDisk(store, fileId)` holds already. Older copies go when it doesn't fit. */
+export async function addCopy(store: FileStore, fileId: string): Promise<void> {
+  const { size } = onDisk(store, fileId);
+  await addRow(store, { id: fileId, fileId, isWaiting: false, size, checkedAt: Date.now() });
+  await makeRoom(store);
+}
+
+export function makeFolder(store: Pick<Store, "folder">): void {
+  folderOf(store).create({ idempotent: true, intermediates: true });
+}
+
+function addRow(
+  store: FileStore,
+  { id, fileId, isWaiting, size, checkedAt }: PhoneFile,
+): Promise<void> {
+  return store.write(({ run }) =>
+    run(
+      `INSERT OR REPLACE INTO files (id, file_id, is_waiting, size, opened_at, checked_at)
+      VALUES (?, ?, ?, ?, ?, ?)`,
+      id,
+      fileId,
+      Number(isWaiting),
+      size,
+      Date.now(),
+      checkedAt,
+    ),
+  );
+}
+
+/** By its name here or on the server. */
+export async function findFile(store: FileStore, id: string): Promise<PhoneFile | null> {
+  const [file] = await select(store, "id = ? OR file_id = ?", id, id);
+  return file && onDisk(store, file.id).exists ? file : null;
+}
+
+/** The ones that this input uses and that still go by their name on this phone. */
+export function filesToSend(store: FileStore, input: unknown): Promise<PhoneFile[]> {
+  return select(store, "instr(?, id) > 0 AND id IS NOT file_id", JSON.stringify(input));
+}
+
+export async function markSent(store: FileStore, id: string, fileId: string): Promise<void> {
+  await store.write(({ run }) => run("UPDATE files SET file_id = ? WHERE id = ?", fileId, id));
+}
+
+export async function markOpened(store: FileStore, id: string): Promise<void> {
+  await store.write(({ run }) => run("UPDATE files SET opened_at = ? WHERE id = ?", now(), id));
+}
+
+export async function markChecked(store: FileStore, id: string): Promise<void> {
+  await store.write(({ run }) => run("UPDATE files SET checked_at = ? WHERE id = ?", now(), id));
+}
+
+/** The text in the ? uses the file, by either of its names. */
+const isIn = "(instr(?, id) > 0 OR (file_id IS NOT NULL AND instr(?, file_id) > 0))";
+const namedIn = (column: string) =>
+  `(instr(${column}, files.id) > 0 OR (file_id IS NOT NULL AND instr(${column}, file_id) > 0))`;
+/** Something that waits to be sent, or a form that isn't finished, still needs it. */
+const isNeeded = `(EXISTS (SELECT 1 FROM outbox WHERE stage != 'done' AND ${namedIn("input")})
+  OR EXISTS (SELECT 1 FROM kept WHERE ${namedIn("value")}))`;
+
+/** The server accepted this input, so its photos are now copies like any other. */
+export async function keepAsCopies(store: FileStore, input: unknown): Promise<void> {
+  const text = JSON.stringify(input);
+  await store.write(({ run }) =>
+    run(
+      `UPDATE files SET is_waiting = 0, checked_at = ? WHERE ${isIn} AND NOT ${isNeeded}`,
+      now(),
+      text,
+      text,
+    ),
+  );
+  await makeRoom(store);
+}
+
+/** The person removed or changed what used them, and they were never accepted. */
+export function deleteUnneeded(store: FileStore, input: unknown): Promise<void> {
+  const text = JSON.stringify(input);
+  return deleteWhere(store, `is_waiting = 1 AND ${isIn} AND NOT ${isNeeded}`, text, text);
+}
+
+export function deleteFile(store: FileStore, id: string): Promise<void> {
+  return deleteWhere(store, "id = ?", id);
+}
+
+/** Adds up from the last one opened, and deletes from where they no longer fit. */
+function makeRoom(store: FileStore): Promise<void> {
+  const copies = `is_waiting = 0 AND NOT ${isNeeded}`;
+  return deleteWhere(
+    store,
+    `id IN (SELECT id FROM (
+      SELECT id, sum(size) OVER (ORDER BY opened_at DESC, id) AS total FROM files WHERE ${copies}
+    ) WHERE total > ?)`,
+    COPIES_MEGABYTES * MEGABYTE,
+  );
+}
+
+/** Call it when the store opens, before anything adds a photo. */
+export async function tidyFiles(store: FileStore): Promise<void> {
+  // A day, so nothing that a screen is still working with can go.
+  const forgotten = `is_waiting = 1 AND opened_at < ? AND NOT ${isNeeded}`;
+  await deleteWhere(store, forgotten, Date.now() - DAY);
+  const known = new Set((await select(store, "true")).map(({ id }) => `${id}.jpg`));
+  const folder = folderOf(store);
+  if (!folder.exists) return;
+  for (const entry of folder.list()) if (!known.has(entry.name)) entry.delete();
+}
+
+async function deleteWhere(
+  store: FileStore,
+  where: string,
+  ...values: (string | number)[]
+): Promise<void> {
+  const ids = await store.write(async ({ read, run }) => {
+    const files = await select({ read }, where, ...values);
+    for (const { id } of files) await run("DELETE FROM files WHERE id = ?", id);
+    return files.map(({ id }) => id);
+  });
+  deleteFromDisk(store, ids);
+}
+
+/** What can't be deleted now goes at the next start. */
+function deleteFromDisk(store: Pick<Store, "folder">, ids: readonly string[]): void {
+  for (const id of ids) {
+    const file = onDisk(store, id);
+    try {
+      if (file.exists) file.delete();
+    } catch {
+      // Its row is gone, so tidyFiles finds it.
+    }
+  }
+}
+
+async function select(
+  { read }: Pick<Database, "read">,
+  where: string,
+  ...values: (string | number)[]
+): Promise<PhoneFile[]> {
+  const rows = await read(`SELECT * FROM files WHERE ${where}`, ...values);
+  return rows.map((row) => rowSchema.parse(row));
+}
+
+const now = () => Date.now();

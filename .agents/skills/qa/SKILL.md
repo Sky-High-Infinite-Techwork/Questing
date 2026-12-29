@@ -18,7 +18,7 @@ One QA result for the exact head SHA, from a seat other than the builder, posted
 5. Run the full checks for this PR.
 6. Start the app, or open the PR preview if there is one.
 7. Click through the user path the PR changes, as a real user would. For the big final pass, cover the whole section, start to finish, including the unhappy paths: empty input, errors, going back, and no signal. This is step 3 of "Section into main" in START-HERE.md. Run the automatic run-through tests too. If the section's main paths have none, that is a fail.
-8. Check that earlier review findings on this PR are really fixed.
+8. Check that earlier review findings on this PR are really fixed. For a fix, check the evidence for the cause, not only that the tests are green.
 9. Decide pass or fail. A fail gives the steps to reproduce.
 10. Post the result with role probe. On any PR into main, add `--final`, or a pass is not posted and does not count. Say what ran, and any platform you could not test.
 11. A final pass must fill in these four lines, each with its answer on the same line. Without them the script does not post it, and the gate does not count it:
@@ -72,7 +72,7 @@ Work only stops if every seat is out of limits. Even then nothing merges. The wo
 The seat that built a PR never reviews it, QAs it, security-checks it or compliance-checks it.
 The checker must be a different seat from the builder.
 - Normal PR: any different seat that uses a different model is enough.
-- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. For example, if Claude built it, a GPT, Grok or human checker must pass.
+- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
@@ -102,8 +102,10 @@ A lease stops two seats from doing the same job on the same tip.
 2. Take the lease:
 
    ```
-   python3 tools/post-result/post_result.py lease --pr <pr> --role probe --sha <sha> --seat <your seat> --provider <your provider> --model <your model>
+   python3 tools/post-result/post_result.py lease --pr <pr> --role probe --sha <sha> --seat <your seat> --provider <your provider> --model <your model> --proof own
    ```
+
+   Grok may use `--proof setting` with `--model grok-4.7` when the run has no record of its own. GPT may do the same with `--model gpt-6.3-astra`.
 
 3. If the script says "Lease won", do the job.
 4. If it says the lease is held or lost, stop. Another seat is doing it.

@@ -12,6 +12,8 @@ import { type ConfigInApp, configProblems, differences, type Expected } from "./
 const allowedPermissions = [
   "android.permission.INTERNET",
   "android.permission.VIBRATE",
+  // Asked for when a person takes a photo for a quest.
+  "android.permission.CAMERA",
   // Onboarding asks for these two, and says why first.
   "android.permission.ACCESS_COARSE_LOCATION",
   "android.permission.ACCESS_FINE_LOCATION",
