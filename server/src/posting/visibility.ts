@@ -2,6 +2,14 @@
 // quest can't show up on another screen.
 import { Prisma, type Quest } from "../../prisma/generated/client.ts";
 
+/** True when either person blocked the other. Both are account ids in SQL. */
+export function areBlocked(one: Prisma.Sql, other: Prisma.Sql): Prisma.Sql {
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM "BlockedPerson" b
+    WHERE (b."blockerId" = ${one} AND b."blockedId" = ${other})
+       OR (b."blockerId" = ${other} AND b."blockedId" = ${one}))`;
+}
+
 /**
  * True for the quests a person may see, for a query that calls the Quest table "q":
  * `SELECT q."id" FROM "Quest" q WHERE ${maySee(personId, now)}`.
@@ -9,10 +17,7 @@ import { Prisma, type Quest } from "../../prisma/generated/client.ts";
 export function maySee(personId: string, now: Date): Prisma.Sql {
   const me = Prisma.sql`${personId}::uuid`;
   const time = Prisma.sql`${now.toISOString()}::timestamptz`;
-  const isBlocked = Prisma.sql`EXISTS (
-    SELECT 1 FROM "BlockedPerson" b
-    WHERE (b."blockerId" = q."posterId" AND b."blockedId" = ${me})
-       OR (b."blockerId" = ${me} AND b."blockedId" = q."posterId"))`;
+  const isBlocked = areBlocked(Prisma.sql`q."posterId"`, me);
   const hasOffered = Prisma.sql`EXISTS (
     SELECT 1 FROM "Offer" o
     WHERE o."questId" = q."id" AND o."workerId" = ${me} AND o."status" = 'waiting')`;

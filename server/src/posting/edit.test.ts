@@ -15,6 +15,7 @@ import {
   postingTest,
   raceTest,
   regularsOf,
+  told,
   type SentQuest,
   type World,
 } from "../../../tests/posting.ts";
@@ -204,6 +205,76 @@ await postingTest(
     for (const quest of fixed) assert.equal(await edit(world, questId, quest), "ok");
   },
 );
+
+await postingTest("an edit tells everyone whose offer waits, once", async (world) => {
+  const { db, pat, sam } = world;
+  const [lee, gone, stranger] = [
+    await world.addPerson("Lee"),
+    await world.addPerson("Gone"),
+    await world.addPerson("Ana"),
+  ];
+  const questId = await world.post(paidJob);
+  await offer(world, questId, 6000);
+  await offer({ ...world, sam: lee }, questId);
+  await offer({ ...world, sam: gone }, questId);
+  await db.offer.updateMany({ where: { workerId: gone }, data: { status: "withdrawn" } });
+  const other = await world.post(paidJob);
+  await offer({ ...world, sam: stranger }, other);
+
+  const renamed = { ...pricier, title: "Stack the firewood" };
+  assert.equal(await edit(world, questId, renamed), "ok");
+  const news = (title: string) => ({
+    kind: "quest_changed",
+    questId,
+    line: `Pat changed “${title}”. Check the pay and time.`,
+  });
+  for (const id of [sam, lee]) assert.deepEqual(await told(world, id), [news(paidJob.title)]);
+  for (const id of [pat, gone, stranger]) assert.deepEqual(await told(world, id), []);
+  assert.equal(await db.job.count({ where: { kind: "send_push" } }), 2);
+
+  // The same edit again changes nothing, and one that is refused saves nothing.
+  assert.equal(await edit(world, questId, renamed), "ok");
+  assert.equal(await edit(world, questId, { ...renamed, payUnit: "hour" }), "offers_waiting");
+  assert.equal(await db.notification.count(), 2);
+
+  assert.equal(await edit(world, questId, paidJob), "ok");
+  assert.deepEqual(await told(world, sam), [news(paidJob.title), news(renamed.title)]);
+});
+
+await postingTest("a retry of an edit whose answer got lost tells nobody again", async (world) => {
+  const { db, pat, newRequest } = world;
+  const questId = await world.post(paidJob);
+  await offer(world, questId);
+  const headers = newRequest();
+  const send = (quest: SentQuest, sameHeaders = newRequest()) =>
+    world.send("editQuest", { questId, quest }, pat, sameHeaders);
+  const first = await send(pricier, headers);
+  assert.ok((await send(paidJob)).ok);
+  assert.deepEqual(await send(pricier, headers), first);
+  assert.equal(await db.notification.count(), 2);
+});
+
+await postingTest("a block or a deleted account keeps an edit quiet", async (world) => {
+  const { db, pat, sam } = world;
+  const questId = await world.post(paidJob);
+  const lee = await world.addPerson("Lee");
+  const gone = await world.addPerson("Gone");
+  await offer(world, questId);
+  await offer({ ...world, sam: lee }, questId);
+  await offer({ ...world, sam: gone }, questId);
+  await world.block(pat, sam);
+  await world.block(lee, pat);
+  await world.deleteAccount(gone);
+  assert.equal(await edit(world, questId, pricier), "ok");
+  assert.equal(await db.notification.count(), 0);
+
+  await db.blockedPerson.deleteMany({ where: { blockerId: pat } });
+  assert.equal(await edit(world, questId, paidJob), "ok");
+  assert.deepEqual(
+    (await db.notification.findMany()).map(({ accountId }) => accountId),
+    [sam],
+  );
+});
 
 await postingTest(
   "a repeating job keeps its rows when it changes, ends or starts again",
