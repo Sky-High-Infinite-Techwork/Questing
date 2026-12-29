@@ -9,10 +9,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { connectDatabase } from "../../server/prisma/client.ts";
+import { anyPort, whenAnswering } from "./built-server.ts";
 import { startPostgres } from "./postgres.ts";
 import { relayPort } from "./relay.ts";
 import { seedWorld } from "./seed/world.ts";
-import { freePort, waitUntil } from "./wait.ts";
 
 const server = fileURLToPath(new URL("../../server/", import.meta.url));
 // The server's own copies of its tools, run directly so stopping them leaves nothing behind.
@@ -67,7 +67,6 @@ export async function startWorld(
   // Outside the folders a run keeps as proof, so no code is ever uploaded.
   const texts = mkdtempSync(join(tmpdir(), "texts-"));
   const textsFile = join(texts, "texts.jsonl");
-  let log = "";
   let running: ReturnType<typeof spawn> | undefined;
   const stop = () => {
     process.off("exit", stop);
@@ -90,38 +89,24 @@ export async function startWorld(
       await db.$disconnect();
     }
 
-    const port = await freePort();
-    const child = spawn(
-      process.execPath,
-      [next, "start", "--hostname", "127.0.0.1", "--port", String(port)],
-      {
-        cwd: server,
-        env: cleanEnv({
-          DATABASE_URL: postgres.url,
-          QUESTING_COMMIT: commit,
-          QUESTING_JOBS_KEY: jobsKey,
-          QUESTING_SITE: "test",
-          // File links lead back through the relay, so losing the signal stops them too.
-          QUESTING_PUBLIC_URL: `http://localhost:${String(relayPort)}`,
-          QUESTING_TEXTS_FILE: textsFile,
-          ...settings,
-        }),
-      },
-    );
-    running = child;
-    for (const output of [child.stdout, child.stderr]) {
-      output.on("data", (text: Buffer) => (log += text.toString()));
-    }
-    const serverUrl = `http://127.0.0.1:${String(port)}`;
-    await waitUntil("the server to start", 60_000, async () => {
-      if (child.exitCode !== null) throw new Error(`The server stopped.\n${log}`);
-      return fetch(`${serverUrl}/build`).then(
-        ({ ok }) => ok,
-        () => false,
-      );
+    const child = spawn(process.execPath, [next, "start", "--hostname", "127.0.0.1"], {
+      cwd: server,
+      env: cleanEnv({
+        PORT: anyPort,
+        DATABASE_URL: postgres.url,
+        QUESTING_COMMIT: commit,
+        QUESTING_JOBS_KEY: jobsKey,
+        QUESTING_SITE: "test",
+        // File links lead back through the relay, so losing the signal stops them too.
+        QUESTING_PUBLIC_URL: `http://localhost:${String(relayPort)}`,
+        QUESTING_TEXTS_FILE: textsFile,
+        ...settings,
+      }),
     });
+    running = child;
+    const { url: serverUrl, log } = await whenAnswering("The server", child, "/build");
     console.info(`Journey world: server ${serverUrl}, database ${postgres.url}`);
-    return { serverUrl, databaseUrl: postgres.url, textsFile, serverLog: () => log, stop };
+    return { serverUrl, databaseUrl: postgres.url, textsFile, serverLog: log, stop };
   } catch (error) {
     stop();
     throw error;
