@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
 import { appId, type Phone } from "./phones.ts";
+import { differsBelow, type Pixels, readPng } from "./pixels.ts";
 import type { Relay } from "./relay.ts";
 import { codesIn } from "./texts.ts";
 import type { World } from "./world.ts";
@@ -41,7 +42,8 @@ export interface PhoneTools {
   readonly setReduceMotion: (isOn: boolean) => void;
   /**
    * Takes three pictures, two seconds apart, and says which pairs differ. A screen that moves gives
-   * [true, true]. The phone's clock can change one pair at most.
+   * [true, true]. The phone's own clock and signal at the top don't count. Home sets its sun and moon
+   * to the time once a minute, even with Reduce Motion on, and that can change one pair at most.
    */
   readonly watchForMovement: (name: string) => Promise<[boolean, boolean]>;
   /** Saves a picture of the screen in light and in dark. */
@@ -218,12 +220,15 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
         phone.screenshot(file);
         await pause(2000);
       }
-      const [first, second, third] = files.map((file) => readFileSync(file)) as [
-        Buffer,
-        Buffer,
-        Buffer,
+      const [first, second, third] = files.map((file) => readPng(readFileSync(file))) as [
+        Pixels,
+        Pixels,
+        Pixels,
       ];
-      return [!first.equals(second), !second.equals(third)];
+      return [
+        differsBelow(phone.statusBar, first, second),
+        differsBelow(phone.statusBar, second, third),
+      ];
     },
     cutSignal: async () => {
       await relay.close();
