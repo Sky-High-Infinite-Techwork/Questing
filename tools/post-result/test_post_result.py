@@ -1944,10 +1944,14 @@ class Tests(unittest.TestCase):
         ci = dict(self.CLAIM_WAIT, number=20, title="Speed fix: ci_min is over budget (median 59 vs 15)")
         # One live wait doesn't cover the other issue, wherever the PR names it.
         for change in ({"extra": self.LIVE + "\nPart of #20"}, {"links": (12, 20)}, {"title": "Part of #20"},
-                       {"messages": ["One", "Two\n\nCloses #20"]}, {"messages": ["Part of #20"]}):
+                       {"messages": ["One", "Two\n\nCloses #20"]}, {"messages": ["Part of #20"]},
+                       {"title": "Speed up CI (#20)"}, {"messages": ["Improve CI for #20"]}, {"messages": ["One\n\nSee GH-20"]},
+                       {"messages": ["See https://github.com/%s/issues/20" % pr.DEFAULT_REPO]}, {"messages": ["Fixes#20"]}, {"messages": ["Part of#20"]}):
             code, out = self.live_gate(issues={20: ci}, **change)
             self.assertEqual(code, 1, (change, out))
             self.assertIn("#20 needs the benchmark", out)
+        code, out = self.live_gate(issues={20: ci}, title="Like other/repo#20", messages=["As in https://github.com/other/repo/issues/20"])
+        self.assertEqual(code, 0, out)  # another repo's issue
 
     def test_live_speed_proof_keeps_its_issue_open(self):
         self.assertIn("#19 is not open", self.live_gate(issue={"state": "closed"})[1])
@@ -1988,6 +1992,8 @@ class Tests(unittest.TestCase):
         code, out = self.live_gate(self.LIVE.replace("Part of #19", "Speed-fix: yes"), messages=["Part of #19"])
         self.assertEqual(code, 1, out)  # a commit alone doesn't name it
         self.assertIn("must name its speed-fix issue in the PR body", out)
+        self.assertIn("must name its speed-fix issue in the PR body",
+                      self.live_gate(self.LIVE.replace("Part of #19", "<!-- Part of #19 -->"))[1])
 
     def test_live_speed_proof_reads_the_lines_the_way_people_write_them(self):
         for extra in (self.LIVE.replace("\n", "\r\n") + "\r\n", self.LIVE.replace("\nSpeed", "\n- Speed").replace("\nDecision", "\n- Decision"),

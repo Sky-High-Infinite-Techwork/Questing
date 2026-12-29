@@ -1438,18 +1438,17 @@ def live_proof_problems(repo, pr, pull, line, token):
     commits = plain_list("/repos/%s/pulls/%d/commits?" % (repo, pr), "commits on this PR", token)
     if len(commits) >= MAX_PR_COMMITS:
         raise Refused("GitHub lists only the first %d commits of PR #%d, so the rest can't be checked for the speed issues they "
-                      "close. Gate not ready." % (MAX_PR_COMMITS, pr))
+                      "name. Gate not ready." % (MAX_PR_COMMITS, pr))
     for commit in commits:
         try:
             texts.append(commit["commit"]["message"] or "")
         except (KeyError, TypeError):
             raise Refused("GitHub sent a commit on PR #%d that could not be read. Gate not ready." % pr)
     closed = set(linked_job_issues(repo, pr, token)[0] or [])  # also sees an issue linked in the sidebar
-    in_body = set(local_issue_refs(repo, body))
-    named = set(in_body)
+    named = set()
     for text in texts:
         closed |= set(job_refs(repo, text, CLOSING_REF_RE))
-        named |= set(job_refs(repo, text))
+        named |= set(local_issue_refs(repo, text)) | set(job_refs(repo, text))
     issues = []
     for num in sorted(named | closed):
         try:
@@ -1460,6 +1459,7 @@ def live_proof_problems(repo, pr, pull, line, token):
             raise Refused("Could not read linked issue #%d to check the live speed proof (%s). Gate not ready." % (num, err))
         if "speed-fix" in label_names(issue) and "pull_request" not in issue:
             issues.append((num, issue))
+    in_body = local_issue_refs(repo, NOT_SHOWN.sub("", body))
     if not any(num in in_body for num, _ in issues):
         problems.append("speed-fix: a live proof must name its speed-fix issue in the PR body, like 'Part of #N'. That issue holds "
                         "the live proof")
