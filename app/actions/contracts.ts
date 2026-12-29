@@ -15,6 +15,7 @@ import * as repeat from "@questing/shared/actions/repeat";
 import * as safety from "@questing/shared/actions/safety";
 import * as search from "@questing/shared/actions/search";
 import * as settings from "@questing/shared/actions/settings";
+import * as standing from "@questing/shared/actions/standing";
 import type { Action } from "@questing/shared/action";
 
 export const contracts = {
@@ -34,6 +35,7 @@ export const contracts = {
   ...safety,
   ...search,
   ...settings,
+  ...standing,
 };
 
 type Contracts = typeof contracts;
