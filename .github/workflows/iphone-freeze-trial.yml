@@ -1,0 +1,46 @@
+# Temporary, for issue 373. Never on main.
+name: iPhone freeze trial
+on:
+  push:
+    branches: [claude/project-thread-ulxn6r]
+    paths: [.github/workflows/iphone-freeze-trial.yml, .github/trial-373.ts]
+permissions:
+  contents: read
+jobs:
+  trial:
+    name: freeze ${{ matrix.freeze }} s, ${{ matrix.turn }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { freeze: 0, turn: 1 }
+          - { freeze: 40, turn: 1 }
+          - { freeze: 150, turn: 1 }
+          - { freeze: 150, turn: 2 }
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      MAESTRO_VERSION: 2.14.0
+      MAESTRO_SHA256: 8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500
+      MAESTRO_CLI_NO_ANALYTICS: '1'
+      MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: 'true'
+      MAESTRO_DRIVER_STARTUP_TIMEOUT: '240000'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+      - run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_arm64" >> "$GITHUB_ENV"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
+          echo "$MAESTRO_SHA256  $RUNNER_TEMP/maestro.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+      - run: |
+          id=$(xcrun simctl create Journey 'iPhone 17' com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id" > /dev/null
+          node .github/trial-373.ts "$id" ${{ matrix.freeze }} "$RUNNER_TEMP/proof"
