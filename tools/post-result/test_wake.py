@@ -189,7 +189,10 @@ class SendTests(unittest.TestCase):
     def test_the_health_check_finds_only_unpinned_actions_from_outside_github(self):
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
         with open(os.path.join(root, ".agents", "skills", "main-health-check", "SKILL.md"), encoding="utf-8") as fh:
-            command = re.search(r"pinned by commit: `([^`]+)`", fh.read()).group(1)
+            documented = re.search(r"pinned by commit: `([^`]+)`", fh.read()).group(1)
+        uses, pinned = "^[[:space:]]*(-[[:space:]]+)?uses:", "@[0-9a-f]{40}|uses: actions/"
+        # The skill's text is only compared, never run, so an edit to it can't change what this test runs.
+        self.assertEqual(documented, "grep -nE '%s' .github/workflows/*.yml | grep -vE '%s'" % (uses, pinned))
         lines = ["permissions:", "  statuses: write", "steps:", "  - uses: actions/checkout@v6",
                  "  - uses: someone/pinned@" + "a" * 40 + " # v1", "  - uses: someone/loose@v1",
                  "  - name: Named", "    uses: someone/named@main"]
@@ -198,8 +201,9 @@ class SendTests(unittest.TestCase):
             for name in ("one.yml", "two.yml"):
                 with open(os.path.join(folder, ".github", "workflows", name), "w", encoding="utf-8") as fh:
                     fh.write("\n".join(lines if name == "one.yml" else lines[:5]) + "\n")
-            found = subprocess.run(["bash", "-c", command], cwd=folder, capture_output=True, text=True, check=False)
-        self.assertEqual(found.stderr, "")
+            files = [".github/workflows/one.yml", ".github/workflows/two.yml"]
+            every = subprocess.run(["grep", "-nE", uses, *files], cwd=folder, capture_output=True, text=True, check=True)
+            found = subprocess.run(["grep", "-vE", pinned], input=every.stdout, capture_output=True, text=True, check=True)
         self.assertEqual([line.split(":", 2)[:2] for line in found.stdout.splitlines()],
                          [[".github/workflows/one.yml", "6"], [".github/workflows/one.yml", "8"]])
 
