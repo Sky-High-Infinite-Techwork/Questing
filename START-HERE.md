@@ -335,7 +335,7 @@ Fixed layout. Rolling lines are overwritten. Only Key facts and Ruled out add li
 - Branch or PR: the section branch (section/<short-name>), the worker's worktree path, the branch or PR, and the commit it was at. Overwrite.
   - When a job starts, write only its own branch and "no PR yet", like `Branch or PR: claude/my-branch, no PR yet`. Nothing else goes on the line. Write it after the claim comment.
   - When the PR opens, put its number there right away, like `Branch or PR: PR #25, claude/my-branch`.
-  - Why: with any other wording, the review tool can count the job as a builder of every PR that mentions it, and that cancels real reviews.
+  - Why: with any other wording, the review tool can count the job as a builder of every PR the job mentions, and that cancels real reviews.
 - Next step: the very next thing to do. Overwrite.
 - Owner and last check-in: who has it, and the time in UTC. Overwrite.
 - Read: each file opened this run, with its commit, like "posting plan @ a1b2c3d". Overwrite at the start of each run.
