@@ -122,6 +122,13 @@ def _rank(items):
     return ranked
 
 
+def over_flag(info, over):
+    """Say when the median is over budget, or how many PRs were when the median hides them."""
+    if over:
+        return " [OVER BUDGET]"
+    return " [%d of %d PRs over budget]" % (info["breaches"], info["samples"]) if info.get("breaches") else ""
+
+
 def bottleneck_checklist(rows, analysis, window=10):
     """Ranked bottleneck checklist: stages, CI jobs, CI steps, test steps, disk and cache."""
     recent = rows[-window:] if window else rows
@@ -132,7 +139,7 @@ def bottleneck_checklist(rows, analysis, window=10):
         lines.append("Stages (median vs budget, slowest first):")
         for ratio, stage, info in stages:
             n += 1
-            flag = " [OVER BUDGET]" if ratio > 1.0 else ""
+            flag = over_flag(info, ratio > 1.0)
             lines.append("%d. %s: median %s vs budget %s (%.2fx)%s" % (n, stage, info["median"], info["budget"], ratio, flag))
     for key, title in (("ci_jobs", "CI jobs (median seconds, slowest first)"),
                        ("ci_steps", "CI steps (median seconds, slowest first)"),
@@ -320,10 +327,7 @@ def measure_pr(repo, pr_num, token):
     review_wait_min = mins_between(pr_created, first_review_at)
     review_rounds = max(1, len(reviewed_shas)) if reviewed_shas else 0
 
-    # Elapsed CI time: from the first check starting to the last check finishing, so jobs that run one after another add up.
-    ci_starts = [parse_iso(cr.get("started_at")) for cr in check_runs if parse_iso(cr.get("started_at"))]
-    ci_ends = [parse_iso(cr.get("completed_at")) for cr in check_runs if parse_iso(cr.get("completed_at"))]
-    ci_min = mins_between(min(ci_starts), max(ci_ends)) if ci_starts and ci_ends else None
+    ci_min, ci_idle_min = ci_times(check_runs, pr_merged)
     # Queue wait only exists for PRs merged into main through the merge queue.
     queued_at = None
     base_name = (pr.get("base") or {}).get("ref") or ""
@@ -354,6 +358,7 @@ def measure_pr(repo, pr_num, token):
         "review_wait_min": review_wait_min,
         "review_rounds": review_rounds,
         "ci_min": ci_min,
+        "ci_idle_min": ci_idle_min,
         "queue_wait_min": queue_wait_min,
     }
     row.update(collect_ci_detail(repo, head_sha, token))
@@ -384,6 +389,33 @@ def append_row_idempotent(log_path, row):
     rows.append(row)
     rows.sort(key=lambda r: r.get("merged_at") or "")
     return rows
+
+
+def ci_times(check_runs, merged_at=None):
+    """Minutes at least one check was running before the merge, and minutes from first to last with none running.
+
+    Side-by-side checks count once and checks that run one after another add up. Checks that start after the merge,
+    like the measure job, are left out: nobody waited for them to merge the PR.
+    """
+    spans = []
+    for cr in check_runs:
+        start, end = parse_iso(cr.get("started_at")), parse_iso(cr.get("completed_at"))
+        if not start or not end or (merged_at and start >= merged_at):
+            continue
+        end = min(end, merged_at) if merged_at else end
+        if end >= start:
+            spans.append((start, end))
+    if not spans:
+        return None, None
+    spans.sort()
+    first, reach = spans[0]
+    idle = 0.0
+    for start, end in spans[1:]:
+        if start > reach:
+            idle += (start - reach).total_seconds()
+        reach = max(reach, end)
+    busy = (reach - first).total_seconds() - idle
+    return round(busy / 60.0, 2), round(idle / 60.0, 2)
 
 
 def load_baseline(path):
@@ -433,7 +465,7 @@ def analyze(rows, baseline, window=10):
 def format_report(analysis):
     lines = ["Stage metrics (last %d merged PRs):" % analysis["window"]]
     for stage, info in sorted(analysis["stages"].items()):
-        flag = " [OVER BUDGET]" if info["ratio"] > 1.0 else ""
+        flag = over_flag(info, info["ratio"] > 1.0)
         lines.append("- %s: median %s vs budget %s (%.2fx, n=%d)%s" % (
             stage, info["median"], info["budget"], info["ratio"], info["samples"], flag))
     if analysis.get("checklist"):
