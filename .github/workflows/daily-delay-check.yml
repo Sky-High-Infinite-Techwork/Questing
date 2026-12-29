@@ -1,0 +1,47 @@
+# Opens the daily delay check and asks the seats. Checks out main only.
+# Stays off until DELAY_CHECK_BOT_TOKEN exists. Without it the job logs why and exits cleanly.
+# No AI runs here. Cheap ask may add one lowest-tier answer when its key is set.
+# Comment runs start only for today's daily issue, never for a pull request.
+name: Daily delay check
+
+on:
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: "0 12 * * *"
+    - cron: "0 13 * * *"
+    - cron: "*/20 13-18 * * *"
+    - cron: "0 19 * * *"
+    - cron: "0 20-23 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-delay-check
+  cancel-in-progress: false
+
+jobs:
+  delay-check:
+    if: >-
+      github.repository == 'Sky-High-Infinite-Techwork/Questing' &&
+      (github.event_name != 'issue_comment' ||
+       (!github.event.issue.pull_request &&
+        startsWith(github.event.issue.title, 'Daily delay check ')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: |
+            tools/daily-delay
+            tools/post-result
+            tools/cheap-ask
+      - name: Run the daily delay check, or say why it is off
+        env:
+          DELAY_CHECK_BOT_TOKEN: ${{ secrets.DELAY_CHECK_BOT_TOKEN }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: python3 tools/daily-delay/delay_check.py
