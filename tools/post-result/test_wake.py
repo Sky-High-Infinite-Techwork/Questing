@@ -41,7 +41,8 @@ def result(seat, minutes_ago=60, role="critic"):
                    (wake.pr.result_marker(role, HEAD, seat), seat), minutes_ago)
 
 
-DOT_BUILT = {"body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x", "claim": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}
+MODELS = {"claude": "claude-opus-5-6", "gpt": "gpt-6", "grok": "grok-4.7", "human": "human"}
+DOT_BUILT = {"body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6", "claim": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6"}
 BY_HAND = "[wake dot] Please review PR #28 as seat dot, provider gpt, for the critic role. Head %s. Round 1." % HEAD
 
 
@@ -58,7 +59,7 @@ class Board:
     """A fake GitHub that remembers every change, in order."""
 
     def __init__(self, comments=(), labels=(), checks=GREEN, base="main", draft=False, state="open", paused=(),
-                 body="Builder seat: duet\nBuilder provider: claude\nBuilder model: x", claim="Builder seat: duet\nBuilder provider: claude\nBuilder model: x", risky=False, parts=None, branch=None):
+                 body="Builder seat: duet\nBuilder provider: claude\nBuilder model: claude-opus-5-6", claim="Builder seat: duet\nBuilder provider: claude\nBuilder model: claude-opus-5-6", risky=False, parts=None, branch=None):
         self.parts = parts or []
         self.claims = [comment("[claim]\n" + claim)] if claim else []
         self.comments, self.checks, self.paused, self.changes = list(comments), checks, paused, []
@@ -340,12 +341,12 @@ class SendTests(unittest.TestCase):
         self.refused(Board(state="closed"), "not open")
         self.refused(Board(base="section/accounts"), "part PR")
         self.refused(Board(paused=[9]), "pause-all")
-        self.refused(Board(body="Builder seat: dot-2\nBuilder provider: gpt\nBuilder model: x"), "built this PR")
+        self.refused(Board(body="Builder seat: dot-2\nBuilder provider: gpt\nBuilder model: gpt-6"), "built this PR")
 
     def section(self, *built, **more):
         """A risky section with one merged part PR for each (seat, provider), and duet's own claim on the section."""
         parts = [{"number": 40 + n, "merged_at": ago(90), "head": PART,
-                  "body": "Builder seat: %s\nBuilder provider: %s\nBuilder model: x" % who} for n, who in enumerate(built)]
+                  "body": "Builder seat: %s\nBuilder provider: %s\nBuilder model: %s" % (who + (MODELS[who[1]],))} for n, who in enumerate(built)]
         return Board(parts=parts, risky=True, labels=["wake:dot"], **more)
 
     def test_a_section_with_a_part_by_the_seat_asks_a_fresh_session_under_its_own_name(self):
@@ -368,10 +369,10 @@ class SendTests(unittest.TestCase):
                 if "/issues/7/comments" in path:
                     return claim if "page=1" in path else []
                 return super().__call__(method, path, token, body)
-        claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: duet\nBuilder provider: claude\nBuilder model: x"}]
-        part = {"number": 40, "merged_at": ago(90), "head": PART, "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}
-        board = Two(parts=[part], risky=True, labels=["wake:dot"], body="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x\nPart of #7",
-                    claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x")
+        claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: duet\nBuilder provider: claude\nBuilder model: claude-opus-5-6"}]
+        part = {"number": 40, "merged_at": ago(90), "head": PART, "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6"}
+        board = Two(parts=[part], risky=True, labels=["wake:dot"], body="Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6\nPart of #7",
+                    claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6")
         code, out = send(board)
         self.assertEqual(code, 0, out)
         self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
@@ -388,9 +389,9 @@ class SendTests(unittest.TestCase):
                 if re.search("/issues/[789]/comments", path):
                     return claim if "/issues/8/" in path and "page=1" in path else []
                 return super().__call__(method, path, token, body)
-        claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"}]
+        claim = [{"id": 9, "author_association": "OWNER", "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6"}]
         sub = {"repository_url": "https://api.github.com/repos/" + wake.pr.DEFAULT_REPO}
-        lines = "Builder seat: duet\nBuilder provider: claude\nBuilder model: x"
+        lines = "Builder seat: duet\nBuilder provider: claude\nBuilder model: claude-opus-5-6"
         part = {"number": 40, "merged_at": ago(90), "head": PART, "body": lines}
         inner = dict(part, body=lines + "\nParts: #7", head=dict(PART, ref="section/y"))
         # The section names it, or a section inside the section does. The state of the job between them doesn't matter.
@@ -403,12 +404,12 @@ class SendTests(unittest.TestCase):
             self.assertIn("as seat dot-2, provider gpt,", board.changes[-1][2]["body"])
 
     def test_a_section_that_one_company_built_never_asks_that_company(self):
-        self.refused(self.section(("dot", "gpt"), body="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x", claim="Builder seat: dot"),
+        self.refused(self.section(("dot", "gpt"), body="Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6", claim="Builder seat: dot"),
                      "built this PR")
 
     def test_who_built_it_comes_from_the_job_claim_like_the_lease(self):
-        self.refused(Board(claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: x"), "built this PR")
-        self.refused(Board(claim="Builder seat: dot-2\nBuilder provider: gpt\nBuilder model: x"), "built this PR")
+        self.refused(Board(claim="Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6"), "built this PR")
+        self.refused(Board(claim="Builder seat: dot-2\nBuilder provider: gpt\nBuilder model: gpt-6"), "built this PR")
         self.refused(Board(claim=None), "Nothing was posted")
 
     def test_one_checker_does_not_fill_both_places_on_a_risky_pr(self):
@@ -843,6 +844,35 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Declined", out)
         self.assertEqual(self.status(ask(3), comment("[Dot] No lease.", 2), lease("dot", 1))[0], 0)
+
+    def test_a_late_note_does_not_bring_a_dead_lease_back(self):
+        note = "[Dot] No lease or verdict."
+        dead = [lease("dot", 290), comment(note, 6)]
+        self.assertIn("Not asked", self.status(*dead)[1])
+        code, out = run(Board(dead), "status", "--pr", "28", "--to", "dot", "--roles", "critic")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(send(Board(dead))[0], 0)
+        alive = [lease("dot", 120)] + [comment(note, at) for at in (20, 95, 45, 70)]
+        code, out = self.status(*alive)
+        self.assertEqual(code, 0)
+        self.assertIn("Accepted: critic lease by dot", out)
+        self.assertEqual(send(Board(alive))[0], 1)
+
+    def test_a_lease_ends_one_second_after_30_minutes_without_a_note(self):
+        class Noon(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 27, 12, 0, 0, tzinfo=tz)
+
+        def at(made, time):
+            return dict(made, created_at="2026-12-27T%sZ" % time)
+
+        note = at(comment("[Dot] Still here."), "11:45:00")
+        with mock.patch.object(wake, "datetime", Noon), mock.patch.object(wake.pr, "datetime", Noon):
+            for taken, live in (("11:15:00", True), ("11:14:59", False)):
+                board = Board([at(lease("dot"), taken), note])
+                self.assertEqual(run(board, "status", "--pr", "28", "--to", "dot")[0], int(not live), taken)
+                self.assertEqual(send(board)[0], int(live), taken)
 
     def test_do_not_wait(self):
         for comments, says in (([], "Not asked"), ([ask(6)], "Not accepted"),

@@ -46,6 +46,7 @@ VERDICTS = ("pass", "fail")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 SETTLE_SECONDS = 10
 LEASE_MINUTES = 30
+LEASE_LIFE = timedelta(minutes=LEASE_MINUTES)
 # Only comments from these author associations count as leases, results or claims.
 # Anyone can comment on a public repo, so comments from outside accounts are ignored.
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
@@ -79,6 +80,18 @@ SETTING_PROOF = {
     "gpt": "gpt-6.3-astra",
     "grok": "grok-4.7",
 }
+# Every model a builder or a checker may name: one id each, and the other ways it is written. Case, spaces, dots and a
+# leading "claude-" make no difference. Add a new model before its first job. Never remove one, and never move a short name
+# like "opus" to a newer model, because merged PRs still use them. OpenRouter models are read by known_model.
+KNOWN_MODELS = {
+    "claude": {"claude-fable-5-2": ("fable",), "claude-opus-5-6": ("opus",), "claude-sonnet-5-6": ("sonnet",),
+               "claude-haiku-5-5": ("haiku",)},
+    "gpt": {"gpt-6.3-astra": ("gpt-6.3",), "gpt-6": (), "gpt-5": ()},
+    "grok": {"grok-4.7": ("grok", "grok-bot", "grok-4.7-high-fast")},
+    "human": {"human": ()},
+}
+# What a pass on the builder's own model must fill in: why no other company could do the check.
+ALONE_LINE = "No other company"
 # What a final probe pass must fill in, one line each. This proves the lines are there, not that the work was done.
 PROBE_LINES = ("Full checks", "Path", "Errors tried", "Not tested")
 # Checks that one seat records once, on a risky PR too.
@@ -553,23 +566,59 @@ def builder_values(text):
     return values
 
 
+def builders_in(text):
+    """One {"seat": ..., "provider": ..., "model": ...} for each builder a text names, or None when its lines don't group.
+
+    Each builder's three lines stand together, in any order. That is the only way to tell whose provider and model is whose.
+    """
+    lines = [(name.lower().replace("team", "seat"), value.strip(" \t\r\u00a0*_`")) for name, value in BUILDER_LINE.findall(text)]
+    groups = [dict(lines[i:i + 3]) for i in range(0, len(lines), 3)]
+    return groups if all(len(group) == 3 for group in groups) else None
+
+
 def builder_names(text):
     """(seats, providers, models) that a text names, in lower case.
 
-    Every word of a seat or model line counts, so a second name on it is never lost. check_builder_lines refuses the
-    lines that cannot be read as they should.
+    Every word of a seat line counts, so a second name on it is never lost. A model is given by its one id.
+    check_builder_lines refuses the lines that cannot be read as they should.
     """
     values = builder_values(text)
-    seats, models = (set(word.lower() for value in values[name] for word in re.findall(pattern, value))
-                     for name, pattern in (("seat", r"[A-Za-z0-9][A-Za-z0-9-]*"), ("model", r"[A-Za-z0-9][\w.:/-]*")))
-    return seats, set(value.lower() for value in values["provider"] if value), models
+    seats = set(word.lower() for value in values["seat"] for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9-]*", value))
+    provs = set(value.lower() for value in values["provider"] if value)
+    return seats, provs, set(known_model(value) or value.lower() for value in values["model"] if value)
+
+
+def known_model(name, providers=PROVIDERS):
+    """The one id of the model that a whole line names, or "" when none of these providers has a model by that name."""
+    name = (name or "").strip().lower()
+    if "/" in name:
+        found = re.fullmatch(r"(([a-z0-9-]+)/[\w.-]+)(?::[\w-]+)?", name)  # maker/name, and maybe a price such as :free
+        return found.group(1) if found and found.group(2) in OUTSIDE_MAKERS and "openrouter" in providers else ""
+
+    def key(text, provider):
+        if provider == "claude":  # Claude's own name in front, and its mark for a long context, don't change the model
+            text = re.sub(r"^claude[\s._-]+", "", re.sub(r"\s*\[1m\]$", "", text))
+        return re.sub(r"[\s._-]+", "-", text)
+
+    for provider in providers:
+        for model, others in KNOWN_MODELS.get(provider, {}).items():
+            if key(name, provider) in [key(known, provider) for known in (model,) + others]:
+                return model
+    return ""
+
+
+def models_known(providers):
+    """The models known_model accepts for these providers, for a refusal."""
+    names = [model for provider in sorted(providers) for model in KNOWN_MODELS.get(provider, ())]
+    names += [maker + "/<name>" for maker in OUTSIDE_MAKERS if "openrouter" in providers]
+    return "%s. A new one must first be added to KNOWN_MODELS in tools/post-result/post_result.py" % ", ".join(names)
 
 
 def check_builder_lines(texts, claims):
     """Refuse builder lines that don't say in full who built it. Both lists hold (where they stand, the text there).
 
-    Every builder needs a seat, a provider and a model line in the same text. Only a claim may name a seat alone, when
-    another text says that seat's company and model too.
+    Every builder needs a seat, a provider and a model line in the same text, together, and a model of that provider.
+    Only a claim may name a seat alone, when another text says that seat's company and model too.
     """
     known = set()
     for where, text in texts + claims:
@@ -593,6 +642,18 @@ def check_builder_lines(texts, claims):
         if missing and not ((where, text) in claims and not provs and not models and seats <= known):
             raise Refused("A builder in %s has no 'Builder %s:' line. Give each builder a seat, a provider and a model line "
                           "there. Nothing was posted." % (where, missing[0]))
+        if missing:
+            continue  # a claim that names only a seat, which another text gives in full
+        builders = builders_in(text)
+        if builders is None:
+            raise Refused("The builder lines in %s don't show which provider and model belong to which seat. Keep each builder's "
+                          "seat, provider and model line together. Nothing was posted." % where)
+        for builder in builders:
+            value, provider = builder["model"], builder["provider"].lower()
+            if not known_model(value, (provider,)):
+                raise Refused("'Builder model: %s' in %s is not a model this tool knows for %s. Write one model's full name on "
+                              "the line, and nothing after it. It knows: %s. Nothing was posted."
+                              % (value[:60], where, provider, models_known((provider,))))
 
 
 def missing_builder_lines(text):
@@ -659,26 +720,27 @@ def leases_for(comments, role, sha):
     return found
 
 
+def last_update(lease, comments):
+    """When the lease's seat last kept it alive, or None if the lease has no readable time.
+    An update is a later trusted comment on the PR whose first line starts with [<seat>]. It counts only within
+    LEASE_MINUTES of the lease or of the last update that counted, so a late note never brings a dead lease back."""
+    last = parse_time(lease["at"])
+    if last is None or not lease["seat"]:
+        return last
+    tag = "[%s]" % lease["seat"]
+    times = [parse_time(c.get("created_at")) for c in comments if (c.get("body") or "").lstrip().lower().startswith(tag)]
+    for at in sorted(t for t in times if t and t > last):
+        if at - last > LEASE_LIFE:
+            break
+        last = at
+    return last
+
+
 def live_leases(comments, role, sha):
-    """Leases that are not dead. A lease dies after LEASE_MINUTES with no update from its seat.
-    An update is a later trusted comment on the PR whose first line starts with [<seat>]."""
-    leases = leases_for(comments, role, sha)
+    """Leases that are not dead. A lease dies after LEASE_MINUTES with no update from its seat, and stays dead."""
     now = datetime.now(timezone.utc)
-    live = []
-    for l in leases:
-        last = parse_time(l["at"])
-        if last is None:
-            live.append(l)
-            continue
-        for c in comments:
-            body = (c.get("body") or "").lstrip()
-            if l["seat"] and body.lower().startswith("[%s]" % l["seat"]):
-                t = parse_time(c.get("created_at"))
-                if t and t > last:
-                    last = t
-        if (now - last).total_seconds() <= LEASE_MINUTES * 60:
-            live.append(l)
-    return live
+    updated = [(lease, last_update(lease, comments)) for lease in leases_for(comments, role, sha)]
+    return [lease for lease, last in updated if last is None or now - last <= LEASE_LIFE]
 
 
 def parse_time(value):
@@ -713,22 +775,27 @@ def left_out(role, body):
              "probe": PROBE_LINES if field(body, "Final") == "yes" else ()}.get(role, ())
     if field(body, "Verdict") != "pass":
         return []
-    missing = []
-    for name in lines:
-        # A bullet, a number, a heading, bold or code marks are fine. The answer must be on the same line, or an empty
-        # line would borrow the next one.
-        label = r"[ \t>*_`#+-]*(?:\d+[.)][ \t*_`]*)?%s[ \t*_`]*:(.*)" % name
-        seen = [m.group(1) for m in (re.match(label, line, re.I) for line in body.splitlines()) if m]
-        if name in PLAN_LINES:
-            if not any(PLAN_LINK.search(answer) for answer in seen):
-                missing.append(name)
-            continue
-        # An example like <what you ran> on its own is not an answer.
-        said = ["" if re.fullmatch(r"[\W_]*<(?=[^<>]*[^\W_])[^<>]*>[\W_]*", answer) else re.sub(r"[\W_]+", " ", answer).strip().lower()
-                for answer in seen]
-        if all(answer in UNFILLED and (name, answer) != ("Not tested", "nothing") for answer in said):
-            missing.append(name)
-    return missing
+    return [name for name in lines if not filled_in(name, body)]
+
+
+def filled_in(name, body):
+    """True when the body answers this line."""
+    # A bullet, a number, a heading, bold or code marks are fine. The answer must be on the same line, or an empty line
+    # would borrow the next one.
+    label = r"[ \t>*_`#+-]*(?:\d+[.)][ \t*_`]*)?%s[ \t*_`]*:(.*)" % name
+    seen = [m.group(1) for m in (re.match(label, line, re.I) for line in body.splitlines()) if m]
+    if name in PLAN_LINES:
+        return any(PLAN_LINK.search(answer) for answer in seen)
+    # An example like <what you ran> on its own is not an answer.
+    said = ["" if re.fullmatch(r"[\W_]*<(?=[^<>]*[^\W_])[^<>]*>[\W_]*", answer) else re.sub(r"[\W_]+", " ", answer).strip().lower()
+            for answer in seen]
+    return any(answer not in UNFILLED or (name, answer) == ("Not tested", "nothing") for answer in said)
+
+
+def model_line(body):
+    """The whole Model line of a result, so nothing after the name goes unseen."""
+    named = re.search(r"^Model:[ \t]*(.*)", body, re.M)
+    return named.group(1).strip().lower() if named else ""
 
 
 def result_prefix(role, sha):
@@ -743,10 +810,11 @@ def why_incomplete(role, body):
     if role in FINAL_ROLES and field(body, "Verdict") == "pass" and field(body, "Final") != "yes":
         return "it is not marked final"
     if role in FINAL_ROLES and field(body, "Verdict") == "pass":
-        named = re.search(r"^Model:[ \t]*(.*)", body, re.M)  # the whole line, so nothing after the name goes unseen
-        weak = not_top_model(field(body, "Provider"), named.group(1).strip().lower() if named else "")
+        weak = not_top_model(field(body, "Provider"), model_line(body))
         if weak:
             return weak
+    if role in CHECK_ROLES and field(body, "Verdict") == "pass" and not known_model(model_line(body), (field(body, "Provider"),)):
+        return "it names no model this tool knows for %s: %s" % (field(body, "Provider"), model_line(body)[:60] or "none")
     missing = left_out(role, body)
     return "it leaves out: " + ", ".join(missing) if missing else ""
 
@@ -771,7 +839,9 @@ def results_for(comments, role, sha):
             if why_incomplete(role, body):
                 continue  # nor does a pass that is not final, or hides or leaves out a line. It holds no place, and its seat may post again
             found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
-                          "verdict": field(body, "Verdict"), "model": field(body, "Model"),
+                          "verdict": field(body, "Verdict"),
+                          "model": known_model(model_line(body), (field(body, "Provider"),)) or field(body, "Model"),
+                          "alone": filled_in(ALONE_LINE, body),
                           "final": (field(body, "Final") or "no") == "yes"})
     return found
 
@@ -860,32 +930,54 @@ def places(seats):
     return len({"openrouter" if seat.startswith("openrouter-") else seat for seat in seats})
 
 
+def on_builders_model(role, provider, model, builders, risky):
+    """True when this check runs on a model that built the PR, so it needs a reason to count.
+
+    On a risky PR that several companies built, a checker is there for what the others built, and unchecked_companies sees
+    to it that someone else covers its own company's part. The single checks have no second checker, so they get no such pass.
+    """
+    _, provs, _, _, models = builders
+    if risky and role not in SINGLE_ROLES and provs - {provider}:
+        return False
+    return model in models
+
+
 def why_not_counted(role, result, builders, risky):
     """Why this pass counts for nothing: "seat", "person" or "model". Empty when it counts, and for a fail, which always
     blocks. Posting, places and the gate all ask here, so a pass the gate ignores never fills the place of a real one."""
-    seats, _, where, _, models = builders
+    seats, _, where, _, _ = builders
     if result["verdict"] != "pass":
         return ""
     if result["seat"] in seats:
         return "seat"
     if where in BY_A_PERSON and result["provider"] == "human":
         return "person"
-    if (not risky or role in SINGLE_ROLES) and result["model"] in models:
+    # Only when no other company can do it may a company check its own model's work, on its top model (Skyy, Dec 27, 2026).
+    if (on_builders_model(role, result["provider"], result["model"], builders, risky)
+            and not (result["alone"] and result["model"] in FINAL_MODELS.get(result["provider"], ()))):
         return "model"
     return ""
 
 
 def check_model(a, builders, risky):
-    """Refuse a check by the model that built the PR, where the gate would not count it."""
+    """Refuse a check by a model the gate would not count: one it doesn't know, or the one that built the PR.
+
+    A fail counts from any model, so it always posts. Its lease is taken without --model.
+    """
     _, _, where, _, models = builders
-    if a.role not in CHECK_ROLES or (risky and a.role not in SINGLE_ROLES):
+    if a.role not in CHECK_ROLES or getattr(a, "verdict", None) == "fail":  # a lease has no verdict
         return
+    model = known_model(a.model, (a.provider,))
+    if not model:
+        raise Refused("%s is not a model this tool knows for %s. Name the model that really did the check, in full, and "
+                      "nothing after it. It knows: %s. Nothing was posted."
+                      % (a.model[:60], a.provider, models_known((a.provider,))))
     if not models and where != "human claim":
         raise Refused("Cannot tell which model built PR #%d. Add 'Builder model: <model>' to the PR body. "
                       "Nothing was posted." % a.pr)
-    if a.model.split()[0] in models:  # the gate reads the first word
+    if on_builders_model(a.role, a.provider, model, builders, risky) and model not in FINAL_MODELS.get(a.provider, ()):
         raise Refused("Model %s built PR #%d. The %s must use a different model. Nothing was posted."
-                      % (a.model, a.pr, a.role))
+                      % (model, a.pr, a.role))
 
 
 def check_top_model(a):
@@ -903,7 +995,6 @@ def check_confirmed_model(a):
     if not a.model:
         raise Refused("A final %s lease needs --model, so an unconfirmed model is refused before the review. "
                       "Nothing was posted." % a.role)
-    check_top_model(a)
     proof = (getattr(a, "proof", None) or "").strip().lower()
     if proof not in ("own", "setting"):
         raise Refused("A final %s lease needs --proof own (this run's record) or --proof setting (the owner's "
@@ -1046,6 +1137,11 @@ def do_result(a, token):
                       "Nothing was posted." % a.role)
     if a.verdict == "pass" and a.final:
         check_top_model(a)
+    if (a.role in CHECK_ROLES and a.verdict == "pass" and not filled_in(ALONE_LINE, notes)
+            and on_builders_model(a.role, a.provider, known_model(a.model, (a.provider,)), builders, risky)):
+        raise Refused("Model %s built PR #%d, so another company must do this %s. Only if none can, a fresh session on the top "
+                      "model may do it, and its findings say why on one line: '%s: <why none could>'. Nothing was posted."
+                      % (a.model, a.pr, a.role, ALONE_LINE))
     missing = left_out(a.role, body)
     if missing and a.role == "plan-check":
         raise Refused("A plan-check pass must link the plan's passed check, on one line: 'Plan check: <link>'. The link "
@@ -1588,7 +1684,8 @@ def look_at_gate(a, token):
             if places(passing_seats) < len(passing_seats):
                 state += " (OpenRouter seats count as one. The other must be a native seat or a person)"
             if any(r["verdict"] == "same-model" for r in res):
-                state += " (a pass used the builder's model, which does not count here)"
+                state += (" (a pass used the builder's model, which counts only on a top model and with the line "
+                          "'%s: <why none could>')" % ALONE_LINE)
         if role in required_roles:
             for seat, why in incomplete_passes(comments, role, sha):
                 skipped = "the pass by %s does not count, because %s" % (seat, why)

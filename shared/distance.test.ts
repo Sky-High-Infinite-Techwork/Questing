@@ -51,6 +51,14 @@ test("on site is up to 150 meters from the job", () => {
   assert.equal(checkOnSite(job, readingAt(-5000), tappedAt), "not_on_site");
 });
 
+test("exactly 150 meters is still on site", () => {
+  const equator = { latitude: 0, longitude: 0 };
+  // Found by trying points until the sum came out at 150 with nothing after it.
+  const edge = { latitude: 0.0000025493259011712444, longitude: 0.00134898 };
+  assert.equal(metersBetween(equator, edge), 150);
+  assert.equal(checkOnSite(equator, readingAt(0, edge), tappedAt), "on_site");
+});
+
 test("no reading, or an unclear one, proves nothing wherever it is", () => {
   assert.equal(checkOnSite(job, undefined, tappedAt), "location_unclear");
   for (const metersNorth of [0, 5000]) {

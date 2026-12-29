@@ -3,6 +3,10 @@ import { once } from "node:events";
 import { type AddressInfo, createServer } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 
+/**
+ * A port that is free now. Nothing holds it, so another program can take it first. Use it only where the
+ * start fails when the port is taken. A server that can pick its own port is better: see built-server.ts.
+ */
 export async function freePort(): Promise<number> {
   const server = createServer().listen(0, "127.0.0.1");
   await once(server, "listening");
