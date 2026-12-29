@@ -22,8 +22,8 @@ export interface Ledger {
    * Runs `work` while the round can't end, so keep it short. The round differs each time the holds
    * were wiped. `work` runs at most once, and not at all if nobody can say which round it is.
    *
-   * A ledger around another one must pass this on too. If it gave another round than `change`, a
-   * payments call would start over forever.
+   * A ledger around another one must pass this on too. If it gave another round than `change`,
+   * every payments call would start over until it gives up.
    */
   duringRound<T>(work: (round: string) => Promise<T>): Promise<T>;
 }

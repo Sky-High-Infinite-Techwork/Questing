@@ -3,19 +3,20 @@
 import { setTimeout } from "node:timers/promises";
 
 import type { connectDatabase } from "../../prisma/client.ts";
-import { Prisma } from "../../prisma/generated/client.ts";
+import type { Prisma } from "../../prisma/generated/client.ts";
+import { longestPause } from "../../src/actions/repeat/request.ts";
 
 type Database = ReturnType<typeof connectDatabase>;
 
 /**
- * How long one try waits for each lock, in milliseconds, and how the tries are spread. While a try
- * waits, everyone else waits behind it, so it is short. Together they outlast a stuck payment, which
- * inTransaction ends within 20 seconds.
+ * How long one try waits for all its locks together, in milliseconds, and how the tries are spread.
+ * While a try waits, everyone else waits behind it, so it is short. Together they outlast a stuck
+ * payment, which inTransaction ends within 20 seconds.
  */
 const patience = { lockWait: 3_000, tries: 6, pause: 2_000 };
 
-/** What Postgres says when a lock took too long, and when two transactions waited for each other. */
-const inTheWay = new Set(["55P03", "40P01"]);
+/** Someone kept using the data for too long, or waited for us while we waited for them. */
+class InTheWay extends Error {}
 
 /**
  * Makes the test site's tables, then empties the app's tables, the inbox and the pretend payments when
@@ -31,7 +32,7 @@ export async function startRound(
     try {
       return await tryRound(db, round, lockWait);
     } catch (error) {
-      if (!inTheWay.has(databaseCode(error) ?? "")) throw error;
+      if (!(error instanceof InTheWay)) throw error;
       if (left <= 0) {
         throw new Error("Something kept using the old data, so nothing changed. Deploy again.", {
           cause: error,
@@ -44,7 +45,8 @@ export async function startRound(
 
 function tryRound(db: Database, round: string, lockWait: number): Promise<boolean> {
   const work = async (tx: Prisma.TransactionClient) => {
-    await tx.$queryRaw`SELECT set_config('lock_timeout', ${String(lockWait)}, true)`;
+    await tx.$queryRaw`
+      SELECT set_config('idle_in_transaction_session_timeout', ${longestPause}, true)`;
     await tx.$executeRaw`CREATE SCHEMA IF NOT EXISTS test_site`;
     await tx.$executeRaw`CREATE TABLE IF NOT EXISTS test_site.wipe_round (round text NOT NULL)`;
     await tx.$executeRaw`
@@ -62,22 +64,14 @@ function tryRound(db: Database, round: string, lockWait: number): Promise<boolea
       )`;
     await tx.$executeRaw`
       CREATE TABLE IF NOT EXISTS test_site.holds (id text PRIMARY KEY, hold jsonb NOT NULL)`;
-    // One row for each save of a hold, so a lost answer can be looked up.
+    // One row for each save of a hold, so a lost answer can be looked up. The rows stay until the next
+    // round: they are tiny, and nobody can say how late a server will still ask for one.
     await tx.$executeRaw`CREATE TABLE IF NOT EXISTS test_site.saves (id uuid PRIMARY KEY)`;
     const [saved] = await tx.$queryRaw<{ round: string }[]>`SELECT round FROM test_site.wipe_round`;
     if (saved?.round === round) return false;
 
     if (saved) {
-      // Prisma's own table stays, because it says which migrations have run.
-      await tx.$executeRaw`
-        DO $$ DECLARE app_tables text; BEGIN
-          SELECT string_agg(format('%I.%I', schemaname, tablename), ', ') INTO app_tables
-            FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations';
-          IF app_tables IS NOT NULL THEN EXECUTE 'TRUNCATE ' || app_tables; END IF;
-        END $$`;
-      await tx.$executeRaw`DELETE FROM test_site.messages`;
-      // Unlike DELETE, this waits for a payment that has read its hold, which would write it back after.
-      await tx.$executeRaw`TRUNCATE test_site.holds, test_site.saves`;
+      await emptyTables(tx, lockWait);
       await tx.$executeRaw`DELETE FROM test_site.wipe_round`;
     }
     await tx.$executeRaw`INSERT INTO test_site.wipe_round (round) VALUES (${round})`;
@@ -86,9 +80,36 @@ function tryRound(db: Database, round: string, lockWait: number): Promise<boolea
   return db.$transaction(work, { maxWait: 10_000, timeout: 20_000 });
 }
 
-/** Postgres's own code for what went wrong, which Prisma keeps deep inside its error. */
-function databaseCode(error: unknown): string | undefined {
-  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return undefined;
-  const inner = error.meta?.driverAdapterError as { cause?: { originalCode?: string } } | undefined;
-  return inner?.cause?.originalCode;
+/**
+ * Waits until nobody uses the tables, then empties them. The wait is timed and caught in the database,
+ * because Prisma's error for it has no fixed shape. Each lock gets what is left of the one wait.
+ */
+async function emptyTables(tx: Prisma.TransactionClient, lockWait: number) {
+  await tx.$queryRaw`SELECT set_config('test_site.lock_wait', ${String(lockWait)}, true)`;
+  // Prisma's own table stays, because it says which migrations have run. Unlike DELETE, a lock waits
+  // for a payment that has read its hold, which would write it back after.
+  await tx.$executeRaw`
+    DO $$ DECLARE
+      stop_at timestamptz := clock_timestamp()
+        + current_setting('test_site.lock_wait')::int * interval '1 millisecond';
+      tables text[] := ARRAY(
+        SELECT format('%I.%I', schemaname, tablename) FROM pg_tables
+          WHERE schemaname = 'public' AND tablename <> '_prisma_migrations' ORDER BY tablename
+      ) || ARRAY['test_site.messages', 'test_site.holds', 'test_site.saves'];
+      next_table text;
+      time_left int;
+    BEGIN
+      FOREACH next_table IN ARRAY tables LOOP
+        time_left := extract(epoch FROM stop_at - clock_timestamp()) * 1000;
+        -- Not 0, which means no limit.
+        PERFORM set_config('lock_timeout', greatest(time_left, 1)::text, true);
+        EXECUTE 'LOCK TABLE ' || next_table;
+      END LOOP;
+      EXECUTE 'TRUNCATE ' || array_to_string(tables, ', ');
+    EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+      PERFORM set_config('test_site.in_the_way', SQLERRM, true);
+    END $$`;
+  const [found] = await tx.$queryRaw<{ reason: string | null }[]>`
+    SELECT current_setting('test_site.in_the_way', true) AS reason`;
+  if (found?.reason) throw new InTheWay(found.reason);
 }

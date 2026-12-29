@@ -16,8 +16,8 @@ import {
 } from "../server/src/services/slots.ts";
 import { chooseWeather } from "../server/src/services/weather/weather.ts";
 
-// The pretend services refuse to work anywhere else.
-process.env.QUESTING_SITE = "test";
+/** What the pretend services need to work. They refuse on any other site. */
+const testSite = { QUESTING_SITE: "test" };
 
 type FakeIdCheck = {
   person: string;
@@ -36,16 +36,18 @@ export function fakeServices() {
   const sms = createTestTexts((text) => void texts.push(text));
   const notifications: { person: string; message: string }[] = [];
   const emails: (Email & { key: string })[] = [];
-  const email = chooseEmail(process.env, (sent, key) => void emails.push({ key, ...sent }));
+  const email = chooseEmail(testSite, (sent, key) => void emails.push({ key, ...sent }));
   // Set a town's weather here. Every other town keeps the test server's weather.
-  const townWeather = chooseWeather(process.env);
+  const townWeather = chooseWeather(testSite);
   const weather = new Map<ServiceTown, Weather>();
   const payouts: { id: string; worker: string; cents: number }[] = [];
   // What the store holds, by key. A test puts a file here to stand for a phone sending it.
   const stored = new Map<string, Uint8Array>();
   // Add one to make a payment call fail in that way.
   const paymentControls: PaymentControl[] = [];
-  const payments = createTestPayments(noteEachPayout(payouts), () => paymentControls.splice(0));
+  const payments = onTestSite(() =>
+    createTestPayments(noteEachPayout(payouts), () => paymentControls.splice(0)),
+  );
 
   // Reject like a network call, but apply each operation atomically in memory.
   function call<T>(slot: keyof Services, run: () => T | Promise<T>): Promise<T> {
@@ -145,6 +147,18 @@ export function fakeServices() {
     payouts,
     paymentControls,
   };
+}
+
+/** Payments look at the process's own setting, so this puts it back right after. */
+function onTestSite<T>(run: () => T): T {
+  const before = process.env.QUESTING_SITE;
+  Object.assign(process.env, testSite);
+  try {
+    return run();
+  } finally {
+    if (before === undefined) delete process.env.QUESTING_SITE;
+    else process.env.QUESTING_SITE = before;
+  }
 }
 
 /** A ledger that adds a receipt each time a worker is really paid, so paying twice would show. */
