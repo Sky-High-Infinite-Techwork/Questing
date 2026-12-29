@@ -50,7 +50,7 @@ export const endOpenPosts: EndOpenPosts = () => Promise.resolve();
 export const actions: RegisteredActions = {
   ...repeatActions(db),
   ...flagActions(flags),
-  ...createAccountActions({ db, sms, clock }),
+  ...createAccountActions({ db, sms, clock, numberKey }),
   ...createSignOutActions(db),
   ...createOnboardingActions(db),
   ...createStandingActions(db),

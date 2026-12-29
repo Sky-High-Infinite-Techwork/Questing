@@ -6,17 +6,25 @@ import { registerActions, type RegisteredActions } from "../actions/handlers.ts"
 import type { Services } from "../services/slots.ts";
 import { checkCode, deleteOldCodes, makeCode, takeTurn } from "./codes.ts";
 import { startSession } from "./sessions.ts";
+import { isNumberClosed } from "./standing/number-mark.ts";
 
 interface Setup {
   readonly db: PrismaClient;
   readonly sms: Services["sms"];
   readonly clock: () => Date;
+  /** The secret for the marks that closed accounts leave. */
+  readonly numberKey?: string | undefined;
 }
 
 const numberTaken = {
   ok: false,
   code: "number_taken",
   message: "That number already has an account. Log in instead.",
+} as const;
+const numberClosed = {
+  ok: false,
+  code: "number_closed",
+  message: "We closed the account that had this number, so it can’t be used to sign up again.",
 } as const;
 const unknownNumber = {
   ok: false,
@@ -46,7 +54,7 @@ const textNotSent = {
   message: "We couldn’t text you. Try again.",
 } as const;
 
-export function createAccountActions({ db, sms, clock }: Setup): RegisteredActions {
+export function createAccountActions({ db, sms, clock, numberKey }: Setup): RegisteredActions {
   async function textCode(phone: string) {
     await deleteOldCodes(db, clock());
     const made = await takeTurn(db, phone, (tx) => makeCode(tx, phone, clock()));
@@ -85,6 +93,7 @@ export function createAccountActions({ db, sms, clock }: Setup): RegisteredActio
           if (checked !== "right") return badCode[checked];
           // The first try may have worked and its answer got lost. The code proves it is their number.
           const existing = await tx.profile.findUnique({ where: { phone } });
+          if (!existing && (await isNumberClosed(tx, phone, numberKey))) return numberClosed;
           const accountId =
             existing?.accountId ??
             (

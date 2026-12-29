@@ -9,12 +9,16 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { actionHeaders } from "@questing/shared/action";
+import * as accounts from "@questing/shared/actions/accounts";
 import * as settings from "@questing/shared/actions/settings";
 import { worksWhenClosed } from "@questing/shared/standing";
 
 import { withTestDatabase } from "../../../../tests/database.ts";
+import { fakeServices } from "../../../../tests/services.ts";
 import { answerAction } from "../../actions/answer.ts";
 import { registerActions, type RegisteredActions } from "../../actions/handlers.ts";
+import { createAccountActions } from "../actions.ts";
+import { closeAccount } from "../id/close-account.ts";
 import { createOnboardingActions } from "../onboarding.ts";
 import { createFindPerson, startSession } from "../sessions.ts";
 import { createStandingActions } from "./actions.ts";
@@ -23,7 +27,7 @@ import { readStanding, refuseWhenPaused } from "./refuse-when-paused.ts";
 
 const start = "2027-01-04T19:00:00.000Z";
 const numberKey = "a made-up key";
-const phone = "+13075550101";
+const pat = { firstName: "Pat", lastName: "Test", phone: "+13075550101" };
 const why = "Two people told us the same thing.";
 const mySide = "I was in the hospital that week.";
 
@@ -44,6 +48,7 @@ function standingTest(name: string, run: (world: World) => Promise<void>) {
 
 async function makeWorld({ db, poster, worker, port }: Fixture) {
   const clock = () => new Date(start);
+  const { services, texts } = fakeServices();
   const ended: string[] = [];
   const changes = createStandingChanges({
     db,
@@ -55,6 +60,7 @@ async function makeWorld({ db, poster, worker, port }: Fixture) {
     },
   });
   const actions: RegisteredActions = {
+    ...createAccountActions({ db, sms: services.sms, clock, numberKey }),
     ...createOnboardingActions(db),
     ...createStandingActions(db),
     ...registerActions(settings, {
@@ -106,11 +112,15 @@ async function makeWorld({ db, poster, worker, port }: Fixture) {
     close: (by = who) => changes.close({ ...by, ...reasons }),
     refusal: (accountId = poster.id) => db.$transaction((tx) => refuseWhenPaused(tx, accountId)),
     standing: () => readStanding(db, poster.id),
+    codeFor: async (action: "requestSignUpCode" | "requestLogInCode") => {
+      assert.equal((await send(action, pat)).ok, true);
+      return texts.at(-1)?.code ?? assert.fail("No code was texted");
+    },
   };
 }
 
 await standingTest("a paused or closed person is refused until it is lifted", async (w) => {
-  await w.db.waitlistEntry.create({ data: { phone, town: "Denver" } });
+  await w.db.waitlistEntry.create({ data: { phone: pat.phone, town: "Denver" } });
   assert.equal(await w.refusal(), null);
   assert.equal(await w.pause(), "done");
   assert.equal((await w.refusal())?.code, "account_paused");
@@ -123,7 +133,10 @@ await standingTest("a paused or closed person is refused until it is lifted", as
   assert.deepEqual(w.ended, [`${w.who.accountId} account_closed`]);
   assert.equal(await w.db.waitlistEntry.count(), 0);
   const { numberMark } = await w.db.standing.findFirstOrThrow();
-  assert.ok(numberMark && !numberMark.includes(phone.slice(-7)), "The number itself is not kept");
+  assert.ok(
+    numberMark && !numberMark.includes(pat.phone.slice(-7)),
+    "The number itself is not kept",
+  );
 
   assert.equal(await w.changes.open(w.who), "done");
   assert.equal(await w.refusal(), null);
@@ -304,4 +317,56 @@ await standingTest("the server command pauses, closes and opens an account", asy
   await assert.rejects(run("pause", "--reason", "scamming"));
   await assert.rejects(run("delete"), /Say pause, close or open/);
   assert.equal(await w.standing(), "fine");
+});
+
+await standingTest(
+  "the number of a closed account opens that account, never a new one",
+  async (w) => {
+    await w.close();
+    const code = await w.codeFor("requestLogInCode");
+    const { data } = await w.send("logIn", { phone: pat.phone, code });
+    assert.equal(data?.accountId, w.who.accountId);
+    const token = String(data.sessionToken);
+    assert.equal((await w.send("loadMyStanding", {}, { token })).data?.standing, "closed");
+
+    await w.db.session.deleteMany();
+    await w.db.profile.delete({ where: { accountId: w.who.accountId } });
+    await w.db.account.update({ where: { id: w.who.accountId }, data: { deletedAt: w.clock() } });
+    const people = await w.db.account.count();
+    const newCode = await w.codeFor("requestSignUpCode");
+    const wrong = newCode === "000000" ? "000001" : "000000";
+    assert.equal((await w.send("signUp", { ...pat, code: wrong })).code, "wrong_code");
+    assert.equal((await w.send("signUp", { ...pat, code: newCode })).code, "number_closed");
+    assert.equal(await w.db.account.count(), people);
+
+    const saved = JSON.stringify(await w.db.standing.findMany());
+    assert.ok(!saved.includes(pat.phone.slice(-7)), "The number itself is not kept");
+
+    const keyless = createAccountActions({
+      db: w.db,
+      sms: fakeServices().services.sms,
+      clock: w.clock,
+    });
+    const lost = await w.send("signUp", { ...pat, code: newCode }, { using: keyless });
+    assert.equal(lost.code, "server_error", "A lost key never lets a closed number in");
+  },
+);
+
+await standingTest("closing for being under 18 leaves no mark and no words", async (w) => {
+  await w.pause();
+  await w.send("tellYourSide", { words: mySide });
+  await closeAccount(w.db, { accountId: w.who.accountId, phone: pat.phone }, w.clock());
+  assert.equal(await w.db.standing.count(), 0);
+  const code = await w.codeFor("requestSignUpCode");
+  assert.equal((await w.send("signUp", { ...pat, code })).ok, true);
+});
+
+await test("a closed person can still ask for their data", () => {
+  assert.ok(worksWhenClosed.includes("requestDataExport"));
+  const names = [...Object.keys(accounts), ...Object.keys(settings)];
+  assert.deepEqual(
+    names.filter((name) => /email/i.test(name)),
+    [],
+    "The data goes to an email, so an action that adds or confirms one belongs in worksWhenClosed",
+  );
 });
