@@ -55,7 +55,7 @@ export function createAccountActions({ db, sms, clock, numberKey }: Setup): Regi
     signUp: {
       who: "anyone",
       kind: "safe",
-      run: ({ firstName, lastName, phone, code }) =>
+      run: ({ firstName, lastName, phone, code, phoneModel }) =>
         takeTurn(db, phone, async (tx) => {
           const now = clock();
           const checked = await checkCode(tx, phone, code, now);
@@ -70,20 +70,20 @@ export function createAccountActions({ db, sms, clock, numberKey }: Setup): Regi
                 data: { createdAt: now, profile: { create: { firstName, lastName, phone } } },
               })
             ).id;
-          return { ok: true, data: await startSession(tx, accountId, now) };
+          return { ok: true, data: await startSession(tx, accountId, now, phoneModel) };
         }),
     },
     logIn: {
       who: "anyone",
       kind: "safe",
-      run: ({ phone, code }) =>
+      run: ({ phone, code, phoneModel }) =>
         takeTurn(db, phone, async (tx) => {
           const now = clock();
           const checked = await checkCode(tx, phone, code, now);
           if (checked !== "right") return badCode[checked];
           const profile = await tx.profile.findUnique({ where: { phone } });
           if (!profile) return unknownNumber;
-          return { ok: true, data: await startSession(tx, profile.accountId, now) };
+          return { ok: true, data: await startSession(tx, profile.accountId, now, phoneModel) };
         }),
     },
   });
