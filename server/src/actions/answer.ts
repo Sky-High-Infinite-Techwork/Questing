@@ -4,16 +4,21 @@ import { type Action, actionHeaders, type ActionResult } from "@questing/shared/
 import * as safety from "@questing/shared/actions/safety";
 import { isTooOld } from "@questing/shared/app-version";
 import { id, moment } from "@questing/shared/fields";
+import { worksWhenClosed } from "@questing/shared/standing";
 
 import type { PrismaClient } from "../../prisma/generated/client.ts";
 import { describeSafely } from "./describe-safely.ts";
 import type { FindPerson, RegisteredAction, RegisteredActions } from "./handlers.ts";
 import { isCommon, refuse, statusOf } from "./refuse.ts";
+import { findAnswer } from "./repeat/request.ts";
 import { runOnce } from "./repeat/run-once.ts";
 import { runOutside } from "./repeat/run-outside.ts";
 
 /** An old app must never stop someone from asking for help, or from signing out. */
 const answersAnyVersion = new Set(["signOut", ...Object.keys(safety)]);
+
+/** A closed account stays signed in, but only for these. */
+const answersClosed: ReadonlySet<string> = new Set(worksWhenClosed);
 
 /** Far above the longest real input. Photos and videos never travel inside an action. */
 const longestBody = 100_000;
@@ -67,7 +72,9 @@ async function runAction(
   const sent = await readJson(request);
   const input = contract.input.safeParse(sent);
   if (!input.success) return refuse("bad_input");
+  const isOff = person.isClosed === true && !answersClosed.has(name);
   if (handler.kind !== "write" && handler.kind !== "write_outside") {
+    if (isOff) return refuse("account_closed");
     return checkResult(contract, await handler.run(input.data, person));
   }
   const requestId = id.safeParse(request.headers.get(actionHeaders.requestId));
@@ -84,6 +91,8 @@ async function runAction(
     arrivedAt,
     checkResult: (result: unknown) => checkResult(contract, result),
   };
+  // What began before the account closed still gets its answer, so the phone never says it didn't send.
+  if (isOff && (await findAnswer(db, write)) === null) return refuse("account_closed");
   return handler.kind === "write"
     ? runOnce(db, { ...write, handler })
     : runOutside(db, { ...write, handler, clock });
