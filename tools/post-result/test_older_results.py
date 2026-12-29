@@ -327,16 +327,27 @@ class WhatStillCounts(unittest.TestCase):
         self.assertEqual(len(tries), 2)
 
     def test_the_login_never_reaches_git(self):
+        """Not on its command line and not in its surroundings, for the fetch and for everything after it."""
         self.repo.moved()
+        logins = {name: "made-up-login" for name in (
+            "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "ACTIONS_RUNTIME_TOKEN", "A_LOGIN_ADDED_LATER",
+            "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "HOME", "XDG_CONFIG_HOME")}
+        internet = {"HTTPS_PROXY": "http://proxy.invalid:1", "GIT_SSL_CAINFO": "/made-up-ca"}
         real, seen = subprocess.run, []
 
         def ran(args, **kw):
-            seen.append(" ".join(args))
+            if "--git-dir" in args:  # the tool's own, not this test's stand-in for GitHub
+                seen.append(("fetch" in args, args, kw.get("env") or os.environ))
             return real(args, **kw)
-        with mock.patch.object(pr.subprocess, "run", ran):
+        with mock.patch.dict(os.environ, {**logins, **internet}), mock.patch.object(pr.subprocess, "run", ran):
             self.counts()
-        self.assertTrue(any(" fetch " in line for line in seen))
-        self.assertNotIn("test-token", "".join(seen))
+        self.assertEqual({fetching for fetching, _, _ in seen}, {True, False})
+        for fetching, args, env in seen:
+            with self.subTest(args):
+                self.assertFalse({"test-token", "made-up-login"} & {*args, *env.values()})
+                self.assertNotIn("test-token", " ".join(args))
+                self.assertFalse(set(logins) & set(env))
+                self.assertEqual({k: v for k, v in env.items() if k in internet}, internet if fetching else {})
 
     def test_settings_on_this_computer_change_nothing(self):
         """These would make git see a conflict where there is none, or put its files in the wrong place."""

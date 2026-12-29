@@ -37,9 +37,11 @@ DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
 HISTORY_URL = "https://github.com/%s.git"  # where the history comes from, to tell whether an older result still counts
 GIT_SECONDS, FETCH_TRIES, FETCH_WAIT = 60, 2, 3
-# Where git keeps things. Set in a git hook, for example, and then git would look in the wrong place.
-GIT_PLACES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
+# All that git gets from this computer: where programs are, and how to reach the internet. Never a login. A name that
+# isn't here stays out, so a new kind of login can't slip through.
+GIT_NEEDS = ("PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")
+FETCH_NEEDS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+               "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE")
 ROLES = ("orchestrator", "builder", "critic", "shield", "probe", "compliance",
          "plan-check", "phone-check", "fix-round", "incident-note", "feature-video")
 PROVIDERS = ("claude", "gpt", "grok", "human", "openrouter")
@@ -888,11 +890,12 @@ class History:
 
     def git(self, *args, answers=(0,), fetching=False):
         """What git printed. With more than one possible answer: (exit code, what it printed)."""
-        # Settings on this computer must not change a merge or a diff. The fetch keeps them, because it may need a proxy.
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or (fetching and k not in GIT_PLACES)}
-        env.update(GIT_TERMINAL_PROMPT="0", LC_ALL="C")
-        if not fetching:
-            env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
+        # The history is public, so git needs no login. Without HOME it can't find a saved one either.
+        needs = GIT_NEEDS + (FETCH_NEEDS if fetching else ())
+        env = {name: os.environ[name] for name in needs if name in os.environ}
+        # Settings on this computer must not change a merge, a diff or where the history comes from.
+        env.update(GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_ATTR_NOSYSTEM="1")
         try:
             ran = subprocess.run(["git", "-c", "core.attributesFile=" + os.devnull, "--git-dir", self.folder.name] + list(args), env=env, stdin=subprocess.DEVNULL,
                                  capture_output=True, timeout=GIT_SECONDS)
