@@ -125,6 +125,9 @@ Finished result: a poster can post a paid job or a help request and see it on Qu
 - P6. Your post: edit it before a hire, and add extra work after one. Blocked by: shared-base, the posting contract change, and P2. Owns: app/screens/posting/manage/.
 - P7. Your posts on Home, joined to real accounts. Blocked by: accounts, shared-base, and P3. Owns: app/screens/posting/home/, and one line in Home's list.
 - P8. Tell people about an edit or extra work. Blocked by: P1, and E9 on main. Owns: only the notification lines in server/src/posting/edit.ts and server/src/posting/extra-work.ts, after P1.
+- P9 (#476). Server follow-up from the updated posting plan. A small contract and database change first, merged on its own. Held: Dec 27 design fixes, unless Skyy says yes to the question about it in Questing-Ops. Not at the same time as P8, because both change edit.ts. Blocked by: P1, and main joined into the section (#472). Owns: checks.ts, edit.ts, extra-work.ts, visibility.ts, reads.ts and refusals.ts in server/src/posting/, after P1.
+- P10 (#477). A post nobody was booked for ends by itself after 30 days, and its poster can post it again. A contract and database change first, merged on its own. The section does not go to main without it. Held: Dec 27 design fixes. Blocked by: P3, P6 and P9. Owns: server/src/posting/end.ts, its own lines in server/src/posting/reads.ts and server/app/jobs/run/route.ts, and the ended card and page in P3's and P6's folders, after them.
+- P11 (#478). Posting uses A17's account standing check. It goes in after the section is on main, and posting is not in a release until it is in. Blocked by: posting on main and A17 on main. Owns: one call in server/src/posting/post.ts, one rule in server/src/posting/visibility.ts, and its line in server/app/setup.ts.
 
 ### payments-services part A
 
