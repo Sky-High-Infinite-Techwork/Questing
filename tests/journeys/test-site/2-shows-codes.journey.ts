@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { assertWorked, robin, tokenIn } from "../accounts/people.ts";
 import { startPostgres } from "../postgres.ts";
 import { createSend, serverJourney } from "../server-journey.ts";
-import { codeOn } from "./inbox-page.ts";
+import { assertLacks, assertShows, codeOn } from "./inbox-page.ts";
 import { deploy, hostSettings, withSite } from "./setup.ts";
 
 await test("a sign-up code shows in the inbox, only to someone with the password, and it works", async () => {
@@ -39,11 +39,11 @@ await test("a sign-up code shows in the inbox, only to someone with the password
       assert.equal((await open("x".repeat(3000), "192.0.2.3")).status, 400);
 
       const door = await show();
-      assert.match(door, /noindex/);
-      assert.match(door, /type="password"/);
-      assert.doesNotMatch(door, /307-555-0120/);
+      assertShows(door, /noindex/);
+      assertShows(door, /type="password"/);
+      assertLacks(door, /307-555-0120/);
       const madeUp = await show("/test-inbox", "__Host-test-inbox=1.made-up");
-      assert.doesNotMatch(madeUp, /307-555-0120/);
+      assertLacks(madeUp, /307-555-0120/);
 
       for (let i = 0; i < 4; i++) {
         assert.equal(await goesTo(open("wrong", "192.0.2.1")), "/test-inbox?answer=wrong");
@@ -53,14 +53,14 @@ await test("a sign-up code shows in the inbox, only to someone with the password
       const stillLocked = await open(right, "192.0.2.1");
       assert.equal(stillLocked.headers.get("location"), "/test-inbox?answer=locked");
       assert.equal(stillLocked.headers.get("set-cookie"), null);
-      assert.match(await show("/test-inbox?answer=locked"), /Wait 15 minutes/);
+      assertShows(await show("/test-inbox?answer=locked"), /Wait 15 minutes/);
 
       const opened = await open(right, "192.0.2.2");
       assert.equal(opened.headers.get("location"), "/test-inbox");
       const cookie = opened.headers.get("set-cookie") ?? "";
       assert.match(cookie, /HttpOnly; Secure; SameSite=Strict/);
       const inbox = await show("/test-inbox", cookie.split(";")[0]);
-      assert.match(inbox, /307-555-0120/);
+      assertShows(inbox, /307-555-0120/);
       const token = tokenIn(await send("signUp", { ...robin, code: codeOn(inbox) }));
 
       const upload = { questId: null, file: { contentType: "image/jpeg", sizeBytes: 1 } };

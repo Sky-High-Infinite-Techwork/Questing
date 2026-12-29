@@ -4,12 +4,10 @@ import assert from "node:assert/strict";
 import { appendFileSync } from "node:fs";
 
 import { assertNothingLeaked, robin, withDatabase } from "../accounts/people.ts";
-import { hideCodes } from "../hide-codes.ts";
 import type { PhoneJourney } from "../phone-journey.ts";
 import { startPostgres } from "../postgres.ts";
-import { codesIn } from "../texts.ts";
 import { commitUnderTest } from "../world.ts";
-import { codeOn, openInbox } from "./inbox-page.ts";
+import { assertLacks, assertShows, codeOn, openInbox } from "./inbox-page.ts";
 import { deploy, hostSettings, withSite } from "./setup.ts";
 
 /** Just past the numbers kept for made-up people, 555-0100 to 555-0199. */
@@ -34,8 +32,9 @@ export const journey: PhoneJourney = async ({ openApp, relay, taps, world }) => 
         });
 
         const inbox = await openInbox(url, settings.TEST_INBOX_PASSWORD ?? "");
-        assert.match(inbox, /307-555-0120/);
-        assert.doesNotMatch(inbox, /307-555-0200/, "The inbox kept a number that isn't made up.");
+        assertShows(inbox, /307-555-0120/);
+        // This number isn't made up, so the inbox may not keep it.
+        assertLacks(inbox, /307-555-0200/);
         const code = codeOn(inbox);
         // The run hides every code in this file from its public log and proof.
         appendFileSync(world.textsFile, `${JSON.stringify({ phone: robin.phone, code })}\n`);
@@ -58,7 +57,8 @@ export const journey: PhoneJourney = async ({ openApp, relay, taps, world }) => 
           serverLog: siteLog,
         });
       } catch (error) {
-        const said = hideCodes(siteLog(), codesIn(world.textsFile));
+        // Every six digits, because the step that failed may come before the code was read.
+        const said = siteLog().replace(/(?<!\d)\d{6}(?!\d)/g, "[code]");
         console.error(`What the test site printed:\n${said}`);
         throw error;
       }
