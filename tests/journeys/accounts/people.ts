@@ -1,5 +1,6 @@
 // What the accounts journeys share: a new person, and how to read what the server answered.
 import assert from "node:assert/strict";
+import { setTimeout } from "node:timers/promises";
 
 import { connectDatabase } from "../../../server/prisma/client.ts";
 import type { Database } from "../seed/world.ts";
@@ -40,6 +41,18 @@ export async function withDatabase<T>(url: string, ask: (db: Database) => Promis
   } finally {
     await db.$disconnect();
   }
+}
+
+/** Waits until one question to the database is stuck on this kind of lock. */
+export async function untilWaiting(db: Database, kind: "advisory" | "relation" | "transactionid") {
+  for (let tries = 0; tries < 50; tries += 1) {
+    const [row] = await db.$queryRaw<{ waiting: number }[]>`
+      SELECT count(*)::int AS "waiting" FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = ${kind}`;
+    if (row?.waiting === 1) return;
+    await setTimeout(100);
+  }
+  assert.fail(`Nothing waited for the ${kind} lock`);
 }
 
 /** Who is on the waitlist, and for which town. */

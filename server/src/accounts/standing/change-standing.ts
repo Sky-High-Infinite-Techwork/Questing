@@ -4,7 +4,7 @@ import { words } from "@questing/shared/fields";
 
 import type { Prisma, PrismaClient } from "../../../prisma/generated/client.ts";
 import { inTransaction } from "../../actions/repeat/request.ts";
-import { takeTurn } from "../codes.ts";
+import { takeAccountTurn } from "../codes.ts";
 import { markNumber } from "./number-mark.ts";
 import { findStanding } from "./refuse-when-paused.ts";
 
@@ -115,9 +115,10 @@ export function createStandingChanges({ db, clock, numberKey, endOpenPosts }: Se
         return "done";
       };
       // In the number's turn, so joining the waitlist at the same moment can't put it back.
-      const number = await findProfile(db, accountId);
-      if (!number) return change(who, work);
-      return change(who, work, (all) => takeTurn(db, number.phone, all));
+      const closed = await takeAccountTurn(db, accountId, (tx) =>
+        change(who, work, (all) => all(tx)),
+      );
+      return closed ?? change(who, work);
     },
 
     /** Ends a pause or a closing. If an appeal is waiting, this is its answer. */

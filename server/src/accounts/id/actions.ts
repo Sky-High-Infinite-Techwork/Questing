@@ -74,7 +74,7 @@ export function createIdActions({ db, identity, clock }: Setup): RegisteredActio
       });
     }
     if (result === "under_18") {
-      await closeAccount(db, profile, clock());
+      await closeAccount(db, accountId, clock());
       // The account closes even if this fails. The id then says whose photos to delete by hand.
       await identity.forget(accountId).catch(() => {
         console.error("The ID provider did not delete the checks of a closed account", accountId);

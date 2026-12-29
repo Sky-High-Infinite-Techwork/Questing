@@ -1,7 +1,6 @@
 // Someone joins the waitlist at the same moment as their account closes, on a real database. The
 // in-test database has one connection, so only this proves that the two wait for each other.
 import assert from "node:assert/strict";
-import { setTimeout } from "node:timers/promises";
 
 import { connectDatabase } from "../../../server/prisma/client.ts";
 import { closeAccount } from "../../../server/src/accounts/id/close-account.ts";
@@ -9,22 +8,10 @@ import { createStandingChanges } from "../../../server/src/accounts/standing/cha
 import { people, type Database } from "../seed/world.ts";
 import { serverJourney } from "../server-journey.ts";
 import { newestCode } from "../texts.ts";
-import { assertFailed, assertWorked, robin, tokenIn, waitlist } from "./people.ts";
+import { assertFailed, assertWorked, robin, tokenIn, untilWaiting, waitlist } from "./people.ts";
 
 const { phone } = robin;
 const elsewhere = { town: "somewhere else" };
-
-/** Waits until one question to the database is stuck on this kind of lock. */
-async function untilWaiting(db: Database, kind: "advisory" | "relation" | "transactionid") {
-  for (let tries = 0; tries < 50; tries += 1) {
-    const [row] = await db.$queryRaw<{ waiting: number }[]>`
-      SELECT count(*)::int AS "waiting" FROM pg_stat_activity
-      WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = ${kind}`;
-    if (row?.waiting === 1) return;
-    await setTimeout(100);
-  }
-  assert.fail(`Nothing waited for the ${kind} lock`);
-}
 
 /** The two ways an account closes, and what joining the waitlist says after each. */
 const closings = [
@@ -32,7 +19,7 @@ const closings = [
     by: "the ID check",
     refusal: "not_signed_in",
     close: async (db: Database, accountId: string) => {
-      await closeAccount(db, { accountId, phone }, new Date());
+      await closeAccount(db, accountId, new Date());
       assert.equal(await db.profile.count({ where: { accountId } }), 0);
     },
   },

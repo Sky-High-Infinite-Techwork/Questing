@@ -5,6 +5,7 @@ import type { PrismaClient } from "../../prisma/generated/client.ts";
 import { registerActions, type RegisteredActions } from "../actions/handlers.ts";
 import type { Services } from "../services/slots.ts";
 import { checkCode, deleteOldCodes, makeCode, takeTurn } from "./codes.ts";
+import { badCode, sendCode } from "./send-code.ts";
 import { startSession } from "./sessions.ts";
 import { isNumberClosed } from "./standing/number-mark.ts";
 
@@ -31,43 +32,11 @@ const unknownNumber = {
   code: "unknown_number",
   message: "We don’t have an account with that number. Sign up instead.",
 } as const;
-const badCode = {
-  wrong: {
-    ok: false,
-    code: "wrong_code",
-    message: "That code isn’t right. Check it and try again.",
-  },
-  expired: {
-    ok: false,
-    code: "code_expired",
-    message: "That code no longer works. Send a new one.",
-  },
-} as const;
-const tooManyCodes = {
-  ok: false,
-  code: "too_many_tries",
-  message: "Too many tries. Wait a bit and try again.",
-} as const;
-const textNotSent = {
-  ok: false,
-  code: "text_not_sent",
-  message: "We couldn’t text you. Try again.",
-} as const;
-
 export function createAccountActions({ db, sms, clock, numberKey }: Setup): RegisteredActions {
   async function textCode(phone: string) {
     await deleteOldCodes(db, clock());
     const made = await takeTurn(db, phone, (tx) => makeCode(tx, phone, clock()));
-    if (!made) return tooManyCodes;
-    try {
-      await sms.sendCode(phone, made.code);
-    } catch {
-      // The reason can hold the phone number, so it stays out of the log.
-      console.error("A login code could not be texted");
-      await db.loginCode.deleteMany({ where: { id: made.id } });
-      return textNotSent;
-    }
-    return { ok: true, data: { expiresAt: made.expiresAt.toISOString() } } as const;
+    return sendCode({ db, sms }, phone, made);
   }
 
   return registerActions(contracts, {
