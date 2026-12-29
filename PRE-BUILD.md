@@ -101,7 +101,7 @@ If a step fails, fix the rule or the tool through a normal PR, then run that ste
 
 - Start wave 1 with fewer sessions. Two is a good start.
 - Add more sessions only while conflicts stay low.
-- A part goes to evaluation after 3 failed fix rounds. It does not wait for the 2-day limit.
+- After 3 failed fix rounds, the fix passes to the next seat. If that seat fails too, the part goes to evaluation. It does not wait for the 2-day limit.
 - Automatic stage-metrics loop (Skyy, Dec 25, 2026): tools/stage-metrics/stage_metrics.py measures claim wait, build time, review wait, review rounds, CI time, and queue wait on every merged PR against metrics/speed-baseline.json, flags the slowest stage, and auto-opens a deduplicated speed-fix issue when a stage breaches budget (zero model calls, zero Grok dependency).
 - Drop a rule that never catches anything. LESSONS.md already allows this.
 
