@@ -21,7 +21,8 @@ class InTheWay extends Error {}
 /**
  * Makes the test site's tables, then empties the app's tables, the inbox and the pretend payments when
  * the round is a new one, and remembers it. Says whether it did. The first round on a new database has
- * nothing to empty. If any step fails, nothing has changed. If someone is using the data, it tries again.
+ * nothing to empty. If someone is using the data, it tries again, and a failed try changes nothing. Only
+ * when the connection breaks at the very end can the new round be saved without us hearing it.
  */
 export async function startRound(
   db: Database,
@@ -47,7 +48,10 @@ function tryRound(db: Database, round: string, lockWait: number): Promise<boolea
   const work = async (tx: Prisma.TransactionClient) => {
     const stopAt = Date.now() + lockWait;
     await tx.$queryRaw`
-      SELECT set_config('idle_in_transaction_session_timeout', ${longestPause}, true)`;
+      SELECT set_config('idle_in_transaction_session_timeout', ${longestPause}, true),
+        set_config('test_site.round', ${round}, true)`;
+    // One reset at a time, because two that make the same table at once can fail.
+    await runBefore(stopAt, tx, ["SELECT pg_advisory_xact_lock(hashtextextended('new round', 0))"]);
     await tx.$executeRaw`CREATE SCHEMA IF NOT EXISTS test_site`;
     await tx.$executeRaw`CREATE TABLE IF NOT EXISTS test_site.wipe_round (round text NOT NULL)`;
     await tx.$executeRaw`
@@ -72,18 +76,15 @@ function tryRound(db: Database, round: string, lockWait: number): Promise<boolea
     const [saved] = await tx.$queryRaw<{ round: string }[]>`SELECT round FROM test_site.wipe_round`;
     if (saved?.round === round) return false;
 
-    if (saved) {
-      const tables = await tablesToEmpty(tx);
-      await runBefore(stopAt, tx, [
-        // Unlike DELETE, a lock waits for a payment that has read its hold, which would write it back
-        // after.
-        ...tables.map((table) => "LOCK TABLE " + table),
-        // After the holds, because a payment reads its hold first and then the round.
-        "DELETE FROM test_site.wipe_round",
-        "TRUNCATE " + tables.join(", "),
-      ]);
-    }
-    await tx.$executeRaw`INSERT INTO test_site.wipe_round (round) VALUES (${round})`;
+    const tables = saved ? await tablesToEmpty(tx) : [];
+    await runBefore(stopAt, tx, [
+      // Unlike DELETE, a lock waits for a payment that has read its hold, which would write it back
+      // after.
+      ...tables.map((table) => "LOCK TABLE " + table),
+      ...(saved ? ["TRUNCATE " + tables.join(", ")] : []),
+      "DELETE FROM test_site.wipe_round",
+      "INSERT INTO test_site.wipe_round (round) VALUES (current_setting('test_site.round'))",
+    ]);
     return Boolean(saved);
   };
   return db.$transaction(work, { maxWait: 10_000, timeout: 20_000 });

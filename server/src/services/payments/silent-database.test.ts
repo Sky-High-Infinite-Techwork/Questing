@@ -5,6 +5,7 @@ import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { test } from "node:test";
 
 import { withTestSite } from "../../../../tests/payments-ledger.ts";
+import { startRound } from "../../../deploy/test/test-data.ts";
 import { createDatabaseLedger } from "./database-ledger.ts";
 import { createTestPayments } from "./stand-in.ts";
 
@@ -111,4 +112,20 @@ await withTestSite(async (db, connectAgain, url) => {
       ),
     ]);
   });
+
+  // After the others, because it keeps every table to itself until the database ends it.
+  await test(
+    "a new round it was cut off from lets go of its tables",
+    { timeout: 40_000 },
+    async (t) => {
+      // The second block is the one that takes the tables.
+      const relay = await startRelay(new URL(url), ["TRUNCATE", "DO $$"], true);
+      t.after(relay.stop);
+      const id = await saved.hold("before the round", 100);
+      await assert.rejects(startRound(connectAgain(relay.url), "cut off"));
+      assert.ok(relay.wentSilent());
+      // This waits for the holds, and fails after 8 seconds if the database still keeps them.
+      assert.equal((await saved.readHold(id))?.state, "held");
+    },
+  );
 });

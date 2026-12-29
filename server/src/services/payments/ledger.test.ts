@@ -17,7 +17,7 @@ process.env.QUESTING_SITE = "test";
 const held = (id: string, cents = 100): Hold => ({ id, cents, state: "held" });
 const read = (ledger: Ledger, id: string) => ledger.change(id, (hold) => hold);
 
-await withTestSite(async (db, connectAgain) => {
+await withTestSite(async (db, connectAgain, postgresUrl) => {
   const database = createDatabaseLedger(db);
   const memory = createMemoryLedger();
   const everyLedger: [string, Ledger, Ledger][] = [
@@ -361,6 +361,9 @@ await withTestSite(async (db, connectAgain) => {
         message: "Something kept using the old data, so nothing changed. Deploy again.",
       }),
     );
+    // A wait that is used up must not turn into one without an end.
+    const noWait = { lockWait: 0, tries: 1, pause: 10 };
+    await whileInUse(() => assert.rejects(startRound(db, "5", noWait), /nothing changed/));
     assert.deepEqual(await read(database, "busy"), held("busy"));
     assert.equal(await startRound(db, "4"), false);
   });
@@ -413,9 +416,9 @@ await withTestSite(async (db, connectAgain) => {
   });
 
   /** The same database, but its errors say nothing about what went wrong. */
-  function withoutDetails() {
-    const transaction = db.$transaction.bind(db);
-    return new Proxy(db, {
+  function withoutDetails(real = db) {
+    const transaction = real.$transaction.bind(real);
+    return new Proxy(real, {
       get(target, name): unknown {
         if (name !== "$transaction") return Reflect.get(target, name);
         return (...[work, options]: Parameters<typeof transaction>) =>
@@ -441,16 +444,50 @@ await withTestSite(async (db, connectAgain) => {
   }
 
   await test("a new round tries again when it and someone else wait for each other", async () => {
-    const resetting = await whileInUse(async (tx) => {
-      // It must notice by itself, because the shape of Prisma's error can change.
-      const reset = startRound(withoutDetails(), "5", { lockWait: 3_000, tries: 2, pause: 10 });
-      reset.catch(() => undefined);
-      await waitUntilStuck(1);
-      // The reset has this one already, and waits for the holds.
-      await tx.$executeRaw`LOCK TABLE test_site.messages`;
-      return { reset };
+    // Each side looks for a deadlock once, this long after it starts to wait, and the side that finds
+    // one is stopped. So the reset looks late enough to see us wait, and we never look.
+    const url = new URL(postgresUrl);
+    url.searchParams.set("options", "-c deadlock_timeout=2500");
+    // It must notice by itself, because the shape of Prisma's error can change.
+    const resetDb = withoutDetails(connectAgain(url.href));
+    const waitForEachOther = (tries: number) =>
+      whileInUse(async (tx) => {
+        await tx.$executeRaw`SET LOCAL deadlock_timeout = '1min'`;
+        const reset = startRound(resetDb, "5", { lockWait: 9_000, tries, pause: 10 });
+        reset.catch(() => undefined);
+        await waitUntilStuck(1);
+        // The reset has this one already, and waits for the holds. We only get it when its try ends.
+        await tx.$executeRaw`LOCK TABLE test_site.messages`;
+        return { reset };
+      });
+    const { reset: onlyTry } = await waitForEachOther(1);
+    await assert.rejects(onlyTry, (error: Error) => {
+      assert.match(String(error.cause), /deadlock detected/);
+      return true;
     });
-    assert.equal(await resetting.reset, true);
+    const { reset: withAnother } = await waitForEachOther(2);
+    assert.equal(await withAnother, true);
+  });
+
+  await test("a first round also waits for someone who holds the round's table", async () => {
+    await db.$executeRaw`DELETE FROM test_site.wipe_round`;
+    const holding = await connectAgain().$transaction(async (tx) => {
+      // Others can still read it, so only saving the round has to wait.
+      await tx.$executeRaw`LOCK TABLE test_site.wipe_round IN SHARE MODE`;
+      const start = (tries: number) =>
+        startRound(withoutDetails(), "5", { lockWait: 100, tries, pause: 10 });
+      await assert.rejects(start(2), /Something kept using the old data/);
+      return { reset: start(100) };
+    });
+    assert.equal(await holding.reset, false);
+    assert.equal(await startRound(db, "5"), false);
+  });
+
+  await test("several first rounds at once on a new database all work", async () => {
+    await db.$executeRaw`DROP SCHEMA test_site CASCADE`;
+    const all = [db, connectAgain(), connectAgain(), connectAgain()];
+    const empties = await Promise.all(all.map((each) => startRound(each, "5")));
+    assert.deepEqual(empties, [false, false, false, false]);
   });
 
   /** A server that keeps running while another one starts the data over. */
