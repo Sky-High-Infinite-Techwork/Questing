@@ -95,7 +95,7 @@ If you can't open Questing-Ops, treat it as not signed off, build the groundwork
 Skyy, Dec 26, 2026 (step 4 changed later that day). Every section does these four steps, in this order, before it merges into main. Steps 1 and 2 come before the PR into main opens. Steps 3 and 4 happen on that PR.
 
 1. Finished plan. The section plan passed its check, and it matches what was built.
-2. Up to date. Bring the latest main into the section branch through a pull request: make a branch from the section branch, merge main into it, fix what breaks, and open a PR into the section branch. When the soft checks are green, merge it with a merge commit, not a squash, so later updates do not bring back old conflicts. GitHub refuses a direct push to a section branch unless soft-checks already passed on that commit. Creating a new section branch still works by push. The size limit for part PRs does not apply here. Do it before the full test, and whenever a shared piece the section uses lands on main. Never force push.
+2. Up to date. Bring the latest main into the section branch through a pull request: make a branch from the section branch, merge main into it, fix what breaks, and open a PR into the section branch. When the soft checks are green, merge it with a merge commit, not a squash, so later updates do not bring back old conflicts. GitHub refuses a direct push to a section branch unless soft-checks already passed on that commit. Creating a new section branch still works by push. The size limit for part PRs does not apply here. Do it before the full test, and again whenever a shared piece the section uses lands on main before that test. After the test, "When main moves after the checks" below decides. Never force push.
 3. Full test. A seat that did not build the section runs the whole section in the app, start to finish, as part of the big final pass. That includes errors, going back, and no signal. The main paths are also automatic run-through tests that stay in this repo, so later sections run them too.
 4. Simulated phones. GitHub Actions builds the app and runs the section's main paths on a simulated iPhone and a simulated Android, once with a signal and once with none. Both must be green on the exact head that merges. A browser or a web page does not count. It can run at the same time as step 3, and it needs nothing from Skyy. The iPhone simulator has no airplane mode, so cut the app off from the server another way, and say how in the run.
 
@@ -103,6 +103,16 @@ The section issue records the proof: a link to the passed plan check, and a link
 On the PR itself, a seat other than the builder records the plan check with the post-result script and the role `plan-check`, on the exact head. The gate is not ready without it, or without both simulated phones green on that head. The gate sees only that the plan check was recorded, so the merger still opens the link. A PR that changes `phone-journeys.yml` also needs one `phone-check` result, because the phones run the PR's own copy of that file. See `tools/post-result/README.md`.
 If a step cannot be done yet, for example because the simulated phone run is not built, the section waits on its branch. Do not skip the step. Say what is missing on the section issue.
 A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks. If it changes the app, the server, the shared code or the phone run, both simulated phones run on it too, and must be green on its exact head. That last part is Claude's pick (Dec 27, 2026), not a yes from Skyy.
+
+### When main moves after the checks
+
+These are Skyy's rules from Dec 26, 2026, 9:43 PM MT, and Dec 28, 2026, 6:19 PM MT. Where they differ, the Dec 28 rule wins.
+
+- If main only got notes or team tools, the section merges as it is. The merge queue checks it.
+- If what's new on main could change how the app runs, the section brings main in first. That means anything in the app, the server, the shared code, the phone tests, the packages or the build steps.
+- A checker makes that call and writes it on the PR. The builder never does.
+- Dec 28 rule, for every PR into main: "A merge of main into a PR doesn't reset its passes when the PR's own diff is unchanged. The full tests on the combined version still have to pass." So full-checks, and the simulated phones where the PR needs them, must be green on the new head. If the PR's own diff changed, for example to fix a conflict, it is reviewed again.
+- What the gate counts decides what can merge. Until the gate can carry passes over ([#471](https://github.com/Sky-High-Infinite-Techwork/Questing/issues/471)), it counts a pass only on the exact head, so a PR that brings main in needs new passes there. `tools/post-result/README.md` says what the gate counts now.
 
 ## Real phone test
 
@@ -117,7 +127,7 @@ Skyy, Dec 22, 2026.
 - The merge queue puts each section PR on top of the latest main and the PRs already in the queue. It runs the medium tests on that combined result. That is the step where sections are checked together.
 - If the combined result fails, the queue removes the failing PR. The other PRs keep going.
 - A seat adds a section PR to the queue only after the double-check (see "Reviews and merges") and a passing gate on its exact head. For a section PR, the gate also wants the recorded plan check and both simulated phones green on that head.
-- GitHub also runs the gate on every PR into main and shows it as `review-gate`. It only reports for now, so the seat still checks the gate first. See `tools/post-result/README.md`.
+- GitHub also runs the gate on every PR into main and shows it as `review-gate`. It is a required check on main, so a red one stops the merge. It does not cover section branches. The seat still checks the gate before it queues the PR. See `tools/post-result/README.md`.
 - Auto-merge lets a ready PR merge, or enter the queue, as soon as its requirements pass.
 - Rulesets on main require the medium tests. CODEOWNERS can ask for review on risky paths, like login, payments, the database and workflows.
 - These are admin settings. Only Skyy or a repo admin turns them on. Seats do not change settings.
@@ -421,7 +431,7 @@ Rules for bots and people:
 ## Wake-ups
 
 - Use events where you can: a new issue, a new PR, a PR comment, or a new Discussion post or reply.
-- To ask another seat for a review, use `tools/post-result/wake.py`, after the checks are green. It refuses an ask that would not start a review. See [tools/post-result/README.md](tools/post-result/README.md).
+- To ask another seat for a review, use `tools/post-result/wake.py`, once `soft-checks` and `full-checks` are green on the exact head. The simulated phones may still be running, and merging still waits for them. Only an ask for the probe alone waits for the phones too. It refuses an ask that would not start a review. See [tools/post-result/README.md](tools/post-result/README.md).
 - Fallback: each orchestrator that is running does a light sweep of open issues about every 2 hours. Look for ready jobs, stale claims, and needs-skyy answers.
 
 ## Running low on credit
