@@ -8,6 +8,7 @@ import { basename, join } from "node:path";
 import { inspect, parseArgs } from "node:util";
 
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
+import { createMaestro } from "./maestro.ts";
 import { type PhoneJourney, phoneTools } from "./phone-journey.ts";
 import { phones } from "./phones.ts";
 import { createRelay } from "./relay.ts";
@@ -19,6 +20,7 @@ if ((kind !== "iphone" && kind !== "android") || !device || !app || !proof) {
   throw new Error("Give the kind of phone, its device id, the app file and a folder for proof.");
 }
 const phone = phones[kind](device, app);
+const maestro = createMaestro(device);
 
 /** What this machine is busy with. A machine with too much to do drops taps and answers too late. */
 function busiest(): string {
@@ -51,7 +53,7 @@ for (const file of files) {
     // Not before, or the last words of the app from the journey before would reach this one's server.
     await relay.open();
     const { journey } = (await import(`./${file}`)) as { journey: PhoneJourney };
-    await journey(phoneTools({ device, phone, world, relay, proof: folder }));
+    await journey(phoneTools({ maestro, phone, world, relay, proof: folder }));
     console.info(`passed: ${file}`);
   } catch (error) {
     // The other journeys still run, so one red run shows everything that is broken.
@@ -72,6 +74,8 @@ for (const file of files) {
     }
     // The server logs no names, numbers or messages. This says why the app got "Something went wrong".
     console.error(hide(`What the server printed:\n${world.serverLog()}`));
+    // The next journey gets a new Maestro, so nothing left over from this one can fail it too.
+    await maestro.close();
   } finally {
     // Stopping the world takes its texts away.
     const codes = codesIn(world.textsFile);
@@ -91,3 +95,5 @@ for (const file of files) {
     hideCodesIn(folder, codes);
   }
 }
+// This run can't end while Maestro is open.
+await maestro.close();

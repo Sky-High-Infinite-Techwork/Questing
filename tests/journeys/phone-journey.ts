@@ -1,14 +1,12 @@
 // The steps a phone journey is made of. A journey file exports `journey`, and the same file runs on
 // both phones.
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { existsSync, globSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
+import type { Maestro } from "./maestro.ts";
 import { appId, type Phone } from "./phones.ts";
 import { differsBelow, type Pixels, readPng } from "./pixels.ts";
 import type { Relay } from "./relay.ts";
@@ -16,9 +14,6 @@ import { codesIn } from "./texts.ts";
 import type { World } from "./world.ts";
 
 const flows = fileURLToPath(new URL("../../.maestro/", import.meta.url));
-
-/** Maestro puts its helper on the phone the first time. Doing that again takes minutes on the iPhone. */
-let hasHelper = false;
 
 export interface PhoneTools {
   readonly world: World;
@@ -31,7 +26,6 @@ export interface PhoneTools {
   readonly installFresh: () => void;
   /**
    * Runs one file of taps from .maestro/ on the open app, like "smoke/tabs.yaml".
-   * Starting Maestro takes a while, so a few longer files beat many short ones.
    * The file reads each value by its name, like ${CODE}. A sign-in code never shows in the run's log
    * or its proof. Taps that were given one keep no pictures.
    */
@@ -53,7 +47,7 @@ export interface PhoneTools {
 export type PhoneJourney = (tools: PhoneTools) => Promise<void>;
 
 interface Setup {
-  readonly device: string;
+  readonly maestro: Maestro;
   readonly phone: Phone;
   readonly world: World;
   readonly relay: Relay;
@@ -61,16 +55,9 @@ interface Setup {
   readonly proof: string;
 }
 
-/** Maestro's own words for what went wrong, like: App crashed (SIGABRT). */
-function reasonIn(report: string): string {
-  if (!existsSync(report)) return "Maestro gave no reason.";
-  const [, reason] = /<failure[^>]*>([^<]*)</.exec(readFileSync(report, "utf8")) ?? [];
-  return reason ?? "Maestro gave no reason.";
-}
-
 /** Puts the end of Maestro's logs in the run's log, so nobody has to download anything to see them. */
 function printLogs(folder: string): void {
-  for (const file of globSync("**/{report.xml,*.log}", { cwd: folder })) {
+  for (const file of globSync("**/{answer.json,*.log}", { cwd: folder })) {
     const lines = readFileSync(join(folder, file), "utf8").trimEnd().split("\n");
     console.error(`--- the end of ${file}\n${lines.slice(-60).join("\n")}`);
   }
@@ -84,20 +71,17 @@ function wordsIn(part: unknown): string[] {
   if (typeof part !== "object" || part === null) return [];
   return Object.entries(part).flatMap(([name, value]: [string, unknown]) => {
     if (typeof value !== "string") return wordsIn(value);
-    const isShown = ["text", "accessibilityText"].includes(name);
+    const isShown = ["txt", "a11y"].includes(name);
     return isShown && !/^[\d\s]*$/.test(value) ? [value] : [];
   });
 }
 
-/** Maestro saves the screen as step-<number>-<command>.json. The last one is where the taps stopped. */
 function wordsOnScreen(folder: string): string[] {
-  const numberOf = (file: string) => Number(/step-(\d+)[^/]*$/.exec(file)?.[1]);
-  const last = globSync("**/screen-hierarchy/step-*.json", { cwd: folder })
-    .sort((one, other) => numberOf(one) - numberOf(other))
-    .at(-1);
-  if (last === undefined) return ["Maestro didn't save the screen."];
   try {
-    return [...new Set(wordsIn(JSON.parse(readFileSync(join(folder, last), "utf8"))))];
+    const { elements } = JSON.parse(readFileSync(join(folder, "screen.json"), "utf8")) as {
+      elements: unknown;
+    };
+    return [...new Set(wordsIn(elements))];
   } catch {
     return ["Maestro's copy of the screen can't be read."];
   }
@@ -125,85 +109,57 @@ function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): 
   }
 }
 
-/** Runs Maestro once. Its words go to the run's log as they come, and come back at the end. */
-async function runMaestro(
-  words: string[],
-  hide: (line: string) => string,
-): Promise<{ status: number | null; said: string }> {
-  // The relay is in this program, so waiting must not stop it from answering the app.
-  const maestro = spawn("maestro", words, {
-    stdio: ["inherit", "pipe", "pipe"],
-    // This timer never keeps the run alive, unlike the "timeout" setting when Maestro can't start.
-    signal: AbortSignal.timeout(600_000),
-  });
-  let said = "";
-  for (const [from, to] of [
-    [maestro.stdout, process.stdout],
-    [maestro.stderr, process.stderr],
-  ] as const) {
-    // Whole lines, because a code could arrive in two pieces.
-    createInterface(from).on("line", (line) => {
-      const shown = `${hide(line)}\n`;
-      said += shown;
-      to.write(shown);
-    });
-  }
-  const [status] = (await once(maestro, "close")) as [number | null];
-  return { status, said };
-}
-
-export function phoneTools({ device, phone, world, relay, proof }: Setup): PhoneTools {
+export function phoneTools({ maestro, phone, world, relay, proof }: Setup): PhoneTools {
   let count = 0;
   const taps: PhoneTools["taps"] = async (file, values = {}) => {
     count += 1;
     const out = join(proof, `${String(count)}-${file.replaceAll("/", "-")}`);
-    const report = join(out, "report.xml");
     mkdirSync(out, { recursive: true });
     const askedBefore = relay.seen.length;
-    const words = [
-      ...["--device", device, "test"],
-      ...Object.entries({ ...values, APP_ID: appId }).flatMap(([name, value]) => [
-        "-e",
-        `${name}=${value}`,
-      ]),
-      ...(hasHelper ? ["--no-reinstall-driver"] : []),
-      ...["--format", "junit", "--output", report, "--test-output-dir", out],
-      join(flows, file),
-    ];
     const codes = () => codesIn(world.textsFile);
-    const hideOwnCodes = () => {
+    const hide = (words: string) => hideCodes(words, codes());
+    const wasGivenCode = () => Object.values(values).some((value) => codes().includes(value));
+    const save = (name: string, words: string) => {
+      writeFileSync(join(out, name), hide(words));
+    };
+    maestro.hideCodesFrom(codes);
+    const saveLogs = () => {
+      maestro.saveLogs(out);
       hideCodesIn(out, codes());
-      if (!Object.values(values).some((value) => codes().includes(value))) return;
-      for (const picture of globSync("**/*.{png,jpg,mp4}", { cwd: out }))
-        rmSync(join(out, picture));
     };
     const start = async () => {
-      // Ends at once with an error when Maestro can't start or takes too long.
-      const ending = await runMaestro(words, (line) => hideCodes(line, codes())).catch(
-        (cause: unknown) => {
-          hideOwnCodes();
-          printLogs(out);
-          throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
-        },
-      );
-      hideOwnCodes();
-      return ending;
+      try {
+        const ending = await maestro.run(join(flows, file), { ...values, APP_ID: appId });
+        save("answer.json", ending.answer);
+        saveLogs();
+        return ending;
+      } catch (cause) {
+        // Maestro can't start, stopped by itself or took too long.
+        saveLogs();
+        printLogs(out);
+        throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
+      }
     };
-    let { status, said } = await start();
-    // Maestro says this before its first tap, so starting again can't hide a tap that failed.
-    if (status !== 0 && said.includes("was requested, but it is not connected") && phone.isOn()) {
+    let ending = await start();
+    // Only when no tap was tried, so starting again can't hide a tap that failed.
+    if (ending.neverStarted && phone.isOn()) {
       console.error(
         "::warning::Maestro didn't find the phone, which is on. Starting it once more.",
       );
       await pause(2000);
-      ({ status, said } = await start());
+      ending = await start();
     }
-    hasHelper = true;
-    if (status !== 0) {
-      printLogs(out);
-      printWhatHappened(out, relay.seen.slice(askedBefore), phone);
-      throw new Error(`The taps in .maestro/${file} failed. ${reasonIn(report)}`);
+    if (ending.isGood) return;
+    try {
+      // First, so it shows the screen as it was when the taps stopped.
+      if (!wasGivenCode()) phone.screenshot(join(out, "screen.png"));
+    } catch {
+      console.error("The phone gave no picture of the screen.");
     }
+    save("screen.json", (await maestro.look().catch(() => undefined)) ?? "");
+    printLogs(out);
+    printWhatHappened(out, relay.seen.slice(askedBefore), phone);
+    throw new Error(`The taps in .maestro/${file} failed. ${hide(ending.reason)}`);
   };
   return {
     world,

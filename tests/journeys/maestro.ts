@@ -1,0 +1,252 @@
+// Keeps one Maestro open for the whole phone run. Starting it takes half a minute on the iPhone, and a run
+// has about 28 files of taps, so starting it for each file was more than half of the run (issue 252).
+// `maestro mcp` reads one question per line and answers with one line: https://docs.maestro.dev
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { once } from "node:events";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { createInterface } from "node:readline";
+
+import { hideCodes } from "./hide-codes.ts";
+
+/** How one file of taps ended. */
+export interface Ending {
+  readonly isGood: boolean;
+  /** Maestro's own words for what went wrong. */
+  readonly reason: string;
+  /** Maestro didn't find the phone, so no tap was tried. */
+  readonly neverStarted: boolean;
+  /** Everything Maestro answered. */
+  readonly answer: string;
+}
+
+export interface Maestro {
+  /** Runs one file of taps, and starts Maestro first if it isn't open. Throws when Maestro stops or takes too long. */
+  readonly run: (file: string, values: Readonly<Record<string, string>>) => Promise<Ending>;
+  /** Everything on the phone's screen, as JSON. Undefined when Maestro isn't open. */
+  readonly look: () => Promise<string | undefined>;
+  /** Saves what Maestro logged since the last time this was called. */
+  readonly saveLogs: (folder: string) => void;
+  /** Never prints the codes this gives. It remembers them, because Maestro can still say one after its journey. */
+  readonly hideCodesFrom: (codes: () => readonly string[]) => void;
+  /** Closes Maestro and takes its helper off the phone. The next taps start a new one. */
+  readonly close: () => Promise<void>;
+}
+
+interface Limits {
+  /** The longest one file of taps may take, with Maestro's start. */
+  readonly run: number;
+  readonly look: number;
+  /** After this, a Maestro that doesn't close by itself is stopped. */
+  readonly close: number;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function parse(words: string): unknown {
+  try {
+    return JSON.parse(words);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The words in Maestro's answer, and whether it calls them an error. */
+function wordsIn(result: unknown): { words: string; isError: boolean } {
+  const { content, isError } = isObject(result) ? result : {};
+  const parts = Array.isArray(content) ? (content as unknown[]) : [];
+  const words = parts.map((part) => (isObject(part) ? String(part.text ?? "") : "")).join("\n");
+  return { words, isError: isError !== undefined && isError !== null && isError !== false };
+}
+
+/** Taps count as good only when Maestro says so everywhere. Any other answer is a failure. */
+function endingOf(file: string, result: unknown): Ending {
+  const { words, isError } = wordsIn(result);
+  const said = parse(words);
+  const results = isObject(said) && Array.isArray(said.results) ? (said.results as unknown[]) : [];
+  const [only] = results;
+  const isGood =
+    !isError &&
+    isObject(said) &&
+    said.success === true &&
+    results.length === 1 &&
+    isObject(only) &&
+    only.success === true &&
+    typeof only.file === "string" &&
+    basename(only.file) === basename(file);
+  const error = isObject(only) && typeof only.error === "string" ? only.error : undefined;
+  return {
+    isGood,
+    reason: error ?? (isObject(said) || words === "" ? "Maestro gave no reason." : words),
+    // Maestro looks for the phone before it reads the taps. Once a tap was tried, its answer is JSON.
+    neverStarted: isError && /^[^{\n]*Device with id \S+ is not connected\.?$/.test(words),
+    answer: words,
+  };
+}
+
+export function createMaestro(
+  device: string,
+  limits: Limits = { run: 600_000, look: 60_000, close: 30_000 },
+): Maestro {
+  interface Open {
+    readonly ask: (method: string, params: unknown) => Promise<unknown>;
+    readonly program: ChildProcessWithoutNullStreams;
+  }
+  let open: Open | undefined;
+  /** Outside the proof, because Maestro writes down what it types while it is open. */
+  let logs: string | undefined;
+  const saved = new Map<string, number>();
+  const codes = new Set<string>();
+  let newCodes: () => readonly string[] = () => [];
+  const print = (to: NodeJS.WriteStream, line: string) => {
+    // Asked for each line, because a code can be texted while the taps run.
+    for (const code of newCodes()) codes.add(code);
+    to.write(`${hideCodes(line, [...codes])}\n`);
+  };
+
+  function start(): Open {
+    logs ??= mkdtempSync(join(tmpdir(), "maestro-"));
+    // The relay is in this program, so nothing here may stop it from answering the app.
+    const program = spawn("maestro", ["mcp", "--no-viewer"], {
+      env: { ...process.env, XDG_STATE_HOME: logs },
+    });
+    const waiting = new Map<
+      number,
+      { resolve: (result: unknown) => void; reject: (error: Error) => void }
+    >();
+    let asked = 0;
+    let ended: Error | undefined;
+    const end = (error: Error) => {
+      ended ??= error;
+      if (open?.program === program) open = undefined;
+      for (const { reject } of waiting.values()) reject(ended);
+      waiting.clear();
+    };
+    program.once("error", end);
+    // "close" comes after the last of what it printed.
+    program.once("close", (status) => {
+      end(new Error(`Maestro stopped by itself (${String(status)}).`));
+    });
+    // Writing to a Maestro that just stopped is an error here. "close" says so already.
+    program.stdin.on("error", () => undefined);
+    // Whole lines, because a code could arrive in two pieces.
+    createInterface(program.stderr).on("line", (line) => {
+      print(process.stderr, line);
+    });
+    createInterface(program.stdout).on("line", (line) => {
+      const answer = parse(line);
+      const question = isObject(answer) && !("method" in answer) ? Number(answer.id) : undefined;
+      const asker = question === undefined ? undefined : waiting.get(question);
+      if (!isObject(answer) || question === undefined || !asker) {
+        print(process.stdout, line);
+        return;
+      }
+      waiting.delete(question);
+      if ("result" in answer) asker.resolve(answer.result);
+      else asker.reject(new Error(`Maestro refused: ${JSON.stringify(answer.error)}`));
+    });
+    const tell = (message: object) => {
+      program.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    };
+    const ask: Open["ask"] = (method, params) =>
+      new Promise((resolve, reject) => {
+        if (ended) {
+          reject(ended);
+          return;
+        }
+        asked += 1;
+        waiting.set(asked, { resolve, reject });
+        tell({ id: asked, method, params });
+      });
+    const clientInfo = { name: "phone-journeys", version: "1" };
+    const ready = ask("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo,
+    }).then(() => {
+      tell({ method: "notifications/initialized" });
+    });
+    return {
+      program,
+      ask: async (method, params) => {
+        await ready;
+        return ask(method, params);
+      },
+    };
+  }
+
+  async function close(): Promise<void> {
+    const closing = open;
+    open = undefined;
+    if (closing) await stop(closing.program);
+    if (logs !== undefined) rmSync(logs, { recursive: true, force: true });
+    logs = undefined;
+    saved.clear();
+  }
+
+  async function stop(program: ChildProcessWithoutNullStreams): Promise<void> {
+    // One that never started has no process to wait for.
+    if (program.pid === undefined || program.exitCode !== null || program.signalCode !== null)
+      return;
+    const exit = once(program, "exit");
+    // The end of its questions is how Maestro is told to close.
+    program.stdin.end();
+    const timer = setTimeout(() => program.kill("SIGKILL"), limits.close);
+    await exit;
+    clearTimeout(timer);
+    // What it started can outlive it and hold these open, and then this run would never end.
+    program.stdout.destroy();
+    program.stderr.destroy();
+  }
+
+  /** Asks Maestro to use one of its tools, but never waits longer than `limit`. */
+  async function use(tool: string, limit: number, details: object): Promise<unknown> {
+    open ??= start();
+    const { ask, program } = open;
+    let timer: NodeJS.Timeout | undefined;
+    const tooLong = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`Maestro took longer than ${String(limit / 1000)} seconds.`));
+      }, limit);
+    });
+    const answer = ask("tools/call", { name: tool, arguments: { device_id: device, ...details } });
+    try {
+      return await Promise.race([answer, tooLong]);
+    } catch (error) {
+      // It may still be tapping, so it can't be used for anything else.
+      if (open?.program === program) open = undefined;
+      answer.catch(() => undefined);
+      await stop(program);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    run: async (file, values) =>
+      endingOf(file, await use("run", limits.run, { files: [file], env: values })),
+    look: async () => {
+      if (!open) return undefined;
+      const { words, isError } = wordsIn(await use("inspect_screen", limits.look, {}));
+      return isError ? undefined : words;
+    },
+    saveLogs: (folder) => {
+      if (logs === undefined) return;
+      mkdirSync(folder, { recursive: true });
+      for (const file of globSync("**/*.log", { cwd: logs })) {
+        const all = readFileSync(join(logs, file));
+        const from = saved.get(file) ?? 0;
+        saved.set(file, all.length);
+        if (all.length > from) writeFileSync(join(folder, basename(file)), all.subarray(from));
+      }
+    },
+    hideCodesFrom: (source) => {
+      newCodes = source;
+    },
+    close,
+  };
+}
