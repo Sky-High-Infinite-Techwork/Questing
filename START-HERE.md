@@ -112,7 +112,7 @@ These are Skyy's rules from Dec 26, 2026, 9:43 PM MT, and Dec 28, 2026, 6:19 PM 
 - If what's new on main could change how the app runs, the section brings main in first. That means anything in the app, the server, the shared code, the phone tests, the packages or the build steps.
 - A checker makes that call and writes it on the PR. The builder never does.
 - Dec 28 rule, for every PR into main: "A merge of main into a PR doesn't reset its passes when the PR's own diff is unchanged. The full tests on the combined version still have to pass." So full-checks, and the simulated phones where the PR needs them, must be green on the new head. If the PR's own diff changed, for example to fix a conflict, it is reviewed again.
-- What the gate counts decides what can merge. Until the gate can carry passes over ([#471](https://github.com/Sky-High-Infinite-Techwork/Questing/issues/471)), it counts a pass only on the exact head, so a PR that brings main in needs new passes there. `tools/post-result/README.md` says what the gate counts now.
+- The gate goes by the Dec 28 rule. A pass from an older commit still counts when every new commit since is a clean merge of main and the PR's own diff is unchanged. After a conflict fixed by hand, any other new commit, or a rebase, the PR needs new passes. A fail also stays through any merge of main, until a commit with the fix. The details are in `tools/post-result/README.md`, under "When main comes in".
 
 ## Real phone test
 
@@ -453,10 +453,10 @@ Fix the cause, not the symptom. First decide whether it's a bug, a broken check,
 - A PR into main that is ready gets the review label on its job issue.
 - A seat other than the builder reviews it. See "Teams working in parallel".
 - The seat that built a part PR may merge it into its section branch after green soft checks. It needs no review and no okay from Skyy. Any seat may create a section branch from main.
-- A section PR into main needs all four steps in "Section into main" done, green medium tests (full-checks) and the big final pass on its exact head, from seats other than the builder. See "Teams working in parallel".
-- Any seat may add a PR to the merge queue on main once every required check and role result is green on the exact head, after the double-check below. Until the queue is on, any seat may merge it into main the same way. Merging to main only updates the test site.
+- A section PR into main needs all four steps in "Section into main" done, green medium tests (full-checks) on its exact head, and a big final pass that counts there, from seats other than the builder. See "Teams working in parallel".
+- Any seat may add a PR to the merge queue on main once every required check is green on the exact head and every role result counts there, after the double-check below. Until the queue is on, any seat may merge it into main the same way. Merging to main only updates the test site.
 - main into release is Skyy only. That merge is what puts the site live.
-- The double-check before any merge: the tip is the one reviewed, the checks pass, the files changed are the ones expected, and the diff does what the PR says.
+- The double-check before any merge: the tip is the one reviewed, or the gate says that only main came in since, the checks pass, the files changed are the ones expected, and the diff does what the PR says.
 - GO, releases and secrets stay with Skyy only.
 - Never put a secret in the repo. Push protection blocks known keys, but check anyway.
 - Claude Code blocks secret files with the rules in `.claude/settings.json`. Never commit keys.
