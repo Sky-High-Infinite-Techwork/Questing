@@ -79,7 +79,7 @@ appId: ${APP_ID}
 | `relay.seen` | What the app tried to send so far: the method, the path and the app's commit. No bodies and no sign-in tokens. It doesn't prove the server answered |
 | `relay.buildAnswers` | Each good answer the server gave the app about its commit. Use it to prove the app really reached the server |
 | `setReduceMotion(isOn)` | For the next time the app opens. Every journey starts with it on |
-| `await watchForMovement(name)` | Takes three pictures and says if the screen moved between them |
+| `await watchForMovement(name)` | Takes three pictures and says if the screen moved between them. It leaves out the phone's own clock and signal at the top |
 | `await pictures(name)` | Saves the screen in light and in dark |
 
 - Start each file of taps with `launchApp` and `stopApp: false`, as above. It brings the app back in front of Maestro's own helper without starting it again.

@@ -27,6 +27,11 @@ export interface Phone {
   readonly setNetwork: (isOn: boolean) => void;
   readonly setLook: (look: "light" | "dark") => void;
   readonly screenshot: (file: string) => void;
+  /**
+   * The top share of the screen where the phone draws its own clock and signal, with a little room.
+   * It fits the phones in phone-journeys.yml, so check it again when one of those changes.
+   */
+  readonly statusBar: number;
   /** A picture made small enough to print in the run's log. Undefined where the machine can't. */
   readonly smallPicture: (file: string) => Buffer | undefined;
   /** False when the simulated phone itself stopped, which is never the app's fault. */
@@ -77,6 +82,8 @@ export const phones = {
       screenshot: (file) => {
         simctl("io", "screenshot", file);
       },
+      // 62 of the iPhone 17's 874 points.
+      statusBar: 0.075,
       smallPicture: (file) => {
         const small = `${file}.jpg`;
         const jpeg = ["-s", "format", "jpeg", "-s", "formatOptions", "40"];
@@ -133,6 +140,8 @@ export const phones = {
       screenshot: (file) => {
         writeFileSync(file, adb("exec-out", "screencap", "-p"));
       },
+      // 63 of the Pixel's 1920 pixels.
+      statusBar: 0.04,
       smallPicture: () => undefined,
       isOn: () => run("adb", "devices").includes(`${device}\tdevice`),
       log: () => adb("logcat", "-d").toString(),

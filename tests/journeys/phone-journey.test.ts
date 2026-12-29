@@ -6,9 +6,11 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { mock, test } from "node:test";
+import { crc32, deflateSync } from "node:zlib";
 
 import { phoneTools } from "./phone-journey.ts";
 import { phones } from "./phones.ts";
+import { readPng } from "./pixels.ts";
 import { createRelay } from "./relay.ts";
 import { freePort } from "./wait.ts";
 
@@ -246,4 +248,125 @@ await test("taps that were given no code keep their pictures", async () => {
     tapsWith(showsCode(0), { code: "482913", values: { CODE: "Afton" }, look }),
   );
   assert.deepEqual(pictures, ["screen.png"]);
+});
+
+interface Screen {
+  readonly width: number;
+  readonly height: number;
+}
+
+/** A screenshot like the phones save, with every way a PNG can pack a row. */
+function png({ width, height }: Screen, shade: (x: number, y: number) => number): Buffer {
+  const rowBytes = width * 4;
+  const pixels = Buffer.alloc(height * rowBytes, 255);
+  for (let y = 0; y < height; y += 1)
+    for (let x = 0; x < width; x += 1)
+      pixels.fill(shade(x, y), y * rowBytes + x * 4, y * rowBytes + x * 4 + 3);
+  const at = (x: number, y: number) => (x < 0 || y < 0 ? 0 : (pixels[y * rowBytes + x] ?? 0));
+  const packed = Buffer.alloc(height * (rowBytes + 1));
+  for (let y = 0; y < height; y += 1) {
+    const filter = y % 5;
+    packed[y * (rowBytes + 1)] = filter;
+    for (let x = 0; x < rowBytes; x += 1) {
+      const [left, up, corner] = [at(x - 4, y), at(x, y - 1), at(x - 4, y - 1)];
+      const nearest = [left, up, corner].sort(
+        (a, b) => Math.abs(left + up - corner - a) - Math.abs(left + up - corner - b),
+      )[0];
+      const guess = [0, left, up, (left + up) >> 1, nearest][filter] ?? 0;
+      packed[y * (rowBytes + 1) + 1 + x] = (at(x, y) - guess) & 255;
+    }
+  }
+  const part = (name: string, data: Buffer) => {
+    const named = Buffer.concat([Buffer.from(name), data]);
+    const [size, check] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    check.writeUInt32BE(crc32(named));
+    return Buffer.concat([size, named, check]);
+  };
+  const about = Buffer.alloc(13);
+  about.writeUInt32BE(width, 0);
+  about.writeUInt32BE(height, 4);
+  about.set([8, 6, 0, 0, 0], 8);
+  const packedParts = deflateSync(packed);
+  return Buffer.concat([
+    Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
+    part("IHDR", about),
+    part("IDAT", packedParts.subarray(0, 100)),
+    part("IDAT", packedParts.subarray(100)),
+    part("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** Watches a stand-in for the phone that shows these three screens. */
+async function watch(phone: keyof typeof phones, screens: readonly Buffer[]) {
+  const folder = mkdtempSync(join(tmpdir(), "watch-"));
+  const left = [...screens];
+  try {
+    const tools = phoneTools({
+      device: "none",
+      phone: {
+        ...phones[phone]("none", "none"),
+        commitInApp: () => undefined,
+        screenshot: (file) => {
+          writeFileSync(file, left.shift() ?? "");
+        },
+      },
+      world: {
+        serverUrl: "",
+        databaseUrl: "",
+        textsFile: "",
+        serverLog: () => "",
+        stop: () => undefined,
+      },
+      relay: createRelay("http://127.0.0.1:1", 1),
+      proof: folder,
+    });
+    return await tools.watchForMovement("home");
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+}
+
+// The real sizes, much narrower. The bar is what each phone itself draws at the top.
+for (const [phone, height, bar] of [
+  ["android", 1920, 63],
+  ["iphone", 2622, 186],
+] as const) {
+  await test(`the ${phone}'s clock and signal don't count as movement, and Home's sky does`, async () => {
+    const screen = { width: 12, height };
+    // The clock is on the left and the signal on the right. Both reach the bar's last row.
+    const home = ({ clock = 0, signal = 0, sky = 0, skyAt = 800 } = {}) =>
+      png(screen, (x, y) => {
+        if (y < bar) return x < 4 ? clock : x > 8 ? signal : 200;
+        return y === skyAt && x === 5 ? sky : (x * 7 + y) % 251;
+      });
+    // Android's failed run on PR 324: the signal changed first, then the clock.
+    const statusOnly = [home(), home({ signal: 90 }), home({ signal: 90, clock: 90 })];
+    const moving = [home({ sky: 1 }), home({ sky: 2 }), home({ sky: 3 })];
+    const [skyAt, clock] = [Math.ceil(height * phones[phone]("", "").statusBar), 90];
+    const highest = [1, 2, 3].map((sky) => home({ sky, skyAt }));
+    const stopped = [home({ sky: 1 }), home({ sky: 2 }), home({ sky: 2, clock })];
+    assert.deepEqual(
+      await Promise.all([statusOnly, moving, highest, stopped].map((all) => watch(phone, all))),
+      [
+        [false, false],
+        [true, true],
+        [true, true],
+        // A clock that changes can't hide a sky that stopped.
+        [true, false],
+      ],
+    );
+  });
+}
+
+await test("a picture that can't be read stops the journey, so it never counts as still", () => {
+  const whole = png({ width: 4, height: 10 }, (x, y) => x * y);
+  assert.deepEqual([...readPng(whole).bytes.subarray(-4)], [27, 27, 27, 255]);
+  assert.throws(() => readPng(Buffer.from("")), /isn't a PNG/);
+  const palette = Buffer.from(whole);
+  palette[25] = 3;
+  assert.throws(() => readPng(palette), /can't be read: color 3, 8 bits/);
+  const taller = Buffer.from(whole);
+  taller.writeUInt32BE(11, 20);
+  assert.throws(() => readPng(taller), /isn't complete/);
 });
