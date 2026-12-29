@@ -1,0 +1,37 @@
+# From the welcome to the code. A number that isn't made up is refused first, then Robin's gets one.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/welcome.yaml
+# The iPhone can lose the first tap after an app comes back in front. This one changes nothing.
+- tapOn: "Find paid jobs and help requests near you.*"
+- scrollUntilVisible:
+    element: "Get started"
+- tapOn: "Get started"
+- extendedWaitUntil:
+    visible: "Let’s get you set up"
+    timeout: 20000
+- tapOn: "First name"
+- inputText: ${FIRST_NAME}
+- tapOn: "Last name"
+- inputText: ${LAST_NAME}
+- tapOn: "Mobile number"
+- inputText: ${NOT_MADE_UP}
+# The app can still be taking the numbers in. The brackets come when the box is left.
+- extendedWaitUntil:
+    visible: ${NOT_MADE_UP}
+    timeout: 20000
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "We couldn’t text you. Try again."
+    timeout: 40000
+# The number is still there, so it is taken out before the next one is typed.
+- tapOn: "Mobile number"
+- eraseText: 20
+- inputText: ${PHONE}
+- extendedWaitUntil:
+    visible: ${PHONE}
+    timeout: 20000
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Enter your code"
+    timeout: 40000
