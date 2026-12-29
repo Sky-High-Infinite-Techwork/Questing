@@ -5,6 +5,7 @@ import { setTimeout } from "node:timers/promises";
 
 import { withTestSite } from "../../../../tests/payments-ledger.ts";
 import { startRound } from "../../../deploy/test/test-data.ts";
+import type { Prisma } from "../../../prisma/generated/client.ts";
 import type { Hold } from "../slots.ts";
 import { createDatabaseLedger } from "./database-ledger.ts";
 import { createMemoryLedger, MaybeSaved, type Ledger } from "./ledger.ts";
@@ -133,6 +134,18 @@ await withTestSite(async (db, connectAgain) => {
     };
   }
 
+  /** Payments that decline the next hold, and lose the answer of that save and then the database. */
+  function losingDecline() {
+    const { ledger, loseNext, setDown } = losingAnswers();
+    const controls: PaymentControl[] = [{ do: "decline_next", call: "hold" }];
+    const payments = createTestPayments(ledger, () => {
+      // Taking the controls asks the ledger too, so the next one after this is the save.
+      if (controls.length > 0) loseNext(() => setDown(true));
+      return controls.splice(0);
+    });
+    return { payments, setDown };
+  }
+
   await test("a save whose answer got lost still counts as saved", async () => {
     const { ledger, loseNext } = losingAnswers();
     loseNext();
@@ -217,12 +230,19 @@ await withTestSite(async (db, connectAgain) => {
     assert.equal(await error.wasSaved(), false);
   });
 
+  await test("a save that a crash undid is not counted, even when its number was used again", async () => {
+    const { ledger, loseNext } = losingAnswers();
+    // After such a crash the save is gone, but Postgres says that its number was saved.
+    loseNext(() => db.$executeRaw`TRUNCATE test_site.holds, test_site.saves`);
+    await assert.rejects(
+      ledger.change("crashed", () => held("crashed")),
+      /connection lost/,
+    );
+    assert.equal(await read(database, "crashed"), null);
+  });
+
   await test("a decline that was saved without an answer declines only that hold", async () => {
-    const { ledger, loseNext, setDown } = losingAnswers();
-    const controls: PaymentControl[] = [{ do: "decline_next", call: "hold" }];
-    const payments = createTestPayments(ledger, () => controls.splice(0));
-    // Nothing goes wrong until the hold itself, because taking this control asks no ledger.
-    loseNext(() => setDown(true));
+    const { payments, setDown } = losingDecline();
     await assert.rejects(payments.hold("first", 100), MaybeSaved);
     await assert.rejects(payments.hold("second", 100), /no connection/);
     await setDown(false);
@@ -277,5 +297,235 @@ await withTestSite(async (db, connectAgain) => {
     assert.deepEqual(await capture, captured);
     assert.equal(await reset, true);
     assert.equal(await read(database, "midway"), null);
+  });
+
+  await test("a change that waited for a new round is told the new one", async () => {
+    const gate = "CREATE TRIGGER gate BEFORE INSERT ON test_site.wipe_round";
+    await db.$executeRawUnsafe(`${gate} FOR EACH ROW EXECUTE FUNCTION test_site.wait_at_gate()`);
+    let told: string | undefined;
+    const [reset, change] = await connectAgain().$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(1)`;
+      const resetting = startRound(db, "3b");
+      // The holds are wiped, but the new round isn't there yet.
+      await waitUntilStuck(1);
+      const changing = database.change("waited", (hold, round) => {
+        told = round;
+        return hold;
+      });
+      await waitUntilStuck(2);
+      return [resetting, changing] as const;
+    });
+    assert.equal(await reset, true);
+    await change;
+    assert.equal(told, await database.duringRound((round) => Promise.resolve(round)));
+    await db.$executeRaw`DROP TRIGGER gate ON test_site.wipe_round`;
+  });
+
+  /** Keeps a hold in use, like a payment in progress, until `during` has run. */
+  async function whileInUse<T>(during: (tx: Prisma.TransactionClient) => Promise<T>) {
+    return connectAgain().$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM test_site.holds`;
+      return during(tx);
+    });
+  }
+
+  await test("a new round tries again until a slow payment is done", async () => {
+    await database.change("slow", () => held("slow"));
+    const quick = { lockWait: 100, tries: 50, pause: 10 };
+    const resetting = await whileInUse(async () => {
+      const reset = startRound(db, "4", quick);
+      // Longer than one try waits.
+      const early = await Promise.race([reset.catch(String), setTimeout(400, "still trying")]);
+      assert.equal(early, "still trying");
+      return { reset };
+    });
+    assert.equal(await resetting.reset, true);
+    assert.equal(await read(database, "slow"), null);
+  });
+
+  await test("a new round that never gets its turn says so, and changes nothing", async () => {
+    await database.change("busy", () => held("busy"));
+    await whileInUse(() =>
+      assert.rejects(startRound(db, "5", { lockWait: 100, tries: 2, pause: 10 }), {
+        message: "Something kept using the old data, so nothing changed. Deploy again.",
+      }),
+    );
+    assert.deepEqual(await read(database, "busy"), held("busy"));
+    assert.equal(await startRound(db, "4"), false);
+  });
+
+  await test("a new round tries again when it and someone else wait for each other", async () => {
+    const resetting = await whileInUse(async (tx) => {
+      const reset = startRound(db, "5", { lockWait: 3_000, tries: 2, pause: 10 });
+      reset.catch(() => undefined);
+      await waitUntilStuck(1);
+      // The reset has this one already, and waits for the holds.
+      await tx.$executeRaw`LOCK TABLE test_site.messages`;
+      return { reset };
+    });
+    assert.equal(await resetting.reset, true);
+  });
+
+  /** A server that keeps running while another one starts the data over. */
+  function runningServer(ledger = createDatabaseLedger(connectAgain())) {
+    const controls: PaymentControl[] = [];
+    return { controls, payments: createTestPayments(ledger, () => controls.splice(0)) };
+  }
+
+  await test("a new round drops the controls of a server that is still running", async () => {
+    const { controls, payments } = runningServer();
+    controls.push({ do: "decline_next", call: "capture" }, { do: "repeat_error", key: "job" });
+    assert.equal(await payments.findHold("job"), null);
+    await startRound(db, "6");
+    // Back to the round it knew, which is still a new wipe.
+    await startRound(db, "5");
+    const id = await payments.hold("job", 100);
+    await payments.capture(id);
+    assert.equal((await payments.readHold(id))?.state, "captured");
+  });
+
+  await test("a hold that was wiped can be asked to end, but a typo still fails every call", async () => {
+    const { ledger, setDown } = losingAnswers();
+    const { controls, payments } = runningServer(ledger);
+    const id = await payments.hold("job", 100);
+    await startRound(db, "6");
+    controls.push({ do: "expire", hold: id });
+    // The first try doesn't get to it.
+    await setDown(true);
+    await assert.rejects(payments.findHold("job"), /no connection/);
+    await setDown(false);
+    assert.equal(await payments.findHold("job"), null);
+
+    controls.push({ do: "expire", hold: "typo" });
+    await assert.rejects(payments.findHold("job"), /no hold to end: typo/);
+    await assert.rejects(payments.findHold("job"), /no hold to end: typo/);
+    await startRound(db, "7");
+    assert.equal(await payments.findHold("job"), null);
+  });
+
+  await test("a new round forgets a decline that nobody could say was saved", async () => {
+    const { payments, setDown } = losingDecline();
+    await assert.rejects(payments.hold("first", 100), MaybeSaved);
+    await setDown(false);
+    await startRound(db, "8");
+    const second = await payments.hold("second", 100);
+    assert.equal((await payments.readHold(second))?.state, "held");
+  });
+
+  /** A running server, and a way to start a new round right after its next look at the round. */
+  function serverWithLateWipe() {
+    let wipe: (() => Promise<unknown>) | null = null;
+    const server = runningServer({
+      ...database,
+      duringRound: async (work) => {
+        const result = await database.duringRound(work);
+        const next = wipe;
+        wipe = null;
+        await next?.();
+        return result;
+      },
+    });
+    return {
+      ...server,
+      wipeLate: (then: () => Promise<unknown>) => {
+        wipe = then;
+      },
+    };
+  }
+
+  await test("a new round in the middle of a call keeps old controls out of the new holds", async () => {
+    const old: [string, PaymentControl][] = [
+      ["9", { do: "decline_next", call: "hold" }],
+      ["10", { do: "lose_next_reply", call: "hold" }],
+      ["11", { do: "expire", hold: "hold:late" }],
+    ];
+    for (const [round, control] of old) {
+      const { controls, payments, wipeLate } = serverWithLateWipe();
+      await database.change("hold:late", () => held("hold:late"));
+      controls.push(control);
+      wipeLate(() => startRound(db, round));
+      const id = await payments.hold("late", 100);
+      assert.equal((await payments.readHold(id))?.state, "held", control.do);
+    }
+  });
+
+  await test("a new round in the middle of a call keeps what was asked for after it", async () => {
+    const { controls, payments, wipeLate } = serverWithLateWipe();
+    wipeLate(async () => {
+      await startRound(db, "12");
+      controls.push({ do: "decline_next", call: "hold" });
+    });
+    await assert.rejects(payments.hold("after", 100), { reason: "declined" });
+  });
+
+  await test("a control from a call that couldn't tell the round only counts in the round before", async () => {
+    const { ledger, setDown } = losingAnswers();
+    const { controls, payments } = runningServer(ledger);
+    const askWhileDown = async () => {
+      controls.push({ do: "decline_next", call: "hold" });
+      await setDown(true);
+      await assert.rejects(payments.findHold("job"), /no connection/);
+      await setDown(false);
+    };
+    assert.equal(await payments.findHold("job"), null);
+    await askWhileDown();
+    await assert.rejects(payments.hold("same round", 100), { reason: "declined" });
+
+    await askWhileDown();
+    await startRound(db, "13");
+    const id = await payments.hold("job", 100);
+    assert.equal((await payments.readHold(id))?.state, "held");
+  });
+
+  await test("a control nobody can tie to a round is dropped, and the call that took it says so", async () => {
+    const old: PaymentControl[] = [
+      { do: "expire", hold: "hold:first" },
+      { do: "expire", hold: "typo" },
+      { do: "decline_next", call: "hold" },
+      { do: "go_down_next", call: "hold" },
+      { do: "lose_next_reply", call: "hold" },
+      { do: "repeat_error", key: "first" },
+    ];
+    for (const [index, control] of old.entries()) {
+      await database.change("hold:first", () => held("hold:first"));
+      const { ledger, setDown } = losingAnswers();
+      // Nothing worked yet on this server, so it never knew a round.
+      await setDown(true);
+      const { controls, payments } = runningServer(ledger);
+      controls.push(control);
+      await assert.rejects(payments.findHold("first"), (error: Error) => {
+        assert.match(error.message, /dropped 1 payments control/);
+        assert.match(String(error.cause), /no connection/);
+        return true;
+      });
+      // Nothing is left to drop, so this is only the database's own error.
+      await assert.rejects(payments.findHold("first"), /no connection/);
+      await startRound(db, `first ${String(index)}`);
+      await setDown(false);
+      const id = await payments.hold("first", 100);
+      assert.equal((await payments.readHold(id))?.state, "held", control.do);
+
+      controls.push({ do: "decline_next", call: "capture" });
+      await assert.rejects(payments.capture(id), { reason: "declined" });
+    }
+  });
+
+  await test("a new round waits while controls are taken, and then drops them", async () => {
+    const resets: Promise<boolean>[] = [];
+    let asked: PaymentControl[] = [];
+    const payments = createTestPayments(database, async () => {
+      const taken = asked;
+      asked = [];
+      if (taken.length > 0) {
+        resets.push(startRound(connectAgain(), "14"));
+        await waitUntilStuck(1);
+      }
+      return taken;
+    });
+    assert.equal(await payments.findHold("taking"), null);
+    asked = [{ do: "decline_next", call: "hold" }];
+    const id = await payments.hold("taking", 100);
+    assert.deepEqual(await Promise.all(resets), [true]);
+    assert.equal((await payments.readHold(id))?.state, "held");
   });
 });
