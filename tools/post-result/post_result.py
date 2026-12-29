@@ -560,6 +560,16 @@ def builder_values(text):
     return values
 
 
+def builders_in(text):
+    """One {"seat": ..., "provider": ..., "model": ...} for each builder a text names, or None when its lines don't group.
+
+    Each builder's three lines stand together, in any order. That is the only way to tell whose provider and model is whose.
+    """
+    lines = [(name.lower().replace("team", "seat"), value.strip(" \t\r\u00a0*_`")) for name, value in BUILDER_LINE.findall(text)]
+    groups = [dict(lines[i:i + 3]) for i in range(0, len(lines), 3)]
+    return groups if all(len(group) == 3 for group in groups) else None
+
+
 def builder_names(text):
     """(seats, providers, models) that a text names, in lower case.
 
@@ -574,17 +584,19 @@ def builder_names(text):
 
 def known_model(name, providers=PROVIDERS):
     """The one id of the model that a whole line names, or "" when none of these providers has a model by that name."""
-    name = re.sub(r"\[1m\]$", "", (name or "").strip().lower())  # Claude's mark for its long context
+    name = (name or "").strip().lower()
     if "/" in name:
         found = re.fullmatch(r"(([a-z0-9-]+)/[\w.-]+)(?::[\w-]+)?", name)  # maker/name, and maybe a price such as :free
         return found.group(1) if found and found.group(2) in OUTSIDE_MAKERS and "openrouter" in providers else ""
 
-    def key(text):
-        return re.sub(r"^claude-", "", re.sub(r"[\s._-]+", "-", text))
+    def key(text, provider):
+        if provider == "claude":  # Claude's own name in front, and its mark for a long context, don't change the model
+            text = re.sub(r"^claude[\s._-]+", "", re.sub(r"\s*\[1m\]$", "", text))
+        return re.sub(r"[\s._-]+", "-", text)
 
     for provider in providers:
         for model, others in KNOWN_MODELS.get(provider, {}).items():
-            if key(name) in map(key, (model,) + others):
+            if key(name, provider) in [key(known, provider) for known in (model,) + others]:
                 return model
     return ""
 
@@ -599,8 +611,8 @@ def models_known(providers):
 def check_builder_lines(texts, claims):
     """Refuse builder lines that don't say in full who built it. Both lists hold (where they stand, the text there).
 
-    Every builder needs a seat, a provider and a model line in the same text. Only a claim may name a seat alone, when
-    another text says that seat's company and model too.
+    Every builder needs a seat, a provider and a model line in the same text, together, and a model of that provider.
+    Only a claim may name a seat alone, when another text says that seat's company and model too.
     """
     known = set()
     for where, text in texts + claims:
@@ -624,11 +636,18 @@ def check_builder_lines(texts, claims):
         if missing and not ((where, text) in claims and not provs and not models and seats <= known):
             raise Refused("A builder in %s has no 'Builder %s:' line. Give each builder a seat, a provider and a model line "
                           "there. Nothing was posted." % (where, missing[0]))
-        for value in builder_values(text)["model"]:
-            if not known_model(value, provs):
+        if missing:
+            continue  # a claim that names only a seat, which another text gives in full
+        builders = builders_in(text)
+        if builders is None:
+            raise Refused("The builder lines in %s don't show which provider and model belong to which seat. Keep each builder's "
+                          "seat, provider and model line together. Nothing was posted." % where)
+        for builder in builders:
+            value, provider = builder["model"], builder["provider"].lower()
+            if not known_model(value, (provider,)):
                 raise Refused("'Builder model: %s' in %s is not a model this tool knows for %s. Write one model's full name on "
                               "the line, and nothing after it. It knows: %s. Nothing was posted."
-                              % (value[:60], where, " or ".join(sorted(provs)), models_known(provs)))
+                              % (value[:60], where, provider, models_known((provider,))))
 
 
 def missing_builder_lines(text):

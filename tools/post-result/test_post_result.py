@@ -2477,6 +2477,11 @@ class SameModel(unittest.TestCase):
         for name in ("", None, "banana", "opus-9", "claude", "claude-opus-5-6 or so", "gpt-6, gpt-5", "x opus", "openrouter/auto",
                      "anthropic/claude-opus-5-6", "moonshotai/", "moonshotai/kimi k3"):
             self.assertEqual(pr.known_model(name), "", name)
+        # Only Claude's models may have Claude's name in front or its long context mark behind.
+        for name in ("claude-gpt-6", "claude gpt 6.3 astra", "claude-grok", "claude-grok-4.7", "claude-human", "gpt-6[1m]", "GPT-6.3 Astra [1m]",
+                     "grok-4.7[1m]", "human[1m]", "moonshotai/kimi-k3.1-pro[1m]", "claude-claude-opus-5-6", "claude-opus-5-6[1m][1m]", "[1m]"):
+            for providers in (pr.PROVIDERS,) + tuple((provider,) for provider in pr.PROVIDERS):
+                self.assertEqual(pr.known_model(name, providers), "", (name, providers))
         self.assertEqual(pr.known_model("opus", ("gpt", "grok")), "")
         self.assertEqual(pr.known_model("moonshotai/kimi-k3.1-pro", ("gpt",)), "")
 
@@ -3101,6 +3106,50 @@ class WhoBuiltIt(unittest.TestCase):
                         self.assertEqual((code, fake.posted), (1, []))
                         self.assertIn("'Builder model: %s" % model.strip("`"), err)
                         self.assertIn("the text of PR #%d is not a model this tool knows for gpt" % (24 if own else 40), err)
+
+    def said(self, text):
+        """The same builder lines in a part PR, in the PR's own text and in a claim: (where they stand, the fake GitHub)."""
+        own = self.plain(claims={12: claim("dot", "gpt")})
+        own.body += "\n" + text
+        claims = [{"id": 1, "body": text, "author_association": "OWNER"}]
+        return (("the text of PR #40", self.section(part_pr(40, text))), ("the text of PR #24", own),
+                ("a claim on issue #12", self.plain(claims={12: claims})))
+
+    def test_each_builders_model_is_checked_against_its_own_provider(self):
+        def lines(seat, provider, model):
+            return ["Builder seat: " + seat, "Builder provider: " + provider, "Builder model: " + model]
+        duet, dot = lines("duet", "claude", "claude-opus-5-6"), lines("dot", "gpt", "gpt-6")
+        kimi = lines("router", "openrouter", "moonshotai/kimi-k3.1-pro")
+        for good in (duet + dot, dot + duet, duet[::-1] + dot, duet + ["", "Some words."] + dot[::-1], duet + dot + kimi):
+            for where, fake in self.said("\n".join(good)):
+                with self.subTest(where, good=good):
+                    seats, provs = self.builders(fake)
+                    self.assertLessEqual({"duet", "dot"}, set(seats))
+                    self.assertLessEqual({"claude", "gpt"}, set(provs))
+        # Every model here belongs to one of the text's providers, only not to its own.
+        for bad, model, provider in (
+                (lines("duet", "claude", "gpt-6") + lines("dot", "gpt", "claude-opus-5-6"), "gpt-6", "claude"),
+                (duet + lines("dot", "gpt", "opus"), "opus", "gpt"),
+                (dot + lines("duet", "claude", "gpt-6")[::-1], "gpt-6", "claude"),
+                (kimi + lines("dot", "gpt", "moonshotai/kimi-k3.1-pro"), "moonshotai/kimi-k3.1-pro", "gpt"),
+                (duet + dot + lines("router", "openrouter", "gpt-6"), "gpt-6", "openrouter")):
+            for where, fake in self.said("\n".join(bad)):
+                for action in (L("critic", "grok", "grok"), ("gate", "--pr", "24")):
+                    with self.subTest(where, bad=bad, action=action[0]):
+                        code, _, err = run(fake, *action)
+                        self.assertEqual((code, fake.posted), (1, []))
+                        self.assertIn("'Builder model: %s' in %s is not a model this tool knows for %s." % (model, where, provider), err)
+
+    def test_builder_lines_that_do_not_stand_together_are_refused(self):
+        """Then nobody can tell whose provider and model is whose, also when every kind is there as often as the others."""
+        duet, dot = built_by("duet", "claude").split("\n"), built_by("dot", "gpt").split("\n")
+        for mixed in ([line for pair in zip(duet, dot) for line in pair], duet[:2] + dot + duet[2:], duet[:1] + dot[:1] + duet[1:] + dot[1:]):
+            for where, fake in self.said("\n".join(mixed)):
+                for action in (L("critic", "grok", "grok"), ("gate", "--pr", "24")):
+                    with self.subTest(where, mixed=mixed, action=action[0]):
+                        code, _, err = run(fake, *action)
+                        self.assertEqual((code, fake.posted), (1, []))
+                        self.assertIn("The builder lines in %s don't show which provider and model belong to which seat" % where, err)
 
     def test_a_claim_may_name_only_a_seat_that_is_known_in_full_elsewhere(self):
         short = [{"id": 1, "body": "Builder seat: duet", "author_association": "OWNER"}]
