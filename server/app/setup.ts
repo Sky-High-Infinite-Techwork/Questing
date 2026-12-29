@@ -1,6 +1,7 @@
 // What the action route and the jobs route share. A request started by one can be finished by the other.
 import { connectDatabase } from "../prisma/client.ts";
 import { createAccountActions } from "../src/accounts/actions.ts";
+import { createNumberActions, createNumberJobs } from "../src/accounts/contact/change-number.ts";
 import { createSignOutActions } from "../src/accounts/end-key/sign-out.ts";
 import { createIdActions } from "../src/accounts/id/actions.ts";
 import { createOnboardingActions } from "../src/accounts/onboarding.ts";
@@ -46,11 +47,15 @@ export const numberKey = process.env.QUESTING_NUMBER_KEY;
 /** Posting replaces this with its own. Until then there are no posts to take down. */
 export const endOpenPosts: EndOpenPosts = () => Promise.resolve();
 
+/** Texts the old number after a change, and clears old ones away. */
+export const numberJobs = createNumberJobs({ db, sms, clock });
+
 /** Each section adds its registered actions here. */
 export const actions: RegisteredActions = {
   ...repeatActions(db),
   ...flagActions(flags),
   ...createAccountActions({ db, sms, clock, numberKey }),
+  ...createNumberActions({ db, sms, clock, numberKey }),
   ...createSignOutActions(db),
   ...createOnboardingActions(db),
   ...createStandingActions(db),

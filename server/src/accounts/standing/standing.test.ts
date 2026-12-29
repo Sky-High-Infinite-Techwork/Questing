@@ -331,6 +331,7 @@ await standingTest(
     assert.equal((await w.send("loadMyStanding", {}, { token })).data?.standing, "closed");
 
     await w.db.session.deleteMany();
+    await w.db.loginCode.deleteMany();
     await w.db.profile.delete({ where: { accountId: w.who.accountId } });
     await w.db.account.update({ where: { id: w.who.accountId }, data: { deletedAt: w.clock() } });
     const people = await w.db.account.count();
@@ -356,7 +357,7 @@ await standingTest(
 await standingTest("closing for being under 18 leaves no mark and no words", async (w) => {
   await w.pause();
   await w.send("tellYourSide", { words: mySide });
-  await closeAccount(w.db, { accountId: w.who.accountId, phone: pat.phone }, w.clock());
+  await closeAccount(w.db, w.who.accountId, w.clock());
   assert.equal(await w.db.standing.count(), 0);
   const code = await w.codeFor("requestSignUpCode");
   assert.equal((await w.send("signUp", { ...pat, code })).ok, true);

@@ -8,7 +8,7 @@ import type { PrismaClient } from "../../prisma/generated/client.ts";
 import { registerActions, type RegisteredActions } from "../actions/handlers.ts";
 import { refuse } from "../actions/refuse.ts";
 import { inTransaction } from "../actions/repeat/request.ts";
-import { takeTurn } from "./codes.ts";
+import { takeAccountTurn } from "./codes.ts";
 import { readStanding } from "./standing/refuse-when-paused.ts";
 
 export function createOnboardingActions(db: PrismaClient): RegisteredActions {
@@ -20,13 +20,9 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
       who: "signed_in",
       kind: "safe",
       run: async ({ town }, { accountId }) => {
-        const profile = await findProfile(accountId);
-        if (!profile) return refuse("not_signed_in");
-        const { phone } = profile;
-        // In the number's turn, so an account closing at the same moment can't leave its number here.
-        return takeTurn(db, phone, async (tx) => {
-          const isStillOpen = (await tx.profile.count({ where: { accountId, phone } })) > 0;
-          if (!isStillOpen) return refuse("not_signed_in");
+        // In the number's turn, so an account closing or changing its number at the same moment
+        // can't leave the number here.
+        const joined = await takeAccountTurn(db, accountId, async (tx, phone) => {
           // The server refuses a closed account before any action runs. This one closed since then.
           if ((await readStanding(tx, accountId)) === accountStanding.enum.closed) {
             return refuse("account_closed");
@@ -36,8 +32,9 @@ export function createOnboardingActions(db: PrismaClient): RegisteredActions {
             create: { phone, town },
             update: { town },
           });
-          return { ok: true, data: {} };
+          return { ok: true, data: {} } as const;
         });
+        return joined ?? refuse("not_signed_in");
       },
     },
     finishOnboarding: {
