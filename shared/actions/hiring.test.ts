@@ -41,4 +41,10 @@ test("an app from before readings can still send a start, but a broken reading i
   assert.deepEqual(startQuest.input.parse({ questId, at }), { questId, at });
   assert.deepEqual(startQuest.input.parse({ questId, at, reading }).reading, reading);
   assert.equal(startQuest.input.safeParse({ questId, at, reading: at }).success, false);
+  // With no reading it is left out. Nothing stands in for it.
+  assert.equal(startQuest.input.safeParse({ questId, at, reading: null }).success, false);
+});
+
+test("a start can say that the reading proved nothing", () => {
+  assert.ok(startQuest.failures.includes("location_unclear"));
 });
