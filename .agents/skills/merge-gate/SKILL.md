@@ -1,6 +1,6 @@
 ---
 name: merge-gate
-description: Use before merging a Questing PR into main, to confirm the review gate, the checks and the reviews all pass on the exact head.
+description: Use before merging a Questing PR into main, to confirm the review gate, the checks and the reviews all pass or still count on the exact head.
 ---
 
 # Merge gate
@@ -14,7 +14,7 @@ A PR goes into the merge queue only when main's own gate says ready, every requi
 1. Read the head, the base and the draft state: `gh api repos/Sky-High-Infinite-Techwork/Questing/pulls/<pr> --jq '[.head.sha, .base.ref, .draft]'`.
 2. Look for a hold: a `pause-all` label on any open issue, or a comment on the PR or its job issue that says to wait. A hold wins over green checks. Only whoever set it, or Skyy, lifts it.
 3. Run main's copy of the gate: `git fetch origin main && git show origin/main:tools/post-result/post_result.py | python3 - gate --pr <pr>`. It checks:
-   - Final critic, shield and probe passes on this head, from seats that did not build it.
+   - Final critic, shield and probe passes that count on this head (from this head, or from an older one when only main came in since), from seats that did not build it.
    - On a risky PR, two final passes for each of those roles from two different seats, at least one from a different company than the builder, or from a person. When several companies built parts, the checkers together must cover every part that way.
    - A plan-check on a section, a phone-check when `phone-journeys.yml` changed, and both simulated phones when they are needed.
    - No fail from any role.

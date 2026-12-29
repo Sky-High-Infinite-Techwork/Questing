@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -419,6 +420,43 @@ class MainTests(unittest.TestCase):
         self.fake.comments[28] = [ask(self.sent[0].to, 1, "critic, shield and probe")]
         self.sent.clear()
         self.assertEqual(dispatch.main([]), 0)
+        self.assertEqual(self.sent, [])
+
+    def reviewed_before_main_came_in(self, answer):
+        """One open PR whose three passes are on an older commit, and what its history says about that commit."""
+        old = "e" * 40
+        self.fake.pulls = [self.pull()]
+        self.fake.comments[28] = [dict(c, body=c["body"].replace(HEAD, old)) for c in
+                                  (result("duet", role) for role in dispatch.FULL_ROLES)]
+        patch = mock.patch.object(dispatch.pr, "judge_older", return_value={old: answer})
+        self.addCleanup(patch.stop)
+        return patch.start()
+
+    def test_a_pr_whose_reviews_still_count_after_main_came_in_is_not_asked_again(self):
+        self.reviewed_before_main_came_in(("all", ""))
+        self.assertEqual(dispatch.main([]), 0)
+        self.assertEqual(self.sent, [])
+
+    def test_a_pr_with_a_new_commit_is_asked_again(self):
+        self.reviewed_before_main_came_in(("none", "it is a new commit"))
+        self.assertEqual(dispatch.main([]), 0)
+        self.assertEqual([sent.roles for sent in self.sent], [dispatch.FULL_ROLES])
+
+    def test_nobody_is_asked_while_the_history_cannot_be_read(self):
+        self.reviewed_before_main_came_in(("unknown", "git fetch failed"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(dispatch.main([]), 0)
+        self.assertEqual(self.sent, [])
+        self.assertIn("Left PR #28 for later", out.getvalue())
+
+    def test_the_history_is_not_read_for_a_draft_or_before_the_checks_are_green(self):
+        judge = self.reviewed_before_main_came_in(("all", ""))
+        self.fake.pulls = [self.pull(draft=True)]
+        self.assertEqual(dispatch.main([]), 0)
+        self.fake.pulls, self.fake.checks = [self.pull()], {"check_runs": []}
+        self.assertEqual(dispatch.main([]), 0)
+        judge.assert_not_called()
         self.assertEqual(self.sent, [])
 
     def test_main_sends_only_the_missing_roles_and_then_stops(self):
