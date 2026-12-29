@@ -15,6 +15,9 @@ import {
   type Weather,
 } from "../server/src/services/slots.ts";
 
+// The pretend payments refuse to start anywhere else.
+process.env.QUESTING_SITE = "test";
+
 type FakeIdCheck = {
   person: string;
   result: IdCheckResult;
@@ -149,9 +152,10 @@ export function fakeServices() {
 function noteEachPayout(payouts: { id: string; worker: string; cents: number }[]): Ledger {
   const ledger = createMemoryLedger();
   return {
+    ...ledger,
     change: (id, change) =>
-      ledger.change(id, (before) => {
-        const after = change(before);
+      ledger.change(id, (before, round) => {
+        const after = change(before, round);
         if (after !== before && after?.state === "captured" && after.paidTo !== null) {
           payouts.push({ id, worker: after.paidTo, cents: after.cents });
         }

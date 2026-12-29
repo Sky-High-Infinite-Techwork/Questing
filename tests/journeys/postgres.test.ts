@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { connectDatabase } from "../../server/prisma/client.ts";
 import { findNpmCopy, startPostgres } from "./postgres.ts";
+import { freePort } from "./wait.ts";
 
 await test("with no Postgres 16 installed, the npm copy runs, or the error says to install it", async () => {
   if (process.platform !== "linux") {
@@ -21,6 +24,25 @@ await test("with no Postgres 16 installed, the npm copy runs, or the error says 
     assert.deepEqual(rows, [{ version: "16.16", sockets: "" }]);
   } finally {
     postgres.stop();
+  }
+});
+
+await test("Postgres gets another port when the one it was given is taken", async () => {
+  const other = createServer().listen(0, "127.0.0.1");
+  await once(other, "listening");
+  const taken = (other.address() as AddressInfo).port;
+  const free = await freePort();
+  const given = [taken, free];
+  try {
+    const postgres = await startPostgres(undefined, () => Promise.resolve(given.shift() ?? taken));
+    postgres.stop();
+    assert.equal(new URL(postgres.url).port, String(free));
+    await assert.rejects(
+      startPostgres(undefined, () => Promise.resolve(taken)),
+      /Every port Postgres was given was taken/,
+    );
+  } finally {
+    other.close();
   }
 });
 
