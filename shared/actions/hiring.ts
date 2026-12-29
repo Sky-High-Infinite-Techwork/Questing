@@ -89,7 +89,10 @@ export const listOffers = defineAction({
   failures: [],
 });
 
-/** Tells others someone is on the way. It does not claim the quest. */
+/**
+ * Tells others someone is on the way. It does not claim the quest. It is for first-come quests, where
+ * nobody is booked yet, so a pause always refuses it and never stops someone who is booked.
+ */
 export const markOnMyWay = defineAction({
   input: oneQuest.extend({ from: position }),
   output: oneQuest.extend({ arrivesAt: moment }),

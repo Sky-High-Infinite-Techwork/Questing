@@ -56,6 +56,23 @@ test("a closed account keeps real actions only, and none that a paused person is
   );
 });
 
+test("a closed account keeps these actions and no others", () => {
+  assert.deepEqual([...worksWhenClosed].sort(), [
+    "appealClosing",
+    "checkIn",
+    "deleteAccount",
+    "loadFlags",
+    "loadMyAccount",
+    "loadMyStanding",
+    "reportAccident",
+    "requestDataExport",
+    "sendSilentPanic",
+    "signOut",
+    "startTripShare",
+    "takeBack",
+  ]);
+});
+
 test("a closed account keeps every safety action", () => {
   const kept = new Set<string>(worksWhenClosed);
   for (const name of Object.keys(safety)) assert.ok(kept.has(name), name);

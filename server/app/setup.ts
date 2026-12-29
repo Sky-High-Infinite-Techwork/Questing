@@ -4,6 +4,7 @@ import { createAccountActions } from "../src/accounts/actions.ts";
 import { createSignOutActions } from "../src/accounts/end-key/sign-out.ts";
 import { createIdActions } from "../src/accounts/id/actions.ts";
 import { createOnboardingActions } from "../src/accounts/onboarding.ts";
+import { createStandingActions } from "../src/accounts/standing/actions.ts";
 import type { EndOpenPosts } from "../src/accounts/standing/change-standing.ts";
 import type { RegisteredActions } from "../src/actions/handlers.ts";
 import { repeatActions } from "../src/actions/repeat/take-back.ts";
@@ -52,6 +53,7 @@ export const actions: RegisteredActions = {
   ...createAccountActions({ db, sms, clock }),
   ...createSignOutActions(db),
   ...createOnboardingActions(db),
+  ...createStandingActions(db),
   ...createIdActions({ db, identity, clock }),
   // Each section that has files adds its rule for who may open them.
   ...fileActions({ ...files, openRules: [] }),

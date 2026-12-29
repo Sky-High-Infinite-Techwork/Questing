@@ -40,6 +40,11 @@ export function createFindPerson(db: PrismaClient, clock: () => Date): FindPerso
         lastUsedAt: { gt: new Date(now.getTime() - longestUnused) },
         account: { deletedAt: null },
       },
+      include: {
+        account: {
+          select: { standings: { where: { endedAt: null, closedAt: { not: null } }, take: 1 } },
+        },
+      },
     });
     if (!session) return null;
     // Once a day is close enough, and saves a write on every request.
@@ -47,7 +52,11 @@ export function createFindPerson(db: PrismaClient, clock: () => Date): FindPerso
       // The phone may sign out at this same moment, so the row can be gone.
       await db.session.updateMany({ where: { id: session.id }, data: { lastUsedAt: now } });
     }
-    return { accountId: session.accountId, sessionId: session.id };
+    return {
+      accountId: session.accountId,
+      sessionId: session.id,
+      ...(session.account.standings.length > 0 && { isClosed: true }),
+    };
   };
 }
 
