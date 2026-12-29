@@ -2,7 +2,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
-import { helpRequest, hire, load, paidJob, postingTest, raceTest, type World } from "./testing.ts";
+import {
+  helpRequest,
+  hire,
+  load,
+  paidJob,
+  postingTest,
+  raceTest,
+  type World,
+} from "../../../tests/posting.ts";
 
 const latch = { description: "Fix the gate latch", addedPayCents: 2000 };
 

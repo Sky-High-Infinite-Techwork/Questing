@@ -1,13 +1,18 @@
 // Everything one journey needs: an empty database, the real migrations, the made-up people, and the
 // real built server. It always starts its own database, so it can never touch another one.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { connectDatabase } from "../../server/prisma/client.ts";
+import { anyPort, whenAnswering } from "./built-server.ts";
 import { startPostgres } from "./postgres.ts";
+import { relayPort } from "./relay.ts";
 import { seedWorld } from "./seed/world.ts";
-import { freePort, waitUntil } from "./wait.ts";
 
 const server = fileURLToPath(new URL("../../server/", import.meta.url));
 // The server's own copies of its tools, run directly so stopping them leaves nothing behind.
@@ -17,9 +22,14 @@ const prisma = fromServer.resolve("prisma/build/index.js");
 
 const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
+/** Made up for each run. The host's own key never reaches a journey. */
+export const jobsKey = randomUUID();
+
 export interface World {
   readonly serverUrl: string;
   readonly databaseUrl: string;
+  /** Where the server's stand-in puts each text. There is no file until the first one. */
+  readonly textsFile: string;
   /** What the server has printed so far. */
   readonly serverLog: () => string;
   readonly stop: () => void;
@@ -48,9 +58,15 @@ export function buildServer(): void {
   });
 }
 
-export async function startWorld(commit = commitUnderTest()): Promise<World> {
+/** A test site, so it gets stand-ins for the outside services. The settings change how it starts. */
+export async function startWorld(
+  commit = commitUnderTest(),
+  settings: Record<string, string> = {},
+): Promise<World> {
   const postgres = await startPostgres();
-  let log = "";
+  // Outside the folders a run keeps as proof, so no code is ever uploaded.
+  const texts = mkdtempSync(join(tmpdir(), "texts-"));
+  const textsFile = join(texts, "texts.jsonl");
   let running: ReturnType<typeof spawn> | undefined;
   const stop = () => {
     process.off("exit", stop);
@@ -58,6 +74,7 @@ export async function startWorld(commit = commitUnderTest()): Promise<World> {
     running?.kill("SIGKILL");
     running = undefined;
     postgres.stop();
+    rmSync(texts, { recursive: true, force: true });
   };
   process.on("exit", stop);
   // Being stopped, like with Ctrl+C, skips "exit" unless we ask for it.
@@ -72,33 +89,24 @@ export async function startWorld(commit = commitUnderTest()): Promise<World> {
       await db.$disconnect();
     }
 
-    const port = await freePort();
-    const child = spawn(
-      process.execPath,
-      [next, "start", "--hostname", "127.0.0.1", "--port", String(port)],
-      {
-        cwd: server,
-        env: cleanEnv({
-          DATABASE_URL: postgres.url,
-          QUESTING_COMMIT: commit,
-          QUESTING_SITE: "test",
-        }),
-      },
-    );
-    running = child;
-    for (const output of [child.stdout, child.stderr]) {
-      output.on("data", (text: Buffer) => (log += text.toString()));
-    }
-    const serverUrl = `http://127.0.0.1:${String(port)}`;
-    await waitUntil("the server to start", 60_000, async () => {
-      if (child.exitCode !== null) throw new Error(`The server stopped.\n${log}`);
-      return fetch(`${serverUrl}/build`).then(
-        ({ ok }) => ok,
-        () => false,
-      );
+    const child = spawn(process.execPath, [next, "start", "--hostname", "127.0.0.1"], {
+      cwd: server,
+      env: cleanEnv({
+        PORT: anyPort,
+        DATABASE_URL: postgres.url,
+        QUESTING_COMMIT: commit,
+        QUESTING_JOBS_KEY: jobsKey,
+        QUESTING_SITE: "test",
+        // File links lead back through the relay, so losing the signal stops them too.
+        QUESTING_PUBLIC_URL: `http://localhost:${String(relayPort)}`,
+        QUESTING_TEXTS_FILE: textsFile,
+        ...settings,
+      }),
     });
+    running = child;
+    const { url: serverUrl, log } = await whenAnswering("The server", child, "/build");
     console.info(`Journey world: server ${serverUrl}, database ${postgres.url}`);
-    return { serverUrl, databaseUrl: postgres.url, serverLog: () => log, stop };
+    return { serverUrl, databaseUrl: postgres.url, textsFile, serverLog: log, stop };
   } catch (error) {
     stop();
     throw error;

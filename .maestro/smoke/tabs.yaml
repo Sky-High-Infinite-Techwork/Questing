@@ -1,34 +1,23 @@
-# Waits for the first screen, then opens each tab.
+# Waits for the tabs of someone who is signed in, then opens each one.
 appId: ${APP_ID}
 ---
-# The app is already open. This only brings it back in front of Maestro's own helper.
-- launchApp:
-    stopApp: false
-- runFlow: first-screen.yaml
+- runFlow: home.yaml
 # The iPhone can lose the first tap after an app comes back in front. This one changes nothing.
 - tapOn: "Home"
-# Each tap is tried again when the screen stays the same. The checks still prove the tab changed.
-- tapOn:
-    text: "Map"
-    retryTapIfNoChange: true
-- assertVisible:
-    text: "Map"
-    selected: true
-- tapOn:
-    text: "Quests"
-    retryTapIfNoChange: true
-- assertVisible:
-    text: "Quests"
-    selected: true
-- tapOn:
-    text: "Profile"
-    retryTapIfNoChange: true
-- assertVisible:
-    text: "Profile"
-    selected: true
-- tapOn:
-    text: "Home"
-    retryTapIfNoChange: true
-- assertVisible:
-    text: "Home"
-    selected: true
+# Each one fails unless the tab really opened.
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Map"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Quests"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Profile"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Home"

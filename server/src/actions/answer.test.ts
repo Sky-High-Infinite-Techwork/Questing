@@ -333,6 +333,42 @@ await test("signing out and every safety action are answered at any app version"
   }
 });
 
+await test("only an action that says so runs without a sign-in, and it is told there is none", async () => {
+  const reached: unknown[] = [];
+  const actions = registerActions(settings, {
+    signOut: {
+      who: "signed_in_or_not",
+      kind: "safe",
+      run: (input, person) => {
+        reached.push({ input, person });
+        return Promise.resolve({ ok: true, data: {} });
+      },
+    },
+  });
+  const input = { endKey: "key" };
+  for (const as of ["Bearer rowan-token", "Bearer ended", ""]) {
+    assert.equal((await send(actions, "signOut", { input, as })).status, 200, as);
+  }
+  assert.deepEqual(reached, [
+    { input, person: rowan },
+    { input, person: null },
+    { input, person: null },
+  ]);
+  // A key that is there but wrong is refused, so it never counts as no key.
+  const { status } = await send(actions, "signOut", { input: { endKey: 5 } });
+  assert.equal(status, 400);
+  assert.equal(reached.length, 3);
+});
+
+await test("an end key does not sign anyone in, in the header or in the input", async () => {
+  const { actions, reached } = chatActions();
+  for (const as of ["Bearer an-end-key", ""]) {
+    const input = { ...message, endKey: "an-end-key" };
+    assert.equal((await send(actions, "sendMessage", { input, as })).status, 401, as);
+  }
+  assert.deepEqual(reached, []);
+});
+
 await test("the route answers by the name in its address", async () => {
   const params = Promise.resolve({ name: "sendMessage" });
   const response = await POST(request(JSON.stringify(message)), { params });

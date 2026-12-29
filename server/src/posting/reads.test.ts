@@ -14,7 +14,7 @@ import {
   postingTest,
   regularsOf,
   type SentQuest,
-} from "./testing.ts";
+} from "../../../tests/posting.ts";
 
 await postingTest("a loaded post is exactly what was sent", async (world) => {
   await world.favor(world.pat, world.sam);

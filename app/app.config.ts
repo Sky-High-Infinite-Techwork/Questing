@@ -40,6 +40,13 @@ function readServerUrl(value: string | undefined): string | undefined {
   throw new Error("QUESTING_SERVER_URL must start with https, unless it is this machine.");
 }
 
+/** Where the Update button goes. Missing until there is a store or a test page to send people to. */
+function readUpdateUrl(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (URL.canParse(value) && new URL(value).protocol === "https:") return value;
+  throw new Error("QUESTING_UPDATE_URL must be an address that starts with https.");
+}
+
 /** Goes up with every run and every rerun on GitHub, because no store takes a number twice. */
 function readBuildNumber(env: Env): number {
   if (!env.GITHUB_RUN_NUMBER) return 1;
@@ -51,6 +58,26 @@ function readBuildNumber(env: Env): number {
   }
   throw new Error("The run number and attempt from GitHub do not make a build number.");
 }
+
+/** expo-notifications asks for these to put a number on the app's icon, which the app never does. */
+const badgePermissions = [
+  "android.permission.READ_APP_BADGE",
+  "com.anddoes.launcher.permission.UPDATE_COUNT",
+  "com.htc.launcher.permission.READ_SETTINGS",
+  "com.htc.launcher.permission.UPDATE_SHORTCUT",
+  "com.huawei.android.launcher.permission.CHANGE_BADGE",
+  "com.huawei.android.launcher.permission.READ_SETTINGS",
+  "com.huawei.android.launcher.permission.WRITE_SETTINGS",
+  "com.majeur.launcher.permission.UPDATE_BADGE",
+  "com.oppo.launcher.permission.READ_SETTINGS",
+  "com.oppo.launcher.permission.WRITE_SETTINGS",
+  "com.sec.android.provider.badge.permission.READ",
+  "com.sec.android.provider.badge.permission.WRITE",
+  "com.sonyericsson.home.permission.BROADCAST_BADGE",
+  "com.sonymobile.home.permission.PROVIDER_INSERT_BADGE",
+  "me.everything.badger.permission.BADGE_COUNT_READ",
+  "me.everything.badger.permission.BADGE_COUNT_WRITE",
+];
 
 /** Android refuses plain http in a release build. The iPhone already allows its own machine. */
 function allowPlainHttp(config: ExpoConfig): ExpoConfig {
@@ -91,6 +118,16 @@ export function appConfig(env: Env): ExpoConfig {
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
+        // The sign-in is kept without asking for a face or a finger.
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT",
+        // expo-network brings this one to read the phone's address. The app only asks if there is signal.
+        "android.permission.ACCESS_WIFI_STATE",
+        // expo-background-task's library brings this one for long jobs. The app's are short.
+        "android.permission.FOREGROUND_SERVICE",
+        // expo-notifications brings this one. It tells an app which link or ad it was installed from.
+        "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE",
+        ...badgePermissions,
       ],
       adaptiveIcon: {
         foregroundImage: `./assets/android-icon${art}.png`,
@@ -110,8 +147,39 @@ export function appConfig(env: Env): ExpoConfig {
           },
         },
       ],
+      ["expo-secure-store", { faceIDPermission: false }],
+      // Everything the app saves is encrypted. Without this the app refuses to save at all.
+      ["expo-sqlite", { useSQLCipher: true }],
+      // Lets the iPhone wake the closed app now and then, to send what waits.
+      "expo-background-task",
+      [
+        "expo-image-picker",
+        {
+          cameraPermission: "Questing uses the camera when you take a photo for a quest.",
+          // The phone's own picker needs no permission. Apple still wants the words in the app.
+          photosPermission: "Questing gets only the photos you choose.",
+          microphonePermission: false,
+        },
+      ],
+      [
+        "expo-location",
+        {
+          locationWhenInUsePermission:
+            "Questing uses your location to show quests near you and to check you in on site. Only while you use the app.",
+          locationAlwaysAndWhenInUsePermission: false,
+          locationAlwaysPermission: false,
+          motionUsagePermission: false,
+          locationFullAccuracyPermission: false,
+        },
+      ],
+      ["expo-notifications", { enableRemoteNotifications: false }],
     ],
-    extra: { site, commit: readCommit(env.QUESTING_COMMIT), serverUrl },
+    extra: {
+      site,
+      commit: readCommit(env.QUESTING_COMMIT),
+      serverUrl,
+      updateUrl: readUpdateUrl(env.QUESTING_UPDATE_URL),
+    },
   };
   return serverUrl?.startsWith("http:") ? allowPlainHttp(config) : config;
 }

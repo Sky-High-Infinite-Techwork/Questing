@@ -11,6 +11,7 @@ import {
   needsBackgroundCheck,
   pickedIds,
   regularIds,
+  type Flags,
   type QuestPart,
 } from "./checks.ts";
 import { toColumns } from "./columns.ts";
@@ -26,6 +27,7 @@ export async function editQuest(
   { questId, quest }: CheckedInput<Contract>,
   posterId: string,
   now: Date,
+  flags: Flags,
 ): Promise<ActionResult<Contract>> {
   // Hiring and new offers wait for this lock, so neither can slip in while the terms change.
   await tx.$queryRaw`SELECT 1 FROM "Quest" WHERE "id" = ${questId}::uuid AND "posterId" = ${posterId}::uuid FOR UPDATE`;
@@ -47,7 +49,7 @@ export async function editQuest(
   const changed = allParts.filter(
     (part) => !isDeepStrictEqual(partOf[part](before), partOf[part](after)),
   );
-  const problem = await findProblem(tx, posterId, after, changed, now);
+  const problem = await findProblem(tx, posterId, after, changed, now, flags);
   if (problem) return problem;
   if (saved._count.offers > 0 && !isDeepStrictEqual(offeredOn(before), offeredOn(after))) {
     return refusals.offersWaiting;

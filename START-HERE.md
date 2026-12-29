@@ -36,7 +36,7 @@ Rules:
 
 Skyy, Dec 22, 2026, 6:17 and 6:20 AM MT.
 
-- [PARTS.md](PARTS.md) lists every section and part, what each part is blocked by, and the files each part owns. It is a draft until Skyy reviews it.
+- [PARTS.md](PARTS.md) lists every section and part, what each part is blocked by, and the files each part owns. Skyy approved it with the GO on Dec 25, 2026.
 - Section 0, Foundation, merges first and alone. It sets up the repo, the database, the shared types, the app shell, tests and feature flags.
 - A section is one whole app section. One section is one issue and one branch, section/<short-name>.
 - Each part of a section is a sub-issue of the section issue. A part is what one seat claims.
@@ -46,7 +46,7 @@ Skyy, Dec 22, 2026, 6:17 and 6:20 AM MT.
 - Each part owns its own files, so parallel sessions do not edit the same files. If two ready parts must touch the same file, the orchestrator makes one blocked by the other.
 - A blocked part waits for its real blockers. It does not build early on guesses. Rare exception: a part that only touches the locked contract may start early. It still does not merge into main before its blockers.
 - The orchestrator keeps PARTS.md and the blocked-by links correct. Ranger (Grok) is the favorite orchestrator. Dot (GPT) and Duet (Claude) can do the same job from the repo alone. See the orchestrator skill in .agents/skills/orchestrator/.
-- No build issues are opened until Skyy says GO.
+- Skyy said GO on Dec 25, 2026, so build issues are open.
 
 ## Planning
 
@@ -139,7 +139,7 @@ A section branch that runs past 2 days is never abandoned. It goes to evaluation
 
 Questing is a phone app for finding paid work, or unpaid help, close to where you are. The dream is that a phone is enough to make money almost anywhere, even while traveling.
 Phase 1 is the launch version. It launches in a small local area first. The end goal is global.
-Right now Questing is in design. The product build stays on hold until Skyy says GO.
+Skyy said GO on Dec 25, 2026. Phase 1 is being built now.
 
 ## Where things live
 
@@ -147,6 +147,7 @@ In this public repo:
 - [README.md](README.md) is the short repo intro.
 - [COMPANY-GOAL.md](COMPANY-GOAL.md) is the goal every build follows.
 - [QUALITY.md](QUALITY.md) is the code quality guide: build steps, self-review and definition of done.
+- [FIX-THE-CAUSE.md](FIX-THE-CAUSE.md) is the playbook for serious, recurring or unclear failures. The short rule is under "Fix the cause, not the symptom" below.
 - [LESSONS.md](LESSONS.md) lists what checks and reviews found, and the guards made from them.
 - [PRE-BUILD.md](PRE-BUILD.md) has the safeguards in place before the first real build part: safe claiming, contract changes, test keys, usage limits and more.
 - [.agents/skills/README.md](.agents/skills/README.md) says where our own skills and downloaded skills live. The weekly [skills check](.agents/skills/skills-check/SKILL.md) keeps them short and current.
@@ -218,7 +219,7 @@ Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 - No self-checks. A seat never reviews, QAs, security-checks or compliance-checks a PR it built. The checker is a different seat.
 - Normal PRs. Any different seat that uses a different model is enough.
 - One provider is enough. If only Claude or only GPT is working, it builds and does the checks it may do. An outside model on OpenRouter does the check that needs another company. Grok goes first when it is available. See `.agents/skills/openrouter-review/` (Skyy, Dec 26, 2026). Checks on sign-in, payments, the ID check and safety features never go to OpenRouter. They wait for GPT, Grok or Claude, whichever is from another company than the builder, or a human.
-- Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human.
+- Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way.
 - PRs into a section branch. These need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026).
 - Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.
 - Leases. Before a check, the seat takes a lease on the PR, role and head SHA with the post-result script. If another seat holds it, skip. A risky final pass has two lease slots per role. A lease dies when the head changes or after 30 minutes with no update.
@@ -258,7 +259,7 @@ The repo is the boss. Nobody keeps the plan in chat memory. If one orchestrator 
 - Since Dec 25, 2026, each provider runs its own hourly heartbeat in its own cloud. See "Heartbeat" below. Nothing depends on Grok. Any of the three orchestrators can run the project.
 - People added to the repo can claim jobs and do them too.
 
-Until the build GO, jobs are design, docs and planning only. The build stays on hold until Skyy says GO.
+Skyy said GO on Dec 25, 2026, so jobs now include the product build.
 
 ## Who is who
 
@@ -295,7 +296,6 @@ Build in whole sections. One section issue covers one whole section of the app, 
 - The section issue closes when the section PR from section/<short-name> into main merges. Then it gets the done label. A part PR merging into the section branch does not close it.
 - The claim, check-ins and handoff note stay on the part issue, not on the PRs.
 - The gate finds the builder from a claim on a linked job issue. A section PR into main links its section issue. If that section issue has no claim, the section PR also puts `Fixes #N` on its own line for a claimed part issue of that section.
-- Until GO, a section can be a design or planning section.
 
 ## Handoff note
 
@@ -432,6 +432,10 @@ If you notice you are low, or you are about to stop:
 2. Post: "[Grok] Releasing. Low on credit."
 3. Remove your owner label and claimed, and add ready.
 4. If you stop without warning, the stale rule lets another orchestrator pick the job up.
+
+## Fix the cause, not the symptom
+
+Fix the cause, not the symptom. First decide whether it's a bug, a broken check, or work waiting on something. Give it one owner and one issue. Contain harm first. Use evidence to find what triggered the failure and what let it through, then look for the same pattern across the app and build system. Never hide a failure with a retry, a longer wait or a skipped test. Hold the affected change until the cause is proven and the required checks pass. Prove the fix on the original path and keep a check that catches it next time. A green rerun can inform the investigation; it can't close it. Record what's fixed, what's unproven, and who acts next. For serious, recurring, or unclear failures, open [the full playbook](FIX-THE-CAUSE.md).
 
 ## Reviews and merges
 

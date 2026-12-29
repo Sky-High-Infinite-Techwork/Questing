@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import { actionHeaders } from "@questing/shared/action";
 
-import { hire, minute, paidJob, postingTest, type World } from "./testing.ts";
+import { hire, minute, paidJob, postingTest, type World } from "../../../tests/posting.ts";
 
 function tap(world: World, name: string, input: object) {
   const headers = world.newRequest();

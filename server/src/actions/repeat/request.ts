@@ -4,13 +4,13 @@ import { createHash } from "node:crypto";
 import type { Action, ActionResult, CommonFailure } from "@questing/shared/action";
 
 import type { ActionRequest, Prisma, PrismaClient } from "../../../prisma/generated/client.ts";
-import type { SignedInPerson } from "../handlers.ts";
+import type { OutsidePerson } from "../handlers.ts";
 import { refuse } from "../refuse.ts";
 
 export interface WriteRequest<Handler> {
   readonly name: string;
   readonly handler: Handler;
-  readonly person: SignedInPerson;
+  readonly person: OutsidePerson;
   /** The input as it came in. A repeat must match this one, so a newer server can tidy differently. */
   readonly sent: unknown;
   readonly input: unknown;
@@ -50,7 +50,8 @@ const limits = { maxWait: 5_000, timeout: 12_000 };
 
 /**
  * The timeout above can't stop a question the database is stuck on, so the database stops it.
- * The last one can start at 12 seconds, and 8 more is all the app waits for.
+ * The last one can start at 12 seconds, and 8 more is all the app waits for. A database that went
+ * silent can't stop anything, so connectDatabase closes that connection.
  */
 const longestQuestion = "8s";
 

@@ -11,7 +11,7 @@ import {
   postingTest,
   regularsOf,
   type World,
-} from "./testing.ts";
+} from "../../../tests/posting.ts";
 
 const seenBy = async (world: World, questId: string, who: string) =>
   (await world.outcome("loadQuest", { questId }, who)) === "ok";
