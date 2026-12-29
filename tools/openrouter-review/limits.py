@@ -42,8 +42,8 @@ FOOTER = re.compile(r'<!-- claude-projects-attribution: \{"github_login":"[\w-]+
 
 # The shared look pieces that only draw what a screen gives them. They are named one by one, so a new file in app/ui/ is
 # refused until someone reads it. Not here: the box people type phone numbers, codes and pay into, and its tests; the
-# words for signing out; the line that gives the reason a thing was refused; and the gallery and sheet test, which use them.
-LOOK_PIECES = r"app/ui/(announce\.ts|(arrive|distance|states|toast)(\.test)?\.tsx|(button|icon|sheet|skeleton|status-line)\.tsx|light-tap\.ts)"
+# words for signing out; the line that gives the reason a thing was refused; and the gallery and the tests of sheet and states, which use them.
+LOOK_PIECES = r"app/ui/(announce\.ts|(arrive|distance|toast)(\.test)?\.tsx|(button|icon|sheet|skeleton|states|status-line)\.tsx|light-tap\.ts)"
 
 # The only places a change may touch: how the app looks, the map and its tiles, plain lists, and the lessons.
 # Not here on purpose, though much of their work is ordinary: posting, quests, chat, profile, search, regulars and live work.

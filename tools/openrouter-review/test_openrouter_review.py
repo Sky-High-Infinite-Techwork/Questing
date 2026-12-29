@@ -317,9 +317,14 @@ SECTION = 37  # the ordinary section every job here is under, unless a test says
 PARENT = "https://api.github.com/repos/%s/issues/%%d" % tool.board.DEFAULT_REPO
 
 
-def part(number, repo=tool.board.DEFAULT_REPO):
+def part(number, repo=tool.board.DEFAULT_REPO, **changes):
     """A sub-issue, the way GitHub lists it."""
-    return {"number": number, "state": "closed", "state_reason": "completed", "repository_url": "https://api.github.com/repos/" + repo}
+    return dict({"number": number, "title": "Part %d" % number, "body": "Only part %d says this." % number, "state": "closed",
+                 "state_reason": "completed", "repository_url": "https://api.github.com/repos/" + repo}, **changes)
+
+
+def without(key, sub):
+    return {k: v for k, v in sub.items() if k != key}
 
 
 class PullRequest(github.FakeGitHub):
@@ -335,13 +340,13 @@ class PullRequest(github.FakeGitHub):
                          issue_comments={12: [{"id": 1, "body": body, "author_association": "OWNER"}]})
         self.source, self.private = tool.board.DEFAULT_REPO, False
         self.title, self.branch, self.files, self.unlisted = "Change", "section/offline-maps", ["app/look/sun.ts"], 0
-        self.section_text, self.section_parent = "Only the section says this.", None
+        self.section_title, self.section_text, self.section_parent = "Section: offline-maps", "Only the section says this.", None
 
     def __call__(self, method, path, token, body=None):
         if path == "/repos/" + tool.board.DEFAULT_REPO:
             return {"private": self.private}
         if path.endswith("/issues/%d" % SECTION):
-            section = {"number": SECTION, "title": "Section: offline-maps", "body": self.section_text, "labels": []}
+            section = {"number": SECTION, "title": self.section_title, "body": self.section_text, "labels": []}
             return dict(section, parent_issue_url=self.section_parent) if self.section_parent else section
         try:
             answer = super().__call__(method, path, token, body)
@@ -499,6 +504,9 @@ class WholeRunTests(unittest.TestCase):
                 self.assertIn("Nothing was sent", out)
                 self.assertNotRegex(out.split("Nothing was sent")[0], "Skyy|human")  # it must not send anyone to a person who doesn't review code
 
+    # What a section's pull request says when it names no job of the section.
+    ALONE = dict(body=PullRequest("claude").body.replace("Fixes #12", "Fixes #%d" % SECTION), links=[SECTION])
+
     def whole_section(self, **change):
         """A section's pull request into main. It finishes its own section and that section's part."""
         fake = PullRequest("claude")
@@ -509,21 +517,60 @@ class WholeRunTests(unittest.TestCase):
         return fake
 
     def test_a_whole_section_with_only_allowed_files_is_checked(self):
-        only_section = self.whole_section().body.replace("Fixes #12\n", "")
-        for name, change in {"with its part": {}, "alone": dict(body=only_section, links=[SECTION])}.items():
+        deep = {SECTION: [part(12), part(13, body=None)], 12: [part(14)]}
+        for name, change in {"with its part": {}, "alone": self.ALONE, "with parts under parts": dict(self.ALONE, subs=deep)}.items():
             with self.subTest(name):
                 fake, model = self.whole_section(**change), Model(*full_review())
                 code, _, out = self.run_tool(fake, model)
                 self.assertEqual((code, self.asked), (0, ["credit", "models"]), out)
                 self.assertNotIn("Only the section says this", str(model.sent))  # read here, never sent
                 self.assertNotIn("Section: offline-maps", str(model.sent))
+                self.assertNotRegex(str(model.sent), r"Only part \d+ says this|Part \d")
+
+    def test_every_part_of_a_section_is_checked_like_a_job(self):
+        """The pull request names only its section here, so nothing but the list of parts can give these away."""
+        across = part(13, "docs/example")
+        for name, subs in {
+                "a part's title": {SECTION: [part(12), part(13, title="Tipping")]},
+                "a part's text": {SECTION: [part(12), part(13, body="Release the card hold.")]},
+                "a part that is still open": {SECTION: [part(12, state="open", state_reason=None, title="accounts A3: sign-in code")]},
+                "the title of a part under a part": {SECTION: [part(12)], 12: [part(13)], 13: [part(14, title="ID check")]},
+                "the text of a part under a part": {SECTION: [part(12)], 12: [part(13)], 13: [part(14, body="The panic button.")]},
+                "the last of many parts": {SECTION: [part(n) for n in range(100, 250)] + [part(250, title="Tipping")]},
+                "a part in another repo": {SECTION: [part(12), across]},
+                "a part under a part in another repo": {SECTION: [part(12)], 12: [across]},
+                "a part with no title": {SECTION: [part(12), without("title", part(13))]},
+                "a part with no text field": {SECTION: [part(12), without("body", part(13))]},
+                "parts under a part that can't be read": {SECTION: [part(12)], 12: github.pr.Refused("GitHub answered 502")},
+        }.items():
+            with self.subTest(name):
+                self.assert_refused(self.whole_section(**self.ALONE, subs=subs))
+
+    def test_a_job_with_parts_of_its_own_is_checked_with_them(self):
+        fake = PullRequest("claude")
+        fake.subs = {12: [part(13)]}
+        code, _, out = self.run_tool(fake, Model(*full_review()))
+        self.assertEqual((code, self.asked), (0, ["credit", "models"]), out)
+        fake = PullRequest("claude")
+        fake.subs = {12: [part(13, title="Tipping")]}
+        self.assert_refused(fake)
+
+    def assert_refused(self, fake):
+        """Refused by the rule, before OpenRouter is asked anything."""
+        model = Model(*full_review())
+        code, _, out = self.run_tool(fake, model)
+        self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
+        self.assertIn("never go to OpenRouter. GPT, Grok or Claude can check it", out)
+        self.assertIn("Nothing was sent", out)
 
     def test_a_whole_section_with_anything_else_is_refused_before_anything_is_sent(self):
         files = self.whole_section().files
         for name, change in {
                 "one other file": dict(files=files + ["app/App.tsx"]),
                 "one posting file": dict(files=files + ["app/screens/posting/form.tsx"]),
+                "its title": dict(section_title="Section: payments"),
                 "its description": dict(section_text="Release the card hold."),
+                "only a mention of it": dict(self.ALONE, body=self.ALONE["body"].replace("Fixes", "See"), links=[]),
                 "its part's title": dict(issues={12: {"title": "Tipping", "labels": []}}),
                 "no parts": dict(subs={}),
                 "only parts in another repo": dict(subs={SECTION: [part(12, "docs/example")]}),
@@ -531,11 +578,7 @@ class WholeRunTests(unittest.TestCase):
                 "parts that can't be read": dict(subs={SECTION: github.pr.Refused("GitHub answered 502")}),
         }.items():
             with self.subTest(name):
-                fake, model = self.whole_section(**change), Model(*full_review())
-                code, _, out = self.run_tool(fake, model)
-                self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
-                self.assertIn("never go to OpenRouter. GPT, Grok or Claude can check it", out)
-                self.assertIn("Nothing was sent", out)
+                self.assert_refused(self.whole_section(**change))
 
     def test_a_sensitive_file_seen_only_in_the_exact_version_is_refused(self):
         fake, model = PullRequest("claude"), Model(*full_review())  # GitHub names only the new place of a moved file
@@ -654,13 +697,13 @@ class LimitTests(unittest.TestCase):
 
     def test_only_the_look_pieces_that_were_read_are_allowed(self):
         for name in ("announce.ts", "arrive.tsx", "arrive.test.tsx", "button.tsx", "distance.tsx", "distance.test.tsx", "icon.tsx",
-                     "light-tap.ts", "sheet.tsx", "skeleton.tsx", "states.tsx", "states.test.tsx", "status-line.tsx",
+                     "light-tap.ts", "sheet.tsx", "skeleton.tsx", "states.tsx", "status-line.tsx",
                      "toast.tsx", "toast.test.tsx"):
             with self.subTest(name):
                 self.assertIsNone(limits.refusal(["app/ui/" + name], ["Change"]))
         # Sign-out words, the box for phone numbers and codes, refusal reasons, and what goes with them. Then files nobody has read.
         for name in ("words.ts", "field.tsx", "typed-input.tsx", "typed-input.test.tsx", "controls.test.tsx", "sending-line.tsx",
-                     "sheet.test.tsx", "gallery/gallery.tsx", "testing.tsx", "README.md",
+                     "sheet.test.tsx", "states.test.tsx", "gallery/gallery.tsx", "testing.tsx", "README.md",
                      "new-piece.tsx", "id-verified-filter.tsx", "blocked-people.tsx", "sheet/pay.tsx", "gallery/toast.tsx", "toast.tsx/x"):
             with self.subTest(name):
                 self.assertIn("never go to OpenRouter", limits.refusal(["app/ui/toast.tsx", "app/ui/" + name], ["Change"]))
