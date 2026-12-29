@@ -63,6 +63,29 @@ A model doesn't check its own work. This holds for critic, shield, probe, compli
 
 Claude's cloud sessions block GitHub's GraphQL. The script then finds job issues through the PR timeline and the `Fixes #N` line. It can't see which issues GitHub will close, so any issue the PR body names counts as a linked job when it looks for parts. If an issue is linked only in the sidebar, it refuses, because it cannot see which one.
 
+## Speed proof
+
+A speed-fix PR needs a before and after benchmark from `tools/stage-metrics/bench.py` on its newest commit.
+
+A wait that only the live build system shows can't be timed locally. Skyy said yes to a live proof for that kind of job on Dec 28, 2026. The PR then skips the benchmark, and only the benchmark. Reviews, the different-model checker, the full tests and every CI check stay the same.
+
+Put these lines in the PR body, each on its own line:
+
+```
+Fixes #<this PR's own job issue>
+Part of #<the speed-fix issue>
+Speed proof: live, after <what has to be on first>
+Decision: https://github.com/SkyyPlayz/Questing-Ops/blob/<full commit>/01-goals/DECISIONS.md#L<line>
+```
+
+The gate refuses the live proof unless all of this is true:
+
+- Every speed-fix issue that the PR names is about `claim_wait_min`, `review_wait_min` or `queue_wait_min`. It reads that from the title `stage_metrics.py` gives the issue. Anything else has a command to time, so it needs the benchmark.
+- That issue is open, and merging would not close it. The gate looks for closing words like "Fixes" in the PR's title, body and commit messages, and for a sidebar link.
+- The line says what has to be on first, and the decision link points to one line at a full commit.
+
+The gate can't open the decision, because that repo is private. The reviewer opens it and checks that it covers this job. The speed-fix issue closes only when its live number is under budget.
+
 ## Commands
 
 Take a lease:
