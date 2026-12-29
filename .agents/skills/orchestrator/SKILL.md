@@ -57,14 +57,14 @@ Any seat on any provider can do this job from the repo alone: Ranger (Grok), Dot
 13. Route checks. A part PR into section/** needs only green soft checks. Its builder may merge it, with no review and without asking Skyy. Sections follow the four steps in "Section into main" in START-HERE.md. For a section PR into main, free seats other than the builder take the big final pass: critic, shield, and probe with --final on their top model (plus compliance when needed). A risky section-to-main PR needs two checker seats per gate role, with at least one from a different company than the builder or a human.
 13a. Keep checks moving with one provider (Dec 26, 2026). Do not wait for Skyy to start a check. When a risky section PR lacks its other-company pass, ask Grok first. If Grok is out of usage, or has no lease on this head 5 minutes after a complete ask, ask the other company (GPT for Claude's work, Claude for GPT's). Send asks with `tools/post-result/wake.py`, and check them with its `status`. If that seat has no lease after 5 minutes either, and the PR does not touch sign-in, payments, the ID check or safety features, run the [openrouter-review](../openrouter-review/SKILL.md) skill yourself, in the same board check. The builder's company still does the other seat, with a fresh session and a different model.
 14. Route failures. A failed check or a fail result goes to the fix-round skill, back to the seat that built the part.
-15. Merge to main. Run python3 tools/post-result/post_result.py gate --pr <pr> from main's copy, not from the PR's branch, because a part PR can change the gate. The command for that is `git fetch origin main && git show origin/main:tools/post-result/post_result.py | python3 - gate --pr <pr>`. For a section PR, the gate wants a `plan-check` result and both simulated phones green on this exact head. It can't judge the plan check, so open its link, and see that the section issue has it too. Then check: the tip is the one reviewed, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Add the PR to the merge queue with gh pr merge <pr> --auto --match-head-commit <full sha>. Until required checks are turned on in the ruleset, merge with gh pr merge <pr> --squash --match-head-commit <full sha>.
+15. Merge to main. Run python3 tools/post-result/post_result.py gate --pr <pr> from main's copy, not from the PR's branch, because a part PR can change the gate. The command for that is `git fetch origin main && git show origin/main:tools/post-result/post_result.py | python3 - gate --pr <pr>`. For a section PR, the gate wants a `plan-check` result and both simulated phones green on this exact head. It can't judge the plan check, so open its link, and see that the section issue has it too. Then check: the tip is the one reviewed, or the gate says that only main came in since, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Add the PR to the merge queue with gh pr merge <pr> --auto --match-head-commit <full sha>. Until required checks are turned on in the ruleset, merge with gh pr merge <pr> --squash --match-head-commit <full sha>.
 16a. Automatic speedups (Dec 25, 2026). After a section merges to main, tools/stage-metrics/stage_metrics.py measures stage times and opens a deduplicated speed-fix issue if a stage breaches budget. Zero Grok dependency.
 16b. Speed-fix proof (Dec 25, 2026). A speed-fix issue says: there's a 10x speedup in here, find it, prove it with the benchmark. The seat that takes it benchmarks the base commit and the PR head with tools/stage-metrics/bench.py (median of at least 3 runs, same command both times) and posts the proof comment from bench.py compare. Before merging a speed-fix PR, the gate must show the proof on the current head, a faster after median, and every CI check green. A speed-fix PR without that proof does not merge.
 16. Never merge into release. main into release is Skyy only.
 17. If every seat is out of limits, stop. Leave PRs open. Nothing merges while nobody can check.
 4. Route checks. When a PR into main is ready, a free seat other than the builder takes each check role: critic, shield, probe, and compliance when needed. A risky section-to-main PR needs two checker seats, and the company rule below.
 5. Route failures. A failed check or a fail result goes to the fix-round skill, back to the seat that built the part.
-6. Merge to main. Run the gate command from main's copy, as in step 15. For a section PR, open the plan check it links, and see that both simulated phones are green on this exact head. Then check: the tip is the one reviewed, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Then merge with `gh pr merge <pr> --squash --match-head-commit <full sha>`.
+6. Merge to main. Run the gate command from main's copy, as in step 15. For a section PR, open the plan check it links, and see that both simulated phones are green on this exact head. Then check: the tip is the one reviewed, or the gate says that only main came in since, every required check is green on it, the files changed are the ones expected, and the diff does what the PR says. Then merge with `gh pr merge <pr> --squash --match-head-commit <full sha>`.
 7. Never merge into release. main into release is Skyy only.
 8. If every seat is out of limits, stop. Leave PRs open. Nothing merges while nobody can check.
 
@@ -85,7 +85,7 @@ PR #48 (section/accounts into main), builder seat gpt-2: gate says ready on head
 - No part is labeled ready while one of its blocked-by issues is still open.
 - PARTS.md and the sub-issues and blocked-by links agree.
 - No section branch older than 2 days is left without evaluation.
-- No section PR merged into main without green required checks and passing role results on its exact head.
+- No section PR merged into main without green required checks on its exact head, and passing role results that count there.
 - No merge into release was made by a seat.
 
 ## Seats, providers and models
@@ -147,7 +147,7 @@ python3 tools/post-result/post_result.py result --pr <pr> --role orchestrator --
 
 Add `--final` when this is the big final pass on the section-to-main PR.
 The result always names the model used, so anyone can check it.
-The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head.
+The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head. If only main came in, a posted result still counts, and the script says so.
 It refuses a check from the seat that built the PR. On a normal PR, it refuses a check that used the builder's model.
 Use `--dry-run` to check without posting.
 A result counts only for the SHA it names. A new push needs a new result.

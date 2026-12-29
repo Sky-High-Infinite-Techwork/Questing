@@ -101,7 +101,7 @@ python3 tools/post-result/post_result.py result --pr <pr> --role feature-video -
 
 Add `--final` when this is the big final pass on the section-to-main PR.
 The result always names the model used, so anyone can check it.
-The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head.
+The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head. If only main came in, a posted result still counts, and the script says so.
 It refuses a check from the seat that built the PR. On a normal PR, it refuses a check that used the builder's model.
 Use `--dry-run` to check without posting.
 A result counts only for the SHA it names. A new push needs a new result.

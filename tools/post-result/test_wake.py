@@ -77,6 +77,8 @@ class Board:
             return [{"number": n} for n in self.paused]
         if "/check-runs" in path:
             return {"total_count": len(self.checks), "check_runs": self.checks}
+        if path.endswith("/commits/" + self.pull["head"]["sha"]):  # an ordinary commit, not a merge
+            return {"parents": [{"sha": "e" * 40}]}
         if "/issues/5/comments" in path:
             return self.claims
         if path.endswith("/issues/5"):

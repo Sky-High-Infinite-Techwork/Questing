@@ -2,7 +2,7 @@
 
 Post a lease or a tip-bound role result on a Questing pull request, or check if a tip is ready.
 
-Any seat can run it from a normal terminal: a Grok, Claude or GPT agent, or a person. It needs Python 3 and a GitHub login, from `gh auth login` or GH_TOKEN. It uses only the Python standard library. It never prints the token.
+Any seat can run it from a normal terminal: a Grok, Claude or GPT agent, or a person. It needs Python 3 and a GitHub login, from `gh auth login` or GH_TOKEN. It uses only the Python standard library, and git 2.38 or newer to tell whether an older result still counts. It never prints the token.
 
 ## Who counts
 
@@ -125,7 +125,7 @@ On a section PR into main, a seat other than the builder also records that the s
 python3 tools/post-result/post_result.py result --pr 28 --role plan-check --sha <40-char sha> --seat dot --provider gpt --model <model> --verdict pass --notes "Plan check: https://github.com/SkyyPlayz/Questing-Ops/pull/7#issuecomment-1"
 ```
 
-The `Plan check:` line must hold the link to the comment or review on the plan's PR in Questing-Ops, or the pass is not posted and does not count. Like every result, it counts only for its own commit, so post it again after a push. One seat is enough, on a risky PR too. This repo is public, so give the link and nothing from the plan. To ask another seat for it, add `plan-check` to `--roles` in `wake.py`.
+The `Plan check:` line must hold the link to the comment or review on the plan's PR in Questing-Ops, or the pass is not posted and does not count. Like every check result, it counts for its own commit, and after a clean merge of main. After any other push, post it again. One seat is enough, on a risky PR too. This repo is public, so give the link and nothing from the plan. To ask another seat for it, add `plan-check` to `--roles` in `wake.py`.
 
 On a PR into main that changes `.github/workflows/phone-journeys.yml`, a seat other than the builder also records that the changed phone run is still honest. GitHub runs the PR's own copy of that file, so two green phones don't prove it alone. Read the diff, and see that both phones still open the app and can still fail. Then take the `phone-check` lease and post:
 
@@ -151,14 +151,14 @@ Add `--dry-run` to check and print without posting.
 
 ## The gate check
 
-- On a PR into main, critic, shield and probe each need a pass on the current head from a seat other than the builder. Only a pass marked `Final: yes` counts, on a risky PR too, where both must be. It must also name a top model. The gate names each pass it left out, and why. A final probe pass also needs its four lines filled in, as above.
+- On a PR into main, critic, shield and probe each need a pass that counts on the current head, from a seat other than the builder. A pass from an older commit counts only when nothing but main came in since. See "When main comes in" below. Only a pass marked `Final: yes` counts, on a risky PR too, where both must be. It must also name a top model. The gate names each pass it left out, and why. A final probe pass also needs its four lines filled in, as above.
 - A risky PR into main needs two final passes per role, from two different seats. A seat that passes twice counts once. At least one passing reviewer must be from a different company than the builder, or a human. When several companies built parts of a PR, which is usual for a section, the reviewers together must cover every part that way: a fresh GPT seat covers what Claude built, and a fresh Claude seat covers what GPT built. Two reviewers from one company never cover that company's own part. The gate names what is not covered yet.
 - A PR into a section branch needs no role results. The gate reads its checks instead: every check on the head must be finished and passing, and `soft-checks` or `full-checks` must be one of them. A fail result on the head still blocks.
 - A compliance fail blocks. A missing compliance result does not.
-- A section PR into main (only a branch whose name starts with `section/` counts as one) also needs one `plan-check` pass on the current head. **This proves only that a trusted seat recorded it.** The gate can't open the link or judge the plan. It never takes the proof from the PR's text. A pass that used the builder's model doesn't count here, on a risky PR too, unless it says why no other company could do it.
+- A section PR into main (only a branch whose name starts with `section/` counts as one) also needs one `plan-check` pass that counts on the current head. **This proves only that a trusted seat recorded it.** The gate can't open the link or judge the plan. It never takes the proof from the PR's text. A pass that used the builder's model doesn't count here, on a risky PR too, unless it says why no other company could do it.
 - A PR into main that needs the simulated phones is ready only when `phone-journeys-iphone` and `phone-journeys-android` both passed on the current head. Failed, cancelled, unfinished, skipped or missing is not a pass, and neither is a run on an older commit. Only runs of `phone-journeys.yml` that were started for this PR, on the base it has now, count. While another PR from the same branch is open, a run can't be told apart for sure, so it doesn't count. If a phone ran more than once on this commit, its newest run that was not skipped counts. A skip alone is never a pass, and nothing is ready while a run of that workflow is unfinished.
 - Which PRs into main need the phones is the same rule as in `phone-journeys.yml`: a section, unless only Markdown changed, and any other change to the app, the server, the shared code or the phone run itself. The gate works this out from the changed files with its own copy of the rule, and a test keeps the two the same. Other PRs don't wait for a phone, but a phone that started on one anyway must pass. Asking for the phones on PRs that are not sections is Claude's pick (Dec 27, 2026), not a yes from Skyy.
-- A PR into main that changes `phone-journeys.yml`, or has too many files for GitHub to list them all, also needs one `phone-check` pass on the current head. Like the plan check, it proves only that a trusted seat recorded it. A pass that used the builder's model doesn't count here, with the same exception.
+- A PR into main that changes `phone-journeys.yml`, or has too many files for GitHub to list them all, also needs one `phone-check` pass that counts on the current head. Like the plan check, it proves only that a trusted seat recorded it. A pass that used the builder's model doesn't count here, with the same exception.
 - If the gate says a phone did not run on this head, GitHub never started the workflow for this commit. That happens when a PR is pointed at another branch, has a merge conflict, has `[skip ci]` in its newest commit, comes from a fork and waits for approval, or was pushed during a GitHub outage. Fix the cause, then push a commit, or close and reopen the PR.
 - If it says a phone was skipped, the workflow ran but decided that this change doesn't need the phones. Look at its `phone-journeys-needed` job.
 - If it says a phone did not run for this PR on the base it has now, the commit's runs belong to another PR or an older base, or could. The workflow puts the PR's number and its base in each run's title. The gate counts a run only if the title is right, and it started after this PR last changed its base and while no other PR from the branch was open. Close any other PR from this branch, wait a minute, then close and reopen this PR to start a new run. A run from before the workflow had that title doesn't count either.
@@ -168,13 +168,34 @@ Add `--dry-run` to check and print without posting.
 - On a PR into main, the gate reads no other CI. The merger still checks by hand that every required check is green, that the files and the diff are the ones expected, that the plan check behind the link is real and matches what was built, and that the phone run covers the section's main paths with a signal and with none. The ready message lists these.
 - The gate does not ask for the test on a real phone. That comes once per batch of sections and before each release.
 
+## When main comes in
+
+Bringing main into a PR doesn't repeat its reviews (Skyy, Dec 28, 2026): "A merge of main into a PR doesn't reset its passes when the PR's own diff is unchanged. The full tests on the combined version still have to pass."
+
+A critic, shield, probe, compliance, plan-check or phone-check pass from an older commit still counts when all of this is true:
+
+- Every new commit since then is a merge of main, or a merge that brings such a merge in.
+- Each of those merges is exactly what git makes by itself. A conflict fixed by hand, or any extra change inside the merge commit, needs new reviews.
+- The PR's own diff against main is the same, with the lines around each change. Line numbers may move.
+
+So a new commit, a rebase or a force-push still needs new reviews. Other rules don't change:
+
+- Soft checks, full checks and the simulated phones have to pass on the new head. A benchmark proof has to be on the new head too.
+- Who may check stays the same: never the builder, two checkers from two companies on a risky PR, and top models only.
+- **A fail carries over too, and through any merge of main.** Only a commit of its own with the fix clears it. Then the fixed head gets new reviews.
+- A lease never carries over. A seat that is still checking when main comes in takes a new lease for the new head.
+
+The gate, `lease`, `result` and `wake.py` all go by this. They print each older result, whether it counts, and why not. In the gate, a result that carried over shows the commit it was posted on, like `pass final from 1234abcd`.
+
+GitHub's API can't show whether a merge commit holds a change of its own. So the script reads the history with git, in a temporary folder that it deletes. That happens only when the newest commit is a merge and an older commit has results. If git or GitHub can't show the history or a diff in full, passes don't carry over, and the script says why. If a fail may be among them, or a pass is missing, the gate isn't ready until the history can be read.
+
 ## The gate as a GitHub check
 
 `gate_check.py` runs the gate check on GitHub and posts the answer as the `review-gate` status on the PR's head. `.github/workflows/review-gate.yml` starts it, always from main's copy. It never runs code from a PR.
 
 It is a required check on `main`, so a PR into main can't merge until `review-gate` is green. It does not cover section branches. Run the gate check yourself before you queue a PR, as before.
 
-- **success**: the reviews are in on this exact commit, and the simulated phones passed if it needs them.
+- **success**: the reviews that count on this commit are in, and the simulated phones passed if it needs them.
 - **failure**: something is missing. The text says what.
 - **pending**: only on the merge queue's commit, while the full checks run. The reviews are read once more when they finish.
 - **error**: it could not read the PR or the job issue. That is never a pass.
@@ -217,12 +238,12 @@ The ask doesn't wait for `phone-journeys-iphone` and `phone-journeys-android`, s
 
 - **Both pass and the probe result is missing:** ask again with `--roles probe` and the same head and round. An ask for the probe alone waits for the phones.
 - **A phone fails for a reason that isn't the PR's:** prove that reason first. A rerun can help find the cause, but it never counts as a pass until the cause is proven. If the cause can't be proven, open a job, and hold the affected change until the cause is proven and the required checks pass. Once the cause is proven, a pass on the same head counts. Run it again only if the newest run isn't green. The reviews still count, so it needs no new ask and no new round.
-- **A phone fails because of the PR:** push the fix, then use `send --wait` with the new head and the next round. Reviews of the old head don't count for it.
+- **A phone fails because of the PR:** push the fix, then use `send --wait` with the new head and the next round. Reviews of the old head don't count for it, because the fix is a new commit.
 - A phone that has already failed or was cancelled stops the ask, so no review is spent on that head.
 
 - `--to` is dot, duet or grok. `--roles` is critic, shield and probe unless you say otherwise. `--details` adds what changed since the last round.
 - It refuses when a field is missing, the head moved, a check failed or is unfinished (a running phone is fine), the PR is a draft or does not go into main, pause-all is on, or that seat could not take the lease: it built the PR, nothing proves who did, or every place is taken. When that seat built only a part of a section, and another company built other parts, the ask names a fresh seat instead, like `dot-2`. A risky PR has two places for each role, so one other checker leaves room.
-- It refuses while the seat is still working on this head, and while an ask it wrote is waiting. It does not count asks written by hand, because a comment does not show whether it started anyone. So a seat asked by hand may get one extra ask, and the leases stop double work.
+- It refuses when the seat's results still count after main came in, while the seat is still working on this head, and while an ask it wrote is waiting. It does not count asks written by hand, because a comment does not show whether it started anyone. So a seat asked by hand may get one extra ask, and the leases stop double work.
 - An ask that led to no lease or result can be sent once more on the same head, with the same round. The script refuses any other round on a head it already asked that seat about, because only a new commit starts a new round. It counts as declined 5 minutes after the seat answers on the PR with only a comment that starts with its tag, like `[Dot]`. It counts as lost after 75 minutes, because by then the seat's hourly run missed it too. The second ask needs `--details`: say what is different now, because the same ask gets the same answer. After two asks with no lease or result it refuses, so nobody is asked over and over.
 - It can't see an answer posted anywhere else, like on the job's issue. That ask counts as lost after 75 minutes.
 - If the seat stopped after some of the roles, ask for the rest with `--roles`, 5 minutes after its last result.
@@ -241,6 +262,7 @@ Exit 0 means it has every role you asked for, is still working, or this tool ask
 
 ```
 python3 tools/post-result/test_post_result.py
+python3 tools/post-result/test_older_results.py
 python3 tools/post-result/test_wake.py
 python3 tools/post-result/test_gate_check.py
 ```
