@@ -266,13 +266,18 @@ The ask doesn't wait for `phone-journeys-iphone` and `phone-journeys-android`, s
 - **A phone fails because of the PR:** push the fix, then use `send --wait` with the new head and the next round. Reviews of the old head don't count for it, because the fix is a new commit.
 - A phone that has already failed or was cancelled stops the ask, so no review is spent on that head.
 
-- `--to` is dot, duet or grok. `--roles` is critic, shield and probe unless you say otherwise. `--details` adds what changed since the last round.
+- `--to` is a seat that a comment or a label can start: dot, duet or grok today. They come from `seats.json` (see "Who takes it next"). `--roles` is critic, shield and probe unless you say otherwise. `--details` adds what changed since the last round.
 - It refuses when a field is missing, the head moved, a check failed or is unfinished (a running phone is fine), the PR is a draft or does not go into main, pause-all is on, or that seat could not take the lease: it built the PR, nothing proves who did, or every place is taken. When that seat built only a part of a section, and another company built other parts, the ask names a fresh seat instead, like `dot-2`. A risky PR has two places for each role, so one other checker leaves room.
 - It refuses when the seat's results still count after main came in, while the seat is still working on this head, and while an ask it wrote is waiting. It does not count asks written by hand, because a comment does not show whether it started anyone. So a seat asked by hand may get one extra ask, and the leases stop double work.
 - An ask that led to no lease or result can be sent once more on the same head, with the same round. The script refuses any other round on a head it already asked that seat about, because only a new commit starts a new round. It counts as declined 5 minutes after the seat answers on the PR with only a comment that starts with its tag, like `[Dot]`. It counts as lost after 75 minutes, because by then the seat's hourly run missed it too. The second ask needs `--details`: say what is different now, because the same ask gets the same answer. After two asks with no lease or result it refuses, so nobody is asked over and over.
+- A refusal at the last round or after the second ask doesn't stop the review. It says that the PR still waits on review and who takes it next. Past round 6 the tool wakes nobody, and the next hourly run takes the review without an ask.
 - It can't see an answer posted anywhere else, like on the job's issue. That ask counts as lost after 75 minutes.
 - If the seat stopped after some of the roles, ask for the rest with `--roles`, 5 minutes after its last result.
-- If GitHub fails partway, it names the step. Run the same command again to finish it. For duet that may post the ask a second time, but only the label starts it.
+- If GitHub fails partway, it names the step. When the answer is unclear, run the same command again to finish it. When GitHub says no (like a 403), the same command would only be refused again, so it says who takes the review next.
+- duet starts on its label. If the ask went up and the label didn't, the same command within 5 minutes only adds the label, and posts no second ask.
+- `--out dot,grok` names seats that are out of usage now. They are not asked and not named as the next one. Usage is private, so the tool can't look it up.
+- It sends nothing, not even a missing label, to a seat that is out, is switched off in `seats.json`, or may not review this kind of work. It also sends nothing while every building seat is out.
+- Who is next is worked out for each role alone. A seat that finished the critic can still be named for the probe. The 2 hours before a role moves on run from the ask for that role, and only a lease or result for that role stops them. The most asks, two, still counts for the whole seat.
 - `--dry-run` runs every check and prints the ask.
 
 See if the seat really started:
@@ -281,7 +286,30 @@ See if the seat really started:
 python3 tools/post-result/wake.py status --pr 28 --to dot
 ```
 
-Exit 0 means it has every role you asked for, is still working, or this tool asked it under 5 minutes ago. An ask written by hand shows only once the seat has a lease. Exit 1 means do not wait for it, also when the seat answered with only a comment. Nothing starts by itself then: another seat that may do the check has to take it. Add `--roles` if you asked for fewer than three.
+Exit 0 means it has every role you asked for, is still working, or this tool asked it under 5 minutes ago. An ask written by hand shows only once the seat has a lease. Exit 1 means do not wait for it, also when the seat answered with only a comment. Nothing starts by itself then: another seat that may do the check has to take it, and the last line says which one is next. Add `--roles` if you asked for fewer than three.
+
+## Who takes it next
+
+`seats.json` is the one list of seats that reviews and fixes move along, in order. To add a seat or switch one off, change that file. Each seat has these settings:
+
+- `available`: off means the seat gets nothing.
+- `may_build`, `may_review`, `may_review_risky`: what it may do. Risky means what `Risky: yes` means on a PR.
+- `wake`: what starts it. `comment` or `label`, or `null` when somebody has to run it, like OpenRouter.
+- `label`: its wake label, if it has one.
+
+`hand_on_minutes` is how long work may wait for a seat before it moves to the next one. It is 2 hours. Nobody has to wait that long: a seat that has not started 5 minutes after a complete ask can be passed over at once.
+
+```
+python3 tools/post-result/seats.py review --built claude --risky --tried dot --out grok
+python3 tools/post-result/seats.py fix --failed duet
+python3 tools/post-result/seats.py fix --failed duet,dot --plan-by grok
+```
+
+- **A review** goes to the first seat on the list from a company that built none of it. If none is left, the builder's company reviews it on another model in a fresh session. On a risky PR, `wake.py` offers that only for the second place, once another company has the first. Until then a risky PR with nobody left goes to evaluation.
+- **A fix** that hit its limit goes to the next seat that builds. If that one fails too, a seat that is neither of them evaluates the work. It is ready again once that seat has written the plan. `--plan-by` is refused for a seat that failed the work, may not review risky work, or is not on the list. A finished plan still waits while every seat that builds is out.
+- **When every seat that builds is out**, all work pauses. A seat that only reviews never runs it alone.
+
+It only gives advice. The gate still decides which results count. The dispatcher and the gate don't read this list yet.
 
 ## Tests
 
@@ -289,5 +317,6 @@ Exit 0 means it has every role you asked for, is still working, or this tool ask
 python3 tools/post-result/test_post_result.py
 python3 tools/post-result/test_older_results.py
 python3 tools/post-result/test_wake.py
+python3 tools/post-result/test_seats.py
 python3 tools/post-result/test_gate_check.py
 ```
