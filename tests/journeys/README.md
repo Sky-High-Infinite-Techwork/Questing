@@ -117,4 +117,5 @@ export async function seed(db: Database): Promise<void> {
 
 1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" can point to GitHub's machine, but that is a guess until step 3 proves it.
 2. The pictures, the taps' report, and the server, relay and phone logs are at the bottom of the run's page for 14 days.
+   If the iPhone never got to its first tap, look in the log for "the phone during Maestro's first start". The run watches that start and writes down what the phone's home screen was doing while Maestro waited for it (issue 373, cause not proven yet). Copy that part to the issue.
 3. Find the cause. A rerun can help find the cause, but it never counts as a pass until the cause is proven. If the cause can't be proven, open a job, and hold the affected change until the cause is proven and the required checks pass. See "Fix the cause, not the symptom" in [START-HERE.md](../../START-HERE.md).

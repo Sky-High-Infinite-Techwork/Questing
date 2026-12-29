@@ -84,6 +84,52 @@ await test("a phone that answers in time is never looked at", async () => {
   assert.ok(!written.includes("no answer yet"));
 });
 
+await test("a look that hangs doesn't change when the answer was heard", async () => {
+  const hangs: Ask = async (program, ...words) => {
+    if (program === "sudo") await pause(400);
+    return mac(program, ...words);
+  };
+  const { ending, written } = await watched(async (say) => {
+    // The helper's own times, as in a trial where the home screen was frozen for 40 s.
+    say(`2026-12-29 21:38:39.240013+0000 Runner[7461:28825] request: POST /deviceInfo\n${asking}`);
+    await pause(100);
+    say('2026-12-29 21:39:22.122376+0000 Runner[7461:27946] Detected running apps: ["one"]\n');
+  }, hangs);
+  assert.match(ending, /said which apps are open after about 43 s/);
+  assert.match(written, /stuckHere/, "The look that was still going is kept.");
+});
+
+await test("without the helper's times, a hanging look still isn't counted", async () => {
+  const hangs: Ask = async (program, ...words) => {
+    if (program === "sudo") await pause(1500);
+    return mac(program, ...words);
+  };
+  const { ending } = await watched(async (say) => {
+    say(asking);
+    await pause(100);
+    say(lost);
+  }, hangs);
+  assert.match(ending, /gave up after about 0 s/);
+});
+
+await test("the home screen's log is asked for the time of the lookup only", async () => {
+  let asked: string[] = [];
+  await watched(
+    async (say) => {
+      say(`2026-12-29 21:36:26.630118+0000 Runner request: POST /deviceInfo\n${asking}`);
+      await pause(50);
+      say(`2026-12-29 21:37:40.781419+0000 Runner Detected running apps: []\n${lost}`);
+    },
+    (program, ...words) => {
+      if (program === "xcrun") asked = words;
+      return mac(program, ...words);
+    },
+  );
+  const at = (time: string) => `@${String(Math.round(Date.parse(time) / 1000))}`;
+  assert.equal(asked[asked.indexOf("--start") + 1], at("2026-12-29T21:35:56.630Z"));
+  assert.equal(asked[asked.indexOf("--end") + 1], at("2026-12-29T21:37:50.781Z"));
+});
+
 await test("a start that ends early says how far it got", async () => {
   assert.match((await watched(() => Promise.resolve())).ending, /never asked/);
   const { ending } = await watched((say) => {
@@ -100,7 +146,7 @@ await test("a look that goes wrong is written down and never thrown", async () =
     const watch = watchFirstStart("none", folder, { run: broken, firstLook: 0, check: 5 });
     appendFileSync(join(folder, "xctest_runner_1.log"), asking);
     await pause(50);
-    assert.match(await watch.stop(), /Watching the first start failed: Error: no such Mac/);
+    assert.match(await watch.stop(), /A look at the phone failed: Error: no such Mac/);
   } finally {
     rmSync(folder, { recursive: true });
   }

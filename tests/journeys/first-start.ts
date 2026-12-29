@@ -25,7 +25,7 @@ export type Ask = (program: string, ...words: string[]) => Promise<string>;
 
 const ask: Ask = async (program, ...words) => {
   try {
-    const options = { maxBuffer: 100_000_000, timeout: 120_000 };
+    const options = { maxBuffer: 100_000_000, timeout: 60_000 };
     return (await execute(program, words, options)).stdout;
   } catch (error) {
     return `${program} gave no answer: ${String(error).split("\n")[0] ?? ""}`;
@@ -35,6 +35,14 @@ const ask: Ask = async (program, ...words) => {
 /** Maestro's helper writes these on the phone just before it asks which apps are open, and just after. */
 const asking = "Getting device orientation";
 const answered = /Device orientation is|Detected running apps/;
+const gaveUp = "Failed to get list of active applications";
+
+/** When the helper wrote its first line with these words, by its own clock. */
+function timeOf(words: string, said: string): number | undefined {
+  const line = said.split("\n").find((each) => each.includes(words)) ?? "";
+  const [, day, time] = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d{3})\d*\+0000 /.exec(line) ?? [];
+  return day === undefined ? undefined : Date.parse(`${day}T${time ?? ""}Z`);
+}
 
 /** The Mac's load, its busiest programs, and the home screen, which is the one that has to answer. */
 function machine(load: string, programs: string): { board: string | undefined; lines: string[] } {
@@ -95,25 +103,50 @@ export function watchFirstStart(
     write(...mainThread(await run("sudo", "-n", "sample", board, "2", "-mayDie")));
   };
 
+  /** When the lookup began and ended, for the home screen's own log. */
+  let began = Date.now();
+  let ended: number | undefined;
+
   const watch = async (): Promise<string> => {
     while (!helper().includes(asking)) {
       if (stopping.signal.aborted) return "Maestro never asked the iPhone which apps are open.";
       await rest();
     }
     const since = Date.now();
+    began = since;
     let next = firstLook;
+    let looking: Promise<void> | undefined;
+    let problem = "";
     for (;;) {
-      const waited = Date.now() - since;
-      const seconds = `${String(Math.round(waited / 1000))} s`;
+      const now = Date.now();
       const said = helper();
-      if (said.includes("Failed to get list of active applications"))
-        return `The iPhone never said which apps are open. Maestro gave up after about ${seconds} (issue 373).`;
-      if (answered.test(said)) return `The iPhone said which apps are open after about ${seconds}.`;
-      if (stopping.signal.aborted)
-        return `Maestro stopped after about ${seconds}, before the iPhone said which apps are open.`;
-      if (waited >= next) {
-        await look(waited);
-        next = Date.now() - since + nextLook;
+      const isLost = said.includes(gaveUp);
+      const isOver = isLost || answered.test(said);
+      if (isOver || stopping.signal.aborted) {
+        // What the helper writes can reach the file late, so its own times are the ones to trust.
+        const asked = timeOf("request: POST /deviceInfo", said);
+        const heard = timeOf("Detected running apps", said);
+        const isTimed = isOver && asked !== undefined && heard !== undefined;
+        if (isTimed) began = asked;
+        ended = isTimed ? heard : now;
+        const seconds = `${String(Math.round((ended - began) / 1000))} s`;
+        // A look that is still going began before the answer, so it is worth having.
+        await looking;
+        if (isLost)
+          return `The iPhone never said which apps are open. Maestro gave up after about ${seconds} (issue 373).${problem}`;
+        if (isOver) return `The iPhone said which apps are open after about ${seconds}.${problem}`;
+        return `Maestro stopped after about ${seconds}, before the iPhone said which apps are open.${problem}`;
+      }
+      if (looking === undefined && now - since >= next) {
+        // Not waited for: a look can hang on a stuck home screen, and the answer must still be seen on time.
+        looking = look(now - since)
+          .catch((error: unknown) => {
+            problem = ` A look at the phone failed: ${String(error)}`;
+          })
+          .finally(() => {
+            looking = undefined;
+            next = Date.now() - since + nextLook;
+          });
       }
       await rest();
     }
@@ -131,9 +164,14 @@ export function watchFirstStart(
       return ending;
     },
     addPhoneLog: async () => {
+      // Only the time around the lookup. Maestro can take minutes more to end, and those lines say nothing.
+      const at = (time: number) => `@${String(Math.round(time / 1000))}`;
       const about =
-        'process == "SpringBoard" AND (messageType == error OR messageType == fault OR subsystem CONTAINS[c] "accessibility" OR eventMessage CONTAINS[c] "hang" OR eventMessage CONTAINS[c] "watchdog")';
-      const words = ["log", "show", "--last", "6m", "--style", "compact", "--predicate", about];
+        'process == "SpringBoard" AND (messageType == error OR messageType == fault OR subsystem CONTAINS[c] "accessibility")';
+      const from = at(began - 30_000);
+      const until = at((ended ?? Date.now()) + 10_000);
+      const words = ["log", "show", "--start", from, "--end", until, "--style", "compact"];
+      words.push("--predicate", about);
       const log = await run("xcrun", "simctl", "spawn", device, ...words);
       const lines = log.trimEnd().split("\n").slice(-150);
       write("\nwhat the home screen logged", ...lines.map((line) => line.slice(0, 260)));
