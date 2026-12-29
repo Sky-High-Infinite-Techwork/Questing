@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { firstStartFile } from "./first-start.ts";
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
 import { appId, type Phone } from "./phones.ts";
 import { differsBelow, type Pixels, readPng } from "./pixels.ts";
@@ -70,6 +71,11 @@ function reasonIn(report: string): string {
 
 /** Puts the end of Maestro's logs in the run's log, so nobody has to download anything to see them. */
 function printLogs(folder: string): void {
+  const firstStart = join(folder, firstStartFile);
+  if (existsSync(firstStart))
+    console.error(
+      `--- the phone during Maestro's first start\n${readFileSync(firstStart, "utf8")}`,
+    );
   for (const file of globSync("**/{report.xml,*.log}", { cwd: folder })) {
     const lines = readFileSync(join(folder, file), "utf8").trimEnd().split("\n");
     console.error(`--- the end of ${file}\n${lines.slice(-60).join("\n")}`);
@@ -178,14 +184,22 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
         rmSync(join(out, picture));
     };
     const start = async () => {
+      const watching = hasHelper ? undefined : phone.watchFirstStart?.(out);
+      const stopWatching = async (isGood: boolean) => {
+        if (watching === undefined) return;
+        console.info(await watching.stop());
+        if (!isGood) await watching.addPhoneLog();
+      };
       // Ends at once with an error when Maestro can't start or takes too long.
       const ending = await runMaestro(words, (line) => hideCodes(line, codes())).catch(
-        (cause: unknown) => {
+        async (cause: unknown) => {
+          await stopWatching(false);
           hideOwnCodes();
           printLogs(out);
           throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
         },
       );
+      await stopWatching(ending.status === 0);
       hideOwnCodes();
       return ending;
     };

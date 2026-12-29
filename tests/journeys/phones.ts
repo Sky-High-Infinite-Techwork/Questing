@@ -4,6 +4,7 @@ import { globSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { type FirstStart, watchFirstStart } from "./first-start.ts";
 import { relayPort } from "./relay.ts";
 
 /** The test app's id on both phones, from app/app.config.ts. */
@@ -40,6 +41,8 @@ export interface Phone {
   readonly log: () => string;
   /** What the phone says about the app stopping by itself. It never holds more than made-up people. */
   readonly whyAppStopped: () => string;
+  /** Writes down what the phone does while Maestro starts on it for the first time. Only the iPhone needs it. */
+  readonly watchFirstStart?: (folder: string) => FirstStart;
 }
 
 /** Runs one command. The first word is the program. */
@@ -105,6 +108,7 @@ export const phones = {
         // A crash report starts with what went wrong, and is far too long to print in full.
         return [...reports.map((report) => report.slice(0, 6000)), ...lines.slice(-100)].join("\n");
       },
+      watchFirstStart: (folder) => watchFirstStart(device, folder),
     };
   },
 

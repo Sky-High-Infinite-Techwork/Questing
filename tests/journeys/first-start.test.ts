@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { mock, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
+
+import { type Ask, firstStartFile, watchFirstStart } from "./first-start.ts";
+import { phoneTools } from "./phone-journey.ts";
+import { phones } from "./phones.ts";
+import { createRelay } from "./relay.ts";
+
+const asking = "Getting device orientation\n";
+const lost =
+  "testHttpServer : Failed to get list of active applications: Accessibility error kAXErrorIPCTimeout\nDetected running apps: []\nDevice orientation is 1\n";
+
+/** A Mac that is on, with a home screen that is stuck in its main thread. */
+const mac: Ask = (program, ...words) => {
+  const [first = ""] = words;
+  if (program === "sysctl") return Promise.resolve("{ 312.40 200.10 90.00 }\n");
+  if (program === "ps")
+    return Promise.resolve(
+      "  77 98.0 R /usr/libexec/mds\n 4321  0.1 S /Runtimes/iOS.simruntime/SpringBoard.app/SpringBoard\n",
+    );
+  if (program === "sudo")
+    return Promise.resolve(
+      [
+        `Analysis of sampling ${words[2] ?? ""}`,
+        "Call graph:",
+        "    845 Thread_1   DispatchQueue_1: com.apple.main-thread  (serial)",
+        "    + 845 stuckHere  (in SpringBoard)",
+        "    845 Thread_2",
+        "    + 845 somethingElse  (in SpringBoard)",
+      ].join("\n"),
+    );
+  return Promise.resolve(first === "simctl" ? "the home screen's own words\n" : "");
+};
+
+async function watched(work: (say: (words: string) => void) => Promise<void>, run = mac) {
+  const folder = mkdtempSync(join(tmpdir(), "first-start-"));
+  try {
+    const watch = watchFirstStart("none", folder, { run, firstLook: 40, nextLook: 40, check: 5 });
+    mkdirSync(join(folder, "deep"));
+    await work((words) => {
+      appendFileSync(join(folder, "deep", "xctest_runner_1.log"), words);
+    });
+    const ending = await watch.stop();
+    await watch.addPhoneLog();
+    return { ending, written: readFileSync(join(folder, firstStartFile), "utf8") };
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+}
+
+await test("a phone that never answers leaves behind what its home screen was doing", async () => {
+  const { ending, written } = await watched(async (say) => {
+    say(asking);
+    await pause(200);
+    say(lost);
+  });
+  assert.match(ending, /never said which apps are open.*issue 373/);
+  assert.match(written, /no answer yet after/);
+  assert.match(written, /load \{ 312\.40/);
+  assert.match(written, /home screen: 4321 {2}0\.1 S/);
+  assert.match(written, /main-thread[^\n]*\n {4}\+ 845 stuckHere/);
+  assert.ok(!written.includes("somethingElse"), "Only the main thread is worth reading.");
+  assert.match(written, /what the home screen logged\nthe home screen's own words/);
+});
+
+await test("a phone that answers in time is never looked at", async () => {
+  const { ending, written } = await watched(async (say) => {
+    say(`${asking}Detected running apps: ["one"]\n`);
+    await pause(100);
+  });
+  assert.match(ending, /said which apps are open after about 0 s/);
+  assert.ok(!written.includes("no answer yet"));
+});
+
+await test("a start that ends early says how far it got", async () => {
+  assert.match((await watched(() => Promise.resolve())).ending, /never asked/);
+  const { ending } = await watched((say) => {
+    say(asking);
+    return Promise.resolve();
+  });
+  assert.match(ending, /Maestro stopped after about 0 s/);
+});
+
+await test("a look that goes wrong is written down and never thrown", async () => {
+  const broken = () => Promise.reject(new Error("no such Mac"));
+  const folder = mkdtempSync(join(tmpdir(), "first-start-"));
+  try {
+    const watch = watchFirstStart("none", folder, { run: broken, firstLook: 0, check: 5 });
+    appendFileSync(join(folder, "xctest_runner_1.log"), asking);
+    await pause(50);
+    assert.match(await watch.stop(), /Watching the first start failed: Error: no such Mac/);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+await test("a lost phone still fails the journey, is started only once, and shows why in the log", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "first-start-"));
+  const path = process.env.PATH ?? "";
+  let printed = "";
+  const kept = (["info", "error"] as const).map((kind) =>
+    mock.method(console, kind, (words: string) => (printed += `${words}\n`)),
+  );
+  let watches = 0;
+  try {
+    // Maestro as it was in the failed runs: its helper asks, hears nothing, and gives up.
+    const standIn = `#!${process.execPath}
+      const fs = require("node:fs");
+      const out = process.argv[process.argv.indexOf("--test-output-dir") + 1];
+      const log = require("node:path").join(out, "xctest_runner_1.log");
+      fs.appendFileSync(${JSON.stringify(join(folder, "starts"))}, "x");
+      fs.writeFileSync(log, ${JSON.stringify(asking)});
+      setTimeout(() => {
+        fs.appendFileSync(log, ${JSON.stringify(lost)});
+        process.exitCode = 1;
+      }, 300);`;
+    writeFileSync(join(folder, "maestro"), standIn);
+    chmodSync(join(folder, "maestro"), 0o755);
+    process.env.PATH = `${folder}${delimiter}${path}`;
+    const { taps } = phoneTools({
+      device: "none",
+      phone: {
+        ...phones.iphone("none", "none"),
+        commitInApp: () => undefined,
+        watchFirstStart: (out) => {
+          watches += 1;
+          return watchFirstStart("none", out, { run: mac, firstLook: 40, nextLook: 40, check: 5 });
+        },
+      },
+      world: {
+        serverUrl: "",
+        databaseUrl: "",
+        textsFile: join(folder, "texts"),
+        serverLog: () => "",
+        stop: () => undefined,
+      },
+      relay: createRelay("http://127.0.0.1:1", 1),
+      proof: folder,
+    });
+    await assert.rejects(taps("smoke/tabs.yaml"), /smoke\/tabs\.yaml failed/);
+    assert.equal(readFileSync(join(folder, "starts"), "utf8"), "x");
+    assert.match(printed, /never said which apps are open/);
+    assert.match(printed, /stuckHere/);
+    assert.match(printed, /the home screen's own words/);
+    // Only the first start loses the phone, so later ones aren't watched.
+    await assert.rejects(taps("smoke/tabs.yaml"), /failed/);
+    assert.equal(watches, 1);
+  } finally {
+    for (const { mock: spy } of kept) spy.restore();
+    process.env.PATH = path;
+    rmSync(folder, { recursive: true });
+  }
+});
