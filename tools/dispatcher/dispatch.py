@@ -227,7 +227,7 @@ def claim_owner(labels):
 def stuck_claim(issue, now):
     """Release a bot claim idle for 2 hours. Never a person's claim, and never a job waiting on a check."""
     labels = set(issue.get("labels") or [])
-    if "claimed" not in labels or "who:human" in labels or "review" in labels:
+    if "claimed" not in labels or "who:human" in labels or "review" in labels or "blocked" in labels:
         return None
     updated = issue.get("updated_at") or ""
     age = minutes_since(pr.parse_time(updated), now)
@@ -377,8 +377,63 @@ def paused(repo, token):
         return True
 
 
+def issue_labels(issue):
+    labels = []
+    for label in issue.get("labels") or []:
+        name = label if isinstance(label, str) else (label.get("name") if isinstance(label, dict) else None)
+        if name:
+            labels.append(name)
+    return labels
+
+
+def recent_seat_activity(comments, now):
+    """True when a trusted comment other than our own release is newer than the stuck limit."""
+    for comment in comments or []:
+        if not pr.trusted(comment):
+            continue
+        body = comment.get("body") or ""
+        if body.startswith("<!-- questing-release"):
+            continue
+        at = pr.parse_time(comment.get("created_at"))
+        if at and minutes_since(at, now) < STUCK_MINUTES:
+            return True
+    return False
+
+
+def release_still_current(repo, token, number, seen_labels, action, now):
+    """Re-read pause, the issue and its comments. False means do not write."""
+    if paused(repo, token):
+        return False
+    try:
+        issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
+        comments = pr.list_comments(repo, number, token)
+    except pr.Refused:
+        return False
+    if not isinstance(issue, dict):
+        return False
+    labels = issue_labels(issue)
+    if "claimed" not in labels or "who:human" in labels or "review" in labels or "blocked" in labels:
+        return False
+    if claim_owner(labels) != claim_owner(seen_labels):
+        return False
+    if action.get("retry"):
+        release = release_comment(comments)
+        if not release:
+            return False
+        released_at = pr.parse_time(release.get("created_at"))
+        later = [c for c in comments
+                 if released_at and pr.parse_time(c.get("created_at")) and pr.parse_time(c.get("created_at")) > released_at]
+        return not claim_changed_after(comments, (), release) and not recent_seat_activity(later, now)
+    age = minutes_since(pr.parse_time(issue.get("updated_at")), now)
+    if age is None or age < STUCK_MINUTES:
+        return False
+    return not recent_seat_activity(comments, now)
+
+
 def finish_release(repo, token, number, labels, action):
     """Clear the stuck claim. Safe to call again if an earlier try stopped halfway."""
+    if not release_still_current(repo, token, number, labels, action, datetime.now(timezone.utc)):
+        raise pr.Refused("the claim changed before the release. Nothing was posted.")
     comments = pr.list_comments(repo, number, token)
     try:
         events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, number), token)
@@ -478,7 +533,7 @@ def main(argv=None):
                 # Without the label history, a new claim can look like an unfinished release.
                 continue
             if unfinished_release(labels, comments, events) and not job_pr_active(pulls, {}, issue.get("number"), now):
-                action = {"next": None}
+                action = {"next": None, "retry": True}
             else:
                 continue
         try:

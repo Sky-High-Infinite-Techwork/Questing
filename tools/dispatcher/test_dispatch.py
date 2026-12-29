@@ -234,6 +234,12 @@ class FakeGitHub:
         if path.endswith("/issues/389"):
             return {"number": 389, "body": "", "labels": [{"name": "claimed"}, {"name": "orch:grok"}],
                     "state": "open"}
+        if "/issues/" in path and path.rsplit("/", 1)[-1].isdigit() and "/comments" not in path and "/events" not in path:
+            number = int(path.rsplit("/", 1)[-1])
+            issue = next((item for item in self.issues if item.get("number") == number), {"number": number, "body": ""})
+            labels = self.labels.get(number, [lb.get("name") for lb in issue.get("labels") or [] if isinstance(lb, dict)])
+            return dict(issue, labels=[{"name": name} for name in labels], state="open",
+                        updated_at=issue.get("updated_at") or self.updated)
         if "/check-runs" in path:
             return self.checks
         if path.endswith("/contents/STATUS.md"):
@@ -462,6 +468,63 @@ class MainTests(unittest.TestCase):
         dispatch.main([])
         self.assertIn("claimed", self.fake.labels[389])
         self.assertIn("orch:grok", self.fake.labels[389])
+
+    def test_a_release_stops_when_the_claim_changes_during_the_read(self):
+        def start():
+            self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
+                                 "updated_at": stamp(180), "body": ""}]
+            self.fake.labels[12] = ["claimed", "orch:dot"]
+
+        start()
+        old = self.fake.comments_for
+        def checkin(repo, number, token):
+            self.fake.comments[12] = [{"id": 7, "author_association": "MEMBER",
+                                       "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                       "body": "[dot] Check-in: still working"}]
+            return old(repo, number, token)
+        dispatch.pr.list_comments = checkin
+        dispatch.main([])
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
+        self.assertEqual(self.fake.writes, [])
+
+        self.fake = FakeGitHub()
+        dispatch.pr.api = self.fake.api
+        dispatch.pr.list_comments = self.fake.comments_for
+        dispatch.pr.post_comment = self.fake.post
+        start()
+        def pause_now(repo, number, token):
+            self.fake.paused = [9]
+            return self.fake.comments_for(repo, number, token)
+        dispatch.pr.list_comments = pause_now
+        dispatch.main([])
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
+        self.assertEqual(self.fake.writes, [])
+
+        self.fake = FakeGitHub()
+        dispatch.pr.api = self.fake.api
+        dispatch.pr.post_comment = self.fake.post
+        start()
+        def human_now(repo, number, token):
+            self.fake.labels[12] = ["claimed", "orch:dot", "who:human"]
+            self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
+            return self.fake.comments_for(repo, number, token)
+        dispatch.pr.list_comments = human_now
+        dispatch.main([])
+        self.assertIn("claimed", self.fake.labels[12])
+        self.assertIn("who:human", self.fake.labels[12])
+        self.assertNotIn("ready", self.fake.labels[12])
+        self.assertEqual(self.fake.writes, [])
+
+        self.fake = FakeGitHub()
+        dispatch.pr.api = self.fake.api
+        dispatch.pr.list_comments = self.fake.comments_for
+        dispatch.pr.post_comment = self.fake.post
+        self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}, {"name": "blocked"}],
+                             "updated_at": stamp(180), "body": ""}]
+        self.fake.labels[12] = ["claimed", "orch:dot", "blocked"]
+        dispatch.main([])
+        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "blocked"])
+        self.assertEqual(self.fake.writes, [])
 
     def test_main_posts_through_the_real_wake_send(self):
         dispatch.wake.do_send = self.old_send
