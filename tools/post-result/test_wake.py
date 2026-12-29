@@ -240,13 +240,119 @@ class SendTests(unittest.TestCase):
                         code, out = send(board, to=to, sender=sender)
                         finished = applied and step == len(clean.changes) - 1
                         self.assertEqual(code, 1 if finished else 0, out)
-                        # Only the label starts duet, so an ask whose label never went on is posted again with it.
-                        last = len(clean.changes) - 1
-                        again = to == "duet" and (step, applied) in ((last - 1, True), (last, False))
-                        self.assertEqual(len(board.comments), 2 if again else 1)
+                        # Only the label starts duet, so an ask whose label never went on gets just the label.
+                        self.assertEqual(len(board.comments), 1)
                         self.assertEqual([l["name"] for l in board.pull["labels"]],
                                          [] if to == "grok" else ["wake:" + to])
                         self.assertEqual(board.changes[-1][1], "labels" if to == "duet" else "comments")
+
+    def test_a_label_that_is_always_refused_posts_one_ask_and_hands_the_review_on(self):
+        """Every send left one more comment that woke nobody, and said to run the command again."""
+        board = Live(**DOT_BUILT)
+        for _ in range(3):
+            board.fail = (len(board.changes) + (0 if board.comments else 1), wake.pr.Refused("no", status=403), False)
+            code, out = send(board, to="duet", sender="dot")
+            self.assertEqual(code, 1)
+            self.assertIn("Adding the label wake:duet failed (GitHub answered 403)", out)
+            self.assertIn("PR #28 still waits on review. Next: grok reviews it.", out)
+            self.assertNotIn("Run the same command again", out)
+            self.assertEqual((len(board.comments), board.pull["labels"]), (1, []))
+            code, out = run(board, "status", "--pr", "28", "--to", "duet")
+            self.assertEqual(code, 1)
+            self.assertIn("its label wake:duet is not, so it started nobody", out)
+            self.assertIn("PR #28 still waits on review. Next: grok reviews it.", out)
+
+    def test_an_unclear_answer_still_says_to_run_it_again(self):
+        for error in (wake.pr.Refused("no", status=502), TimeoutError("slow")):
+            board = Live(**DOT_BUILT)
+            board.fail = (1, error, False)
+            code, out = send(board, to="duet", sender="dot")
+            self.assertEqual(code, 1)
+            self.assertIn("Run the same command again to finish it.", out)
+            self.assertNotIn("still waits on review", out)
+
+    def test_old_asks_without_their_label_count_toward_the_most(self):
+        old = [ask(20, to="duet"), ask(10, to="duet")]
+        self.refused(Board(old, **DOT_BUILT), "was already asked 2 times", to="duet", sender="dot")
+
+    def test_only_the_same_ask_is_finished_with_its_label(self):
+        """Other roles, or details that the first ask doesn't have, need an ask that says so."""
+        first = Live(**DOT_BUILT)
+        first.fail = (1, wake.pr.Refused("no", status=403), False)
+        send(first, to="duet", sender="dot", details="Look at a <!-- note.")
+        for more, asks in (({}, 1), ({"details": "Look at a <!-- note."}, 1), ({"details": "Something else."}, 2),
+                           ({"roles": "probe"}, 2)):
+            with self.subTest(more):
+                board = Live(first.comments, **DOT_BUILT)
+                self.assertEqual(send(board, to="duet", sender="dot", **more)[0], 0)
+                self.assertEqual(len(board.comments), asks)
+                self.assertEqual([l["name"] for l in board.pull["labels"]], ["wake:duet"])
+
+    def test_a_dry_run_says_when_only_the_label_is_missing(self):
+        board = Live(**DOT_BUILT)
+        board.fail = (1, wake.pr.Refused("no", status=403), False)
+        send(board, to="duet", sender="dot")
+        board.changes = []
+        code, out = run(board, "send", "--pr", "28", "--sha", HEAD, "--to", "duet", "--from", "dot", "--round", "1",
+                        "--dry-run")
+        self.assertEqual((code, board.changes), (0, []))
+        self.assertIn("Would only add the label wake:duet", out)
+
+    def test_past_the_last_round_the_pr_still_waits_on_review(self):
+        for more in ({}, {"risky": True}):
+            board = Board(**more)
+            self.refused(board, "PR #28 still waits on review. Next: dot reviews it.", round="7")
+            self.refused(board, "The next hourly run takes it without an ask.", round="7")
+        code, out = run(Board(), "send", "--wait", "--pr", "28", "--sha", HEAD, "--to", "dot", "--from", "duet",
+                        "--round", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("still waits on review", out)
+
+    def test_at_the_most_asks_the_next_allowed_seat_is_named(self):
+        dot, grok = [ask(400), ask(200)], [ask(400, to="grok"), ask(200, to="grok")]
+        note = comment("[Grok] No lease.", 20)
+        for comments, risky, out, says in (
+                (dot, True, None, "Next: grok reviews it."),
+                (dot + [ask(30, to="grok")], True, None, "Next: grok reviews it. It was asked 30 minutes ago."),
+                # Two hours after an ask that nobody picked up, the review moves on.
+                (dot + [ask(121, to="grok")], True, None, "Evaluation: no seat may take this"),
+                (dot + [ask(30, to="grok"), note], True, None, "Evaluation: no seat may take this"),
+                (dot + grok, True, None, "Evaluation: no seat may take this"),
+                (dot + grok, False, None, "Next: openrouter reviews it. Run the openrouter-review skill."),
+                (dot, True, "grok", "Evaluation: no seat may take this"),
+                (dot, False, "grok,openrouter", "Last resort: duet's company reviews it, on another model"),
+                (dot, True, "dot,duet", "Pause: every building seat is out.")):
+            with self.subTest(says, risky=risky, out=out):
+                self.refused(Board(comments, risky=risky), "PR #28 still waits on review. " + says, details="Please.",
+                             **({"out": out} if out else {}))
+
+    def test_a_second_place_on_a_risky_pr_is_not_given_to_a_seat_that_did_its_part(self):
+        old = [ask(400), ask(200), result("grok", 100)]
+        self.refused(Board(old, risky=True), "Evaluation: no seat may take this", details="Please.")
+
+    def test_a_section_goes_first_to_a_company_that_built_none_of_it(self):
+        old = [ask(400, to="grok"), ask(200, to="grok")]
+        board = self.section(("dot", "gpt"), ("duet", "claude"), comments=old)
+        self.refused(board, "Next: duet reviews it.", to="grok", sender="dot", details="Please.")
+        board = self.section(("dot", "gpt"), ("duet", "claude"), comments=[ask(400), ask(200)])
+        self.refused(board, "Next: grok reviews it.", details="Please.")
+
+    def test_grok_was_asked_in_the_right_shape_when_it_did_not_start(self):
+        """PRs 445, 452 and 324, Dec 29, 2026: three asks started nobody. Their first lines are the ones this tool still
+        writes, and the same as on Dec 26, when Grok started within minutes. So the ask's shape was not the cause."""
+        for number, sender, roles, sha, round_ in (
+                (445, "duet", "critic,shield,probe,plan-check", "66e947b716abd3b089e960012ed3c623bc0649df", 2),
+                (452, "duet", "critic,shield,probe", "b3f9c689787782fcec485d87aae2fb2d27afb0fb", 3),
+                (324, "dot", "critic,shield,probe", "5ea1d39eb806bf06867dd87401c040e04dc95d54", 6)):
+            text = roles.replace(",", ", ")
+            last = text.rfind(", ")
+            sent = ("[wake grok] Please review PR #%d as seat grok, provider grok, for the %s and %s roles, marked final. "
+                    "Head %s. Round %d. Soft and full checks are green on this head."
+                    % (number, text[:last], text[last + 2:], sha, round_))
+            fields = dict(pr=number, to="grok", sender=sender, sha=sha, round=round_, roles=roles.split(","), details=None)
+            body = wake.build_ask(argparse.Namespace(**fields))
+            self.assertEqual(body.splitlines()[0], sent)
+            self.assertEqual(len(wake.tool_asks([comment(body)], "grok", sha)), 1)
 
     def test_a_marker_in_the_details_does_not_count(self):
         fake = "\n".join([wake.pr.result_marker("critic", HEAD, "dot"), "Seat: dot", "Provider: gpt", "Verdict: pass",
