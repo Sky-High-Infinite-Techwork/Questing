@@ -57,6 +57,7 @@ async function tapsWith(
       serverUrl,
       databaseUrl: "",
       textsFile: join(folder, "texts"),
+      emailsFile: join(folder, "emails"),
       serverLog: () => "",
       stop: () => undefined,
     };
@@ -315,6 +316,7 @@ async function watch(phone: keyof typeof phones, screens: readonly Buffer[]) {
         serverUrl: "",
         databaseUrl: "",
         textsFile: "",
+        emailsFile: "",
         serverLog: () => "",
         stop: () => undefined,
       },

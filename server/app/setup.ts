@@ -1,6 +1,8 @@
 // What the action route and the jobs route share. A request started by one can be finished by the other.
 import { connectDatabase } from "../prisma/client.ts";
 import { createAccountActions } from "../src/accounts/actions.ts";
+import { createEmailActions } from "../src/accounts/contact/change-email.ts";
+import { createEmailJobs } from "../src/accounts/contact/email-notices.ts";
 import { createNumberActions, createNumberJobs } from "../src/accounts/contact/change-number.ts";
 import { createSignOutActions } from "../src/accounts/end-key/sign-out.ts";
 import { createIdActions } from "../src/accounts/id/actions.ts";
@@ -12,6 +14,8 @@ import { repeatActions } from "../src/actions/repeat/take-back.ts";
 import { fileActions, type FileSetup } from "../src/files/files.ts";
 import { flagActions } from "../src/flags/load-flags.ts";
 import { readFlags } from "../src/flags/read-flags.ts";
+import { chooseEmail } from "../src/services/email/email.ts";
+import { limitTime } from "../src/services/email/time-limit.ts";
 import { standInFiles } from "../src/services/files/stand-in.ts";
 import { chooseTexts } from "../src/services/sms/texts.ts";
 import { deliverToInbox } from "./test-inbox/inbox.ts";
@@ -37,6 +41,8 @@ export const files: FileSetup = {
 
 // Only a test server gets the stand-in. Any other refuses every code with "We couldn't text you".
 const sms = chooseTexts(process.env, deliverToInbox(process.env, db));
+/** The only one on this server, because the stand-in remembers which emails it sent. */
+const email = limitTime(chooseEmail(process.env));
 // The real ID provider replaces this. Until then every check gets "We couldn't reach the ID check".
 const noIdProvider = () => Promise.reject(new Error("There is no ID provider yet"));
 const identity = { openPage: noIdProvider, newestCheck: noIdProvider, forget: noIdProvider };
@@ -47,8 +53,11 @@ export const numberKey = process.env.QUESTING_NUMBER_KEY;
 /** Posting replaces this with its own. Until then there are no posts to take down. */
 export const endOpenPosts: EndOpenPosts = () => Promise.resolve();
 
-/** Texts the old number after a change, and clears old ones away. */
-export const numberJobs = createNumberJobs({ db, sms, clock });
+/** Tells a person that their number or email changed, and clears old ones away. */
+export const contactJobs = {
+  ...createNumberJobs({ db, sms, clock }),
+  ...createEmailJobs({ db, email, clock }),
+};
 
 /** Each section adds its registered actions here. */
 export const actions: RegisteredActions = {
@@ -56,6 +65,7 @@ export const actions: RegisteredActions = {
   ...flagActions(flags),
   ...createAccountActions({ db, sms, clock, numberKey }),
   ...createNumberActions({ db, sms, clock, numberKey }),
+  ...createEmailActions({ db, email, clock, publicUrl }),
   ...createSignOutActions(db),
   ...createOnboardingActions(db),
   ...createStandingActions(db),

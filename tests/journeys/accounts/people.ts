@@ -69,7 +69,11 @@ export async function assertNothingLeaked(
 ): Promise<void> {
   const texts = textsIn(world.textsFile);
   const saved = await withDatabase(world.databaseUrl, async (db) =>
-    JSON.stringify([await db.loginCode.findMany(), await db.session.findMany()]),
+    JSON.stringify([
+      await db.loginCode.findMany(),
+      await db.session.findMany(),
+      await db.emailLink.findMany(),
+    ]),
   );
   const log = world.serverLog();
   for (const text of texts) {
@@ -82,7 +86,7 @@ export async function assertNothingLeaked(
     assert.ok(!log.includes(text.phone.slice(-10)), "The server printed a phone number.");
   }
   for (const token of tokens) {
-    assert.ok(!log.includes(token), "The server printed a session token.");
-    assert.ok(!saved.includes(token), "The database holds a session token as it was given.");
+    assert.ok(!log.includes(token), "The server printed a token.");
+    assert.ok(!saved.includes(token), "The database holds a token as it was given.");
   }
 }

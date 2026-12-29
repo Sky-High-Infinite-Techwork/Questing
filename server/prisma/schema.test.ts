@@ -117,6 +117,24 @@ test("one email waits at a time, next to any that were confirmed or replaced", a
   await db.emailLink.update({ where: { id: waiting.id }, data: { endedAt: noon } });
   await link();
   await link({ accountId: await addPerson() });
+  await assert.rejects(link({ endedAt: noon, tokenHash: waiting.tokenHash }), { code: "P2002" });
+});
+
+test("an account can't go while a waiting email or an old number would be forgotten", async () => {
+  const withEmail = await db.account.create({ data: {} });
+  await db.emailLink.create({
+    data: {
+      accountId: withEmail.id,
+      address: "rowan@example.com",
+      tokenHash: randomUUID(),
+      expiresAt: two,
+    },
+  });
+  const withNumber = await db.account.create({ data: {} });
+  await db.numberChange.create({ data: { accountId: withNumber.id, oldPhone: "+13075550100" } });
+  for (const { id } of [withEmail, withNumber]) {
+    await assert.rejects(db.account.delete({ where: { id } }), { code: "P2003" });
+  }
 });
 
 test("a help request has no pay", async () => {

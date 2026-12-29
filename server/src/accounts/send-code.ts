@@ -15,7 +15,7 @@ export const badCode = {
     message: "That code no longer works. Send a new one.",
   },
 } as const;
-const tooManyCodes = {
+export const tooManyTries = {
   ok: false,
   code: "too_many_tries",
   message: "Too many tries. Wait a bit and try again.",
@@ -32,7 +32,7 @@ export async function sendCode(
   phone: string,
   made: NewCode | null,
 ) {
-  if (!made) return tooManyCodes;
+  if (!made) return tooManyTries;
   try {
     await sms.sendCode(phone, made.code);
   } catch {
