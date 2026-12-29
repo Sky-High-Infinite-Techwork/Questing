@@ -1,10 +1,12 @@
 // Editing a quest nobody was hired for yet. The poster sends the whole quest as it should now read.
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import type { ActionResult, CheckedInput } from "@questing/shared/action";
 import type * as contracts from "@questing/shared/actions/posting";
 
-import type { Prisma } from "../../prisma/generated/client.ts";
+import { Prisma, type Quest } from "../../prisma/generated/client.ts";
+import { notify } from "../notify/notify.ts";
 import {
   allParts,
   findProblem,
@@ -17,7 +19,8 @@ import {
 import { toColumns } from "./columns.ts";
 import { refusals } from "./refusals.ts";
 import { saveRegulars, saveRepeatRule } from "./repeats.ts";
-import { sortTools, toDetails, withDetails } from "./rows.ts";
+import { firstNameOf, sortTools, toDetails, withDetails } from "./rows.ts";
+import { areBlocked } from "./visibility.ts";
 
 type Contract = typeof contracts.editQuest;
 type QuestDetails = contracts.QuestDetails;
@@ -33,7 +36,7 @@ export async function editQuest(
   await tx.$queryRaw`SELECT 1 FROM "Quest" WHERE "id" = ${questId}::uuid AND "posterId" = ${posterId}::uuid FOR UPDATE`;
   const saved = await tx.quest.findUnique({
     where: { id: questId, posterId },
-    include: withDetails,
+    include: { ...withDetails, poster: { include: { profile: true } } },
   });
   if (!saved) return refusals.questGone;
   if (saved.status === "done" || saved.status === "canceled") return refusals.questClosed;
@@ -70,7 +73,33 @@ export async function editQuest(
       tools: { deleteMany: {}, create: after.tools },
     },
   });
+  // They offered under the old title, so that is the name they know.
+  const line = `${firstNameOf(saved.poster)} changed “${saved.title}”. Check the pay and time.`;
+  await tellOfferers(tx, saved, line);
   return done;
+}
+
+/** Tells everyone whose offer is waiting, except where a block or a deleted account is in the way. */
+async function tellOfferers(
+  tx: Prisma.TransactionClient,
+  quest: Pick<Quest, "id" | "posterId">,
+  line: string,
+): Promise<void> {
+  const offerers = await tx.$queryRaw<{ id: string }[]>`
+    SELECT a."id" FROM "Offer" o JOIN "Account" a ON a."id" = o."workerId"
+    WHERE o."questId" = ${quest.id}::uuid AND o."status" = 'waiting' AND a."deletedAt" IS NULL
+      AND NOT ${areBlocked(Prisma.sql`${quest.posterId}::uuid`, Prisma.sql`a."id"`)}`;
+  // Each edit is its own news, so it gets its own id.
+  const eventKey = `quest_changed/${quest.id}/${randomUUID()}`;
+  for (const { id } of offerers) {
+    await notify(tx, {
+      accountId: id,
+      questId: quest.id,
+      kind: "quest_changed",
+      line,
+      eventKey,
+    });
+  }
 }
 
 /** One way to write a quest down, so two can be compared. */

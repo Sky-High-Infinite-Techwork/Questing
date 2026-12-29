@@ -16,6 +16,7 @@ export type TabName = keyof TabRoutes;
 /** Every screen besides the tabs opens over them, which hides the tab bar. */
 export type Routes = {
   Tabs: NavigatorScreenParams<TabRoutes> | undefined;
+  Quest: { questId: string };
   /** With an id, it opens that post, which is still in this phone's outbox. */
   PostQuest: { outboxId: number } | undefined;
   /** The form puts this in its own place, so Back never returns to a form that was sent. */

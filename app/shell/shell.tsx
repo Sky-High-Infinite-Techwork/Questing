@@ -25,6 +25,7 @@ import { BuildLine } from "../build-info/build-line";
 import { ReadsContext } from "../data/use-read";
 import { Home } from "../screens/home/home";
 import { Posted } from "../screens/posting/posted/posted";
+import { Quest } from "../screens/quest/quest";
 import { Quests } from "../screens/quests/quests";
 import { useSignIn } from "../session/use-sign-in";
 import { Text } from "../theme/text";
@@ -54,6 +55,7 @@ export function Shell() {
     >
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Tabs" component={Tabs} />
+        <Stack.Screen name="Quest" component={QuestOverTabs} />
         <Stack.Screen name="QuestPosted" component={QuestPosted} />
         <Stack.Group screenOptions={{ headerShown: true, headerBackTitle: "Back" }}>
           <Stack.Screen
@@ -145,6 +147,19 @@ function OpenQuests({ route, navigation: tabs }: BottomTabScreenProps<TabRoutes,
         navigation.navigate("VerifyId");
       }}
       endSpace={useDockSpace()}
+      isPaused={!useIsFocused()}
+    />
+  );
+}
+
+function QuestOverTabs({ navigation, route }: NativeStackScreenProps<Routes, "Quest">) {
+  return (
+    <Quest
+      questId={route.params.questId}
+      onBack={navigation.goBack}
+      onFindWork={() => {
+        navigation.popTo("Tabs", { screen: "Map" });
+      }}
       isPaused={!useIsFocused()}
     />
   );

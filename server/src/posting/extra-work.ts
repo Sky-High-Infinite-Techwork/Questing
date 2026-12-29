@@ -3,6 +3,7 @@ import type { ActionResult, CheckedInput } from "@questing/shared/action";
 import type * as contracts from "@questing/shared/actions/posting";
 
 import type { Prisma } from "../../prisma/generated/client.ts";
+import { notify } from "../notify/notify.ts";
 import { extraWorkWaiting, refusals } from "./refusals.ts";
 import { firstNameOf } from "./rows.ts";
 
@@ -20,7 +21,10 @@ export async function addExtraWork(
   await tx.$queryRaw`SELECT 1 FROM "Quest" WHERE "id" = ${questId}::uuid AND "posterId" = ${posterId}::uuid FOR UPDATE`;
   const quest = await tx.quest.findUnique({
     where: { id: questId, posterId },
-    include: { hiredWorker: { include: { profile: true } } },
+    include: {
+      poster: { include: { profile: true } },
+      hiredWorker: { include: { profile: true } },
+    },
   });
   if (!quest) return refusals.questGone;
   if (!quest.hiredWorker || !live.includes(quest.status)) return refusals.jobNotLive;
@@ -39,6 +43,13 @@ export async function addExtraWork(
   }
   const { id } = await tx.extraWork.create({
     data: { questId, workerId, description, addedPayCents, createdAt: now },
+  });
+  await notify(tx, {
+    accountId: workerId,
+    questId,
+    kind: "extra_work_asked",
+    line: `${firstNameOf(quest.poster)} asked for extra work on “${quest.title}”.`,
+    eventKey: `extra_work_asked/${id}`,
   });
   return { ok: true, data: { extraWorkId: id } };
 }

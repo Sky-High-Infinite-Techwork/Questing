@@ -9,6 +9,7 @@ import {
   paidJob,
   postingTest,
   raceTest,
+  told,
   type World,
 } from "../../../tests/posting.ts";
 
@@ -46,6 +47,28 @@ await postingTest(
     assert.deepEqual(await world.db.quest.findUniqueOrThrow({ where: { id: questId } }), before);
   },
 );
+
+await postingTest("the hired worker is told about each ask once", async (world) => {
+  const { db, sam } = world;
+  const questId = await bookedJob(world);
+  const news = {
+    kind: "extra_work_asked",
+    questId,
+    line: `Pat asked for extra work on “${paidJob.title}”.`,
+  };
+  assert.equal(await ask(world, questId), "ok");
+  assert.equal(await ask(world, questId), "ok");
+  assert.equal(await ask(world, questId, { ...latch, addedPayCents: 2500 }), "extra_work_waiting");
+  assert.deepEqual(await told(world, sam), [news]);
+  assert.equal(await db.notification.count(), 1);
+  assert.equal(await db.job.count({ where: { kind: "send_push" } }), 1);
+
+  // A booked job stands with all its steps, so a block doesn't keep the worker from hearing.
+  await db.extraWork.updateMany({ data: { status: "denied" } });
+  await world.block(sam, world.pat);
+  assert.equal(await ask(world, questId), "ok");
+  assert.deepEqual(await told(world, sam), [news, news]);
+});
 
 await postingTest("extra work is only for a live job with someone hired", async (world) => {
   const { db } = world;

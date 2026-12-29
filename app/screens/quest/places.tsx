@@ -25,3 +25,9 @@ export const places = {
   /** hiring: "I have one", on a tool the worker brings, once Questing knows a worker's own tools. */
   ToolAnswer: (() => null) as (props: { quest: Quest; tool: string }) => ReactNode,
 };
+
+/**
+ * hiring, then live-work: the buttons held at the foot of the screen, such as Apply or Open live
+ * quest. Give an element that holds them, or null when this quest has none.
+ */
+export const buttonsFor: (quest: Quest) => ReactNode = () => null;
