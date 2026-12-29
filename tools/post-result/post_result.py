@@ -3,7 +3,7 @@
 
 Any seat can call this from a normal terminal: a Grok, Claude or GPT agent, or a person.
 It needs Python 3 and a GitHub login. The login can be GH_TOKEN, or the gh CLI login (gh auth login).
-It uses only the Python standard library.
+It uses only the Python standard library, and git when results on an older commit may still count.
 
 Every lease and result names the seat (one per agent or person, like claude-2 or brother)
 and the provider (claude, gpt, grok, human or openrouter).
@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -34,6 +35,13 @@ from datetime import datetime, timedelta, timezone
 
 DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
+HISTORY_URL = "https://github.com/%s.git"  # where the history comes from, to tell whether an older result still counts
+GIT_SECONDS, FETCH_TRIES, FETCH_WAIT = 60, 2, 3
+# All that git gets from this computer: where programs are, and how to reach the internet. Never a login. A name that
+# isn't here stays out, so a new kind of login can't slip through.
+GIT_NEEDS = ("PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")
+FETCH_NEEDS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+               "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE")
 ROLES = ("orchestrator", "builder", "critic", "shield", "probe", "compliance",
          "plan-check", "phone-check", "fix-round", "incident-note", "feature-video")
 PROVIDERS = ("claude", "gpt", "grok", "human", "openrouter")
@@ -44,6 +52,7 @@ OUTSIDE_MAKERS = ("moonshotai", "minimax", "z-ai")
 SEAT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 VERDICTS = ("pass", "fail")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+RESULT_MARK = re.compile(r"(<!-- questing-result role=(\S+) sha=)([0-9a-f]{40})(?= seat=)")
 SETTLE_SECONDS = 10
 LEASE_MINUTES = 30
 LEASE_LIFE = timedelta(minutes=LEASE_MINUTES)
@@ -838,12 +847,191 @@ def results_for(comments, role, sha):
                 continue  # a pass that does not prove who made the model counts for nothing
             if why_incomplete(role, body):
                 continue  # nor does a pass that is not final, or hides or leaves out a line. It holds no place, and its seat may post again
-            found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
-                          "verdict": field(body, "Verdict"),
+            found.append({"id": c["id"], "from": c.get("carried_from"),  # the older commit it was posted on, if any
+                          "seat": field(body, "Seat"), "provider": field(body, "Provider"), "verdict": field(body, "Verdict"),
                           "model": known_model(model_line(body), (field(body, "Provider"),)) or field(body, "Model"),
                           "alone": filled_in(ALONE_LINE, body),
                           "final": (field(body, "Final") or "no") == "yes"})
     return found
+
+
+class NoHistory(Exception):
+    """The history or a diff could not be read in full. The message says why."""
+
+
+class History:
+    """A PR's commits and main's, in a throwaway copy with no working files. GitHub's API can't show whether a merge
+    commit holds a change of its own, so this asks git. The copy needs no login, and git older than 2.38 can't do it."""
+
+    def __init__(self, repo, head):
+        self.head, self.folder = head, tempfile.TemporaryDirectory()
+        try:
+            self.git("init", "--quiet", "--bare", "--template=", self.folder.name)
+            self.fetch(HISTORY_URL % repo)
+            rows = [row.split() for row in self.git("rev-list", "--parents", head, "refs/heads/main").decode().splitlines()]
+            self.parents = {row[0]: row[1:] for row in rows}
+            commit = self.git("rev-parse", "--verify", "refs/heads/main^{commit}").decode().strip()
+            self.main_line = []  # main's own commits, newest first, without what a merge into main brought along
+            while commit:
+                self.main_line.append(commit)
+                commit = (self.parents[commit] or [None])[0]
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        self.folder.cleanup()
+
+    def git(self, *args, answers=(0,), fetching=False):
+        """What git printed. With more than one possible answer: (exit code, what it printed)."""
+        # The history is public, so git needs no login. Its home is the throwaway folder, which holds no saved login.
+        # Leaving HOME out isn't enough: git's download part then looks up the real home itself and reads its .netrc.
+        needs = GIT_NEEDS + (FETCH_NEEDS if fetching else ())
+        env = {name: os.environ[name] for name in needs if name in os.environ}
+        # Settings on this computer must not change a merge, a diff or where the history comes from.
+        env.update(HOME=self.folder.name, GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
+        try:
+            ran = subprocess.run(["git", "-c", "core.attributesFile=" + os.devnull, "--git-dir", self.folder.name] + list(args), env=env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, timeout=GIT_SECONDS)
+        except (OSError, subprocess.SubprocessError) as err:
+            raise NoHistory("git could not run (%s)" % type(err).__name__) from err
+        if ran.returncode not in answers:
+            said = (ran.stderr.decode("utf-8", "replace").strip().splitlines() or ["no reason given"])[0]
+            raise NoHistory("git %s failed: %s" % (args[0], said[:160]))
+        return ran.stdout if answers == (0,) else (ran.returncode, ran.stdout)
+
+    def fetch(self, url):
+        for left in reversed(range(FETCH_TRIES)):
+            try:
+                self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", url, self.head + ":refs/pr/head",
+                         "+refs/heads/main:refs/heads/main", fetching=True)
+                return
+            except NoHistory:
+                if not left:
+                    raise
+                time.sleep(FETCH_WAIT)
+
+    def reach(self, commit):
+        """The commit and everything before it."""
+        seen, todo = set(), [commit]
+        while todo:
+            commit = todo.pop()
+            if commit not in seen:
+                seen.add(commit)
+                todo.extend(self.parents[commit])
+        return seen
+
+    def own_diff(self, commit):
+        """What the PR changes at this commit, against the newest main it holds. Line numbers and file ids are left out,
+        because main moves those by itself. The lines around each change stay in."""
+        before = self.reach(commit)
+        base = next((c for c in self.main_line if c in before), None)
+        if not base:
+            raise NoHistory("%s shares no history with main" % commit[:8])
+        diff = self.git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--binary", "--full-index",
+                        "--unified=3", "--ignore-submodules=none", base, commit)
+        return re.sub(rb"^(?:index [0-9a-f]+\.\.[0-9a-f]+|@@ .*)", lambda m: m.group()[:2], diff, flags=re.M)
+
+    def since(self, old):
+        """(which results of the old commit still count: "all", "fails" or "none", and why not all)"""
+        if old not in self.reach(self.head):
+            return "none", "the branch was rewritten, so this head is not built on that commit"
+        before, new, todo = self.reach(old), set(), [self.head]
+        while todo:  # back to the old commit, or to one of main's own. Anything else on the way came in since
+            commit = todo.pop()
+            if commit in before or commit in new or commit in self.main_line:
+                continue
+            if len(self.parents[commit]) != 2:
+                return "none", "%s is a new commit" % commit[:8]
+            new.add(commit)
+            todo.extend(self.parents[commit])
+        for commit in sorted(new):
+            conflict, tree = self.git("merge-tree", "--write-tree", "--no-messages", *self.parents[commit], answers=(0, 1))
+            if conflict:
+                return "fails", "bringing main in with %s had a conflict that was fixed by hand" % commit[:8]
+            if tree.split()[0] != self.git("rev-parse", "--verify", commit + "^{tree}").strip():
+                return "fails", "the merge commit %s holds a change of its own" % commit[:8]
+        if self.own_diff(old) != self.own_diff(self.head):
+            return "fails", "this PR's own changes are not the same since main came in"
+        return "all", ""
+
+
+def judge_older(repo, head, older, token):
+    """For each older commit that has results: (what still counts on this head, why). "unknown" when nobody can tell."""
+    commit = api("GET", "/repos/%s/commits/%s" % (repo, head), token)
+    if not isinstance(commit, dict) or not isinstance(commit.get("parents"), list):
+        raise Refused("GitHub did not show the newest commit of this PR. Try again.")
+    if len(commit["parents"]) != 2:
+        return {old: ("none", "the newest commit, %s, is not a merge of main" % head[:8]) for old in older}
+    try:
+        with History(repo, head) as history:
+            answers = {}
+            for old in older:
+                try:
+                    answers[old] = history.since(old)
+                except NoHistory as err:
+                    answers[old] = "unknown", str(err)
+            return answers
+    except NoHistory as err:
+        return {old: ("unknown", str(err)) for old in older}
+
+
+def read_comments(repo, pr, sha, token, known=None):
+    """(the PR's comments, what could not be told). Bringing main into a PR doesn't reset its reviews (Skyy, Dec 28, 2026),
+    so a check result from an older commit reads as one on this head when only clean merges of main came since and the PR's
+    own changes are the same. A fail stays through any merge of main. Leases, asks, benchmark proofs and GitHub's own checks
+    never move. known: answers from an earlier read of the same head, so a second read needs no second look."""
+    comments = list_comments(repo, pr, token)
+    known = {} if known is None else known
+    results = []  # (older commit, "critic pass by dot", is it a fail)
+    for c in comments:
+        body = c.get("body") or ""
+        verdict = field(result_text(body), "Verdict")
+        results += [(old, "%s %s by %s" % (role, verdict or "result", field(body, "Seat")), verdict == "fail")
+                    for _, role, old in RESULT_MARK.findall(body) if role in CHECK_ROLES and old != sha]
+    older = list(dict.fromkeys(old for old, _, _ in results))
+    new = [old for old in older if old not in known]
+    if new:
+        known.update(judge_older(repo, sha, new, token))
+
+    def still_counts(old, fail):
+        return known[old][0] == "all" or (known[old][0] == "fails" and fail)
+
+    def moved(c):
+        body = c.get("body") or ""
+        fail, came_from = field(result_text(body), "Verdict") == "fail", []
+
+        def mark(m):
+            start, role, old = m.groups()
+            if role not in CHECK_ROLES or old == sha or not still_counts(old, fail):
+                return m.group()
+            came_from.append(old)
+            return start + sha
+        body = RESULT_MARK.sub(mark, body)
+        return dict(c, body=body, carried_from=came_from[0]) if came_from else c
+
+    unsure = []
+    for old in older if new else ():
+        answer, why = known[old]
+        here = [(who, fail) for commit, who, fail in results if commit == old]
+        kept = ", ".join(dict.fromkeys(who for who, fail in here if still_counts(old, fail)))
+        lost = ", ".join(dict.fromkeys(who for who, fail in here if not still_counts(old, fail)))
+        if kept and answer == "all":
+            print("From %s, still counts: %s. Only main came in since, and this PR's own changes are the same." % (old[:8], kept))
+        elif kept:
+            print("From %s, still blocks: %s. Bringing main in can't clear a fail. Push the fix as its own commit." % (old[:8], kept))
+        if lost:
+            print("From %s, does not count here: %s. Why: %s." % (old[:8], lost, why))
+        if answer == "unknown":
+            unsure.append(("could not tell whether the reviews of %s still count (%s)" % (old[:8], why), any(f for _, f in here)))
+    return [moved(c) for c in comments], unsure
 
 
 def build_lease(role, sha, seat, provider, pr, risky, model=None, proof=None):
@@ -1027,7 +1215,8 @@ def review_slots(a, comments, builders, risky, posting=False):
     for r in done:
         if r["seat"] == a.seat:
             raise Refused("Seat %s already posted a %s result (%s) on %s. Nothing was posted."
-                          % (a.seat, a.role, r["verdict"], a.sha[:8]))
+                          % (a.seat, a.role, r["verdict"],
+                             "%s, and it still counts" % r["from"][:8] if r["from"] else a.sha[:8]))
     if a.role not in CHECK_ROLES:
         return leases, limit
 
@@ -1046,6 +1235,9 @@ def review_slots(a, comments, builders, risky, posting=False):
     # Completed reviews occupy result slots, never compete again as live leases.
     active = [l for l in leases if l["seat"] not in finished]
     if any(r["verdict"] == "fail" for r in counted):
+        if all(r["from"] for r in counted if r["verdict"] == "fail"):
+            raise Refused("A failed %s check from before main came in still blocks this tip. Bringing main in can't clear it. "
+                          "Push the fix as its own commit, then review that head." % a.role)
         raise Refused("A failed %s check blocks this tip. Review the fix on a new head." % a.role)
     if places(finished) < limit:
         return active, limit - places(finished)
@@ -1073,8 +1265,11 @@ def do_lease(a, token):
         check_model(a, builders, risky)
         if into_main:
             check_top_model(a)
-    comments = list_comments(a.repo, a.pr, token)
-    existing, limit = review_slots(a, comments, builders, risky)
+    known = {}
+    comments, _ = read_comments(a.repo, a.pr, a.sha, token, known) if into_main else (list_comments(a.repo, a.pr, token), ())
+    # Where one result fills the only place, it does so after its lease is over too. Bringing main in ends every lease.
+    one_place = into_main and a.role in CHECK_ROLES and not (risky and a.role in GATE_ROLES)
+    existing, limit = review_slots(a, comments, builders, risky, posting=one_place)
     if any(l["seat"] == a.seat for l in existing[:limit]):
         print("Seat %s already holds a %s lease on %s. Nothing new was posted." % (a.seat, a.role, a.sha[:8]))
         return 0
@@ -1094,7 +1289,8 @@ def do_lease(a, token):
     mine = post_comment(a.repo, a.pr, token, body)
     if not a.no_settle:
         time.sleep(SETTLE_SECONDS)
-    leases, limit = review_slots(a, list_comments(a.repo, a.pr, token), builders, risky)
+    comments, _ = read_comments(a.repo, a.pr, a.sha, token, known) if into_main else (list_comments(a.repo, a.pr, token), ())
+    leases, limit = review_slots(a, comments, builders, risky)
     winners = [l["id"] for l in leases[:limit]]
     if mine not in winners:
         first = leases[0]["seat"] if leases else "another seat"
@@ -1118,7 +1314,7 @@ def do_result(a, token):
     into_main = base_ref(a.repo, a.pr, token) == "main"
     risky = bool(builders[3]) and into_main
     check_model(a, builders, risky)
-    comments = list_comments(a.repo, a.pr, token)
+    comments, _ = read_comments(a.repo, a.pr, a.sha, token) if into_main else (list_comments(a.repo, a.pr, token), ())
     leases, limit = review_slots(a, comments, builders, risky, posting=True)
     holders = [l["seat"] for l in leases[:limit]]
     if not leases and a.role in CHECK_ROLES:
@@ -1722,8 +1918,8 @@ def look_at_gate(a, token):
     if not into_main and not base.startswith("section/"):
         problems_base.append("unsupported base %s: only PRs into main or section/** are gated here" % (base or "unknown"))
     builders = seats, provs, where, risky, bmodels = builder_info(a.repo, a.pr, token)
-    comments = list_comments(a.repo, a.pr, token)
     print("PR #%d head %s, base %s" % (a.pr, sha, base or "unknown"))
+    comments, unsure = read_comments(a.repo, a.pr, sha, token) if into_main else (list_comments(a.repo, a.pr, token), ())
     problems = list(problems_base)
     if not seats and where != "human claim":
         problems.append("builder seat unknown: add 'Builder seat:', 'Builder provider:' and 'Builder model:' to the PR body")
@@ -1777,7 +1973,8 @@ def look_at_gate(a, token):
             problems.append("compliance: %s" % state)
         role_passes[role] = passes
         print("%s: %s%s" % (role, state, "".join(" [%s/%s/%s %s%s]" % (
-            r["seat"], r["provider"], r["model"], r["verdict"], " final" if r["final"] else "") for r in res)))
+            r["seat"], r["provider"], r["model"], r["verdict"], (" final" if r["final"] else "") +
+            (" from " + r["from"][:8] if r["from"] else "")) for r in res)))
     for role in GATE_ROLES + SINGLE_ROLES:  # a fail blocks, even where no result is needed
         fails = [r for r in results_for(comments, role, sha) if r["verdict"] == "fail"]
         if fails and role not in required_roles:
@@ -1798,6 +1995,8 @@ def look_at_gate(a, token):
                 if passes and left:
                     problems.append("risky (%s): at least one passing reviewer must be from a different company than the "
                                     "builder, or a human. Not covered yet: what %s built" % (role, " and ".join(left)))
+    short = any(p.startswith((role + ":", "risky (%s)" % role)) for p in problems for role in required_roles)
+    problems.extend(why for why, had_fail in unsure if had_fail or short)
     if into_main:
         needed = phones_needed(files, from_section)
         phones = phone_problems(a.repo, pull, a.pr, token, needed)

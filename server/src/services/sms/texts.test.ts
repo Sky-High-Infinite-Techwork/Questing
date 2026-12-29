@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { chooseTexts, createTestTexts, type Text } from "./texts.ts";
@@ -117,6 +117,11 @@ await test("every server but a test one with somewhere to deliver refuses all te
     "test, with an empty file name": chooseTexts({
       QUESTING_SITE: "test",
       QUESTING_TEXTS_FILE: "",
+    }),
+    "test, with only spaces": chooseTexts({ QUESTING_SITE: "test", QUESTING_TEXTS_FILE: "  " }),
+    "test, with part of a path": chooseTexts({
+      QUESTING_SITE: "test",
+      QUESTING_TEXTS_FILE: relative(process.cwd(), file),
     }),
   };
   for (const [name, texts] of Object.entries(refusals)) {

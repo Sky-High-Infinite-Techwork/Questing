@@ -15,7 +15,7 @@ Dec 28, 2026. The Cursor automations are off, so our own passes have to cover wh
 - Phone check: only when the phone workflow changes.
 - Compliance: licenses, privacy and wording. Optional. A fail blocks, a missing result does not.
 - OpenRouter backup review: reads the critic, shield and probe skills. Never on sign-in, payments, the ID check or safety.
-- Review gate: automatic. Reads checks and results on the exact head.
+- Review gate: automatic. Reads the checks on the exact head, and the results that count there. Results from an older head still count when only main came in.
 - Merge queue: runs full checks again before main.
 - Fix round: the builder fixes findings.
 

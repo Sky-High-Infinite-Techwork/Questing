@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import type { ServiceTown } from "@questing/shared/service-area";
+
 import { ServiceRefusal, type RefusalReason } from "../server/src/services/slots.ts";
 import { fakeServices } from "./services.ts";
 
@@ -267,20 +269,29 @@ await test("one key sends one email, however often it is repeated", async () => 
     await assert.rejects(email.send("copy", { ...message, ...change }), refusal("invalid"));
   }
   await assert.rejects(email.send(" ", message), refusal("invalid"));
+  // The same rules as the test server, so a mistake in a feature shows in its own tests.
+  for (const mistake of [{ to: " " }, { subject: "" }, { text: "\n" }, { subject: "New\nline" }]) {
+    await assert.rejects(email.send("new", { ...message, ...mistake }), refusal("invalid"));
+  }
   assert.equal(emails.length, 1);
 
-  await email.send("copy again", message);
+  const again = { ...message };
+  const sending = email.send("copy again", again);
+  again.text = "Changed after the call";
+  await sending;
+  assert.deepEqual(emails[1], { key: "copy again", ...message });
   assert.deepEqual(
     emails.map(({ key }) => key),
     ["copy", "copy again"],
   );
 });
 
-await test("each town has its own weather, and it can change", async () => {
+await test("a town has the test server's weather until a test sets it", async () => {
   const { services, weather } = fakeServices();
   weather.set("Afton", "snow");
   assert.equal(await services.weather.now("Afton"), "snow");
-  assert.equal(await services.weather.now("Thayne"), "clear");
+  assert.equal(await services.weather.now("Alpine"), "cloudy");
+  await assert.rejects(services.weather.now("Jackson" as ServiceTown), /unknown town/);
   weather.set("Afton", "rain");
   assert.equal(await services.weather.now("Afton"), "rain");
 });
