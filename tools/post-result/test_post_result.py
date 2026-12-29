@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,8 +23,39 @@ BODY = "Part 1 of 1.\nBuilder seat: claude-2\nBuilder provider: claude\nBuilder 
 
 
 def now_iso(minutes_ago=0):
-    from datetime import datetime, timezone, timedelta
     return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class FixedClock(datetime):
+    """The real datetime, stopped at noon."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 12, 27, 12, 0, 0, tzinfo=tz)
+
+
+def clock(before_noon):
+    """GitHub's time, this many minutes before noon on the fixed clock. Half minutes are fine."""
+    return (FixedClock.now(timezone.utc) - timedelta(minutes=before_noon)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+SECOND = 1 / 60
+# How long before noon a lease was taken, how long before noon its seat wrote each note in list order, and whether the
+# lease is live at noon.
+LEASE_LIVES = (
+    ("one note hours later", 290, [2], False),
+    ("a second note soon after the late one", 290, [20, 2], False),
+    ("a note every 25 minutes for two hours", 120, [95, 70, 45, 20], True),
+    ("two notes in the wrong order in the list", 50, [5, 28], True),
+    ("one gap in a row of notes, in the wrong order", 100, [5, 25, 75], False),
+    ("a gap of exactly 30 minutes, then a note", 45, [15], True),
+    ("a gap of one second more, then a note", 45 + SECOND, [15], False),
+    ("exactly 30 minutes and no note", 30, [], True),
+    ("one second more and no note", 30 + SECOND, [], False),
+    ("a last note exactly 30 minutes ago", 50, [30], True),
+    ("a last note one second longer ago", 50, [30 + SECOND], False),
+    ("a note from before the lease", 40, [50], False),
+)
 
 
 SUITE = 7  # the group GitHub puts one run's checks in
@@ -1526,6 +1558,37 @@ class Tests(unittest.TestCase):
         fake = FakeGitHub(comments=[lease_comment(5, "probe", HEAD, "grok", "grok", minutes_ago=45)])
         code, out, _ = run(fake, *L("probe", "claude-3", "claude"))
         self.assertEqual(code, 0, out)
+
+    def at_noon(self, taken, notes):
+        """A PR at noon on the fixed clock, with a lease by grok and grok's notes."""
+        self.enterContext(mock.patch.object(pr, "datetime", FixedClock))
+        lease = dict(lease_comment(5, "probe", HEAD, "grok", "grok"), created_at=clock(taken))
+        return FakeGitHub(comments=[lease] + [
+            {"id": 6 + i, "body": "[Grok] No lease or verdict.", "created_at": clock(at), "author_association": "OWNER"}
+            for i, at in enumerate(notes)])
+
+    def test_only_an_unbroken_row_of_notes_keeps_a_lease_alive(self):
+        for name, taken, notes, lives in LEASE_LIVES:
+            with self.subTest(name):
+                fake = self.at_noon(taken, notes)
+                self.assertEqual([l["seat"] for l in pr.live_leases(fake.comments, "probe", HEAD)], ["grok"] * lives)
+                code, _, err = run(fake, *(L("probe", "claude-3", "claude") + ["--dry-run"]))
+                self.assertEqual(code, int(lives), err)
+                self.assertEqual("already held by grok" in err, lives)
+
+    def test_a_seat_whose_lease_died_takes_a_new_one(self):
+        fake = self.at_noon(290, [2])
+        code, _, err = run(fake, *R("probe", "grok", "grok", "fail"))
+        self.assertEqual(code, 1)
+        self.assertIn("Take the lease first", err)
+        self.assertEqual(fake.posted, [])
+        fake.comments.append(dict(lease_comment(9, "probe", HEAD, "grok", "grok"), created_at=clock(1)))
+        self.assertEqual([l["id"] for l in pr.live_leases(fake.comments, "probe", HEAD)], [9])
+
+    def test_only_the_seats_own_notes_keep_its_lease_alive(self):
+        fake = self.at_noon(45, [20])
+        fake.comments[1]["body"] = "[grok-2] Still here."
+        self.assertEqual(pr.live_leases(fake.comments, "probe", HEAD), [])
 
     def test_check_result_needs_lease(self):
         fake = FakeGitHub()

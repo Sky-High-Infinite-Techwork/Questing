@@ -214,6 +214,16 @@ test("a code that did not send stays, and Continue sends it again", async () => 
   expect(onSignedIn).toHaveBeenCalledTimes(1);
 });
 
+test("pasted words don't stay in the code box", async () => {
+  await openCode();
+  const box = () => screen.getByLabelText("6-digit code");
+  await fireEvent(box(), "focus");
+  await type("6-digit code", "code");
+  expect(box()).toHaveDisplayValue("");
+  await type("6-digit code", "code 482");
+  expect(box()).toHaveDisplayValue("482");
+});
+
 test("Continue with part of a code asks for the rest", async () => {
   const { actions } = await openCode();
   await type("6-digit code", "4829");

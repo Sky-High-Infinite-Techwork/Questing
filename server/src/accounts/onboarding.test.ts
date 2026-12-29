@@ -150,15 +150,25 @@ await onboardingTest("no one can load or change another person's account", async
   assert.equal((await world.profile()).town, null);
 });
 
+const inputs = {
+  finishOnboarding: answers,
+  joinWaitlist: { town: "Jackson" },
+  loadMyAccount: {},
+};
+
 await onboardingTest("a signed-out phone can do none of it", async (world) => {
-  const inputs = {
-    finishOnboarding: answers,
-    joinWaitlist: { town: "Jackson" },
-    loadMyAccount: {},
-  };
   for (const [name, input] of Object.entries(inputs)) {
     const answer = (await world.send(name, input, "stranger")) as { code: string };
     assert.equal(answer.code, "not_signed_in", name);
   }
   assert.equal(await world.db.waitlistEntry.count(), 0);
 });
+
+for (const [name, input] of Object.entries(inputs)) {
+  await onboardingTest(`${name} asks for a sign-in when the account just closed`, async (world) => {
+    await world.db.profile.delete({ where: { accountId: world.accountId } });
+    const answer = (await world.send(name, input)) as { code: string };
+    assert.equal(answer.code, "not_signed_in");
+    assert.equal(await world.db.waitlistEntry.count(), 0);
+  });
+}
