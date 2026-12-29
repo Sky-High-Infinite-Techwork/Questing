@@ -9,13 +9,17 @@ import {
   useNavigation,
   useRoute,
 } from "@react-navigation/native";
-import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import {
+  createNativeStackNavigator,
+  type NativeStackScreenProps,
+} from "@react-navigation/native-stack";
 import type { ReactNode } from "react";
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { BuildLine } from "../build-info/build-line";
 import { Home } from "../screens/home/home";
+import { Quest } from "../screens/quest/quest";
 import { useSignIn } from "../session/use-sign-in";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
@@ -44,6 +48,7 @@ export function Shell() {
     >
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Tabs" component={Tabs} />
+        <Stack.Screen name="Quest" component={QuestOverTabs} />
         <Stack.Group screenOptions={{ headerShown: true, headerBackTitle: "Back" }}>
           <Stack.Screen
             name="PostQuest"
@@ -92,6 +97,19 @@ function HomeTab() {
         navigation.navigate("VerifyId");
       }}
       endSpace={useDockSpace()}
+      isPaused={!useIsFocused()}
+    />
+  );
+}
+
+function QuestOverTabs({ navigation, route }: NativeStackScreenProps<Routes, "Quest">) {
+  return (
+    <Quest
+      questId={route.params.questId}
+      onBack={navigation.goBack}
+      onFindWork={() => {
+        navigation.popTo("Tabs", { screen: "Map" });
+      }}
       isPaused={!useIsFocused()}
     />
   );

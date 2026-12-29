@@ -7,6 +7,7 @@ export type TabName = "Home" | "Map" | "Quests" | "Profile";
 /** Every screen besides the tabs opens over them, which hides the tab bar. */
 export type Routes = {
   Tabs: NavigatorScreenParams<Record<TabName, undefined>> | undefined;
+  Quest: { questId: string };
   PostQuest: undefined;
   VerifyId: undefined;
 };
