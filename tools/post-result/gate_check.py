@@ -117,7 +117,7 @@ def read_answer(repo, number, token):
             head, _, problems = pr.read_gate(argparse.Namespace(repo=repo, pr=number), token)
             if problems:
                 return head, "failure", shorten("Not ready. " + "; ".join(problems))
-            return head, "success", "The reviews are in on this commit."
+            return head, "success", "The reviews are in on this commit, and the simulated phones passed if it needs them."
         except Exception as err:  # whatever broke, the commit must not keep an old pass
             problem = "%s" % err if isinstance(err, pr.Refused) else type(err).__name__
             print("Try %d of %d could not read the gate: %s" % (attempt + 1, TRIES, problem))

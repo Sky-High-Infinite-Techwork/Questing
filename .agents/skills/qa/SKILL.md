@@ -18,9 +18,9 @@ One QA result for the exact head SHA, from a seat other than the builder, posted
 5. Run the full checks for this PR.
 6. Start the app, or open the PR preview if there is one.
 7. Click through the user path the PR changes, as a real user would. For the big final pass, cover the whole section, start to finish, including the unhappy paths: empty input, errors, going back, and no signal. This is step 3 of "Section into main" in START-HERE.md. Run the automatic run-through tests too. If the section's main paths have none, that is a fail.
-8. Check that earlier review findings on this PR are really fixed.
+8. Check that earlier review findings on this PR are really fixed. For a fix, check the evidence for the cause, not only that the tests are green.
 9. Decide pass or fail. A fail gives the steps to reproduce.
-10. Post the result with role probe. Add `--final` if this is the big final pass on the section-to-main PR. Say what ran, and any platform you could not test.
+10. Post the result with role probe. On any PR into main, add `--final`, or a pass is not posted and does not count. Say what ran, and any platform you could not test.
 11. A final pass must fill in these four lines, each with its answer on the same line. Without them the script does not post it, and the gate does not count it:
     - `Full checks:` the full checks you ran yourself, and how they ended.
     - `Path:` the path you used in the running app.
@@ -52,7 +52,7 @@ Not tested: the iPhone app build.
 ## How to check the result
 
 - The result names the full head SHA that was tested, a seat other than the builder, and the model used.
-- The big final pass on the section-to-main PR says Final: yes.
+- On a PR into main, every critic, shield and probe pass says Final: yes.
 - A final pass fills in Full checks, Path, Errors tried and Not tested. The tool checks only that they are filled in, so read them: do they fit what this PR changes?
 - Every fail has steps to reproduce.
 - Claims say what was actually run.
@@ -72,7 +72,7 @@ Work only stops if every seat is out of limits. Even then nothing merges. The wo
 The seat that built a PR never reviews it, QAs it, security-checks it or compliance-checks it.
 The checker must be a different seat from the builder.
 - Normal PR: any different seat that uses a different model is enough.
-- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. For example, if Claude built it, a GPT, Grok or human checker must pass.
+- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
@@ -118,7 +118,7 @@ Write your findings to a markdown file. Then post them:
 python3 tools/post-result/post_result.py result --pr <pr> --role probe --sha <sha> --seat <your seat> --provider <your provider> --model <your model> --verdict <pass|fail> --file findings.md
 ```
 
-Add `--final` when this is the big final pass on the section-to-main PR.
+Add `--final` on every PR into main, once you have done the full check. A pass there does not count without it.
 The result always names the model used, so anyone can check it.
 The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head.
 It refuses a check from the seat that built the PR. On a normal PR, it refuses a check that used the builder's model.

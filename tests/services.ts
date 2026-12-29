@@ -1,12 +1,19 @@
 // One isolated provider set per test. Only the test gets the controls and receipts.
-import { createTestTexts, type Text } from "../server/src/services/sms/texts.ts";
-import type { IdCheckResult, Services } from "../server/src/services/slots.ts";
+import type { ServiceTown } from "@questing/shared/service-area";
 
-type Hold = {
-  cents: number;
-  state: "held" | "captured" | "released";
-  paidTo?: string;
-};
+import { createMemoryLedger, type Ledger } from "../server/src/services/payments/ledger.ts";
+import {
+  createTestPayments,
+  type PaymentControl,
+} from "../server/src/services/payments/stand-in.ts";
+import { createTestTexts, type Text } from "../server/src/services/sms/texts.ts";
+import {
+  ServiceRefusal,
+  type Email,
+  type IdCheckResult,
+  type Services,
+  type Weather,
+} from "../server/src/services/slots.ts";
 
 type FakeIdCheck = {
   person: string;
@@ -24,8 +31,15 @@ export function fakeServices() {
   const texts: Text[] = [];
   const sms = createTestTexts((text) => void texts.push(text));
   const notifications: { person: string; message: string }[] = [];
+  const emails: (Email & { key: string })[] = [];
+  // Set a town's weather here. Every other town is clear.
+  const weather = new Map<ServiceTown, Weather>();
   const payouts: { id: string; worker: string; cents: number }[] = [];
-  const holds = new Map<string, Hold>();
+  // What the store holds, by key. A test puts a file here to stand for a phone sending it.
+  const stored = new Map<string, Uint8Array>();
+  // Add one to make a payment call fail in that way.
+  const paymentControls: PaymentControl[] = [];
+  const payments = createTestPayments(noteEachPayout(payouts), () => paymentControls.splice(0));
 
   // Reject like a network call, but apply each operation atomically in memory.
   function call<T>(slot: keyof Services, run: () => T | Promise<T>): Promise<T> {
@@ -33,12 +47,6 @@ export function fakeServices() {
       if (offline.has(slot)) throw new Error("service offline");
       return run();
     });
-  }
-
-  function lookup(id: string) {
-    const hold = holds.get(id);
-    if (!hold) throw new Error("unknown hold");
-    return hold;
   }
 
   function newestIdCheck(person: string) {
@@ -49,39 +57,12 @@ export function fakeServices() {
 
   const services: Services = {
     payments: {
-      hold: (key, cents) =>
-        call("payments", () => {
-          if (!key.trim()) throw new Error("missing hold key");
-          if (!Number.isSafeInteger(cents) || cents <= 0) throw new Error("invalid cents");
-          const id = "hold:" + key;
-          const previous = holds.get(id);
-          if (!previous) holds.set(id, { cents, state: "held" });
-          else if (previous.state === "released") throw new Error("hold released");
-          else if (previous.cents !== cents) throw new Error("hold amount changed");
-          return id;
-        }),
-      capture: (id) =>
-        call("payments", () => {
-          const hold = lookup(id);
-          if (hold.state === "released") throw new Error("hold released");
-          hold.state = "captured";
-        }),
-      release: (id) =>
-        call("payments", () => {
-          const hold = lookup(id);
-          if (hold.state === "captured") throw new Error("hold captured");
-          hold.state = "released";
-        }),
-      payout: (id, worker) =>
-        call("payments", () => {
-          const hold = lookup(id);
-          if (hold.state !== "captured") throw new Error("funds not captured");
-          if (!worker.trim()) throw new Error("missing worker");
-          if (hold.paidTo === worker) return;
-          if (hold.paidTo !== undefined) throw new Error("already paid");
-          hold.paidTo = worker;
-          payouts.push({ id, worker, cents: hold.cents });
-        }),
+      hold: (key, cents) => call("payments", () => payments.hold(key, cents)),
+      capture: (id) => call("payments", () => payments.capture(id)),
+      release: (id) => call("payments", () => payments.release(id)),
+      payout: (id, worker) => call("payments", () => payments.payout(id, worker)),
+      findHold: (key) => call("payments", () => payments.findHold(key)),
+      readHold: (id) => call("payments", () => payments.readHold(id)),
     },
     sms: {
       sendCode: (phone, code) => call("sms", () => sms.sendCode(phone, code)),
@@ -91,6 +72,20 @@ export function fakeServices() {
         call("push", () => {
           notifications.push({ person, message });
         }),
+    },
+    email: {
+      send: (key, { to, subject, text }) =>
+        call("email", () => {
+          if (!key.trim()) throw new ServiceRefusal("invalid", "missing email key");
+          const sent = emails.find((email) => email.key === key);
+          if (!sent) emails.push({ key, to, subject, text });
+          else if (sent.to !== to || sent.subject !== subject || sent.text !== text) {
+            throw new ServiceRefusal("invalid", "email changed");
+          }
+        }),
+    },
+    weather: {
+      now: (town) => call("weather", () => weather.get(town) ?? "clear"),
     },
     identity: {
       openPage: (person) =>
@@ -122,6 +117,45 @@ export function fakeServices() {
           for (const [id, check] of idChecks) if (check.person === person) idChecks.delete(id);
         }),
     },
+    files: {
+      linkToSend: (key, contentType) =>
+        call("files", () => ({
+          url: `https://files.example/send/${key}`,
+          headers: { "Content-Type": contentType },
+        })),
+      linkToOpen: (key) => call("files", () => `https://files.example/open/${key}`),
+      read: (key) => call("files", () => stored.get(key) ?? null),
+      delete: (key) =>
+        call("files", () => {
+          stored.delete(key);
+        }),
+    },
   };
-  return { services, offline, idChecks, texts, notifications, payouts };
+  return {
+    services,
+    offline,
+    idChecks,
+    stored,
+    texts,
+    notifications,
+    emails,
+    weather,
+    payouts,
+    paymentControls,
+  };
+}
+
+/** A ledger that adds a receipt each time a worker is really paid, so paying twice would show. */
+function noteEachPayout(payouts: { id: string; worker: string; cents: number }[]): Ledger {
+  const ledger = createMemoryLedger();
+  return {
+    change: (id, change) =>
+      ledger.change(id, (before) => {
+        const after = change(before);
+        if (after !== before && after?.state === "captured" && after.paidTo !== null) {
+          payouts.push({ id, worker: after.paidTo, cents: after.cents });
+        }
+        return after;
+      }),
+  };
 }

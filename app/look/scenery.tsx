@@ -65,13 +65,17 @@ export function Scenery({ view, width, isPaused }: Props) {
       >
         <Stars strength={scene.starStrength} />
         <View
+          testID="sun"
           style={[
             styles.sun,
             place(sky.sun),
             { opacity: scene.sunStrength, backgroundImage: sunLight(scene.sunColor) },
           ]}
         />
-        <View style={[styles.moon, place(sky.moon), { opacity: scene.moonStrength }]} />
+        <View
+          testID="moon"
+          style={[styles.moon, place(sky.moon), { opacity: scene.moonStrength }]}
+        />
         <Clouds scene={scene} isMoving={isMoving} />
         <Land scene={scene} season={season} />
         <Flowers scene={scene} season={season} isMoving={isMoving} />
@@ -230,8 +234,9 @@ const styles = StyleSheet.create({
     width: 150,
     height: 150,
     borderRadius: 75,
+    // Three craters, over the moon and its glow.
     backgroundImage:
-      "radial-gradient(circle at 50% 50%, #F1F4FF 0%, #F1F4FF 9.6%, rgba(206, 220, 255, 0.34) 10.6%, rgba(170, 195, 255, 0.12) 28%, rgba(170, 195, 255, 0) 66%)",
+      "radial-gradient(circle at 46.5% 47%, rgba(120, 140, 180, 0.5) 2%, rgba(120, 140, 180, 0) 2.4%), radial-gradient(circle at 53% 52.5%, rgba(120, 140, 180, 0.42) 2.7%, rgba(120, 140, 180, 0) 3.1%), radial-gradient(circle at 51.5% 45.5%, rgba(120, 140, 180, 0.35) 1.2%, rgba(120, 140, 180, 0) 1.6%), radial-gradient(circle at 50% 50%, #F1F4FF 0%, #F1F4FF 9.6%, rgba(206, 220, 255, 0.34) 10.6%, rgba(170, 195, 255, 0.12) 28%, rgba(170, 195, 255, 0) 66%)",
   },
   flowers: {
     position: "absolute",

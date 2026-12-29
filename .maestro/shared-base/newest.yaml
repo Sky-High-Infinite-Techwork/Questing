@@ -1,0 +1,9 @@
+# The signal is back. The screen gets the newest by itself, with no tap, and the line goes away.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: "Sam in Thayne"
+    timeout: 90000
+- assertNotVisible: ".*No signal. We.ll try again when you.re back online.*"

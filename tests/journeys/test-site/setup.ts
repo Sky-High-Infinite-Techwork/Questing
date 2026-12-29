@@ -47,6 +47,7 @@ export function hostSettings(databaseUrl: string, changes: Settings = {}): Setti
     DATABASE_URL: databaseUrl,
     TEST_INBOX_PASSWORD: "a-made-up-password",
     RENDER_GIT_COMMIT: "3f786850e387550fdab836ed7e6dc881de23001b",
+    RENDER_EXTERNAL_URL: "https://questing-test.example",
     ...changes,
   };
 }
@@ -79,16 +80,19 @@ esac
   }
 }
 
-/** Runs the start command until `visit` is done with the site. A site that refuses to start is an error. */
+/**
+ * Runs the start command until `visit` is done with the site. `visit` can also ask what the site has
+ * printed. A site that refuses to start is an error.
+ */
 export async function withSite(
   settings: Settings,
-  visit: (url: string) => Promise<void>,
+  visit: (url: string, siteLog: () => string) => Promise<void>,
 ): Promise<void> {
   const port = String(await freePort());
   let log = "";
-  // Its own process group, so stopping it also stops what npm started.
+  // Its own process group, so stopping it also stops what it started.
   // Only this machine may reach it. Some locked-down machines hang on Next's default, every address.
-  const command = `${readSetup().startCommand} -- --hostname 127.0.0.1`;
+  const command = `${readSetup().startCommand} --hostname 127.0.0.1`;
   const site = spawn("sh", ["-c", command], {
     cwd: repo,
     env: { ...settings, NODE_ENV: "production", PORT: port },
@@ -110,7 +114,7 @@ export async function withSite(
         () => false,
       );
     });
-    await visit(url);
+    await visit(url, () => log);
   } finally {
     process.off("exit", stop);
     stop();

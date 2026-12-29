@@ -49,6 +49,31 @@ module.exports = {
       },
     },
     {
+      name: "payments-controls-stay-in-tests",
+      comment:
+        "Only tests can make the pretend payments service fail. The rest uses choosePayments.",
+      severity: "error",
+      from: {
+        path: "^(app|server|shared)/",
+        pathNot: "^server/src/services/payments/(payments|control-file|[^/]+\\.test)\\.ts$",
+      },
+      to: { path: "^server/src/services/payments/(stand-in|control-file)\\.ts$" },
+    },
+    {
+      name: "tests-folder-stays-in-tests",
+      comment: "tests/ holds the fakes. Only test files import it.",
+      severity: "error",
+      from: { path: "^(app|server|shared)/", pathNot: "\\.test\\.tsx?$" },
+      to: { path: "^tests/" },
+    },
+    {
+      name: "test-files-stay-in-tests",
+      comment: "A test file can hold fakes. Only other test files import one.",
+      severity: "error",
+      from: { path: "^(app|server|shared)/", pathNot: "\\.test\\.tsx?$" },
+      to: { path: "^(app|server|shared)/.*\\.test\\.tsx?$" },
+    },
+    {
       name: "no-unresolved",
       comment: "Every import must point at a real file or an installed package.",
       severity: "error",

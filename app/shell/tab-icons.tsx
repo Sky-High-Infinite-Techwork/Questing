@@ -99,10 +99,16 @@ function CutOut({ id, hole, children }: { id: string; hole: ReactNode; children:
   );
 }
 
-export function TabIcon({ name, color }: { name: TabName; color: string }) {
+interface TabIconProps {
+  name: TabName;
+  color: string;
+  size?: number;
+}
+
+export function TabIcon({ name, color, size = 25 }: TabIconProps) {
   const Icon = icons[name];
   return (
-    <Svg width={25} height={25} viewBox="0 0 24 24">
+    <Svg width={size} height={size} viewBox="0 0 24 24">
       <Icon color={color} />
     </Svg>
   );

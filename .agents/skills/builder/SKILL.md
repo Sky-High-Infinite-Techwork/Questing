@@ -32,6 +32,7 @@ When you think the work is done, run this before you call the PR ready. Full ste
 
 - Before you retry a failed command, change something. After 2 identical failures, log it and try another way.
 - Give long commands a time limit that stops only that command, for example `timeout 300 <command>`. Keep needed background servers running.
+- When anything breaks, follow "Fix the cause, not the symptom" in START-HERE.md.
 - When something fails, paste the exact error and what you expected. Never report done on an empty result.
 - Name screenshots by screen and mode, like `post-a-job-dark.png`. Only send images to vision models.
 
@@ -52,8 +53,8 @@ Before you build, read [PRE-BUILD.md](../../../PRE-BUILD.md). It covers:
 3. For the builder, the lease is the claim on the job issue. Follow "Claiming a job" in START-HERE.md. Post a check-in at least every 30 minutes, or another seat may take over.
 4. Work in your own git worktree on the section branch, section/<short-name>.
 5. Build in small steps. Test as you go. Never loosen or skip a test. Keep each part PR to about 400 changed lines or fewer.
-6. Open part PRs into the section branch. Link the issue and the handoff note. When the gate says ready on the exact head (`python3 tools/post-result/post_result.py gate --pr <pr>`), merge the part PR yourself, pinned to that full head SHA. No other AI reviews it, and you do not ask Skyy.
-7. When the section works, do steps 1 and 2 of "Section into main" in START-HERE.md: the finished plan, and the update from main. Then open the section PR into main. Another seat does the full test on that PR, and the app runs on a simulated iPhone and a simulated Android. In its description, give the proof: the real user-path command or clicks, and what happened, on the full head SHA.
+6. Open part PRs into the section branch. Link the issue and the handoff note. When the gate says ready on the exact head (run main's copy, because yours may be old or changed: `git fetch origin main && git show origin/main:tools/post-result/post_result.py | python3 - gate --pr <pr>`), merge the part PR yourself, pinned to that full head SHA. No other AI reviews it, and you do not ask Skyy.
+7. When the section works, do steps 1 and 2 of "Section into main" in START-HERE.md: the finished plan, and the update from main. Then open the section PR into main. Another seat does the full test on that PR, and records the plan check with the role `plan-check`. The app also runs on a simulated iPhone and a simulated Android. The gate wants all of it on the exact head. In its description, give the proof: the real user-path command or clicks, and what happened, on the full head SHA.
 8. Put the builder lines in the PR body: Builder seat, Builder provider, Builder model, and Risky: yes or no. Add the line `Design note: <link>`, `Design note: pending` or `Design note: none needed`. A part is not finished until every added screen, button, word or state that the design doesn't show has its note in Questing-Ops and the link has replaced `pending`. The folder, file name, format, and what to do without access to Questing-Ops are in START-HERE.md, under "Changes the design doesn't show".
 9. Stop after that. Other seats check the section PR into main. Fix rounds come back through the fix-round skill. Never check your own PR.
 
@@ -95,7 +96,7 @@ Work only stops if every seat is out of limits. Even then nothing merges. The wo
 The seat that built a PR never reviews it, QAs it, security-checks it or compliance-checks it.
 The checker must be a different seat from the builder.
 - Normal PR: any different seat that uses a different model is enough.
-- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. For example, if Claude built it, a GPT, Grok or human checker must pass.
+- Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, payments, the database or workflows. The risky rule applies to the section-to-main PR.
 
 The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.

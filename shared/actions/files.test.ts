@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 
-import { afterSending, startUpload } from "./files.ts";
+import { afterSending, openFile, startUpload } from "./files.ts";
 
 const megabyte = 1024 * 1024;
 
@@ -17,31 +17,55 @@ test("a photo or a video can be sent, with or without a job", () => {
   assert.equal(accepts("video/mp4", 1, "the fence job"), false);
 });
 
-test("a file that is not a photo or a video is refused", () => {
-  for (const type of ["image/svg+xml", "text/html", "application/pdf", ""]) {
+test("a file that is not a JPEG photo or a video is refused", () => {
+  for (const type of [
+    "image/heic",
+    "image/png",
+    "image/webp",
+    "image/svg+xml",
+    "text/html",
+    "application/pdf",
+    "",
+  ]) {
     assert.equal(accepts(type, 1), false, type);
   }
 });
 
 test("a photo can be 25 MB and a video 500 MB, and no file is empty", () => {
-  assert.equal(accepts("image/heic", 25 * megabyte), true);
-  assert.equal(accepts("image/heic", 25 * megabyte + 1), false);
+  assert.equal(accepts("image/jpeg", 25 * megabyte), true);
+  assert.equal(accepts("image/jpeg", 25 * megabyte + 1), false);
   assert.equal(accepts("video/quicktime", 500 * megabyte), true);
   assert.equal(accepts("video/quicktime", 500 * megabyte + 1), false);
-  assert.equal(accepts("image/png", 0), false);
-  assert.equal(accepts("image/png", 1.5), false);
+  assert.equal(accepts("image/jpeg", 0), false);
+  assert.equal(accepts("image/jpeg", 1.5), false);
 });
 
-test("the place to send a file is always a secure address", () => {
+test("a file's address is always secure, unless it is on this same machine", () => {
   const upload = {
     fileId: randomUUID(),
     uploadHeaders: { "Content-Type": "image/jpeg", "If-None-Match": "*" },
     expiresAt: "2027-01-04T19:00:00Z",
   };
-  const secure = (uploadUrl: string) =>
-    startUpload.output.safeParse({ ...upload, uploadUrl }).success;
-  assert.equal(secure("https://files.example/a"), true);
-  assert.equal(secure("http://files.example/a"), false);
+  const opened = { contentType: "image/jpeg", expiresAt: "2027-01-04T19:00:00Z" };
+  const checks = {
+    send: (uploadUrl: string) => startUpload.output.safeParse({ ...upload, uploadUrl }).success,
+    open: (openUrl: string) => openFile.output.safeParse({ ...opened, openUrl }).success,
+  };
+  for (const [name, isAllowed] of Object.entries(checks)) {
+    for (const url of ["https://files.example/a", "http://localhost:4310/files/a"]) {
+      assert.equal(isAllowed(url), true, `${name} ${url}`);
+    }
+    for (const url of [
+      "http://files.example/a",
+      "http://localhost.example/a",
+      "http://localhost@files.example/a",
+      "http://127.0.0.1/a",
+      "ftp://localhost/a",
+      "",
+    ]) {
+      assert.equal(isAllowed(url), false, `${name} ${url}`);
+    }
+  }
 });
 
 test("the app is always told which headers to send", () => {

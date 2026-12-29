@@ -77,6 +77,16 @@ test("a new paid quest is open, with its money and times unchanged", async () =>
   assert.deepEqual(saved.startsAt, noon);
 });
 
+test("many sessions can have no end key, and no two can share one", async () => {
+  const accountId = await addPerson();
+  const signIn = (changes: { endKeyHash?: string } = {}) =>
+    db.session.create({ data: { accountId, tokenHash: randomUUID(), ...changes } });
+  assert.equal((await signIn()).endKeyHash, null);
+  await signIn();
+  await signIn({ endKeyHash: "hash" });
+  await assert.rejects(signIn({ endKeyHash: "hash" }), { code: "P2002" });
+});
+
 test("a help request has no pay", async () => {
   const { id } = await addQuest({ kind: "help", payCents: null, payUnit: null });
   assert.ok(id);
@@ -348,6 +358,23 @@ test("a job's lease has an owner and an end, and a stuck job has no lease", asyn
   }
   const both = db.job.create({ data: { ...job(), ...lease, stuckAt: two } });
   await assert.rejects(both, /Job_stuck_has_no_lease/);
+});
+
+test("a file can't be used before the server has checked it", async () => {
+  const file = async (dates: { arrivedAt?: Date; usedAt?: Date }) =>
+    db.storedFile.create({
+      data: {
+        ownerId: await addPerson(),
+        storageKey: randomUUID(),
+        contentType: "image/jpeg",
+        sizeBytes: 1,
+        ...dates,
+      },
+    });
+  await file({});
+  await file({ arrivedAt: noon });
+  await file({ arrivedAt: noon, usedAt: two });
+  await assert.rejects(file({ usedAt: two }), /StoredFile_used_was_checked/);
 });
 
 test("deleting a profile keeps the job record", async () => {
