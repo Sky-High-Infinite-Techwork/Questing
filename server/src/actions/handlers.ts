@@ -47,12 +47,12 @@ type ServiceAnswer =
   | { readonly said: "unclear" };
 
 /** For the timed job as well as the phone, so there may be no sign-in. */
-type OutsidePerson = Pick<SignedInPerson, "accountId">;
+export type OutsidePerson = Pick<SignedInPerson, "accountId">;
 
 /**
  * Calls an outside service, such as a card hold, and changes our database. The steps can each run
  * again after a crash or a lost reply, so the service must do one thing for each key.
- * None may reach main before the timed job that finishes requests whose phone never comes back.
+ * When the phone never comes back, the timed job in repeat/request-jobs.ts finishes the request.
  */
 export interface WriteOutsideHandler<A extends Action> {
   readonly who: "signed_in";
@@ -95,6 +95,13 @@ type Handler<A extends Action> =
       readonly kind: "read" | "safe";
       run(input: CheckedInput<A>): Promise<ActionResult<A>>;
     }
+  | {
+      /** For signing out, where an end key can stand in for the sign-in. The handler must check both. */
+      readonly who: "signed_in_or_not";
+      readonly kind: "safe";
+      /** The person is null with no sign-in, or one that has ended. */
+      run(input: CheckedInput<A>, person: SignedInPerson | null): Promise<ActionResult<A>>;
+    }
   | WriteHandler<A>
   | WriteOutsideHandler<A>;
 
@@ -119,7 +126,7 @@ type HandlersOf<Contracts> = {
 
 /**
  * Pairs handlers with the contracts of the same name:
- * `registerActions(contracts, { signOut: { who: "signed_in", kind: "safe", run: ... } })`,
+ * `registerActions(contracts, { addTool: { who: "signed_in", kind: "write", run: ... } })`,
  * where `contracts` is `import * as contracts from "@questing/shared/actions/settings"`.
  */
 export function registerActions<Contracts extends object>(

@@ -1,6 +1,8 @@
 // What must be true of a quest before it is saved. A post checks every part, and an edit only the
 // parts it changed.
 import type { QuestDetails } from "@questing/shared/actions/posting";
+import { isFeatureEnabled } from "@questing/shared/flags/index";
+import type { FlagName } from "@questing/shared/flags/names";
 import { alwaysNeedsBackgroundCheck, isJobType } from "@questing/shared/job-types";
 import { isInServiceArea, isServiceTown } from "@questing/shared/service-area";
 
@@ -14,6 +16,9 @@ const longestHeadStartHours = 7 * 24;
 
 export const allParts = ["place", "startsAt", "jobType", "headStart", "video", "people"] as const;
 export type QuestPart = (typeof allParts)[number];
+
+/** Which unfinished features this server has switched on. */
+export type Flags = Readonly<Record<FlagName, boolean>>;
 
 type Problem = (typeof refusals)[
   | "outsideArea"
@@ -30,6 +35,7 @@ export async function findProblem(
   quest: QuestDetails,
   parts: readonly QuestPart[],
   now: Date,
+  flags: Flags,
 ): Promise<Problem | null> {
   const { place, startsAt, jobType, audience, proof } = quest;
   if (parts.includes("place") && !isOpenAt(place)) return refusals.outsideArea;
@@ -44,9 +50,10 @@ export async function findProblem(
   ) {
     return refusals.headStartTooLong;
   }
-  // Off for everyone until a video's hidden location is proven gone on real phones. The `video`
-  // feature switch joins here.
-  if (parts.includes("video") && proof.video) return refusals.videoOff;
+  // The switch stays off until a video's hidden location is proven gone on real phones.
+  if (parts.includes("video") && proof.video && !isFeatureEnabled("video", flags)) {
+    return refusals.videoOff;
+  }
   if (parts.includes("people") && !(await canAskPeople(tx, posterId, audience))) {
     return refusals.workerUnavailable;
   }

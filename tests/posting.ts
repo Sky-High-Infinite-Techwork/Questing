@@ -7,10 +7,11 @@ import { actionHeaders, type ActionInput, type ActionResult } from "@questing/sh
 import type * as contracts from "@questing/shared/actions/posting";
 import { jobTypes } from "@questing/shared/job-types";
 
-import { withTestDatabase } from "../../../tests/database.ts";
-import { withRaceDatabase } from "../../../tests/race-database.ts";
-import { answerAction } from "../actions/answer.ts";
-import { createPostingActions } from "./actions.ts";
+import { withTestDatabase } from "./database.ts";
+import { withRaceDatabase } from "./race-database.ts";
+import { answerAction } from "../server/src/actions/answer.ts";
+import { createPostingActions } from "../server/src/posting/actions.ts";
+import type { Flags } from "../server/src/posting/checks.ts";
 
 export const minute = 60_000;
 export const hour = 60 * minute;
@@ -68,7 +69,7 @@ type Fixture = Pick<
 export type World = Awaited<ReturnType<typeof makeWorld>>;
 
 /** Pat posts and has a checked ID. Sam works. Neither knows the other yet. */
-async function makeWorld({ db, poster, worker }: Fixture) {
+async function makeWorld({ db, poster, worker }: Fixture, flags: Flags = { video: false }) {
   let now = new Date("2027-01-04T19:00:00.000Z").getTime();
   const pat = poster.id;
   const sam = worker.id;
@@ -76,7 +77,7 @@ async function makeWorld({ db, poster, worker }: Fixture) {
     db.profile.update({ where: { accountId }, data: { idVerifiedAt: new Date(now) } });
   await verify(pat);
   const clock = () => new Date(now);
-  const actions = createPostingActions({ db, clock });
+  const actions = createPostingActions({ db, clock, flags });
   const newRequest = () => ({
     [actionHeaders.requestId]: randomUUID(),
     [actionHeaders.happenedAt]: clock().toISOString(),
@@ -133,8 +134,11 @@ async function makeWorld({ db, poster, worker }: Fixture) {
   };
 }
 
-export function postingTest(name: string, run: (world: World) => Promise<void>) {
-  return test(name, () => withTestDatabase(async (fixture) => run(await makeWorld(fixture))));
+/** Every switch is off unless the test passes its own. */
+export function postingTest(name: string, run: (world: World) => Promise<void>, flags?: Flags) {
+  return test(name, () =>
+    withTestDatabase(async (fixture) => run(await makeWorld(fixture, flags))),
+  );
 }
 
 /** For two things at the same moment. */

@@ -17,7 +17,7 @@ import {
   regularsOf,
   type SentQuest,
   type World,
-} from "./testing.ts";
+} from "../../../tests/posting.ts";
 
 const read = async (world: World, questId: string) =>
   (await load(world, "loadMyPost", { questId })).quest;
@@ -165,6 +165,18 @@ await postingTest(
     assert.equal(await edit(world, questId, asksVideo), "bad_input");
     assert.deepEqual(await read(world, questId), paidJob);
   },
+);
+
+await postingTest(
+  "a job can ask for a video once video is switched on",
+  async (world) => {
+    assert.deepEqual(await read(world, await world.post(asksVideo)), asksVideo);
+
+    const questId = await world.post(paidJob);
+    assert.equal(await edit(world, questId, asksVideo), "ok");
+    assert.deepEqual(await read(world, questId), asksVideo);
+  },
+  { video: true },
 );
 
 await postingTest(

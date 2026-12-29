@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { Agent, createServer, get, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 
-import { createRelay, type Relay } from "./relay.ts";
+import { createRelay, type Relay, stopLosingPath } from "./relay.ts";
 import { checkServerAnswersApp } from "./same-commit.ts";
 import { freePort } from "./wait.ts";
 
@@ -21,6 +21,16 @@ async function canListenOn(host: string): Promise<boolean> {
   }
   server.close();
   return true;
+}
+
+/**
+ * Asks straight from this machine, with an agent of its own. On a machine with a proxy, `fetch` sends
+ * `[::1]` there unless NO_PROXY has it with the brackets, and the proxy can't reach this machine.
+ */
+async function askDirectly(url: string): Promise<number | undefined> {
+  const [answer] = (await once(get(url, { agent: new Agent() }), "response")) as [IncomingMessage];
+  answer.resume();
+  return answer.statusCode;
 }
 
 /** A small server that counts what reached it, with a relay in front. */
@@ -63,7 +73,7 @@ await test("an open relay passes everything on, on both addresses, and keeps no 
     assert.equal(answer.headers.get("x-kind"), "test");
     assert.equal(await answer.text(), "got hello");
     const other = hasNewerAddress ? "[::1]" : "127.0.0.1";
-    assert.equal((await fetch(`http://${other}:${String(port)}/build`)).status, 201);
+    assert.equal(await askDirectly(`http://${other}:${String(port)}/build`), 201);
     assert.deepEqual(relay.seen, [
       { method: "POST", path: "/actions/post", appCommit: "abc" },
       { method: "GET", path: "/build", appCommit: undefined },
@@ -91,6 +101,28 @@ await test("a lost reply still reached the server, and only the next one is lost
     await assert.rejects(fetch(url, { method: "POST", body: "pay" }));
     assert.deepEqual(reached, ["pay"]);
     assert.equal((await fetch(url)).status, 201);
+  });
+});
+
+await test("replies stay lost until that is turned off", async () => {
+  await withRelay(async ({ relay, url, reached }) => {
+    relay.loseReplies(true);
+    await assert.rejects(fetch(url, { method: "POST", body: "one" }));
+    await assert.rejects(fetch(url, { method: "POST", body: "two" }));
+    assert.deepEqual(reached, ["one", "two"]);
+    relay.loseReplies(false);
+    assert.equal((await fetch(url)).status, 201);
+  });
+});
+
+await test("taps can end the lost replies themselves, and the server never hears of it", async () => {
+  await withRelay(async ({ relay, url, reached }) => {
+    relay.loseReplies(true);
+    await assert.rejects(fetch(url, { method: "POST", body: "one" }));
+    assert.equal((await fetch(`${url}${stopLosingPath}`)).status, 204);
+    assert.equal((await fetch(url, { method: "POST", body: "two" })).status, 201);
+    assert.deepEqual(reached, ["one", "two"]);
+    assert.equal(relay.seen.length, 2);
   });
 });
 

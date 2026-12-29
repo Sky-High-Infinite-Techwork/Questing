@@ -1,21 +1,37 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import { crc32, deflateSync } from "node:zlib";
 
 import { phoneTools } from "./phone-journey.ts";
 import { phones } from "./phones.ts";
+import { readPng } from "./pixels.ts";
 import { createRelay } from "./relay.ts";
 import { freePort } from "./wait.ts";
 
 /** Runs one file of taps with a stand-in for Maestro, which asks the relay like the app would. */
 async function tapsWith(
   standIn: (relayUrl: string) => string,
-  { runner = process.execPath, isOn = true } = {},
+  {
+    runner = process.execPath,
+    isOn = true,
+    code = "",
+    values = {},
+    look = () => undefined,
+  }: {
+    runner?: string;
+    isOn?: boolean;
+    /** A code that was texted before the taps. */
+    code?: string;
+    values?: Record<string, string>;
+    /** Sees the folder for proof once the taps ended, before it goes. */
+    look?: (folder: string) => void;
+  } = {},
 ) {
   const folder = mkdtempSync(join(tmpdir(), "taps-"));
   const server = createServer((_, reply) => reply.end("{}")).listen(0, "127.0.0.1");
@@ -29,15 +45,27 @@ async function tapsWith(
     writeFileSync(join(folder, "maestro"), script);
     chmodSync(join(folder, "maestro"), 0o755);
     process.env.PATH = `${folder}${delimiter}${path}`;
+    if (code) writeFileSync(join(folder, "texts"), JSON.stringify({ phone: "+13075550120", code }));
     await relay.open();
     const phone = {
       ...phones.iphone("none", "none"),
       commitInApp: () => undefined,
       isOn: () => isOn,
+      smallPicture: (file: string) => Buffer.from(`small ${readFileSync(file, "utf8")}`),
     };
-    const world = { serverUrl, databaseUrl: "", serverLog: () => "", stop: () => undefined };
+    const world = {
+      serverUrl,
+      databaseUrl: "",
+      textsFile: join(folder, "texts"),
+      serverLog: () => "",
+      stop: () => undefined,
+    };
     const tools = phoneTools({ device: "none", phone, world, relay, proof: folder });
-    await tools.taps("smoke/tabs.yaml");
+    try {
+      await tools.taps("smoke/tabs.yaml", values);
+    } finally {
+      look(join(folder, "1-smoke-tabs.yaml"));
+    }
     return relay.seen.map(({ path: asked }) => asked);
   } finally {
     process.env.PATH = path;
@@ -72,6 +100,50 @@ await test("taps that fail stop the journey, and name their file and Maestro's r
   );
 });
 
+await test("taps that fail say what the screen showed and what the app asked for, without the code", async () => {
+  const code = "482913";
+  const printed = await printedBy(() =>
+    tapsWith(
+      (url) => `
+        const fs = require("node:fs");
+        const { dirname, join } = require("node:path");
+        const out = dirname(process.argv[process.argv.indexOf("--output") + 1]);
+        const steps = join(out, "2026-12-27", "log-in", "screen-hierarchy");
+        fs.mkdirSync(steps, { recursive: true });
+        const save = (step, ...children) =>
+          fs.writeFileSync(join(steps, "step-" + step + "-assertCondition.json"), JSON.stringify({ children }));
+        save("009", { attributes: { text: "An earlier screen" } });
+        save(
+          "010",
+          { attributes: { text: "That didn’t send." } },
+          { attributes: { accessibilityText: "Code ${code}" } },
+          { attributes: { text: "4" }, children: [{ attributes: { text: "48291" } }] },
+        );
+        fs.writeFileSync(join(out, "screen.png"), "a picture");
+        fetch("${url}/actions/send-code").then(() => (process.exitCode = 1));`,
+      { code, values: { CODE: code } },
+    ),
+  );
+  assert.match(printed, /on the screen\nThat didn’t send\.\nCode \[code\]\n/);
+  assert.match(printed, /during these taps\nGET \/posted\/actions\/send-code\n/);
+  assert.ok(!printed.includes(code));
+  assert.ok(!printed.includes("base64"), "A picture taken with a code on hand was printed.");
+});
+
+await test("taps that fail without a code print the last picture, made small", async () => {
+  const printed = await printedBy(() =>
+    tapsWith(
+      () => `
+        const { dirname, join } = require("node:path");
+        const out = dirname(process.argv[process.argv.indexOf("--output") + 1]);
+        require("node:fs").writeFileSync(join(out, "screen.png"), "a picture");
+        process.exitCode = 1;`,
+    ),
+  );
+  assert.match(printed, /in base64\nc21hbGwgYSBwaWN0dXJl\n/);
+  assert.match(printed, /Maestro didn't save the screen\./);
+});
+
 await test("a Maestro that can't start stops the journey, with no timer left behind", async () => {
   const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
   const before = timers();
@@ -101,4 +173,200 @@ await test("a Maestro that didn't find a phone that is on starts once more, and 
   // A phone that stopped, and any failure after that, still end the journey at once.
   await assert.rejects(tapsWith(failsUntil(2, notFound), { isOn: false }), /failed/);
   await assert.rejects(tapsWith(failsUntil(2, "Assertion is false")), /failed/);
+});
+
+/** Everything the run prints to its public log while `work` runs, and what it threw. */
+async function printedBy(work: () => Promise<unknown>): Promise<string> {
+  let printed = "";
+  const kept = [process.stdout, process.stderr].map((output) => {
+    const write = output.write.bind(output);
+    // Still written, because the test runner reports through the same output.
+    return mock.method(output, "write", (words: string | Uint8Array) => {
+      printed += String(words);
+      return write(words);
+    });
+  });
+  try {
+    await work();
+  } catch (error) {
+    printed += String(error);
+  } finally {
+    for (const { mock: write } of kept) write.restore();
+  }
+  return printed;
+}
+
+/** A Maestro that shows the code everywhere it can: in both outputs, its report, a log and a picture. */
+const showsCode = (status: number) => () => `
+  const fs = require("node:fs");
+  const { dirname, join } = require("node:path");
+  const code = process.argv.find((word) => word.startsWith("CODE=")).slice(5);
+  const report = process.argv[process.argv.indexOf("--output") + 1];
+  fs.writeFileSync(report, "<failure>No " + code + " on the screen</failure>");
+  fs.writeFileSync(join(dirname(report), "maestro.log"), "Input text " + code);
+  fs.writeFileSync(join(dirname(report), "step-006-inputText-" + code + ".json"), "{}");
+  fs.writeFileSync(join(dirname(report), "screen.png"), "a picture");
+  console.error("Typed " + code);
+  process.stdout.write("Typing " + code.slice(0, 3));
+  setTimeout(() => {
+    process.stdout.write(code.slice(3) + " now");
+    process.exitCode = ${String(status)};
+  }, 50);`;
+
+for (const [ending, status] of [
+  ["work", 0],
+  ["fail", 1],
+] as const) {
+  await test(`a sign-in code stays out of the log and the proof when the taps ${ending}`, async () => {
+    const code = "482913";
+    let proof = "";
+    let files: string[] = [];
+    const look = (folder: string) => {
+      files = globSync("*", { cwd: folder }).sort();
+      proof = ["report.xml", "maestro.log"]
+        .map((name) => readFileSync(join(folder, name), "utf8"))
+        .join("\n");
+    };
+    const printed = await printedBy(() =>
+      tapsWith(showsCode(status), { code, values: { CODE: code }, look }),
+    );
+    // The hidden words are there, so the code reached Maestro and was found.
+    assert.match(printed, /Typing \[code\] now/);
+    assert.match(printed, /Typed \[code\]/);
+    assert.match(proof, /No \[code\] on the screen[^]*Input text \[code\]/);
+    if (status !== 0) assert.match(printed, /failed\. No \[code\] on the screen/);
+    assert.ok(!`${printed}${proof}`.includes(code));
+    // No picture is left, and Maestro named one file after the code.
+    assert.deepEqual(files, ["maestro.log", "report.xml", "step-006-inputText-[code].json"]);
+  });
+}
+
+await test("taps that were given no code keep their pictures", async () => {
+  let pictures: string[] = [];
+  const look = (folder: string) => (pictures = globSync("*.png", { cwd: folder }));
+  await printedBy(() =>
+    tapsWith(showsCode(0), { code: "482913", values: { CODE: "Afton" }, look }),
+  );
+  assert.deepEqual(pictures, ["screen.png"]);
+});
+
+interface Screen {
+  readonly width: number;
+  readonly height: number;
+}
+
+/** A screenshot like the phones save, with every way a PNG can pack a row. */
+function png({ width, height }: Screen, shade: (x: number, y: number) => number): Buffer {
+  const rowBytes = width * 4;
+  const pixels = Buffer.alloc(height * rowBytes, 255);
+  for (let y = 0; y < height; y += 1)
+    for (let x = 0; x < width; x += 1)
+      pixels.fill(shade(x, y), y * rowBytes + x * 4, y * rowBytes + x * 4 + 3);
+  const at = (x: number, y: number) => (x < 0 || y < 0 ? 0 : (pixels[y * rowBytes + x] ?? 0));
+  const packed = Buffer.alloc(height * (rowBytes + 1));
+  for (let y = 0; y < height; y += 1) {
+    const filter = y % 5;
+    packed[y * (rowBytes + 1)] = filter;
+    for (let x = 0; x < rowBytes; x += 1) {
+      const [left, up, corner] = [at(x - 4, y), at(x, y - 1), at(x - 4, y - 1)];
+      const nearest = [left, up, corner].sort(
+        (a, b) => Math.abs(left + up - corner - a) - Math.abs(left + up - corner - b),
+      )[0];
+      const guess = [0, left, up, (left + up) >> 1, nearest][filter] ?? 0;
+      packed[y * (rowBytes + 1) + 1 + x] = (at(x, y) - guess) & 255;
+    }
+  }
+  const part = (name: string, data: Buffer) => {
+    const named = Buffer.concat([Buffer.from(name), data]);
+    const [size, check] = [Buffer.alloc(4), Buffer.alloc(4)];
+    size.writeUInt32BE(data.length);
+    check.writeUInt32BE(crc32(named));
+    return Buffer.concat([size, named, check]);
+  };
+  const about = Buffer.alloc(13);
+  about.writeUInt32BE(width, 0);
+  about.writeUInt32BE(height, 4);
+  about.set([8, 6, 0, 0, 0], 8);
+  const packedParts = deflateSync(packed);
+  return Buffer.concat([
+    Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
+    part("IHDR", about),
+    part("IDAT", packedParts.subarray(0, 100)),
+    part("IDAT", packedParts.subarray(100)),
+    part("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** Watches a stand-in for the phone that shows these three screens. */
+async function watch(phone: keyof typeof phones, screens: readonly Buffer[]) {
+  const folder = mkdtempSync(join(tmpdir(), "watch-"));
+  const left = [...screens];
+  try {
+    const tools = phoneTools({
+      device: "none",
+      phone: {
+        ...phones[phone]("none", "none"),
+        commitInApp: () => undefined,
+        screenshot: (file) => {
+          writeFileSync(file, left.shift() ?? "");
+        },
+      },
+      world: {
+        serverUrl: "",
+        databaseUrl: "",
+        textsFile: "",
+        serverLog: () => "",
+        stop: () => undefined,
+      },
+      relay: createRelay("http://127.0.0.1:1", 1),
+      proof: folder,
+    });
+    return await tools.watchForMovement("home");
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+}
+
+// The real sizes, much narrower. The bar is what each phone itself draws at the top.
+for (const [phone, height, bar] of [
+  ["android", 1920, 63],
+  ["iphone", 2622, 186],
+] as const) {
+  await test(`the ${phone}'s clock and signal don't count as movement, and Home's sky does`, async () => {
+    const screen = { width: 12, height };
+    // The clock is on the left and the signal on the right. Both reach the bar's last row.
+    const home = ({ clock = 0, signal = 0, sky = 0, skyAt = 800 } = {}) =>
+      png(screen, (x, y) => {
+        if (y < bar) return x < 4 ? clock : x > 8 ? signal : 200;
+        return y === skyAt && x === 5 ? sky : (x * 7 + y) % 251;
+      });
+    // Android's failed run on PR 324: the signal changed first, then the clock.
+    const statusOnly = [home(), home({ signal: 90 }), home({ signal: 90, clock: 90 })];
+    const moving = [home({ sky: 1 }), home({ sky: 2 }), home({ sky: 3 })];
+    const [skyAt, clock] = [Math.ceil(height * phones[phone]("", "").statusBar), 90];
+    const highest = [1, 2, 3].map((sky) => home({ sky, skyAt }));
+    const stopped = [home({ sky: 1 }), home({ sky: 2 }), home({ sky: 2, clock })];
+    assert.deepEqual(
+      await Promise.all([statusOnly, moving, highest, stopped].map((all) => watch(phone, all))),
+      [
+        [false, false],
+        [true, true],
+        [true, true],
+        // A clock that changes can't hide a sky that stopped.
+        [true, false],
+      ],
+    );
+  });
+}
+
+await test("a picture that can't be read stops the journey, so it never counts as still", () => {
+  const whole = png({ width: 4, height: 10 }, (x, y) => x * y);
+  assert.deepEqual([...readPng(whole).bytes.subarray(-4)], [27, 27, 27, 255]);
+  assert.throws(() => readPng(Buffer.from("")), /isn't a PNG/);
+  const palette = Buffer.from(whole);
+  palette[25] = 3;
+  assert.throws(() => readPng(palette), /can't be read: color 3, 8 bits/);
+  const taller = Buffer.from(whole);
+  taller.writeUInt32BE(11, 20);
+  assert.throws(() => readPng(taller), /isn't complete/);
 });

@@ -15,7 +15,7 @@ import {
   regularsOf,
   type SentQuest,
   type World,
-} from "./testing.ts";
+} from "../../../tests/posting.ts";
 
 const paid = paidJob;
 const postOf = (quest: SentQuest) => ({ postKey: randomUUID(), quest });

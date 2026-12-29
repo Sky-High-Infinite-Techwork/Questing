@@ -1,0 +1,124 @@
+// Keeps, finds and deletes photos in a real folder and database on this computer.
+import { Directory, File, Paths } from "expo-file-system";
+
+import { type Database, openDatabase } from "../store/database";
+import { newFolder } from "../store/fake-sqlite";
+import { steps } from "../store/tables";
+import {
+  addCopy,
+  addPhoto,
+  deleteUnneeded,
+  type FileStore,
+  findFile,
+  keepAsCopies,
+  makeFolder,
+  markOpened,
+  onDisk,
+  tidyFiles,
+} from "./phone-files";
+
+jest.mock("expo-sqlite", () => jest.requireActual<object>("../store/fake-sqlite"));
+jest.mock("expo-file-system", () => jest.requireActual<object>("../store/fake-files"));
+jest.mock("expo-crypto", () => {
+  const { randomUUID } = jest.requireActual<{ randomUUID: () => string }>("node:crypto");
+  return { randomUUID };
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const picture = new Uint8Array([1, 2, 3]);
+let database: Database;
+let store: FileStore;
+
+beforeEach(async () => {
+  const folder = newFolder();
+  database = await openDatabase(folder, "ab".repeat(32), steps);
+  store = { folder: new Directory(`file://${folder}`), read: database.read, write: database.write };
+});
+
+afterEach(async () => {
+  await database.close();
+  jest.restoreAllMocks();
+});
+
+async function photo() {
+  const added = await addPhoto(store, picture);
+  if (!added.ok) throw new Error(added.why);
+  return added.id;
+}
+
+async function copy(fileId: string, megabytes = 0) {
+  makeFolder(store);
+  await onDisk(store, fileId).write(new Uint8Array(megabytes * 1024 * 1024 + 1));
+  await addCopy(store, fileId);
+  await store.write(({ run }) => run("UPDATE files SET opened_at = opened_at - 1000"));
+}
+
+/** A form that isn't finished, as useKept saves it. */
+const keep = (value: unknown) =>
+  store.write(({ run }) => run("INSERT INTO kept VALUES ('form', ?, 1e15)", JSON.stringify(value)));
+
+const later = (days: number) => {
+  const now = Date.now();
+  jest.spyOn(Date, "now").mockReturnValue(now + days * DAY);
+};
+
+test("a full phone says so, and nothing half-saved stays", async () => {
+  jest.spyOn(File.prototype, "write").mockImplementation(() => {
+    throw new Error("No space left");
+  });
+  jest.replaceProperty(Paths, "availableDiskSpace", 10);
+  expect(await addPhoto(store, picture)).toEqual({ ok: false, why: "full" });
+  jest.replaceProperty(Paths, "availableDiskSpace", 1e9);
+  expect(await addPhoto(store, picture)).toEqual({ ok: false, why: "failed" });
+  expect(await store.read("SELECT * FROM files")).toEqual([]);
+});
+
+test("the oldest copies go when they no longer fit, and one that a form uses stays", async () => {
+  await copy("used", 120);
+  await keep({ photo: "used" });
+  await copy("opened-again", 120);
+  await copy("oldest", 120);
+  await markOpened(store, "opened-again");
+  await copy("new", 120);
+  const ids = ["used", "opened-again", "oldest", "new"];
+  const here = await Promise.all(ids.map((id) => findFile(store, id)));
+  expect(here.map((file) => file?.id)).toEqual(["used", "opened-again", undefined, "new"]);
+  expect(onDisk(store, "oldest").exists).toBe(false);
+});
+
+test("a photo of theirs is never deleted to make room, and is a copy once it was accepted", async () => {
+  const id = await photo();
+  await copy("big", 299);
+  await copy("bigger", 299);
+  expect(await findFile(store, id)).toMatchObject({ isWaiting: true });
+  await keepAsCopies(store, { fileId: id });
+  expect(await findFile(store, id)).toMatchObject({ isWaiting: false });
+});
+
+test("a photo that a form still uses stays when what it was in goes", async () => {
+  const [used, unused] = [await photo(), await photo()];
+  await keep({ photos: [used] });
+  await deleteUnneeded(store, { photos: [used, unused] });
+  expect(await findFile(store, used)).not.toBeNull();
+  expect(await findFile(store, unused)).toBeNull();
+});
+
+test("a start clears files nobody knows, and photos nothing uses after a day", async () => {
+  await tidyFiles(store); // Nothing was ever saved.
+  const [used, unused] = [await photo(), await photo()];
+  await keep({ photos: [used] });
+  await copy("copy");
+  await onDisk(store, "half-loaded").write(picture);
+  await tidyFiles(store);
+  expect(onDisk(store, "half-loaded").exists).toBe(false);
+  expect(await findFile(store, unused)).not.toBeNull();
+  later(2);
+  await tidyFiles(store);
+  expect(await findFile(store, unused)).toBeNull();
+  expect(await findFile(store, used)).not.toBeNull();
+  expect(await findFile(store, "copy")).not.toBeNull();
+});
+
+test("a file id can't point outside the folder", () => {
+  expect(() => onDisk(store, "../questing")).toThrow("not a file id");
+});

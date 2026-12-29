@@ -30,6 +30,8 @@ const kinds = {
   heading: { size: 18, line: 1.25, weight: "heavy" },
   button: { size: 16, line: 1.25, weight: "heavy" },
   label: { size: 15, line: 1.35, weight: "bold" },
+  /** The words under a screen's title. */
+  intro: { size: 15, line: 1.45, weight: "regular" },
   body: { size: 14, line: 1.45, weight: "regular" },
   small: { size: 13, line: 1.45, weight: "regular" },
   caption: { size: 12, line: 1.45, weight: "regular" },
