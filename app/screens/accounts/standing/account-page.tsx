@@ -1,17 +1,20 @@
-// Why an account is paused or closed, what still works. The rows at the end
+// Why an account is paused or closed, what still works, and the way to answer. The rows at the end
 // lead to pages other sections own, so a row shows only once its page exists.
 import type { ActionResult } from "@questing/shared/action";
 import type { loadMyStanding } from "@questing/shared/actions/standing";
+import { useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useRead } from "../../../data/use-read";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
+import { Button } from "../../../ui/button";
 import { SkeletonRows } from "../../../ui/skeleton";
 import { Empty, LoadProblem } from "../../../ui/states";
 import { StatusLine } from "../../../ui/status-line";
 import { Card, CardLine, Row, type RowProps } from "./parts";
+import { YourSide } from "./your-side";
 
 type Standing = Extract<ActionResult<typeof loadMyStanding>, { ok: true }>["data"];
 type Stopped = Exclude<Standing, { standing: "fine" }>;
@@ -63,7 +66,7 @@ export function AccountPage(links: Links) {
               // SIGN-OFF S8: these words aren't in the design yet.
               <Empty title="Your account is open" about="Waiting for sign-off" />
             ) : (
-              <Why stopped={read.data} links={links} />
+              <Why stopped={read.data} hasSignal={read.update !== "noSignal"} links={links} />
             )}
           </>
         );
@@ -73,10 +76,12 @@ export function AccountPage(links: Links) {
 
 interface WhyProps {
   stopped: Stopped;
+  hasSignal: boolean;
   links: Links;
 }
 
-function Why({ stopped, links }: WhyProps) {
+function Why({ stopped, hasSignal, links }: WhyProps) {
+  const [isWriting, setIsWriting] = useState(false);
   const isClosed = stopped.standing === "closed";
   const sent = isClosed ? stopped.appeal : stopped.side;
   return (
@@ -115,10 +120,33 @@ function Why({ stopped, links }: WhyProps) {
         <CardLine mark="off" words="Waiting for sign-off" />
         {isClosed && <CardLine mark="off" words="Signing up again" />}
       </Card>
-      {sent && <Sent words={sentWords(stopped)} />}
+      {sent ? (
+        <Sent words={sentWords(stopped)} />
+      ) : (
+        <Button
+          label={isClosed ? "Appeal this" : "Tell us your side"}
+          onPress={() => {
+            setIsWriting(true);
+          }}
+        />
+      )}
       <Rows links={links} isClosed={isClosed} />
+      <YourSide
+        startedAt={startOf(stopped)}
+        standing={stopped.standing}
+        isSent={sent !== null}
+        hasSignal={hasSignal}
+        isOpen={isWriting}
+        onClose={() => {
+          setIsWriting(false);
+        }}
+      />
     </>
   );
+}
+
+function startOf(stopped: Stopped) {
+  return stopped.standing === "paused" ? stopped.pausedAt : stopped.closedAt;
 }
 
 function sentWords(stopped: Stopped) {
