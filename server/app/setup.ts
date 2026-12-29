@@ -4,6 +4,7 @@ import { createAccountActions } from "../src/accounts/actions.ts";
 import { createSignOutActions } from "../src/accounts/end-key/sign-out.ts";
 import { createIdActions } from "../src/accounts/id/actions.ts";
 import { createOnboardingActions } from "../src/accounts/onboarding.ts";
+import type { EndOpenPosts } from "../src/accounts/standing/change-standing.ts";
 import type { RegisteredActions } from "../src/actions/handlers.ts";
 import { repeatActions } from "../src/actions/repeat/take-back.ts";
 import { fileActions, type FileSetup } from "../src/files/files.ts";
@@ -37,6 +38,12 @@ const sms = chooseTexts(process.env, deliverToInbox(process.env, db));
 // The real ID provider replaces this. Until then every check gets "We couldn't reach the ID check".
 const noIdProvider = () => Promise.reject(new Error("There is no ID provider yet"));
 const identity = { openPage: noIdProvider, newestCheck: noIdProvider, forget: noIdProvider };
+
+/** Without it, no account can be closed. If it ever changes, closed numbers can sign up again. */
+export const numberKey = process.env.QUESTING_NUMBER_KEY;
+
+/** Posting replaces this with its own. Until then there are no posts to take down. */
+export const endOpenPosts: EndOpenPosts = () => Promise.resolve();
 
 /** Each section adds its registered actions here. */
 export const actions: RegisteredActions = {

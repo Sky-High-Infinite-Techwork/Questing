@@ -459,7 +459,10 @@ test("only a closed account keeps a mark of its number, and it stays after a del
   const numberMark = randomUUID();
   await assert.rejects(add({ ...pause, numberMark }), /Standing_mark_means_closed/);
   await add({ ...close, numberMark });
+  const other = await standingCase();
+  await assert.rejects(other.add({ ...close, numberMark }), { code: "P2002" });
   await db.profile.delete({ where: { accountId } });
+  await assert.rejects(db.account.delete({ where: { id: accountId } }), { code: "P2003" });
   assert.ok(await db.standing.findUnique({ where: { numberMark } }));
 });
 
