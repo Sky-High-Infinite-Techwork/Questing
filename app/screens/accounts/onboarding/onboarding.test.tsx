@@ -275,7 +275,8 @@ async function openContact() {
 }
 
 const picker = "Pick from my contacts";
-const person = { id: "fake", contactType: "person", name: "Alex Example" } as const;
+// What the iPhone's picker really sends: the parts of the name, and never a whole `name`.
+const person = { id: "fake", contactType: "person", firstName: "Alex", lastName: "Example" };
 
 test("picking fills editable fields from the first usable US number and keeps the relationship", async () => {
   await openContact();
@@ -289,13 +290,33 @@ test("picking fills editable fields from the first usable US number and keeps th
     ],
   });
   await tap(picker);
-  expect(screen.getByDisplayValue(person.name)).toBeVisible();
+  expect(screen.getByDisplayValue("Alex Example")).toBeVisible();
   expect(screen.getByDisplayValue("(307) 555-0142")).toBeVisible();
   await type("Name", "Lee");
   await type("Phone", "3075550103");
   expect(screen.getByDisplayValue("Lee")).toBeVisible();
   expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
   expect(screen.getByRole("radio", { name: "Friend", checked: true })).toBeVisible();
+});
+
+test.each([
+  [
+    "Hank M. Zakroff Jr.",
+    { firstName: "Hank ", middleName: "M.", lastName: "Zakroff", nameSuffix: "Jr." },
+  ],
+  ["Alex", { firstName: "Alex", nickname: "Lex", company: "Star Valley Vet" }],
+  ["Lex", { nickname: "Lex", company: "Star Valley Vet" }],
+  ["Star Valley Vet", { company: "Star Valley Vet" }],
+  ["", {}],
+])("a picked contact fills in the name %j", async (name, parts) => {
+  await openContact();
+  mockPickContact.mockResolvedValueOnce({
+    ...parts,
+    phoneNumbers: [{ label: "mobile", number: "3075550142" }],
+  });
+  await tap(picker);
+  expect(screen.getByLabelText("Name")).toHaveProp("value", name);
+  expect(screen.getByDisplayValue("(307) 555-0142")).toBeVisible();
 });
 
 test("cancelling or declining leaves both fields alone and typing still works", async () => {

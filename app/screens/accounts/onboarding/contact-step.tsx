@@ -38,17 +38,26 @@ function missingFrom({ name, phone, relationship }: Contact): string | null {
   return null;
 }
 
-// Only the fields used from expo-contacts 58's single-person iOS result.
-interface Picker {
-  presentContactPickerAsync(): Promise<{
-    name?: string;
-    phoneNumbers?: { number?: string; countryCode?: string }[];
-  } | null>;
+// Only the fields used from expo-contacts 58's single-person iOS result. Expo's types promise a
+// whole `name` too, but its iOS picker never sends one, only the parts the person has.
+interface Picked {
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  nameSuffix?: string;
+  nickname?: string;
+  company?: string;
+  phoneNumbers?: { number?: string; countryCode?: string }[];
 }
 
-// iOS omits the name for an unnamed contact even though Expo types it as required.
-function pickedName(name = "") {
-  return name.trim().slice(0, LONGEST_NAME);
+interface Picker {
+  presentContactPickerAsync(): Promise<Picked | null>;
+}
+
+function pickedName(person: Picked) {
+  const parts = [person.firstName, person.middleName, person.lastName, person.nameSuffix];
+  const whole = parts.flatMap((part) => part?.trim() || []).join(" ");
+  return (whole || person.nickname?.trim() || person.company?.trim() || "").slice(0, LONGEST_NAME);
 }
 
 // Validate the entire number. phoneDigits truncates pasted input and can turn
@@ -93,7 +102,7 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
         phone.current?.focus();
         return;
       }
-      change({ name: pickedName(person.name), phone: number });
+      change({ name: pickedName(person), phone: number });
     } catch {
       setNotice({
         words: "Couldn’t open that contact. Type their name and phone number.",
