@@ -161,6 +161,8 @@ class FakeGitHub:
                     "body": self.body, "title": getattr(self, "title", "A change"),
                     "base": {"ref": self.base, "sha": getattr(self, "base_sha", "b" * 40)},
                     "changed_files": len(self.files), "labels": [{"name": n} for n in self.labels]}
+        if method == "GET" and path.endswith("/commits/" + self.head):  # an ordinary commit, not a merge
+            return {"parents": [{"sha": "e" * 40}]}
         if method == "GET" and "/check-runs" in path:
             return {"total_count": len(self.checks or []), "check_runs": list(self.checks or [])}
         if method == "GET" and "/actions/workflows/phone-journeys.yml/runs?head_sha=%s&event=pull_request&" % self.head in path:

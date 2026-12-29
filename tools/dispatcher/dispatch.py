@@ -696,10 +696,16 @@ def run(token):
             if not decide(state, now, status):
                 continue  # nothing to ask even with green checks, so they are not read
             checks = pr.api("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), token) or {}
+            if not checks_green(checks):
+                continue  # nothing to ask for yet, so its history isn't read
+            # Again, now with the reviews that still count on this head.
+            state["comments"], unsure = pr.read_comments(repo, number, sha, token)
         except pr.Refused as err:
             print("PR #%s was left out of this run: %s" % (number, err))
             continue
-        state["checks_green"] = checks_green(checks)
+        if unsure:
+            print("Left PR #%s for later: %s" % (number, "; ".join(why for why, _ in unsure)))
+            continue
         for action in decide(state, now, status):
             key, mark = "%s %s" % (number, "+".join(action["roles"])), ask_mark(state, checks)
             if waits.active(key, mark):

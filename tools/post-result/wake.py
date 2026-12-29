@@ -310,7 +310,7 @@ def do_send(a, token):
             problems = []
     if problems:
         raise pr.Refused("%s. Send the ask once the checks are green." % "; ".join(problems))
-    comments = pr.list_comments(a.repo, a.pr, token)
+    comments, _ = pr.read_comments(a.repo, a.pr, a.sha, token)
     work = Work(comments, a.to, a.sha)
     again = [work.taken[role] for role in a.roles if role in work.taken]
     if again:
@@ -378,7 +378,7 @@ def do_status(a, token):
     """Exit 0 when the seat took the job or may still be starting. Exit 1 when nobody should wait for it."""
     pull = read_pull(a, token)
     sha = pull["head"]["sha"].lower()
-    comments = pr.list_comments(a.repo, a.pr, token)
+    comments, _ = pr.read_comments(a.repo, a.pr, sha, token)
     work = Work(comments, a.to, sha)
     left = [role for role in a.roles if role not in work.taken]
     has = "%s on %s." % (", ".join(work.taken.values()) or "nothing", sha[:8])
