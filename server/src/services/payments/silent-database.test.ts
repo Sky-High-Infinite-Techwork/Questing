@@ -118,7 +118,7 @@ await withTestSite(async (db, connectAgain, url) => {
     "a new round it was cut off from lets go of its tables",
     { timeout: 40_000 },
     async (t) => {
-      // The second block is the one that takes the tables.
+      // The block after the list with TRUNCATE is the one that takes the tables.
       const relay = await startRelay(new URL(url), ["TRUNCATE", "DO $$"], true);
       t.after(relay.stop);
       const id = await saved.hold("before the round", 100);
