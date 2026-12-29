@@ -1,7 +1,7 @@
 // Runs the test site's own setup file, server/deploy/test/render.yaml, the way its host does.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -79,6 +79,24 @@ esac
   }
 }
 
+/**
+ * The start command from the setup file. Told no address, Next.js asks the machine for its list of them
+ * and never answers a request when the machine refuses, as some locked-down cloud machines do. Only there,
+ * it is told the address the journeys visit, and the log says so.
+ */
+export function startCommand(listAddresses: () => unknown = networkInterfaces): string {
+  const command = readSetup().startCommand;
+  try {
+    listAddresses();
+    return command;
+  } catch {
+    console.info(
+      "This machine refuses its list of addresses: starting the test site on 127.0.0.1.",
+    );
+    return `${command} -- --hostname 127.0.0.1`;
+  }
+}
+
 /** Runs the start command until `visit` is done with the site. A site that refuses to start is an error. */
 export async function withSite(
   settings: Settings,
@@ -87,7 +105,7 @@ export async function withSite(
   const port = String(await freePort());
   let log = "";
   // Its own process group, so stopping it also stops what npm started.
-  const site = spawn("sh", ["-c", readSetup().startCommand], {
+  const site = spawn("sh", ["-c", startCommand()], {
     cwd: repo,
     env: { ...settings, NODE_ENV: "production", PORT: port },
     detached: true,
@@ -102,11 +120,15 @@ export async function withSite(
   try {
     const url = `http://127.0.0.1:${port}`;
     await waitUntil("the test site to start", 60_000, async () => {
-      if (site.exitCode !== null) throw new Error(`The test site stopped.\n${log}`);
-      return fetch(url + readSetup().healthCheckPath).then(
+      if (site.exitCode !== null) throw new Error("The test site stopped.");
+      // A site can take the connection and never answer, so no single try may outlast the wait.
+      const signal = AbortSignal.timeout(5000);
+      return fetch(url + readSetup().healthCheckPath, { signal }).then(
         ({ ok }) => ok,
         () => false,
       );
+    }).catch((error: unknown) => {
+      throw new Error(`${String(error)}\n${log}`, { cause: error });
     });
     await visit(url);
   } finally {
