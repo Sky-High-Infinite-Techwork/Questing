@@ -1,7 +1,8 @@
 // Temporary, for issue 373. Freezes the simulated phone's home screen just as Maestro asks which apps are open.
 import { execFileSync } from "node:child_process";
-import { globSync, mkdirSync, readFileSync } from "node:fs";
+import { globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { watchFirstStart } from "../tests/journeys/first-start.ts";
 import { phoneTools } from "../tests/journeys/phone-journey.ts";
 import { phones } from "../tests/journeys/phones.ts";
 import { createRelay } from "../tests/journeys/relay.ts";
@@ -30,4 +31,15 @@ say(`signature: list=${String(words().includes("Failed to get list of active app
 console.log(words().split("\n").filter((l) => /Failed to get list|Detected running|request: |orientation|testHttpServer\]/.test(l)).slice(0, 25).map((l) => l.slice(0, 330)).join("\n"));
 for (const f of globSync("**/first-start.txt", { cwd: proof })) console.log(`TRIAL recording\n${readFileSync(join(proof, f), "utf8")}`);
 clearInterval(timer);
+if (freeze === "0") {
+  // A home screen that is awake, with a helper that never gets its answer: do the sample and the log work?
+  const awake = join(proof, "awake");
+  mkdirSync(awake);
+  const watch = watchFirstStart(device, awake, { firstLook: 0 });
+  writeFileSync(join(awake, "xctest_runner_1.log"), "Getting device orientation\n");
+  await new Promise((done) => setTimeout(done, 20_000));
+  say(await watch.stop());
+  await watch.addPhoneLog();
+  console.log(`TRIAL awake recording\n${readFileSync(join(awake, "first-start.txt"), "utf8")}`);
+}
 process.exit(0);

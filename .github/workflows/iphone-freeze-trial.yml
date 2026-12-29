@@ -19,6 +19,7 @@ jobs:
           - { freeze: 40, turn: 1 }
           - { freeze: 150, turn: 1 }
           - { freeze: 150, turn: 2 }
+          - { freeze: 150, turn: 3 }
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       MAESTRO_VERSION: 2.14.0
