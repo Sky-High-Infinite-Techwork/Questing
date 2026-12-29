@@ -5,7 +5,7 @@ import { setTimeout } from "node:timers/promises";
 
 import { withTestSite } from "../../../../tests/payments-ledger.ts";
 import { startRound } from "../../../deploy/test/test-data.ts";
-import type { Prisma } from "../../../prisma/generated/client.ts";
+import { Prisma } from "../../../prisma/generated/client.ts";
 import type { Hold } from "../slots.ts";
 import { createDatabaseLedger } from "./database-ledger.ts";
 import { createMemoryLedger, MaybeSaved, type Ledger } from "./ledger.ts";
@@ -364,6 +364,31 @@ await withTestSite(async (db, connectAgain) => {
     assert.deepEqual(await read(database, "busy"), held("busy"));
     assert.equal(await startRound(db, "4"), false);
   });
+
+  for (const [what, lock] of [
+    ["row", Prisma.sql`SELECT round FROM test_site.wipe_round FOR UPDATE`],
+    ["table", Prisma.sql`LOCK TABLE test_site.wipe_round`],
+  ] as const) {
+    await test(`a new round also waits for someone who holds the round's ${what}`, async () => {
+      await database.change("kept", () => held("kept"));
+      const holding = await connectAgain().$transaction(async (tx) => {
+        await tx.$executeRaw(lock);
+        const start = (tries: number) =>
+          startRound(withoutDetails(), "4 " + what, { lockWait: 200, tries, pause: 10 });
+        await assert.rejects(start(2), /Something kept using the old data/);
+        const reset = start(50);
+        // Longer than one try waits.
+        const early = await Promise.race([reset.catch(String), setTimeout(500, "still trying")]);
+        assert.equal(early, "still trying");
+        // Not one of the failed tries changed anything.
+        const saved = await tx.$queryRaw`SELECT hold FROM test_site.holds WHERE id = 'kept'`;
+        assert.deepEqual(saved, [{ hold: held("kept") }]);
+        return { reset };
+      });
+      assert.equal(await holding.reset, true);
+      assert.equal(await read(database, "kept"), null);
+    });
+  }
 
   await test("one try waits for all its locks together, and then gives up clearly", async () => {
     const releaseFirst = Promise.withResolvers<undefined>();

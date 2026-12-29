@@ -45,6 +45,7 @@ export async function startRound(
 
 function tryRound(db: Database, round: string, lockWait: number): Promise<boolean> {
   const work = async (tx: Prisma.TransactionClient) => {
+    const stopAt = Date.now() + lockWait;
     await tx.$queryRaw`
       SELECT set_config('idle_in_transaction_session_timeout', ${longestPause}, true)`;
     await tx.$executeRaw`CREATE SCHEMA IF NOT EXISTS test_site`;
@@ -67,12 +68,20 @@ function tryRound(db: Database, round: string, lockWait: number): Promise<boolea
     // One row for each save of a hold, so a lost answer can be looked up. The rows stay until the next
     // round: they are tiny, and nobody can say how late a server will still ask for one.
     await tx.$executeRaw`CREATE TABLE IF NOT EXISTS test_site.saves (id uuid PRIMARY KEY)`;
+    await runBefore(stopAt, tx, ["LOCK TABLE test_site.wipe_round IN ACCESS SHARE MODE"]);
     const [saved] = await tx.$queryRaw<{ round: string }[]>`SELECT round FROM test_site.wipe_round`;
     if (saved?.round === round) return false;
 
     if (saved) {
-      await emptyTables(tx, lockWait);
-      await tx.$executeRaw`DELETE FROM test_site.wipe_round`;
+      const tables = await tablesToEmpty(tx);
+      await runBefore(stopAt, tx, [
+        // Unlike DELETE, a lock waits for a payment that has read its hold, which would write it back
+        // after.
+        ...tables.map((table) => "LOCK TABLE " + table),
+        // After the holds, because a payment reads its hold first and then the round.
+        "DELETE FROM test_site.wipe_round",
+        "TRUNCATE " + tables.join(", "),
+      ]);
     }
     await tx.$executeRaw`INSERT INTO test_site.wipe_round (round) VALUES (${round})`;
     return Boolean(saved);
@@ -80,32 +89,40 @@ function tryRound(db: Database, round: string, lockWait: number): Promise<boolea
   return db.$transaction(work, { maxWait: 10_000, timeout: 20_000 });
 }
 
+async function tablesToEmpty(tx: Prisma.TransactionClient) {
+  // Prisma's own table stays, because it says which migrations have run.
+  const app = await tx.$queryRaw<{ name: string }[]>`
+    SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables
+      WHERE schemaname = 'public' AND tablename <> '_prisma_migrations' ORDER BY tablename`;
+  return [
+    ...app.map(({ name }) => name),
+    "test_site.messages",
+    "test_site.holds",
+    "test_site.saves",
+  ];
+}
+
 /**
- * Waits until nobody uses the tables, then empties them. The wait is timed and caught in the database,
- * because Prisma's error for it has no fixed shape. Each lock gets what is left of the one wait.
+ * Runs everything that may have to wait for someone else. Each step gets what is left of the one wait.
+ * It is timed and caught in the database, because Prisma's error for it has no fixed shape.
  */
-async function emptyTables(tx: Prisma.TransactionClient, lockWait: number) {
-  await tx.$queryRaw`SELECT set_config('test_site.lock_wait', ${String(lockWait)}, true)`;
-  // Prisma's own table stays, because it says which migrations have run. Unlike DELETE, a lock waits
-  // for a payment that has read its hold, which would write it back after.
+async function runBefore(stopAt: number, tx: Prisma.TransactionClient, steps: string[]) {
+  await tx.$queryRaw`
+    SELECT set_config('test_site.steps', ${JSON.stringify(steps)}, true),
+      set_config('test_site.time_left', ${String(stopAt - Date.now())}, true)`;
   await tx.$executeRaw`
     DO $$ DECLARE
       stop_at timestamptz := clock_timestamp()
-        + current_setting('test_site.lock_wait')::int * interval '1 millisecond';
-      tables text[] := ARRAY(
-        SELECT format('%I.%I', schemaname, tablename) FROM pg_tables
-          WHERE schemaname = 'public' AND tablename <> '_prisma_migrations' ORDER BY tablename
-      ) || ARRAY['test_site.messages', 'test_site.holds', 'test_site.saves'];
-      next_table text;
+        + current_setting('test_site.time_left')::int * interval '1 millisecond';
+      step text;
       time_left int;
     BEGIN
-      FOREACH next_table IN ARRAY tables LOOP
+      FOR step IN SELECT jsonb_array_elements_text(current_setting('test_site.steps')::jsonb) LOOP
         time_left := extract(epoch FROM stop_at - clock_timestamp()) * 1000;
         -- Not 0, which means no limit.
         PERFORM set_config('lock_timeout', greatest(time_left, 1)::text, true);
-        EXECUTE 'LOCK TABLE ' || next_table;
+        EXECUTE step;
       END LOOP;
-      EXECUTE 'TRUNCATE ' || array_to_string(tables, ', ');
     EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
       PERFORM set_config('test_site.in_the_way', SQLERRM, true);
     END $$`;
