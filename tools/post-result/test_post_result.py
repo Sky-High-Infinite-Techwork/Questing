@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -16,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("post_result", os.path.join(HERE, "post_result.py"))
 pr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pr)
+REAL_API = pr.api  # most tests here put a fake in its place
 
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -3609,6 +3611,57 @@ class WhoBuiltIt(unittest.TestCase):
         self.assertEqual(self.not_covered(self.section(part, comments=own)), [(r, "claude") for r in pr.GATE_ROLES])
         mixed = self.passes(("duet-26", "claude"), ("dot", "gpt"))
         self.assertEqual(self.not_covered(self.section(part, comments=mixed)), [])
+
+
+class SpareTokenForChecks(unittest.TestCase):
+    """GitHub may refuse check results to a fine-grained token. Only that read may use the spare token."""
+
+    CHECKS = "/repos/o/r/commits/abc/check-runs?per_page=100"
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"CHECKS_READ_TOKEN": "spare"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.used = []
+
+    def call(self, method="GET", path=CHECKS, token="main", codes=(403,)):
+        codes = list(codes)
+
+        def answer(req, timeout):
+            self.used.append(req.get_header("Authorization"))
+            if codes:
+                raise urllib.error.HTTPError(req.full_url, codes.pop(0), "no", {}, None)
+            return contextlib.closing(io.BytesIO(b'{"check_runs": []}'))
+        with mock.patch("urllib.request.urlopen", side_effect=answer):
+            return REAL_API(method, path, token)
+
+    def test_a_refused_check_read_uses_the_spare_token(self):
+        self.assertEqual(self.call(), {"check_runs": []})
+        self.assertEqual(self.used, ["Bearer main", "Bearer spare"])
+
+    def test_a_check_read_that_works_never_uses_it(self):
+        self.call(codes=())
+        self.assertEqual(self.used, ["Bearer main"])
+
+    def test_nothing_else_uses_it(self):
+        cases = [{"method": "POST"}, {"path": "/repos/o/r/issues/1"}, {"path": "/repos/o/r/check-runs"},
+                 {"codes": (404,)}, {"codes": (500,)}, {"token": "spare"}]
+        for case in cases:
+            self.used.clear()
+            with self.assertRaises(pr.Refused):
+                self.call(**case)
+            self.assertEqual(len(self.used), 1, case)
+
+    def test_without_a_spare_token_the_refusal_stands(self):
+        os.environ["CHECKS_READ_TOKEN"] = " "
+        with self.assertRaises(pr.Refused):
+            self.call()
+        self.assertEqual(self.used, ["Bearer main"])
+
+    def test_the_spare_token_can_be_refused_too(self):
+        with self.assertRaises(pr.Refused):
+            self.call(codes=(403, 403))
+        self.assertEqual(len(self.used), 2)
 
 
 if __name__ == "__main__":

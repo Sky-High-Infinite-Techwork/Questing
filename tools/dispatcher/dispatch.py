@@ -580,7 +580,7 @@ class Waits:
                 at, tries = pr.parse_time(item["at"]), int(item["tries"])
                 if at and at <= now and now - at < timedelta(days=1) and tries > 0:
                     self.items[key] = {"at": item["at"], "tries": tries, "mark": str(item["mark"])}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             pass
 
     def active(self, key, mark):
@@ -688,15 +688,18 @@ def run(token):
         number = pull.get("number")
         sha = ((pull.get("head") or {}).get("sha") or "").lower()
         try:
-            comments = pr.list_comments(repo, number, token)
+            state = {"body": pull.get("body") or "", "sha": sha, "comments": pr.list_comments(repo, number, token),
+                     "draft": pull.get("draft"), "base": ((pull.get("base") or {}).get("ref")),
+                     "state": pull.get("state"), "checks_green": True,
+                     "author_association": pull.get("author_association"),
+                     "head": pull.get("head")}
+            if not decide(state, now, status):
+                continue  # nothing to ask even with green checks, so they are not read
             checks = pr.api("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), token) or {}
-        except pr.Refused:
+        except pr.Refused as err:
+            print("PR #%s was left out of this run: %s" % (number, err))
             continue
-        state = {"body": pull.get("body") or "", "sha": sha, "comments": comments,
-                 "draft": pull.get("draft"), "base": ((pull.get("base") or {}).get("ref")),
-                 "state": pull.get("state"), "checks_green": checks_green(checks),
-                 "author_association": pull.get("author_association"),
-                 "head": pull.get("head")}
+        state["checks_green"] = checks_green(checks)
         for action in decide(state, now, status):
             key, mark = "%s %s" % (number, "+".join(action["roles"])), ask_mark(state, checks)
             if waits.active(key, mark):

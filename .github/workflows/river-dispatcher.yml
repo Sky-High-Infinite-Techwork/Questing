@@ -59,6 +59,8 @@ jobs:
         env:
           DISPATCHER_STATE: dispatcher-state.json
           DISPATCHER_BOT_TOKEN: ${{ secrets.DISPATCHER_BOT_TOKEN }}
+          # GitHub's own token for this run. Read only, and used only when the token above may not read check results.
+          CHECKS_READ_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: python3 tools/dispatcher/dispatch.py
       # GitHub lets a run that a comment started read the cache but not write it. The next scheduled run writes it then.
