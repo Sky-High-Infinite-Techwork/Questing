@@ -113,7 +113,7 @@ function HomeTab() {
   );
 }
 
-/** Quests reads saved answers, so it waits for the part that opens them for a signed-in person (#170). */
+/** Quests reads saved answers, so it waits for the part that opens them for a signed-in person (#506). */
 function QuestsTab(props: BottomTabScreenProps<TabRoutes, "Quests">) {
   return use(ReadsContext) ? <OpenQuests {...props} /> : <ComingSoon />;
 }
