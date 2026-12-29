@@ -17,6 +17,7 @@ const savedReads = {
   loadFlags: usual,
   loadMyAccount: usual,
   loadMyPost: usual,
+  loadMyStanding: usual,
   loadQuest: usual,
 } as const satisfies Partial<Record<ActionName, Limits>>;
 
