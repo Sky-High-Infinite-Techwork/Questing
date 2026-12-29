@@ -54,6 +54,9 @@ model Account {
 
   profile          Profile?
   sessions         Session[]
+  numberCodes      LoginCode[]
+  numberChanges    NumberChange[]
+  emailLinks       EmailLink[]
   standings        Standing[]          @relation("standing")
   standingsPaused  Standing[]          @relation("standingPausedBy")
   standingsClosed  Standing[]          @relation("standingClosedBy")
@@ -107,7 +110,8 @@ model Profile {
   firstName                String
   lastName                 String
   phone                    String    @unique
-  /// Only for emailed receipts and exports. Login never uses it.
+  /// Only for emailed receipts and exports. Login never uses it. Always a confirmed one: an email
+  /// that waits for its link to be opened is only in EmailLink.
   email                    String?
   headline                 String?
   bio                      String?
@@ -137,16 +141,54 @@ model Profile {
   instantPayouts           Boolean   @default(false)
 }
 
-/// A texted code for sign up or log in. Only its hash is stored.
+/// A texted code for sign up, log in or a new number. Only its hash is stored.
 model LoginCode {
   id        String   @id @default(uuid()) @db.Uuid
   phone     String
+  /// Set when it is for moving this account to the phone. Such a code never signs anyone in, and a
+  /// code without it never changes a number.
+  accountId String?  @db.Uuid
+  account   Account? @relation(fields: [accountId], references: [id], onDelete: Cascade)
   codeHash  String
   attempts  Int      @default(0)
   expiresAt DateTime @db.Timestamptz(3)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([phone, createdAt])
+  @@index([accountId, createdAt])
+}
+
+/// One time a person changed their number. It says which old number to text, and lets support undo a
+/// change the owner didn't make. The old number is personal, so the row goes after 30 days, or with
+/// the account.
+model NumberChange {
+  id        String   @id @default(uuid()) @db.Uuid
+  accountId String   @db.Uuid
+  account   Account  @relation(fields: [accountId], references: [id])
+  oldPhone  String
+  changedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([accountId, changedAt])
+  @@index([changedAt])
+}
+
+/// One link sent to confirm an email. Only the hash of its token is stored. The database allows one
+/// at a time that still waits.
+model EmailLink {
+  id          String    @id @default(uuid()) @db.Uuid
+  accountId   String    @db.Uuid
+  account     Account   @relation(fields: [accountId], references: [id])
+  address     String
+  tokenHash   String    @unique
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  expiresAt   DateTime  @db.Timestamptz(3)
+  /// It stays for a while, so opening the same link twice gives the same answer.
+  confirmedAt DateTime? @db.Timestamptz(3)
+  /// When a newer link took its place, or its email was removed. The link then does nothing.
+  endedAt     DateTime? @db.Timestamptz(3)
+
+  @@index([accountId, createdAt])
+  @@index([address, createdAt])
 }
 
 /// One signed-in device. Signing out deletes the row.
@@ -159,6 +201,10 @@ model Session {
   endKeyHash String?  @unique
   /// Null while push is off on this device.
   pushToken  String?
+  /// What the phone called itself when it signed in, like "iPhone 12".
+  phoneModel String?
+  /// Where it was used, for the person's own list of phones. Null when we don't know.
+  town       String?
   createdAt  DateTime @default(now()) @db.Timestamptz(3)
   lastUsedAt DateTime @default(now()) @db.Timestamptz(3)
 

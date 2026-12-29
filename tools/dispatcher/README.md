@@ -16,18 +16,18 @@ It is off until the Actions secret `DISPATCHER_BOT_TOKEN` exists on this reposit
 - **Off at once:** Actions, River dispatcher, the menu, "Disable workflow".
 - **Off for good:** delete the secret, then delete the token on the account that made it.
 
-The token needs to read and write issues and pull requests on this repository, and nothing else. The asks are posted by the account that made it. Pick one whose comments the review seats answer: a seat that skips its own account's comments never starts on an ask from that account.
+The token needs to read and write issues and pull requests on this repository, and nothing else. GitHub has no permission for check results on a fine-grained token. If it refuses that read, the run reads them with GitHub's own Actions token, which can only read. The asks are posted by the account that made it. Pick one whose comments the review seats answer: a seat that skips its own account's comments never starts on an ask from that account.
 
 With a token for this repository only, it can't read the usage board in the private ops repository. Then Grok is never asked, and a seat that ran out of usage is passed over only after the 5-minute wait.
 
 ## What a run costs
 
-GitHub counts calls per account, not per token, and a normal account gets 5,000 an hour. So the dispatcher shares its calls with everything else that uses the same account. The review gate uses GitHub's own Actions token, which has a separate limit.
+GitHub counts calls per account, not per token, and a normal account gets 5,000 an hour. So the dispatcher shares its calls with everything else that uses the same account. The review gate uses GitHub's own Actions token, which has a separate limit. The dispatcher touches that limit only for check results that its own token may not read.
 
 | Part of a run | Calls |
 | --- | --- |
 | Every run | 3 |
-| Each ready pull request into main | 2 |
+| Each ready pull request into main | 1. When an ask could go out: 1 for the checks, and once they are green 1 or 2 more for reviews from before main came in |
 | Scheduled runs only: the claimed jobs | 1 for the list and 2 for the pull requests, then 1 for each job that is not on hold |
 | Scheduled runs only: a linked pull request that changed since the job's last known work | 2 more, and 1 for each further 100 things that happened on it |
 | Scheduled runs only: a job that needs the full read | 5 more |

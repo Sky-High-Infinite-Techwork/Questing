@@ -243,7 +243,8 @@ await idTest(
     const person = { firstName: "Pat", lastName: "Test", phone };
     assert.equal((await world.send("requestLogInCode", { phone })).code, "unknown_number");
     assert.equal((await world.send("requestSignUpCode", person)).ok, true);
-    const code = world.texts.at(-1)?.code;
+    const text = world.texts.at(-1);
+    const code = text && "code" in text ? text.code : assert.fail("No code was texted");
     const { ok, data } = await world.send("signUp", { ...person, code });
     assert.equal(ok, true);
     assert.notEqual(data?.accountId, world.patId);
