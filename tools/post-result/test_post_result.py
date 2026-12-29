@@ -248,8 +248,11 @@ def with_lease(fake, role, seat, provider):
     return fake
 
 
-def L(role, seat, provider, sha=HEAD):
-    return ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
+def L(role, seat, provider, sha=HEAD, model=None, proof="own"):
+    args = ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
+    if role in pr.FINAL_ROLES:
+        args += ["--model", model or top_model(seat, provider), "--proof", proof]
+    return args
 
 
 def R(role, seat, provider, verdict, sha=HEAD, model=None, final=True):
@@ -682,12 +685,36 @@ class Tests(unittest.TestCase):
               ("grok", "grok-4.7-high-fast", False), ("human", "gpt-6.3-astra", False),
               ("claude", "claude-opus-5-6", False), ("claude", "fable", False), ("claude", "made-up", False))
 
+    def test_unconfirmed_model_is_refused_before_a_final_lease(self):
+        fake = FakeGitHub()
+        code, _, err = run(fake, "lease", "--pr", "24", "--role", "critic", "--sha", HEAD,
+                           "--seat", "grok", "--provider", "grok")
+        self.assertEqual(code, 1)
+        self.assertIn("unconfirmed model", err)
+        self.assertEqual(fake.posted, [])
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "grok", "grok", model="grok-4"))
+        self.assertEqual(code, 1)
+        self.assertIn("not a model this tool knows", err)
+        self.assertEqual(fake.posted, [])
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "claude-3", "claude", proof="setting"))
+        self.assertEqual(code, 1)
+        self.assertIn("owner's setting counts as proof only for GPT", err)
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "grok", "grok", proof="setting"))
+        self.assertEqual(code, 0, err)
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("probe", "dot", "gpt", proof="setting"))
+        self.assertEqual(code, 0, err)
+        self.assertIn("Proof: setting", fake.posted[0]["body"])
+
     def test_only_a_top_model_can_take_or_post_a_final_check(self):
         for provider, model, good in self.MODELS:
             for role in pr.GATE_ROLES:
                 with self.subTest(provider=provider, model=model, role=role):
                     fake = FakeGitHub()
-                    code, _, err = run(fake, *(L(role, "checker-1", provider) + ["--model", model]))
+                    code, _, err = run(fake, *L(role, "checker-1", provider, model=model))
                     self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
                     known = pr.known_model(model, (provider,))
                     if not good:
