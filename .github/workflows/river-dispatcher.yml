@@ -1,0 +1,52 @@
+# Hands out review and full-test jobs. Checks out main only, and never runs pull-request code.
+# Stays off until DISPATCHER_BOT_TOKEN exists. Without it the job logs why and exits cleanly.
+# Event triggers cover changes an event can see. The schedule is only for the time checks
+# (5 minutes, 30 minutes, 2 hours). No AI runs here.
+name: River dispatcher
+
+on:
+  issue_comment:
+    types: [created]
+  issues:
+    types: [labeled, unlabeled, closed, reopened]
+  workflow_run:
+    workflows: [Full checks, Soft checks, Review gate, Phone journeys]
+    types: [completed]
+  push:
+    branches:
+      - main
+    paths:
+      - tools/dispatcher/**
+      - tools/post-result/wake.py
+      - .github/workflows/river-dispatcher.yml
+  schedule:
+    - cron: "*/5 * * * *"
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  checks: read
+
+concurrency:
+  group: river-dispatcher
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: github.repository == 'Sky-High-Infinite-Techwork/Questing'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: |
+            tools/dispatcher
+            tools/post-result
+      - name: Hand out jobs, or say why the dispatcher is off
+        env:
+          DISPATCHER_BOT_TOKEN: ${{ secrets.DISPATCHER_BOT_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python3 tools/dispatcher/dispatch.py

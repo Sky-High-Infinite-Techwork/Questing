@@ -15,7 +15,7 @@ Only comments from repo owners, members and collaborators count as leases, resul
 - For check roles (critic, shield, probe, compliance, plan-check, phone-check): a post from the seat that built the PR, or a PR where the builder seat is unknown.
 - For check roles: a pass that used the builder's model, however its name is written. See "The builder's model" below. If such a pass is there already, it doesn't take the place, and another seat can do the check.
 - For check roles: a pass on a model that isn't on the list of known models, or that belongs to another provider. With `--model`, the lease is refused too.
-- A final critic, shield or probe pass that doesn't name a top model. See "Top models" below. On a PR into main, the lease is refused too when `--model` names another model. To post a fail from another model, take the lease without `--model`.
+- A final critic, shield or probe pass that doesn't name a top model. See "Top models" below. On a PR into main, the lease is refused up front when `--model` is missing, names another model, or is not confirmed with `--proof own` or `--proof setting`. Grok's confirmed model is `grok-4.7` from the owner's setting, the same way GPT's setting counts. A fail still counts from any model once that confirmed lease is held.
 - A lease when another seat already holds it. On a risky section-to-main PR, each check role has two lease slots, except plan-check and phone-check, which have one.
 - A check result (critic, shield, probe, compliance, plan-check, phone-check) when the seat holds no live lease for that role and tip.
 
@@ -63,12 +63,35 @@ A model doesn't check its own work. This holds for critic, shield, probe, compli
 
 Claude's cloud sessions block GitHub's GraphQL. The script then finds job issues through the PR timeline and the `Fixes #N` line. It can't see which issues GitHub will close, so any issue the PR body names counts as a linked job when it looks for parts. If an issue is linked only in the sidebar, it refuses, because it cannot see which one.
 
+## Speed proof
+
+A speed-fix PR needs a before and after benchmark from `tools/stage-metrics/bench.py` on its newest commit.
+
+The claim wait shows only in the live build system, so it can't be timed locally. Skyy said yes to a live proof for it on Dec 28, 2026. The PR then skips the benchmark, and only the benchmark. Reviews, the different-model checker, the full tests and every CI check stay the same.
+
+Put these lines in the PR body, each on its own line. A line that is indented like code, in a code block or in a hidden comment doesn't count:
+
+```
+Fixes #<this PR's own job issue>
+Part of #<the speed-fix issue>
+Speed proof: live, after <what has to be on first>
+Decision: https://github.com/SkyyPlayz/Questing-Ops/blob/<full commit>/01-goals/DECISIONS.md#L<line>
+```
+
+The gate refuses the live proof unless all of this is true:
+
+- Every speed-fix issue that the PR names or closes is about `claim_wait_min`. That counts its body, title, commit messages and sidebar links. The gate reads the stage from the title `stage_metrics.py` gives the issue. Any other stage needs the benchmark, unless Skyy says yes to it too.
+- The claim wait's issue is open, and merging would not close it. The gate looks for closing words like "Fixes" in the PR's title, body and commit messages, and for a sidebar link.
+- The line says what has to be on first, and the decision link points to one line at a full commit.
+
+The gate can't open the decision, because that repo is private. The reviewer opens it and checks that it covers this job. The speed-fix issue closes only when its live number is under budget.
+
 ## Commands
 
 Take a lease:
 
 ```
-python3 tools/post-result/post_result.py lease --pr 28 --role probe --sha <40-char sha> --seat brother --provider human --model human
+python3 tools/post-result/post_result.py lease --pr 28 --role probe --sha <40-char sha> --seat brother --provider human --model human --proof own
 ```
 
 Post a result, with findings in a file:
@@ -95,7 +118,9 @@ A final critic, shield or probe pass counts only when `--model` is one of its pr
 - The builder's model can't check its own work. If the PR was built with a provider's only top model, its final checks need another provider or a person, unless none can. See "The builder's model" above.
 - Name the model that really did the check. If it wasn't a top model, do the check again on one. Never change only the name.
 - Sign only with a model that this exact run can show it used, such as its own session record. A task's setting or prompt shows only which model was asked for. If the run can't show its model, the seat says so, takes no lease and posts no result, and the place stays open.
-- GPT is an exception (Skyy, Dec 27, 2026). When a GPT run has no evidence of its own, the top model set on the task that is running counts as proof. A default or empty setting, another task's setting, or a model named only in the prompt or the request does not. If anything points to another model, don't sign.
+- GPT is one exception (Skyy, Dec 27, 2026). When a GPT run has no evidence of its own, the top model set on the task that is running counts as proof. A default or empty setting, another task's setting, or a model named only in the prompt or the request does not. If anything points to another model, don't sign.
+- Grok is the other exception (Skyy, Dec 28, 2026, 6:29 AM MT). When a Grok run has no evidence of its own, the owner's setting `grok-4.7` counts as proof, the same way GPT's setting counts. Take the lease with `--model grok-4.7 --proof setting`. If the run shows another model, don't sign.
+- Every Grok result that rests on that setting says so on one line: `Model proof: Skyy's Grok setting, Grok 4.7 (accepted by Skyy, Dec 28, 2026).`
 - Every GPT result says what its model really rests on, on one line in its findings:
   - The task setting: `Model proof: Vin's task setting, GPT-6.3 Astra (accepted by Skyy, Dec 27, 2026).` Vin is the assistant that sets up GPT's tasks.
   - Its own evidence: `Model proof:` and which record shows it. That is enough alone. Don't name a setting the run didn't use as its proof.
