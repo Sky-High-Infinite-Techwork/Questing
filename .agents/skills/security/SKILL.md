@@ -31,7 +31,9 @@ One security result for the exact head SHA, from a seat other than the builder, 
    - If user-facing text changed, the wording rules in [compliance](../compliance/SKILL.md) step 5 hold. A break is a shield finding, because a compliance result is not required to merge.
    - No security check was weakened or skipped.
 6. Decide pass or fail. Name leftover risk even on a pass.
-7. Speed: on a fix round, review only the changes since the head you last checked, plus the code they call. Re-check each earlier finding. If the new push only brings main in and the PR's own files are unchanged, re-check that the earlier findings are still fixed, then post again on the new head.
+7. Speed: review the whole PR, unless your own seat already posted a full result with this role on an earlier head of it. Open that result and check it is real first. Then:
+   - After a fix, review what changed since that head and the code it calls, and re-check every earlier finding.
+   - After main came in, look at what main brought. If it is only notes or team tools, and the PR's own changes are the same, re-check the earlier findings. If it touched the app, the server, shared code, packages, the phone tests or the build, check again that the PR works with it, before you post on the new head.
 8. Post the result with role shield. On any PR into main, add `--final`, or a pass is not posted and does not count.
 
 ## Example of good work

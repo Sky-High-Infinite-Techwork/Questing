@@ -13,7 +13,7 @@ One plan-check pass on the exact head of a section PR into main, from a seat oth
 
 1. Only a branch named `section/<name>` into main needs this. One seat is enough, on a risky PR too.
 2. Check the PR body for the builder seat. If it is your seat, pick another PR. Take the lease for role plan-check.
-3. Open the section plan in Questing-Ops and the check that passed it. Use a different model from the one that wrote the plan.
+3. Open the section plan in Questing-Ops and the check that passed it. Your model must differ from the one that wrote the plan and from every model that built the PR, on a risky PR too.
 4. Compare the plan with what the PR builds. Missing parts, extra parts, or a changed rule are a fail.
 5. Post it with the link. The repo is public, so give the link and nothing from the plan:
 

@@ -18,12 +18,12 @@ One compliance result for the exact head SHA, from a seat other than the builder
 5. Wording, for any user-facing or site text:
    - No fee numbers or tiers.
    - No tax or legal claims about barter.
-   - No chat retention period.
+   - No chat retention period on the website or in ads. The in-app delete screen uses its signed-off line.
    - A disclaimer on any global claim.
-   - The app and site say "businesses" or "posters", never "employers" (Skyy, Dec 27, 2026).
-   - Nothing says Questing handles taxes. The only tax line allowed is "Stripe may send you tax forms." on the earnings page (Skyy, Dec 27, 2026).
-   - The no chat retention period rule is for the website and ads. The in-app delete screen keeps its 90-day chat line (Skyy, Dec 27, 2026).
+   - The app and site say "businesses" or "posters", never "employers".
+   - Nothing says Questing handles taxes. The signed-off line on the earnings page is the only tax line allowed.
    - No promise of a support reply time.
+   - The exact signed-off words and the decisions behind these rules are in `01-goals/DECISIONS.md` in Questing-Ops. If this list and that file differ, that file wins. If you can't open it, say so in the result.
 6. Legal questions go to Skyy through the needs-skyy label. Do not decide them.
 7. Post the result with role compliance.
 

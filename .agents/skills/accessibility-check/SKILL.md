@@ -11,17 +11,19 @@ Each screen the PR touches is readable in light and dark mode, with text big eno
 
 ## Steps
 
-1. List the screens the diff touches: `git diff --name-only origin/main...HEAD -- app`.
-2. Open each one on the simulated phone, or from the screenshots in the phone-journeys proof, in light and dark mode.
-3. Text size: body text is at least 14, and no label is 10 to 12 (Skyy, Dec 27, 2026: fix all small text). Check `fontSize` in the diff.
-4. Contrast: normal text at least 4.5 to 1, large text and icons at least 3 to 1. Watch the gold stars in light mode, which failed before. Use a contrast checker on the two colors from the theme file.
+1. List the screens the diff touches: `git diff --name-only origin/main...HEAD -- app`. A change in `app/theme/` or `app/ui/` touches every screen that uses it.
+2. Open each one in the running app, or from the screenshots in the phone-journeys proof of this exact head, in light and dark mode.
+3. Text size: body text is at least 14, and no label is 12 or smaller. Look at the sizes given to the theme's text and at each `fontSize` in the diff.
+4. Contrast: normal text at least 4.5 to 1, large text and icons at least 3 to 1. Work it out from the two colors in `app/theme/`, in light and in dark. Small colored icons, like rating stars in light mode, are the easiest to miss.
 5. Color is not the only signal. A state shown by color also has text or a shape.
-6. Every button, field and icon button has an `accessibilityLabel`, and tap areas are at least 44 by 44.
+6. Every button, field and icon button has a label a screen reader can read, and tap areas are at least 44 by 44.
 7. Text still fits when the phone's text size is large.
+
+The decisions behind the text and contrast rules are in `01-goals/DECISIONS.md` in Questing-Ops.
 
 ## Pass or fail
 
-Fail on any small text, any contrast under the bar, a control with no label, or a state shown only by color.
+Fail on any small text, any contrast under the bar, a control with no label, or a state shown only by color. A screen you could not open goes under `Not tested`, never under pass.
 
 ## Output
 
@@ -34,4 +36,4 @@ Add to the probe result, one line per finding:
 ## Speed
 
 - Check only the screens the PR touches.
-- Use the phone-journeys screenshots when they exist, instead of building the app again.
+- Use the phone-journeys screenshots when they exist for this head, instead of building the app again.

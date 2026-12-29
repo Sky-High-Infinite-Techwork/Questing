@@ -31,7 +31,9 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    - Logic bugs: follow each changed rule through every other place that uses the same rule. Try the edges: empty, zero, negative, too long, twice, out of order, two at once.
    - High-risk logic (pay, refunds, fees, sign-in, permissions, dates and expiry, deleting data) has tests for its failure paths, not only the happy path. Missing tests there are a finding.
    - If user-facing text changed, check it against the wording rules in [compliance](../compliance/SKILL.md) step 5.
-6. Speed: on a fix round, review only the changes since the head you last checked, plus the code they call. Re-check each earlier finding. If the new push only brings main in and the PR's own files are unchanged, re-check that the earlier findings are still fixed, then post again on the new head.
+6. Speed: review the whole PR, unless your own seat already posted a full result with this role on an earlier head of it. Open that result and check it is real first. Then:
+   - After a fix, review what changed since that head and the code it calls, and re-check every earlier finding.
+   - After main came in, look at what main brought. If it is only notes or team tools, and the PR's own changes are the same, re-check the earlier findings. If it touched the app, the server, shared code, packages, the phone tests or the build, check again that the PR works with it, before you post on the new head.
 7. Decide pass or fail. A fail lists every must-fix finding at once, so one fix round can cover them.
    If a finding is new or repeats, note it so the fixer can add it to [LESSONS.md](../../../LESSONS.md).
 8. Post the result with role critic. On any PR into main, add `--final`, or a pass is not posted and does not count.
