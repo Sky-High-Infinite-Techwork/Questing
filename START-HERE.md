@@ -138,12 +138,26 @@ Skyy, Dec 22, 2026.
 Skyy, Dec 22, 2026.
 
 A section branch that runs past 2 days is never abandoned. It goes to evaluation.
+So does work where a fix used up its three rounds, passed to the next seat, and that seat failed too. That goes at once, without waiting for the 2 days (Skyy, Dec 29, 2026). See "Who takes stuck work" below.
 
-1. The orchestrator labels the section issue evaluation and posts that it went to evaluation, with the date.
-2. A seat other than the builder uses its top model, for example Fable, to review the whole section branch.
-3. That seat writes a clear fix-or-finish plan in the handoff note: what works, what is broken, and the steps left.
-4. The orchestrator removes claimed and the owner label, and adds ready. Any team may claim it and follow the plan.
+1. The orchestrator labels the section issue evaluation, or the job issue when a fix failed twice. It posts that it went to evaluation, with the date.
+2. A seat other than the builder uses its top model, for example Fable, to review the whole section branch. After two failed fixes, it is neither of the seats that failed.
+3. That seat finds out why it failed and writes a clear fix-or-finish plan in the handoff note: why it failed, what works, what is broken, and the steps left.
+4. The orchestrator removes evaluation, claimed and the owner label, and adds ready. Any team may claim it and follow the plan.
 5. The 2-day count starts again when a team claims it.
+
+## Who takes stuck work
+
+Skyy, Dec 29, 2026: work never just stops, unless it truly needs Skyy.
+
+- One list says who is next: [tools/post-result/seats.json](tools/post-result/seats.json). It has the seats in order, and what each one may do. To add a seat or switch one off, change that file.
+- A claim or a review request that nobody picked up within 2 hours moves to the next seat on the list that didn't build the work and is allowed for its risk. If no seat may take it, it goes to evaluation.
+- A round limit, an ask limit or a refused label doesn't end a review. The PR still waits on review, and `wake.py` names the next seat. It doesn't ask that seat. Whoever runs it does.
+- A fix that used up its three rounds goes to the next seat that builds. If that seat fails too, the work goes to evaluation.
+- If no other company can review it and work isn't paused, the last resort is the builder's own company, on a different model in a fresh session. The seat that built it never reviews it. On a risky PR this fills only the second place, once another company has the first. Until then, a risky PR that no other company can take goes to evaluation.
+- When every seat that builds is out of usage, everything pauses. A seat that only reviews never runs the work alone.
+
+`python3 tools/post-result/seats.py` says who takes a review or a failed fix next. It can't see who is out of usage, so name those seats with `--out`. It only gives advice, and the gate still decides which results count. How to run it is under "Who takes it next" in [tools/post-result/README.md](tools/post-result/README.md).
 
 ## What Questing is
 
@@ -222,20 +236,20 @@ Not tested: Android.
 Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 
 - Parallel claims. Whoever is free claims any ready part. A part is one piece of a section, listed in PARTS.md. Each seat builds its part in its own worktree on the section branch (section/<name>). A section has as many parts and PRs as it needs. Seats work on different parts at the same time. Any seat can take over any part, because the workflow, skills and structure live in this repo.
-- No fixed owners. There are no fixed default owners and no fixed backup order. A favorite seat for a job is only a soft preference, never a requirement.
+- No fixed owners. Any free seat may claim ready work. A favorite seat for a job is only a soft preference, never a requirement. Only work that got stuck moves along a set order: see "Who takes stuck work" (Skyy, Dec 29, 2026).
 - Seat and provider. Every claim, lease and result names the seat and the provider (claude, gpt, grok, human, or openrouter for an outside model). Results also name the model used.
 - Takeover. Another seat may take over a part after 30 minutes with no update from the owner. See "Taking over a stale job".
 - Builder lines. Every PR body names the builder, each on its own line: `Builder seat:`, `Builder provider:`, `Builder model:`, and `Risky: yes` or `Risky: no`.
 - No self-checks. A seat never reviews, QAs, security-checks or compliance-checks a PR it built. The checker is a different seat.
 - Normal PRs. Any different seat that uses a different model is enough.
-- One provider is enough. If only Claude or only GPT is working, it builds and does the checks it may do. An outside model on OpenRouter does the check that needs another company. Grok goes first when it is available. See `.agents/skills/openrouter-review/` (Skyy, Dec 26, 2026). Checks on sign-in, payments, the ID check and safety features never go to OpenRouter. They wait for GPT, Grok or Claude, whichever is from another company than the builder, or a human.
+- One provider is enough. If only Claude or only GPT is working, it keeps building, and Grok does the reviews that need another company. OpenRouter is the backup, for small reviews that aren't risky. See `.agents/skills/openrouter-review/`. Checks on sign-in, payments, the ID check, safety features and secrets never go to OpenRouter. They go to GPT, Grok or Claude, whichever is from another company than the builder, or a human. If none of them can take it, the work goes to evaluation. If Claude and GPT are both out, everything pauses (Skyy, Dec 26 and Dec 29, 2026).
 - Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way.
 - PRs into a section branch. These need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026).
 - Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.
 - Leases. Before a check, the seat takes a lease on the PR, role and head SHA with the post-result script. If another seat holds it, skip. A risky final pass has two lease slots per role. A lease dies when the head changes or after 30 minutes with no update.
 - Results. Results are PR comments posted by `tools/post-result/post_result.py`. The script refuses a SHA that is not the PR head, and refuses a check from the builder seat. `python3 tools/post-result/post_result.py gate --pr <pr>` says if the current head has its role results, and the plan check and simulated phones where it needs them.
 - Role skills. The roles are in `.agents/skills/`: orchestrator, builder, code-review (Critic), security (Shield), qa (Probe), compliance, fix-round, incident-note and feature-video. Any seat or harness can follow them.
-- If every seat is out of limits, work waits. Nothing merges.
+- If every seat that builds is out of limits, everything pauses, also when a seat that only reviews still has usage (Skyy, Dec 29, 2026). Nothing merges.
 - Videos. Narrated feature videos attach to the PR and the draft release. Skyy picks what gets published.
 
 ## Getting access (for people)
@@ -286,7 +300,7 @@ Most bots post through the owner's GitHub account, so comments can look the same
 - claimed: someone is working on it.
 - needs-skyy: Skyy needs to answer or decide.
 - blocked: waiting on something else. Say what in a comment. The "blocked by" links show the same thing.
-- evaluation: a section branch ran past 2 days or hit 3 failed fix rounds and waits for a fix-or-finish plan.
+- evaluation: a section branch ran past 2 days, a fix failed with two seats, or no seat may take the review. It waits for a fix-or-finish plan, then goes back to ready.
 - risky: touches login, payments, the database, shared contract, or workflows.
 - pause-all: kill switch. While on any open issue or PR, no seat claims, pushes, or merges (enforced by post_result.py). Only Skyy removes it.
 - speed-fix: automatic speedup item opened by tools/stage-metrics/stage_metrics.py when a build stage breaches budget.
@@ -319,6 +333,9 @@ Fixed layout. Rolling lines are overwritten. Only Key facts and Ruled out add li
 - Now: where things stand, in one or two lines. Overwrite.
 - Parts: which parts are merged, open or not started. Overwrite.
 - Branch or PR: the section branch (section/<short-name>), the worker's worktree path, the branch or PR, and the commit it was at. Overwrite.
+  - When a job starts, write only its own branch and "no PR yet", like `Branch or PR: claude/my-branch, no PR yet`. Nothing else goes on the line. Write it after the claim comment.
+  - When the PR opens, put its number there right away, like `Branch or PR: PR #25, claude/my-branch`.
+  - Why: with any other wording, the review tool can count the job as a builder of every PR that mentions it, and that cancels real reviews.
 - Next step: the very next thing to do. Overwrite.
 - Owner and last check-in: who has it, and the time in UTC. Overwrite.
 - Read: each file opened this run, with its commit, like "posting plan @ a1b2c3d". Overwrite at the start of each run.
