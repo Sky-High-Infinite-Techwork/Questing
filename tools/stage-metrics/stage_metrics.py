@@ -468,7 +468,7 @@ def maybe_open_speed_issue(repo, token, analysis, dry_run=False):
         "## Proof required before merge\n\n"
         "Post a before and after benchmark on the PR, as a median of at least 3 runs, with %s. "
         "The gate lets a speed-fix PR merge only when the proof is on the current head, the after median is faster, "
-        "and every CI check on that head passed. A wait that can't be timed locally uses a live proof instead: "
+        "and every CI check on that head passed. Only claim_wait_min uses a live proof instead: "
         "see Speed proof in tools/post-result/README.md.\n\n"
         "Opened automatically by tools/stage-metrics/stage_metrics.py (no model calls).\n"
     ) % (TEN_X, stage, budget, analysis["window"], stage, med, budget, ratio, breaches,

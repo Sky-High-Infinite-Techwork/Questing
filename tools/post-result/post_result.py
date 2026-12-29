@@ -1142,15 +1142,21 @@ SPEED_AFTER_RE = re.compile(r"After: median ([0-9.]+) s over (\d+) runs")
 SPEED_BEFORE_SHA_RE = re.compile(r"Before: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{0,40})\)")
 SPEED_AFTER_SHA_RE = re.compile(r"After: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{7,40})\)")
 SPEED_MIN_RUNS = 3
-# Some gains can't be timed locally, like how long a job waits to be claimed. Such a PR says so on this line, and its speed-fix
+# One gain can't be timed locally: how long a job waits to be claimed. Such a PR says so on this line, and its speed-fix
 # issue stays open until the live number is under budget (Skyy, Dec 28, 2026). See "Speed proof" in the README.
-LIVE_PROOF_LINE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?speed proof[ \t]*:[ \t]*live\b(.*)$", re.I | re.M)
+# Four spaces or a tab in front make a line an example in Markdown, so it doesn't count.
+OWN_LINE = r"^ {0,3}(?:[-*] {1,4})?"
+LIVE_PROOF_LINE = re.compile(OWN_LINE + r"speed proof[ \t]*:[ \t]*live\b(.*)$", re.I | re.M)
 LIVE_PROOF_FORM = "Speed proof: live, after <what has to be on first>"
-# The waits that only the live build system shows. Everything else, like ci_min and build_min, has a command to time.
-LIVE_STAGES = ("claim_wait_min", "review_wait_min", "queue_wait_min")
+# The waits Skyy's yes covers. Adding another one needs its own yes.
+LIVE_STAGES = ("claim_wait_min",)
+MAX_PR_COMMITS = 250  # GitHub lists no more than this for one PR
 SPEED_ISSUE_TITLE = re.compile(r"Speed fix: (\w+) is over budget\b")  # how stage_metrics.py names them
-DECISION_LINK = re.compile(r"https://github\.com/SkyyPlayz/Questing-Ops/blob/[0-9a-f]{40}/01-goals/DECISIONS\.md(?:\?plain=1)?#L[1-9]\d*")
-NOT_SHOWN = re.compile(r"<!--.*?(?:-->|\Z)|^[ \t]*(```|~~~).*?(?:^[ \t]*\1|\Z)", re.S | re.M)  # hidden notes and code blocks
+DECISION_LINK = re.compile(OWN_LINE + r"decision[ \t]*:[ \t]*https://github\.com/SkyyPlayz/Questing-Ops/blob/[0-9a-f]{40}/01-goals/"
+                           r"DECISIONS\.md(?:\?plain=1)?#L[1-9]\d*\s*$", re.I | re.M)
+# Hidden notes and code blocks. A fence closes only on a line of its own that is at least as long.
+NOT_SHOWN = re.compile(r"<!--.*?(?:-->|\Z)|^[ \t]*(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*\r?$|\Z)|<(pre|code)\b.*?(?:</\2>|\Z)",
+                       re.S | re.M | re.I)
 OK_CHECK_CONCLUSIONS = ("success", "skipped", "neutral")
 # The job in review-gate.yml that runs this gate. It can't wait for itself. Its answer is the review-gate status.
 GATE_JOB = "review-gate-run"
@@ -1418,18 +1424,34 @@ def live_proof_line(pull):
 def live_proof_problems(repo, pr, pull, line, token):
     """What still stops this PR from proving its speed live. Empty list means it may skip the local benchmark.
 
-    Only the benchmark is skipped. Every speed-fix issue the PR names has to be a wait that can't be timed locally, open,
-    and still open after the merge, because that issue is what holds the live proof.
+    Only the benchmark is skipped. Every speed-fix issue the PR names or closes, in its body, title, commits or sidebar, has to
+    be a wait that can be proven live, open, and still open after the merge, because that issue is what holds the live proof.
     """
     problems = []
     if not re.match(r"\W*after\s+\w", line.group(1), re.I):
         problems.append("speed-fix: the live proof line must say what has to be on first, like '%s'" % LIVE_PROOF_FORM)
     body = pull.get("body") or ""
     if not DECISION_LINK.search(NOT_SHOWN.sub("", body)):
-        problems.append("speed-fix: a live proof needs a link to Skyy's yes, to its line in Questing-Ops 01-goals/DECISIONS.md at a "
-                        "full commit")
+        problems.append("speed-fix: a live proof needs a link to Skyy's yes, on a line of its own like 'Decision: <link>', to its line "
+                        "in Questing-Ops 01-goals/DECISIONS.md at a full commit")
+    texts = [pull.get("title") or "", body]
+    commits = plain_list("/repos/%s/pulls/%d/commits?" % (repo, pr), "commits on this PR", token)
+    if len(commits) >= MAX_PR_COMMITS:
+        raise Refused("GitHub lists only the first %d commits of PR #%d, so the rest can't be checked for the speed issues they "
+                      "close. Gate not ready." % (MAX_PR_COMMITS, pr))
+    for commit in commits:
+        try:
+            texts.append(commit["commit"]["message"] or "")
+        except (KeyError, TypeError):
+            raise Refused("GitHub sent a commit on PR #%d that could not be read. Gate not ready." % pr)
+    closed = set(linked_job_issues(repo, pr, token)[0] or [])  # also sees an issue linked in the sidebar
+    in_body = set(local_issue_refs(repo, body))
+    named = set(in_body)
+    for text in texts:
+        closed |= set(job_refs(repo, text, CLOSING_REF_RE))
+        named |= set(job_refs(repo, text))
     issues = []
-    for num in local_issue_refs(repo, body):
+    for num in sorted(named | closed):
         try:
             issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
         except Refused as err:
@@ -1438,21 +1460,13 @@ def live_proof_problems(repo, pr, pull, line, token):
             raise Refused("Could not read linked issue #%d to check the live speed proof (%s). Gate not ready." % (num, err))
         if "speed-fix" in label_names(issue) and "pull_request" not in issue:
             issues.append((num, issue))
-    if not issues:
-        return problems + ["speed-fix: a live proof must name its speed-fix issue, like 'Part of #N'. That issue holds the live proof"]
-    texts = [pull.get("title") or "", body]
-    for commit in plain_list("/repos/%s/pulls/%d/commits?" % (repo, pr), "commits on this PR", token):
-        try:
-            texts.append(commit["commit"]["message"] or "")
-        except (KeyError, TypeError):
-            raise Refused("GitHub sent a commit on PR #%d that could not be read. Gate not ready." % pr)
-    closed = set(linked_job_issues(repo, pr, token)[0] or [])  # also sees an issue linked in the sidebar
-    for text in texts:
-        closed |= set(job_refs(repo, text, CLOSING_REF_RE))
+    if not any(num in in_body for num, _ in issues):
+        problems.append("speed-fix: a live proof must name its speed-fix issue in the PR body, like 'Part of #N'. That issue holds "
+                        "the live proof")
     for num, issue in issues:
         stage = SPEED_ISSUE_TITLE.match(issue.get("title") or "")
         if not stage or stage.group(1) not in LIVE_STAGES:
-            problems.append("speed-fix: #%d can be timed locally, so it needs the benchmark. Only %s can be proven live"
+            problems.append("speed-fix: #%d needs the benchmark. Only %s can be proven live"
                             % (num, ", ".join(LIVE_STAGES)))
         if issue.get("state") != "open":
             problems.append("speed-fix: #%d is not open. It has to stay open until its live number is under budget" % num)

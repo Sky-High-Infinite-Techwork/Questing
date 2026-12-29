@@ -1936,14 +1936,18 @@ class Tests(unittest.TestCase):
 
     def test_live_speed_proof_refused_when_a_command_can_time_it(self):
         for title in ("Speed fix: ci_min is over budget (median 59 vs 15)", "Speed fix: build_min is over budget",
-                      "Speed fix: review_rounds is over budget", "Make claim_wait_min shorter", "", None):
+                      "Speed fix: review_rounds is over budget", "Speed fix: review_wait_min is over budget",
+                      "Speed fix: queue_wait_min is over budget", "Make claim_wait_min shorter", "", None):
             code, out = self.live_gate(issue={"title": title})
             self.assertEqual(code, 1, (title, out))
-            self.assertIn("#19 can be timed locally", out)
+            self.assertIn("#19 needs the benchmark", out)
         ci = dict(self.CLAIM_WAIT, number=20, title="Speed fix: ci_min is over budget (median 59 vs 15)")
-        code, out = self.live_gate(self.LIVE + "\nPart of #20", issues={20: ci})  # one live wait doesn't cover the other issue
-        self.assertEqual(code, 1, out)
-        self.assertIn("#20 can be timed locally", out)
+        # One live wait doesn't cover the other issue, wherever the PR names it.
+        for change in ({"extra": self.LIVE + "\nPart of #20"}, {"links": (12, 20)}, {"title": "Part of #20"},
+                       {"messages": ["One", "Two\n\nCloses #20"]}, {"messages": ["Part of #20"]}):
+            code, out = self.live_gate(issues={20: ci}, **change)
+            self.assertEqual(code, 1, (change, out))
+            self.assertIn("#20 needs the benchmark", out)
 
     def test_live_speed_proof_keeps_its_issue_open(self):
         self.assertIn("#19 is not open", self.live_gate(issue={"state": "closed"})[1])
@@ -1966,12 +1970,30 @@ class Tests(unittest.TestCase):
                 (line, "<!-- %s -->" % line, "no before and after benchmark"),
                 (line, "<!--\n%s\n-->" % line, "no before and after benchmark"),
                 (line, "```\n%s\n```" % line, "no before and after benchmark"),
+                (line, "````\n```\n%s\n````" % line, "no before and after benchmark"),
+                (line, "```\n```text\n%s\n```" % line, "no before and after benchmark"),
+                (line, "```\n    ```\n%s\n```" % line, "no before and after benchmark"),
+                (line, "<pre>\n%s\n</pre>" % line, "no before and after benchmark"),
+                (line, "\n    " + line, "no before and after benchmark"),
+                (line, "\n\t" + line, "no before and after benchmark"),
+                (line, "\n-     " + line, "no before and after benchmark"),
                 (line, "> " + line, "no before and after benchmark"),
+                ("Decision: " + self.DECISION, "\n    Decision: " + self.DECISION, "needs a link to Skyy's yes"),
+                ("Decision: " + self.DECISION, "An example is " + self.DECISION, "needs a link to Skyy's yes"),
                 (line, "This has no `%s` line" % line, "no before and after benchmark"),
                 ("Part of #19", "Speed-fix: yes", "must name its speed-fix issue")):
             code, out = self.live_gate(self.LIVE.replace(old, new))
             self.assertEqual(code, 1, (new, out))
             self.assertIn(want, out)
+        code, out = self.live_gate(self.LIVE.replace("Part of #19", "Speed-fix: yes"), messages=["Part of #19"])
+        self.assertEqual(code, 1, out)  # a commit alone doesn't name it
+        self.assertIn("must name its speed-fix issue in the PR body", out)
+
+    def test_live_speed_proof_reads_the_lines_the_way_people_write_them(self):
+        for extra in (self.LIVE.replace("\n", "\r\n") + "\r\n", self.LIVE.replace("\nSpeed", "\n- Speed").replace("\nDecision", "\n- Decision"),
+                      "\n```\nnpm test\n```" + self.LIVE + "\n<!-- a note -->"):
+            code, out = self.live_gate(extra)
+            self.assertEqual(code, 0, (extra, out))
 
     def test_live_speed_proof_is_never_ready_on_an_answer_it_could_not_read(self):
         class NoCommits(FakeGitHub):
@@ -1981,10 +2003,11 @@ class Tests(unittest.TestCase):
         class BadCommit(FakeGitHub):
             def __call__(self, method, path, token, body=None):
                 return [{}] if "/pulls/24/commits?" in path else super().__call__(method, path, token, body)
-        for github in (NoCommits, BadCommit):
-            code, out = self.live_gate(github=github)
+        for change in ({"github": NoCommits}, {"github": BadCommit}, {"messages": ["One"] * pr.MAX_PR_COMMITS}):
+            code, out = self.live_gate(**change)
             self.assertEqual(code, 1, out)
             self.assertNotIn("Gate: ready", out)
+        self.assertEqual(self.live_gate(messages=["One"] * (pr.MAX_PR_COMMITS - 1))[0], 0)
 
     def test_speed_issues_have_the_title_the_live_proof_reads(self):
         path = os.path.join(HERE, "..", "stage-metrics", "stage_metrics.py")

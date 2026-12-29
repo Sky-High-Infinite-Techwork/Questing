@@ -67,9 +67,9 @@ Claude's cloud sessions block GitHub's GraphQL. The script then finds job issues
 
 A speed-fix PR needs a before and after benchmark from `tools/stage-metrics/bench.py` on its newest commit.
 
-A wait that only the live build system shows can't be timed locally. Skyy said yes to a live proof for that kind of job on Dec 28, 2026. The PR then skips the benchmark, and only the benchmark. Reviews, the different-model checker, the full tests and every CI check stay the same.
+The claim wait shows only in the live build system, so it can't be timed locally. Skyy said yes to a live proof for it on Dec 28, 2026. The PR then skips the benchmark, and only the benchmark. Reviews, the different-model checker, the full tests and every CI check stay the same.
 
-Put these lines in the PR body, each on its own line:
+Put these lines in the PR body, each on its own line. A line that is indented like code, in a code block or in a hidden comment doesn't count:
 
 ```
 Fixes #<this PR's own job issue>
@@ -80,8 +80,8 @@ Decision: https://github.com/SkyyPlayz/Questing-Ops/blob/<full commit>/01-goals/
 
 The gate refuses the live proof unless all of this is true:
 
-- Every speed-fix issue that the PR names is about `claim_wait_min`, `review_wait_min` or `queue_wait_min`. It reads that from the title `stage_metrics.py` gives the issue. Anything else has a command to time, so it needs the benchmark.
-- That issue is open, and merging would not close it. The gate looks for closing words like "Fixes" in the PR's title, body and commit messages, and for a sidebar link.
+- Every speed-fix issue that the PR names or closes is about `claim_wait_min`. That counts its body, title, commit messages and sidebar links. The gate reads the stage from the title `stage_metrics.py` gives the issue. Any other stage needs the benchmark, unless Skyy says yes to it too.
+- The claim wait's issue is open, and merging would not close it. The gate looks for closing words like "Fixes" in the PR's title, body and commit messages, and for a sidebar link.
 - The line says what has to be on first, and the decision link points to one line at a full commit.
 
 The gate can't open the decision, because that repo is private. The reviewer opens it and checks that it covers this job. The speed-fix issue closes only when its live number is under budget.
