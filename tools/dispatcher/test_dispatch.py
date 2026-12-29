@@ -1,7 +1,11 @@
 """Offline tests for the job dispatcher. Run: python3 tools/dispatcher/test_dispatch.py"""
+import contextlib
 import copy
+import http.client
+import io
 import os
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -262,8 +266,16 @@ class FakeGitHub:
         self.fail = None  # a piece of a path that GitHub refuses to read
         self.after_list = None  # runs once, right after the claimed list is read
         self.fail_post = False
+        self.fail_label = False
+        self.lost = None  # (a piece of a path, the error that breaks the connection there)
+        self.calls_left = 5000
+        self.reads = []
 
     def api(self, method, path, token, body=None):
+        if method == "GET" and path != "/rate_limit":  # GitHub doesn't count that one
+            self.reads.append(path)
+        if self.lost and self.lost[0] in path:
+            raise self.lost[1]
         return copy.deepcopy(self.answer(method, path, body))
 
     def answer(self, method, path, body):
@@ -273,7 +285,11 @@ class FakeGitHub:
                 "closingIssuesReferences": {"nodes": [{"number": 389, "repository": {"nameWithOwner": repo}}],
                                             "pageInfo": {"hasNextPage": False}},
                 "timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
+        if path == "/rate_limit":
+            return {"resources": {"core": {"remaining": self.calls_left}}}
         if method != "GET":
+            if self.fail_label:
+                raise dispatch.pr.Refused("label failed", status=403)
             self.writes.append((method, path, body))
             return {}
         if self.fail and self.fail in path:
@@ -315,7 +331,20 @@ class FakeGitHub:
             return {}
         raise AssertionError(path)
 
+    def age(self, minutes):
+        """Let time pass: everything on this GitHub gets this much older."""
+        def older(item):
+            for key in ("created_at", "updated_at"):
+                if item.get(key):
+                    at = dispatch.pr.parse_time(item[key]) - timedelta(minutes=minutes)
+                    item[key] = at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        for group in [self.pulls, self.closed, self.issues] + list(self.comments.values()) + list(self.events.values()):
+            for item in group:
+                older(item)
+
     def comments_for(self, repo, number, token):
+        self.reads.append("comments %d" % number)
         return copy.deepcopy(self.comments.get(number, []))
 
     def post(self, repo, number, token, body):
@@ -346,8 +375,15 @@ class MainTests(unittest.TestCase):
         dispatch.pr.pause_all_issues = lambda repo, token: list(self.fake.paused)
         dispatch.wake.do_send = lambda args, token: self.sent.append(args) or 0
         os.environ["DISPATCHER_BOT_TOKEN"] = "test-token"
+        # The checks that run this file set these two themselves.
+        self.old_env = {name: os.environ.pop(name, None) for name in ("GITHUB_EVENT_NAME", "GITHUB_OUTPUT")}
 
     def tearDown(self):
+        for name, value in self.old_env.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
+        os.environ.pop("DISPATCHER_STATE", None)
         dispatch.pr.api = self.old_api
         dispatch.pr.list_comments = self.old_comments
         dispatch.pr.post_comment = self.old_post
@@ -428,7 +464,7 @@ class MainTests(unittest.TestCase):
 
     def stuck(self, extra=(), **changes):
         """Job 12, claimed by GPT, with nothing on it for 3 hours."""
-        self.fake.issues = [dict({"number": 12, "state": "open", "updated_at": ago(180), "body": "",
+        self.fake.issues = [dict({"number": 12, "state": "open", "created_at": ago(600), "updated_at": ago(180), "body": "",
                                   "labels": [{"name": n} for n in ["claimed", "orch:dot"] + list(extra)]},
                                  **changes)]
 
@@ -475,7 +511,7 @@ class MainTests(unittest.TestCase):
             self.assertEqual(self.run_main(), [])
 
     def test_new_work_after_a_notice_starts_a_new_spell(self):
-        for what in ("comment", "event", "issue", "pull"):
+        for what in ("comment", "event", "pull"):
             self.fake.comments, self.fake.events, self.fake.pulls = {}, {}, []
             self.stuck(updated_at=ago(400))
             self.comment(400, dispatch.STUCK_MARK + "\nThis job looks stuck.")
@@ -484,7 +520,6 @@ class MainTests(unittest.TestCase):
                 self.comment(150)
             if what == "event":
                 self.fake.events[12] = [{"event": "assigned", "created_at": ago(150)}]
-            if what == "issue":
                 self.fake.issues[0]["updated_at"] = ago(150)
             if what == "pull":
                 self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(150))]
@@ -500,7 +535,9 @@ class MainTests(unittest.TestCase):
 
     def test_a_job_that_moved_or_waits_on_someone_is_not_reported(self):
         self.stuck(updated_at=ago(110))
+        self.fake.events[12] = [{"event": "labeled", "created_at": ago(110)}]
         self.assertEqual(self.run_main(), [])
+        self.fake.events = {}
         for label in dispatch.HOLD_LABELS:
             self.stuck([label])
             self.assertEqual(self.run_main(), [], label)
@@ -545,7 +582,7 @@ class MainTests(unittest.TestCase):
 
         changes = {
             "check-in": lambda: self.comment(0),
-            "stale list": lambda: self.fake.issues[0].update(updated_at=ago(0)),
+            "event": lambda: self.fake.events.update({12: [{"event": "assigned", "created_at": ago(0)}]}),
             "closed": lambda: self.fake.issues[0].update(state="closed"),
             "paused": lambda: self.fake.paused.append(9),
             "unclaimed": lambda: self.fake.issues[0].update(labels=[{"name": "ready"}]),
@@ -553,7 +590,7 @@ class MainTests(unittest.TestCase):
             "evaluation": label("evaluation"),
         }
         for name, change in changes.items():
-            self.fake.comments, self.fake.paused = {}, []
+            self.fake.comments, self.fake.events, self.fake.paused = {}, {}, []
             self.stuck()
             self.fake.after_list = change
             self.fake.writes.clear()
@@ -595,13 +632,197 @@ class MainTests(unittest.TestCase):
             self.fake.fail = path
             self.assertEqual(self.run_main(), [], path)
 
-    def test_main_posts_through_the_real_wake_send(self):
+    def test_a_reported_job_stays_quiet_when_the_notice_is_newer_than_all_work(self):
+        """The full check itself says so, also when its quick look could not tell."""
+        self.stuck(updated_at=ago(100))
+        self.comment(400)
+        self.comment(180, dispatch.STUCK_MARK + "\nThis job looks stuck.")
+        self.comment(100, "me too", author_association="NONE")
+        issue, comments = self.fake.issues[0], self.fake.comments[12]
+        now = datetime.now(timezone.utc)
+        self.assertFalse(dispatch.nothing_to_report(issue, comments, [], now))
+        self.assertIsNone(dispatch.stuck_notice(issue, comments, [], [], now))
+        self.assertEqual(self.run_main(), [])
+
+    def test_outside_comments_never_hold_off_or_repeat_a_notice_over_72_hours(self):
+        for every in (0, 60, 180):  # minutes between an outsider's comments. 0 is none
+            self.fake.comments = {}
+            self.stuck(updated_at=ago(0), created_at=ago(0))
+            told = []
+            for minute in range(0, 72 * 60, 15):
+                if every and minute % every == 0:
+                    self.comment(0, "any news?", author_association="NONE")
+                    self.fake.issues[0]["updated_at"] = ago(0)
+                if minute == 40 * 60:
+                    self.comment(0)
+                    self.fake.issues[0]["updated_at"] = ago(0)
+                if self.run_main():
+                    told.append(minute)
+                self.fake.age(15)
+            self.assertEqual(told, [120, 42 * 60], every)  # once per quiet spell, 2 hours in
+
+    def test_a_reported_or_held_job_skips_the_full_read(self):
+        self.stuck()
+        self.assertEqual(self.run_main(), [12])
+        self.fake.age(180)
+        self.fake.reads.clear()
+        self.assertEqual(self.run_main(), [])
+        self.assertEqual(self.fake.reads.count("comments 12"), 1)
+        self.assertFalse([path for path in self.fake.reads if "/events" in path or path.endswith("/issues/12")])
+        self.stuck(["review"])
+        self.fake.reads.clear()
+        self.assertEqual(self.run_main(), [])
+        self.assertNotIn("comments 12", self.fake.reads)
+
+    def test_only_the_schedule_looks_for_stuck_jobs(self):
+        self.stuck()
+        for event in ("issue_comment", "workflow_run", "push"):
+            os.environ["GITHUB_EVENT_NAME"] = event
+            self.assertEqual(self.run_main(), [], event)
+        os.environ["GITHUB_EVENT_NAME"] = "schedule"
+        self.assertEqual(self.run_main(), [12])
+
+    def test_a_run_leaves_the_last_calls_of_the_hour_to_others(self):
+        self.fake.pulls = [self.pull()]
+        self.fake.calls_left = dispatch.CALLS_LEFT_FOR_OTHERS - 1
+        self.assertEqual(dispatch.main([]), 0)
+        self.assertEqual((self.sent, self.fake.reads), ([], []))
+        self.fake.calls_left += 1
+        dispatch.main([])
+        self.assertEqual(len(self.sent), 1)
+
+    def refuse(self, args, token):
+        self.sent.append(args)
+        raise dispatch.pr.Refused("not now")
+
+    def test_a_refused_ask_waits_longer_each_time_and_a_change_ends_the_wait(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["DISPATCHER_STATE"] = os.path.join(folder, "state.json")
+            os.environ["GITHUB_OUTPUT"] = os.path.join(folder, "output")
+            self.fake.pulls = [self.pull()]
+            real, start = datetime.now(timezone.utc), dispatch.Waits
+            tried, clock = [], [0]
+            dispatch.wake.do_send = self.refuse
+            dispatch.Waits = lambda now: start(real + timedelta(minutes=clock[0]))
+            try:
+                for clock[0] in range(0, 200, 5):
+                    self.sent.clear()
+                    dispatch.main([])
+                    if self.sent:
+                        tried.append(clock[0])
+                self.assertEqual(tried, [0, 10, 30, 70, 130, 190])
+                with open(os.environ["GITHUB_OUTPUT"], encoding="utf-8") as output:
+                    self.assertEqual(output.read(), "changed=true\n" * len(tried))
+                changes = (lambda: self.fake.pulls[0].update(body=GPT_BUILT + "\nFixes #389"),
+                           lambda: self.fake.pulls[0]["head"].update(sha="b" * 40),
+                           lambda: self.fake.checks["check_runs"].append({"name": "phone", "conclusion": "failure"}))
+                for change in changes:
+                    self.sent.clear()
+                    dispatch.main([])
+                    self.assertEqual(self.sent, [])
+                    change()
+                    dispatch.main([])
+                    self.assertTrue(self.sent)
+                # An ask that goes out leaves no wait behind.
+                clock[0] += 60
+                dispatch.wake.do_send = lambda args, token: 0
+                dispatch.main([])
+                self.assertEqual(start(real).items, {})
+            finally:
+                dispatch.Waits = start
+
+    def test_a_broken_or_missing_wait_file_never_stops_an_ask(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["DISPATCHER_STATE"] = path = os.path.join(folder, "state.json")
+            self.fake.pulls = [self.pull()]
+            late = '{"28 critic+shield+probe": {"at": "2999-01-01T00:00:00Z", "tries": 9, "mark": "x"}}'
+            for text in (None, "", "[]", "{", '{"28 critic+shield+probe": 3}', late):
+                if text is not None:
+                    with open(path, "w", encoding="utf-8") as target:
+                        target.write(text)
+                self.sent.clear()
+                self.assertEqual(dispatch.main([]), 0)
+                self.assertEqual(len(self.sent), 1, text)
+
+    def test_a_half_posted_ask_counts_as_sent(self):
+        """Claude's ask goes out as a comment first. When its label then fails, nobody else is asked."""
+        self.real_ask()
+        self.fake.fail_label = True
+        old, dispatch.read_status = dispatch.read_status, lambda token: UNDER
+        try:
+            for _ in range(2):  # the second run sees the comment and waits for the 5 minutes
+                dispatch.main([])
+                self.assertEqual([w[2].split("]")[0] for w in self.fake.writes if w[0] == "COMMENT"], ["[wake duet"])
+        finally:
+            dispatch.read_status = old
+
+    def test_a_refused_ask_that_posted_nothing_goes_to_the_next_seat(self):
+        self.fake.pulls = [self.pull(body="Builder seat: grok\nBuilder provider: grok")]
+        self.fake.comments[28] = [ask("duet", 20, "compliance")]  # an older ask is not this one
+        dispatch.wake.do_send = self.refuse
+        old, dispatch.decide = dispatch.decide, lambda *_: [
+            {"kind": "ask", "to": "duet", "roles": ["critic"], "round": 1, "why": "final test", "skip": ()}]
+        try:
+            dispatch.main([])
+            self.assertEqual([a.to for a in self.sent], ["duet", "dot"])
+            # When GitHub can't say whether the ask is there, no second seat is asked.
+            self.sent.clear()
+            reads = []
+
+            def fails_second(repo, number, token):
+                reads.append(number)
+                if len(reads) > 1:
+                    raise dispatch.pr.Refused("read failed")
+                return []
+
+            dispatch.pr.list_comments = fails_second
+            dispatch.main([])
+            self.assertEqual([a.to for a in self.sent], ["duet"])
+        finally:
+            dispatch.decide = old
+
+    def test_a_lost_connection_ends_the_run_with_a_clear_message(self):
+        self.fake.pulls = [self.pull()]
+        self.stuck()
+        for error in (OSError("reset"), TimeoutError("slow"), http.client.IncompleteRead(b"")):
+            for path in ("base=main", "/check-runs", "/events?"):
+                self.fake.lost = (path, error)
+                said = io.StringIO()
+                with contextlib.redirect_stdout(said):
+                    self.assertEqual(dispatch.main([]), 0)
+                self.assertIn("lost the connection to GitHub", said.getvalue(), path)
+
+    def test_no_ask_goes_out_until_both_checks_passed(self):
+        self.fake.pulls = [self.pull()]
+        for index in (0, 1):
+            for conclusion in ("failure", None):
+                self.fake.checks["check_runs"][index]["conclusion"] = conclusion
+                dispatch.main([])
+                self.assertEqual(self.sent, [])
+            self.fake.checks["check_runs"][index]["conclusion"] = "success"
+        dispatch.main([])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_grok_stays_off_when_the_usage_board_cannot_be_read(self):
+        self.fake.pulls = [self.pull()]
+        late = ask("duet", 6, "critic, shield and probe")
+        late["created_at"] = ago(6)
+        self.fake.comments[28] = [late]
+        self.fake.fail = "STATUS.md"
+        dispatch.main([])
+        self.assertEqual(self.sent, [])
+
+    def real_ask(self):
+        """A pull request that Grok built, and the real wake tool."""
         dispatch.wake.do_send = self.old_send
         self.fake.pulls = [self.pull(body="Fixes #389\nBuilder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7\nRisky: yes")]
         self.fake.comments[28] = []
         self.fake.comments[389] = [{"id": 1, "author_association": "MEMBER",
                                     "body": "Builder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7",
                                     "created_at": stamp(10)}]
+
+    def test_main_posts_through_the_real_wake_send(self):
+        self.real_ask()
         dispatch.main([])
         posted = [w for w in self.fake.writes if w[0] == "COMMENT" and w[1] == 28]
         self.assertTrue(posted)
