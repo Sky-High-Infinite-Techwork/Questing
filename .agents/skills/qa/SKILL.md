@@ -19,9 +19,12 @@ One QA result for the exact head SHA, from a seat other than the builder, posted
 6. Start the app, or open the PR preview if there is one.
 7. Click through the user path the PR changes, as a real user would. For the big final pass, cover the whole section, start to finish, including the unhappy paths: empty input, errors, going back, and no signal. This is step 3 of "Section into main" in START-HERE.md. Run the automatic run-through tests too. If the section's main paths have none, that is a fail.
 8. Check that earlier review findings on this PR are really fixed. For a fix, check the evidence for the cause, not only that the tests are green.
-9. Decide pass or fail. A fail gives the steps to reproduce.
-10. Post the result with role probe. On any PR into main, add `--final`, or a pass is not posted and does not count. Say what ran, and any platform you could not test.
-11. A final pass must fill in these four lines, each with its answer on the same line. Without them the script does not post it, and the gate does not count it:
+8a. If the PR changes screens or styles, check the screens it touches in light and dark mode. Follow [accessibility-check](../accessibility-check/SKILL.md). Small text and low contrast are a fail (Skyy, Dec 27, 2026: "fix all of these").
+8b. If the PR changes words people see, check them against the wording rules in [compliance](../compliance/SKILL.md) step 5.
+9. Speed: start as soon as you are asked. Do not wait for the simulated phones to begin. Read the full-checks result on this head instead of running the whole suite again, and run only the tests for the changed area yourself. Hold only the posted result until both phones finish.
+10. Decide pass or fail. A fail gives the steps to reproduce.
+11. Post the result with role probe. On any PR into main, add `--final`, or a pass is not posted and does not count. Say what ran, and any platform you could not test.
+12. A final pass must fill in these four lines, each with its answer on the same line. Without them the script does not post it, and the gate does not count it:
     - `Full checks:` the full checks you ran yourself, and how they ended.
     - `Path:` the path you used in the running app.
     - `Errors tried:` the bad input and failures you tried.
