@@ -32,6 +32,8 @@ BOARD_SIDE = {"dot": "GPT", "duet": "Claude", "grok": "Grok"}
 HOLD_LABELS = ("who:human", "review", "blocked", "evaluation", "needs-skyy")
 # Different company first. Same company only when no other company can take the job.
 ORDER = ("duet", "dot", "grok")
+CLAIM_WHY = "5-minute claim timeout"
+FULL_TEST_WHY = "30-minute full-test backup"
 SENDER = "dispatcher"
 FULL_ROLES = ["critic", "shield", "probe"]
 ROLE_RE = re.compile(r"for the (.+?) roles?, marked final", re.I)
@@ -162,16 +164,63 @@ def ask_round(body):
     return number if 1 <= number <= wake.MAX_ROUND else wake.MAX_ROUND
 
 
-def ask_age(comments, seat, sha, now):
-    times = [pr.parse_time(c.get("created_at")) for c in wake.tool_asks(comments, seat, sha)]
-    times = [t for t in times if t]
-    if not times:
-        return None
-    return minutes_since(max(times), now)
+def role_asks(comments, sha, role):
+    """{seat: (when it was last asked for this role, True when that seat was only asked to stand in)}."""
+    found = {}
+    for seat in ORDER:
+        for comment in wake.tool_asks(comments, seat, sha):
+            at = pr.parse_time(comment.get("created_at"))
+            if at and role in ask_roles(comment.get("body")) and (seat not in found or at > found[seat][0]):
+                found[seat] = (at, stands_in(comment["body"]))
+    return found
 
 
-def has_start(comments, seat, sha):
-    return bool(wake.Work(comments, seat, sha).taken)
+def stands_in(body):
+    """True for the dispatcher's own ask to a seat that takes over from one that did not start."""
+    return any(line.startswith((CLAIM_WHY, FULL_TEST_WHY)) for line in body.splitlines())
+
+
+def role_takers(comments, sha, role, body):
+    """Two things: {seat: provider} for each seat that has this role on this head, and True when a check failed it.
+
+    A live lease or a result counts. A result the gate ignores does not, and neither does that seat's lease.
+    """
+    seats, providers, models = pr.builder_names(body)
+    risky = is_risky(body)
+    results = pr.results_for(comments, role, sha)
+    counted = [r for r in results if not pr.why_not_counted(role, r, (seats, providers, "", risky, models), risky)]
+    spent = {r["seat"] for r in results} - {r["seat"] for r in counted}
+    leases = [lease for lease in pr.live_leases(comments, role, sha) if lease["seat"] not in spent]
+    return ({i["seat"]: i["provider"] for i in leases + counted if i["seat"]},
+            any(r["verdict"] == "fail" for r in counted))
+
+
+def open_role(comments, sha, role, body, now):
+    """True when somebody still has to be asked for this role on this head.
+
+    Each first ask is for one place. The place is open when the asked seat has not taken the role in time and nobody
+    stands in for it. A stand-in is a seat this script asked, while its own 5 minutes run, or a seat that took the role
+    without being asked. On a risky PR a seat from the builder's company can't stand in for one from another company.
+    """
+    takers, failed = role_takers(comments, sha, role, body)
+    if failed or (takers and not is_risky(body)):
+        return False
+    builders = set(builder_providers(body))
+    asks = role_asks(comments, sha, role)
+
+    def took(seat):
+        return any(wake.is_seat(name, seat) for name in takers)
+
+    def late(seat):
+        return not took(seat) and minutes_since(asks[seat][0], now) >= CLAIM_MINUTES
+
+    unasked = [name for name, provider in takers.items()
+               if provider not in builders and not any(wake.is_seat(name, seat) for seat in asks)]
+    if not asks:
+        return not unasked
+    waiting = [seat for seat in asks if not asks[seat][1] and late(seat)]
+    helping = [seat for seat in asks if asks[seat][1] and not late(seat)]
+    return len(waiting) > len(helping) + len(unasked)
 
 
 def any_ask(comments, sha):
@@ -200,40 +249,37 @@ def decide(pr_state, now, status_text):
     if not trusted_pull(pr_state):
         return actions
 
-    # First ask carries every review role, so a later full ask is not blocked by a probe-only ask.
-    if not any_ask(comments, sha):
+    first = not any_ask(comments, sha)
+    if first:
         rnd = next_round(comments)
-        seat = next_seat(body, status_text)
-        if seat and rnd:
-            actions.append({"kind": "ask", "to": seat, "roles": list(FULL_ROLES), "round": rnd,
-                            "why": "final test", "details": ask_details(body, seat, "final test")})
+    else:
+        rnd = max(ask_round(c.get("body")) for seat in ORDER for c in wake.tool_asks(comments, seat, sha))
+    if not rnd:
         return actions
 
-    asked = set()
-    for seat in ORDER:
-        if wake.tool_asks(comments, seat, sha):
-            asked.add(seat)
-    for seat in ORDER:
-        age = ask_age(comments, seat, sha, now)
-        if age is None or has_start(comments, seat, sha):
+    # Each role is looked at alone, so a seat that took one role never hides the others. The first ask carries every
+    # open role, and later asks carry only the roles that somebody was asked for and that are still open.
+    for role in FULL_ROLES:
+        asks = role_asks(comments, sha, role)
+        if not (first or asks) or not open_role(comments, sha, role, body, now):
             continue
-        latest = wake.tool_asks(comments, seat, sha)[-1]
-        roles = ask_roles(latest.get("body"))
-        rnd = ask_round(latest.get("body"))
-        if seat == "dot" and "probe" in roles and age >= FULL_TEST_MINUTES:
-            if eligible("grok", body, status_text) and not has_start(comments, "grok", sha) and "grok" not in asked:
-                why = "30-minute full-test backup"
-                actions.append({"kind": "ask", "to": "grok", "roles": roles, "round": rnd,
-                                "why": why, "details": ask_details(body, "grok", why)})
-                asked.add("grok")
-                continue
-        if age >= CLAIM_MINUTES:
-            nxt = next_seat(body, status_text, skip=tuple(asked | {seat}))
-            if nxt and not has_start(comments, nxt, sha):
-                why = "5-minute claim timeout"
-                actions.append({"kind": "ask", "to": nxt, "roles": roles, "round": rnd,
-                                "why": why, "details": ask_details(body, nxt, why)})
-                asked.add(nxt)
+        takers = role_takers(comments, sha, role, body)[0]
+        skip = tuple(seat for seat in ORDER if seat in asks or any(wake.is_seat(name, seat) for name in takers))
+        seat, why = next_seat(body, status_text, skip=skip), "final test" if first else CLAIM_WHY
+        if (role == "probe" and "dot" in asks and minutes_since(asks["dot"][0], now) >= FULL_TEST_MINUTES
+                and "grok" not in skip and eligible("grok", body, status_text)):
+            seat, why = "grok", FULL_TEST_WHY
+        if not seat:
+            continue
+        same = [a for a in actions if a["to"] == seat]
+        if same:
+            same[0]["roles"].append(role)
+            same[0]["why"] = why
+            same[0]["skip"] = tuple(sorted(set(same[0]["skip"] + skip)))
+        else:
+            actions.append({"kind": "ask", "to": seat, "roles": [role], "round": rnd, "why": why, "skip": skip})
+    for action in actions:
+        action["details"] = ask_details(body, action["to"], action["why"])
     return actions
 
 
@@ -451,7 +497,7 @@ def main(argv=None):
         for action in decide(state, now, status):
             if action["kind"] != "ask":
                 continue
-            tried = set()
+            tried = set(action["skip"])
             seat = action["to"]
             while seat and seat not in tried:
                 tried.add(seat)

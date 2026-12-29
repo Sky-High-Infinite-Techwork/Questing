@@ -42,6 +42,23 @@ def lease(seat, role="critic"):
             "created_at": now, "author_association": "MEMBER"}
 
 
+def result(seat, role, verdict="pass", model=None):
+    """A real result, as post_result.py writes it, so the tool's own reader has to accept it."""
+    provider = dispatch.SEAT_PROVIDER[seat]
+    lines = ["%s seat=%s -->" % (dispatch.pr.result_prefix(role, HEAD), seat), "### Result: %s on PR #28" % role,
+             "Role: %s" % role, "Verdict: %s" % verdict, "Head: %s" % HEAD, "Seat: %s" % seat,
+             "Provider: %s" % provider, "Model: %s" % (model or dispatch.pr.FINAL_MODELS[provider][0]), "Final: yes"]
+    lines += ["%s: checked in this test" % name for name in dispatch.pr.PROBE_LINES if role == "probe"]
+    return {"id": 60, "body": "\n".join(lines), "created_at": stamp(1), "author_association": "MEMBER"}
+
+
+def stand_in(seat, minutes_ago, roles):
+    """An ask the dispatcher sent because another seat did not start."""
+    item = ask(seat, minutes_ago, roles)
+    item["body"] = item["body"].replace("\n", "\n\n%s\n\n" % dispatch.CLAIM_WHY, 1)
+    return item
+
+
 def state(comments, body=CLAUDE_BUILT, **extra):
     base = {"body": body, "sha": HEAD, "comments": comments, "draft": False, "base": "main",
             "state": "open", "checks_green": True, "author_association": "MEMBER",
@@ -158,6 +175,74 @@ class Tests(unittest.TestCase):
     def test_decide_is_stable_when_run_twice(self):
         board = state([ask("dot", 6)])
         self.assertEqual(dispatch.decide(board, NOW, UNDER), dispatch.decide(board, NOW, UNDER))
+
+
+class RoleCoverageTests(unittest.TestCase):
+    """A seat that took one role never hides the other roles it was asked for."""
+    ALL = "critic, shield and probe"
+
+    def asked(self, comments, body=CLAUDE_BUILT, board=UNDER):
+        return [(a["to"], a["roles"]) for a in dispatch.decide(state(comments, body=body), NOW, board)]
+
+    def test_the_result_helper_writes_a_result_the_tool_reads(self):
+        for role in dispatch.FULL_ROLES:
+            self.assertEqual(len(dispatch.pr.results_for([result("dot", role)], role, HEAD)), 1)
+
+    def test_only_the_missing_roles_move_on(self):
+        for minutes in (6, 31):
+            for done, left in ((result("dot", "critic"), ["shield", "probe"]),
+                               (result("dot", "shield"), ["critic", "probe"]),
+                               (lease("dot", "critic"), ["shield", "probe"])):
+                with self.subTest(minutes=minutes, left=left):
+                    self.assertEqual(self.asked([ask("dot", minutes, self.ALL), done]), [("grok", left)])
+
+    def test_nothing_moves_on_before_five_minutes(self):
+        self.assertEqual(self.asked([ask("dot", 4, self.ALL), result("dot", "critic")]), [])
+
+    def test_a_role_nobody_was_asked_for_does_not_count_or_get_asked(self):
+        self.assertEqual(self.asked([ask("dot", 6, "critic"), result("dot", "shield")]), [("grok", ["critic"])])
+
+    def test_a_fully_covered_ask_is_left_alone(self):
+        done = [lease("dot", "critic"), result("dot", "shield"), result("dot", "probe")]
+        for minutes in (6, 31):
+            self.assertEqual(self.asked([ask("dot", minutes, self.ALL)] + done), [])
+
+    def test_a_second_tick_asks_nobody_again(self):
+        first = [ask("dot", 6, self.ALL), result("dot", "critic")]
+        self.assertEqual(self.asked(first), [("grok", ["shield", "probe"])])
+        for minutes in (1, 6, 31):
+            self.assertEqual(self.asked(first + [stand_in("grok", minutes, "shield and probe")]), [])
+
+    def test_a_stand_in_that_starts_one_role_does_not_start_a_loop(self):
+        spare = "Builder seat: claude-2\nBuilder provider: claude"
+        comments = [ask("dot", 12, self.ALL), stand_in("grok", 6, self.ALL), lease("grok", "critic")]
+        self.assertEqual(self.asked(comments, body=spare), [("duet", ["shield", "probe"])])
+
+    def test_the_next_seat_may_already_have_another_role(self):
+        comments = [ask("dot", 6, self.ALL), result("grok", "critic")]
+        self.assertEqual(self.asked(comments), [("grok", ["shield", "probe"])])
+
+    def test_the_builders_company_does_not_fill_the_other_companys_place(self):
+        comments = [ask("dot", 6, "critic"), result("grok", "critic")]
+        self.assertEqual(self.asked(comments), [])
+        claude = lease("duet", "critic")
+        claude["body"] = claude["body"].replace("Seat: duet", "Seat: duet-9")
+        self.assertEqual(self.asked([ask("dot", 6, "critic"), claude]), [("grok", ["critic"])])
+
+    def test_two_first_asks_are_two_places_on_a_risky_pr(self):
+        risky = "Builder seat: claude-2\nBuilder provider: claude\nRisky: yes"
+        one_late = [ask("dot", 6, "critic"), ask("duet", 6, "critic"), result("duet", "critic")]
+        self.assertEqual(self.asked(one_late, body=risky), [("grok", ["critic"])])
+
+    def test_one_check_is_enough_when_the_pr_is_not_risky(self):
+        self.assertEqual(self.asked([ask("duet", 6, "critic"), result("grok", "critic")], body=GPT_BUILT), [])
+
+    def test_a_failed_role_waits_for_a_new_commit(self):
+        comments = [ask("dot", 6, self.ALL), result("dot", "critic", "fail")]
+        self.assertEqual(self.asked(comments), [("grok", ["shield", "probe"])])
+
+    def test_no_seat_left_asks_nobody(self):
+        self.assertEqual(self.asked([ask("dot", 31, self.ALL), result("dot", "critic")], board=OVER), [])
 
 
 class FakeGitHub:
@@ -289,6 +374,24 @@ class MainTests(unittest.TestCase):
         self.sent.clear()
         self.assertEqual(dispatch.main([]), 0)
         self.assertEqual(self.sent, [])
+
+    def test_main_sends_only_the_missing_roles_and_then_stops(self):
+        self.fake.pulls = [self.pull()]
+        real = ask("duet", 6, "critic, shield and probe")
+        real["created_at"] = ago(6)
+        self.fake.comments[28] = [real, result("duet", "critic", model="claude-fable-5-2")]
+        old = dispatch.read_status
+        dispatch.read_status = lambda token: UNDER
+        try:
+            dispatch.main([])
+            self.assertEqual([(a.to, a.roles) for a in self.sent], [("grok", ["shield", "probe"])])
+            args = self.sent.pop()
+            self.fake.comments[28].append({"id": 70, "body": wake.build_ask(args), "created_at": ago(1),
+                                           "author_association": "MEMBER"})
+            dispatch.main([])
+            self.assertEqual(self.sent, [])
+        finally:
+            dispatch.read_status = old
 
     def test_main_skips_an_outside_author(self):
         self.fake.pulls = [self.pull(author_association="NONE")]
