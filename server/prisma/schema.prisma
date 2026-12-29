@@ -37,6 +37,15 @@ enum CheckStatus {
   adverse_action
 }
 
+/// Why an account is paused or closed. Being under 18 is not one: that deletes the account.
+enum StandingReason {
+  abusing_disputes
+  scamming
+  crime
+  safety_threat
+  copyright
+}
+
 model Account {
   id        String    @id @default(uuid()) @db.Uuid
   isAdmin   Boolean   @default(false)
@@ -45,6 +54,11 @@ model Account {
 
   profile          Profile?
   sessions         Session[]
+  standings        Standing[]          @relation("standing")
+  standingsPaused  Standing[]          @relation("standingPausedBy")
+  standingsClosed  Standing[]          @relation("standingClosedBy")
+  standingAppeals  Standing[]          @relation("standingAppealAdmin")
+  standingsEnded   Standing[]          @relation("standingEndedBy")
   backgroundChecks BackgroundCheck[]
   publicScore      PublicScore?
   scoreMarks       ScoreMark[]
@@ -147,6 +161,44 @@ model Session {
   pushToken  String?
   createdAt  DateTime @default(now()) @db.Timestamptz(3)
   lastUsedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([accountId])
+}
+
+/// One time an admin paused or closed an account, or paused it and then closed it. An account with
+/// no row that is still going is in good standing. The database allows only one at a time.
+model Standing {
+  id              String          @id @default(uuid()) @db.Uuid
+  accountId       String          @db.Uuid
+  account         Account         @relation("standing", fields: [accountId], references: [id])
+  /// Null when it was closed without a pause first.
+  pausedAt        DateTime?       @db.Timestamptz(3)
+  pausedById      String?         @db.Uuid
+  pausedBy        Account?        @relation("standingPausedBy", fields: [pausedById], references: [id])
+  pauseReason     StandingReason?
+  /// What the person reads. The reason is only its kind.
+  pauseWhy        String?
+  /// The person's side, sent once while paused.
+  side            String?
+  sideSentAt      DateTime?       @db.Timestamptz(3)
+  closedAt        DateTime?       @db.Timestamptz(3)
+  closedById      String?         @db.Uuid
+  closedBy        Account?        @relation("standingClosedBy", fields: [closedById], references: [id])
+  closeReason     StandingReason?
+  closeWhy        String?
+  /// Made from the phone number, never the number itself. It stops a closed account's number from
+  /// starting a new one, also after the account is deleted. Taken away when the account opens again.
+  numberMark      String?         @unique
+  /// The one appeal. The answer is final.
+  appeal          String?
+  appealedAt      DateTime?       @db.Timestamptz(3)
+  appealAdminId   String?         @db.Uuid
+  appealAdmin     Account?        @relation("standingAppealAdmin", fields: [appealAdminId], references: [id])
+  appealDecidedAt DateTime?       @db.Timestamptz(3)
+  /// When the account opened again. Null while it is paused or closed.
+  endedAt         DateTime?       @db.Timestamptz(3)
+  endedById       String?         @db.Uuid
+  endedBy         Account?        @relation("standingEndedBy", fields: [endedById], references: [id])
 
   @@index([accountId])
 }

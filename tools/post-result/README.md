@@ -53,7 +53,7 @@ A model doesn't check its own work. This holds for critic, shield, probe, compli
 - On a risky PR that several companies built, critic, shield, probe and compliance are different: a fresh seat may use a model that built another part, because the reviewers together must cover every company's part. See "The gate check" below.
 - When no other company can do the check, a fresh session of the builder's company may do it on its top model (Skyy, Dec 27, 2026). Its findings say why on one line, with the answer on the same line: `No other company: <why none could>`. Without that line, or on any other model that built it, the pass isn't posted and doesn't count.
 - That line never replaces the second company on a risky PR into main. One of the two reviewers must still come from another company, or be a person.
-- A fail counts from any model. To post one from the builder's model, take the lease without `--model`.
+- A fail counts from any model, once its seat holds the lease. For a critic, shield or probe into main that lease always needs `--model` and `--proof`, also when the check ends in a fail. A seat that can't take it, because its model built the PR or isn't a top model, writes what it found as a plain PR comment, and another seat does the check. For every other check, take the lease without `--model`.
 
 ## OpenRouter results
 

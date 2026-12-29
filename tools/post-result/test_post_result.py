@@ -711,6 +711,30 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("Proof: setting", fake.posted[0]["body"])
 
+    def test_a_final_lease_takes_no_other_word_as_proof(self):
+        for proof in ("trust me", "yes", "own-ish", ""):
+            with self.assertRaisesRegex(pr.Refused, "needs --proof own"):
+                pr.check_confirmed_model(mock.Mock(role="critic", provider="grok", model="grok-4.7", proof=proof))
+
+    def test_a_fail_into_main_needs_the_confirmed_lease_too(self):
+        """The README and the tool say the same: no --model, no lease, and so no result, not even a fail."""
+        for role in pr.FINAL_ROLES:
+            fake = FakeGitHub()
+            code, _, err = run(fake, "lease", "--pr", "24", "--role", role, "--sha", HEAD, "--seat", "grok", "--provider", "grok")
+            self.assertEqual((code, fake.posted), (1, []))
+            self.assertIn("needs --model", err)
+            self.assertEqual(run(fake, *R(role, "grok", "grok", "fail"))[0], 1)
+            self.assertEqual(run(fake, *L(role, "grok", "grok"))[0], 0)
+            code, _, err = run(fake, *R(role, "grok", "grok", "fail"))
+            self.assertEqual(code, 0, err)
+        with open(os.path.join(os.path.dirname(os.path.abspath(pr.__file__)), "README.md"), encoding="utf-8") as readme:
+            rule = next(line for line in readme if line.startswith("- A fail counts from any model"))
+        self.assertIn("always needs `--model` and `--proof`", rule)
+        self.assertIn("For every other check, take the lease without `--model`", rule)
+        fake = FakeGitHub(base="section/posting")
+        code, _, err = run(fake, "lease", "--pr", "24", "--role", "critic", "--sha", HEAD, "--seat", "grok", "--provider", "grok")
+        self.assertEqual(code, 0, err)
+
     def test_only_a_top_model_can_take_or_post_a_final_check(self):
         for provider, model, good in self.MODELS:
             for role in pr.GATE_ROLES:

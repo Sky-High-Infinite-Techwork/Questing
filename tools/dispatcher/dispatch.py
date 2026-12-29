@@ -3,19 +3,22 @@
 
   python3 tools/dispatcher/dispatch.py
 
-Without DISPATCHER_BOT_TOKEN this does nothing and says why. With the token it posts as
-SkyHigh-Mythos-Bot through tools/post-result/wake.py. Usage numbers from private Questing-Ops
-are read in memory and never printed.
+Without DISPATCHER_BOT_TOKEN this does nothing and says why. With the token it posts as the account
+that made the token, through tools/post-result/wake.py. Usage numbers from private Questing-Ops
+are read in memory and never printed. README.md here says how to switch it on and off, and what it costs.
 
 A stuck job is only reported. This script never changes a label, an owner or a claim. Whoever picks
 the job up follows "Taking over a stale job" in START-HERE.md.
 """
 import argparse
 import base64
+import hashlib
+import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
+import urllib.parse
+from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "post-result"))
@@ -42,10 +45,17 @@ STATUS_RE = re.compile(r"^\|\s*Grok\s*\|\s*([a-z]+)\s*\|", re.I | re.M)
 BOARD_ROW = re.compile(r"^\|\s*(Claude|GPT|Grok)\s*\|\s*([a-z]+)\s*\|", re.I | re.M)
 USAGE_RE = re.compile(r"Grok,\s*weekly[^|]*\|\s*([0-9]+(?:\.[0-9]+)?)\s*%", re.I)
 STUCK_MARK = "<!-- questing-stuck -->"
-# Posting a notice moves the job's own updated time. A move later than this came from someone else.
+# Posting a notice moves the job's own updated time. A move later than this is something else, so it is looked at.
 NOTICE_SECONDS = 60
-# Watching or mentioning a job is not work on it.
-QUIET_EVENTS = ("mentioned", "subscribed", "unsubscribed")
+# Only these events are work. Anyone can cause the others, for example by naming the job, or by renaming one they opened.
+WORK_EVENTS = ("assigned", "unassigned", "labeled", "unlabeled", "milestoned", "demilestoned", "merged",
+               "ready_for_review", "convert_to_draft", "review_requested", "review_request_removed", "review_dismissed",
+               "head_ref_force_pushed", "pushed", "base_ref_changed", "added_to_merge_queue", "removed_from_merge_queue")
+# The token shares its hourly GitHub calls with everything else its account does, so the last ones are left alone.
+CALLS_LEFT_FOR_OTHERS = 1000
+# A refused ask costs up to about 50 reads. It waits this long, then twice as long each time, up to the longest wait.
+FIRST_WAIT_MINUTES = 10
+LONGEST_WAIT_MINUTES = 60
 
 
 def minutes_since(at, now):
@@ -331,7 +341,63 @@ def linked_pulls(number, comments, pulls):
     return found
 
 
-def stuck_notice(issue, comments, events, pulls, now):
+def last_notice(comments):
+    """When the dispatcher last reported this job, or None."""
+    return newest(pr.parse_time(c.get("created_at")) for c in comments if is_notice(c))
+
+
+def work_times(items):
+    """When the team did each of these things. Takes comments, reviews and events, and leaves out the rest.
+
+    Every time here is set by GitHub once and stays the same on each read. Two others are never proof of work: the
+    updated time of a job or a pull request, because anyone's comment moves it, and the date in a commit, because it
+    comes from the clock of the machine that made it.
+    """
+    found = []
+    for item in items:
+        event = item.get("event", "commented")  # a plain comment list names no event
+        if event == "commented" and pr.trusted(item) and not is_notice(item):
+            found += [item.get("created_at"), item.get("updated_at")]
+        elif event == "reviewed" and pr.trusted(item):
+            found.append(item.get("submitted_at"))
+        elif event == "line-commented":
+            found += [c.get("created_at") for c in item.get("comments") or [] if pr.trusted(c)]
+        elif event in WORK_EVENTS:
+            found.append(item.get("created_at"))
+    return [pr.parse_time(at) for at in found]
+
+
+def last_move(issue, comments, events, pulls, history):
+    """When somebody on the team last did something on this job or its pull requests.
+
+    history(pull) reads what happened on one pull request. Its updated time only says whether that read is worth it:
+    nothing on a pull request is newer than its updated time. So one that has not changed since the last known work, or
+    since the last notice, is not read.
+    """
+    last = newest([pr.parse_time(issue.get("created_at"))] + work_times(comments) + work_times(events))
+    linked = [(pr.parse_time(pull.get("updated_at")), pull) for pull in linked_pulls(issue.get("number"), comments, pulls)]
+    for changed, pull in sorted((pair for pair in linked if pair[0]), key=lambda pair: pair[0], reverse=True):
+        if changed < newest([last, last_notice(comments)]):
+            break
+        # Only the author and the team can close a pull request, and a merge closes it too.
+        last = newest([last] + [pr.parse_time(pull.get(key)) for key in ("created_at", "closed_at")]
+                      + work_times(history(pull)))
+    return last
+
+
+def nothing_to_report(issue, comments, pulls, history, now):
+    """True when the comments and pull requests alone show that no notice is due, so the full read can be skipped."""
+    last, reported = last_move(issue, comments, [], pulls, history), last_notice(comments)
+    if last and minutes_since(last, now) < STUCK_MINUTES:
+        return True
+    if not reported or (last and last >= reported):
+        return False
+    # Every event moves the job's updated time. If that has not moved since the notice, there was no event either.
+    changed = pr.parse_time(issue.get("updated_at"))
+    return bool(changed and (changed - reported).total_seconds() <= NOTICE_SECONDS)
+
+
+def stuck_notice(issue, comments, events, pulls, history, now):
     """The notice to post for a claimed job nobody has moved for 2 hours, or None.
 
     Each quiet spell is reported once. New work after a notice starts a new spell.
@@ -339,15 +405,7 @@ def stuck_notice(issue, comments, events, pulls, now):
     labels = issue_labels(issue)
     if issue.get("pull_request") or issue.get("state") != "open" or "claimed" not in labels or held(labels):
         return None
-    reported = newest(pr.parse_time(c.get("created_at")) for c in comments if is_notice(c))
-    moved = [pr.parse_time(c.get(key)) for c in comments if pr.trusted(c) and not is_notice(c)
-             for key in ("created_at", "updated_at")]
-    moved += [pr.parse_time(e.get("created_at")) for e in events if e.get("event") not in QUIET_EVENTS]
-    moved += [pr.parse_time(pull.get("updated_at")) for pull in linked_pulls(issue.get("number"), comments, pulls)]
-    changed = pr.parse_time(issue.get("updated_at"))
-    if changed and not (reported and abs((changed - reported).total_seconds()) <= NOTICE_SECONDS):
-        moved.append(changed)
-    last = newest(moved)
+    last, reported = last_move(issue, comments, events, pulls, history), last_notice(comments)
     if not last or minutes_since(last, now) < STUCK_MINUTES or (reported and reported > last):
         return None
     return ("%s\nThis job looks stuck. Nothing has moved on it, or on its pull requests, since %s UTC. "
@@ -361,7 +419,7 @@ def token_or_stop():
     if token:
         return token
     print("Dispatcher is off: DISPATCHER_BOT_TOKEN is not set. Nothing was posted. "
-          "Skyy adds that secret when SkyHigh-Mythos-Bot should hand out jobs.")
+          "Skyy adds that secret when the dispatcher should hand out jobs.")
     return None
 
 
@@ -427,6 +485,38 @@ def job_pulls(repo, token):
     return pages("/repos/%s/pulls?state=open&per_page=100" % repo, token) + closed
 
 
+def last_push(pull, token):
+    """The last push to an open pull request, at the time GitHub received it. A list of one, or empty.
+
+    A closed one is left out: its closing is later than its pushes, and its branch may be in use for something else.
+    """
+    head = pull.get("head") or {}
+    repo = (head.get("repo") or {}).get("full_name")
+    if pull.get("state") != "open" or not repo:
+        return []
+    ref = urllib.parse.quote("refs/heads/%s" % head.get("ref"), safe="")
+    pushes = pr.api("GET", "/repos/%s/activity?ref=%s&per_page=1" % (repo, ref), token)
+    if not isinstance(pushes, list) or not pushes or not pr.parse_time(pushes[0].get("timestamp")):
+        raise pr.Refused("the pushes to PR #%s were unreadable" % pull.get("number"))
+    return [{"event": "pushed", "created_at": pushes[0]["timestamp"]}]
+
+
+def pull_histories(repo, token):
+    """A reader for what happened on a pull request. It reads each one again only after its updated time moved."""
+    known = {}
+
+    def read(pull):
+        key = (pull.get("number"), pull.get("updated_at"))
+        if key not in known:
+            known[key] = pages("/repos/%s/issues/%d/timeline?per_page=100" % (repo, key[0]), token)
+            if not known[key]:  # every pull request has a commit, so an empty answer is a failed read
+                raise pr.Refused("the history of PR #%d was unreadable" % key[0])
+            known[key] = known[key] + last_push(pull, token)
+        return known[key]
+
+    return read
+
+
 def report_stuck(repo, token):
     """Post one notice on each stuck job. Changes nothing else. Returns how many were posted."""
     try:
@@ -434,21 +524,25 @@ def report_stuck(repo, token):
     except pr.Refused as err:
         print("Dispatcher could not read claimed jobs: %s" % err)
         return 0
-    posted = 0
+    posted, seen, history = 0, None, pull_histories(repo, token)
     for job in jobs:
         number = job.get("number")
-        idle = minutes_since(pr.parse_time(job.get("updated_at")), datetime.now(timezone.utc))
-        if job.get("pull_request") or idle is None or idle < STUCK_MINUTES:
+        if job.get("pull_request") or held(issue_labels(job)):
             continue
         try:
-            # The list may be old by now, so everything is read again right before the notice.
+            comments = pr.list_comments(repo, number, token)
+            if seen is None:
+                seen = job_pulls(repo, token)
+            if nothing_to_report(job, comments, seen, history, datetime.now(timezone.utc)):
+                continue
+            # The lists may be old by now, so everything is read again right before the notice.
             comments = pr.list_comments(repo, number, token)
             events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, number), token)
             pulls = job_pulls(repo, token)
             issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
             if not isinstance(issue, dict):
                 raise pr.Refused("the job was unreadable")
-            note = stuck_notice(issue, comments, events, pulls, datetime.now(timezone.utc))
+            note = stuck_notice(issue, comments, events, pulls, history, datetime.now(timezone.utc))
             if not note:
                 continue
             if paused(repo, token):
@@ -461,12 +555,121 @@ def report_stuck(repo, token):
     return posted
 
 
+def calls_are_low(token):
+    """True when the token's account has few GitHub calls left this hour. Asking this costs no call."""
+    try:
+        left = pr.api("GET", "/rate_limit", token)["resources"]["core"]["remaining"]
+        return left < CALLS_LEFT_FOR_OTHERS
+    except (pr.Refused, KeyError, TypeError):
+        return False  # the pause check is next, and it stops the run when GitHub can't be read
+
+
+class Waits:
+    """Refused asks that wait before the next try. Kept in the file DISPATCHER_STATE, which the workflow caches.
+
+    Without that file every run tries again, which only costs reads. A wait ends early when the pull request's commit,
+    text or checks change, because that may be the fix. It never lasts longer than LONGEST_WAIT_MINUTES.
+    """
+
+    def __init__(self, now):
+        self.path, self.now, self.items = os.environ.get("DISPATCHER_STATE", ""), now, {}
+        try:
+            with open(self.path, encoding="utf-8") as source:
+                stored = json.load(source)
+            for key, item in stored.items():
+                at, tries = pr.parse_time(item["at"]), int(item["tries"])
+                if at and at <= now and now - at < timedelta(days=1) and tries > 0:
+                    self.items[key] = {"at": item["at"], "tries": tries, "mark": str(item["mark"])}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+
+    def active(self, key, mark):
+        item = self.items.get(key)
+        if not item or item["mark"] != mark:
+            return False
+        wait = min(LONGEST_WAIT_MINUTES, FIRST_WAIT_MINUTES * 2 ** min(item["tries"] - 1, 10))
+        return minutes_since(pr.parse_time(item["at"]), self.now) < wait
+
+    def refused(self, key, mark):
+        old = self.items.get(key)
+        tries = old["tries"] + 1 if old and old["mark"] == mark else 1
+        self.items[key] = {"at": self.now.strftime("%Y-%m-%dT%H:%M:%SZ"), "tries": tries, "mark": mark}
+        self.save()
+
+    def sent(self, key):
+        if self.items.pop(key, None):
+            self.save()
+
+    def save(self):
+        if not self.path:
+            return
+        with open(self.path, "w", encoding="utf-8") as target:
+            json.dump(self.items, target)
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as target:
+                target.write("changed=true\n")
+
+
+def ask_mark(state, checks):
+    """Changes when the commit, the text or a check of this pull request changes."""
+    runs = sorted("%s %s" % (r.get("name"), r.get("conclusion")) for r in (checks or {}).get("check_runs") or []
+                  if isinstance(r, dict) and r.get("name") != pr.GATE_JOB)
+    return hashlib.sha256("\n".join([state["sha"], state["body"]] + runs).encode("utf-8")).hexdigest()
+
+
+def ask_is_there(repo, number, sha, seat, before, token):
+    """True when a new ask to this seat is on the pull request, or when that can't be read.
+
+    An ask can be refused halfway, with its comment posted and its label not. It counts as sent, so no second seat is
+    asked for the same place. If the seat does not start, the 5-minute rule moves the job on.
+    """
+    try:
+        comments = pr.list_comments(repo, number, token)
+    except pr.Refused:
+        return True
+    return any(c.get("id") not in before for c in wake.tool_asks(comments, seat, sha))
+
+
+def send_ask(repo, number, state, action, status, token):
+    """Ask the first seat that can be asked. True when an ask went out, or may have."""
+    before = {c.get("id") for c in state["comments"]}
+    tried = set(action["skip"])
+    seat = action["to"]
+    while seat and seat not in tried:
+        tried.add(seat)
+        args = argparse.Namespace(pr=number, sha=state["sha"], to=seat, sender=SENDER, round=action["round"],
+                                  roles=action["roles"], details=ask_details(state["body"], seat, action["why"]),
+                                  repo=repo, dry_run=False, wait=False)
+        try:
+            wake.do_send(args, token)
+            return True
+        except pr.Refused as err:
+            print("PR #%s, seat %s: %s" % (number, seat, err))
+        if ask_is_there(repo, number, state["sha"], seat, before, token):
+            print("The ask to %s on PR #%s may be out, so no other seat is asked now." % (seat, number))
+            return True
+        seat = next_seat(state["body"], status, skip=tuple(tried))
+    return False
+
+
 def main(argv=None):
     argparse.ArgumentParser(description="Hand out Questing jobs. Does nothing without DISPATCHER_BOT_TOKEN.").parse_args(argv)
     token = token_or_stop()
     if not token:
         return 0
+    try:
+        return run(token)
+    except wake.LOST as err:
+        print("Dispatcher stopped early: it lost the connection to GitHub (%s). A post it was sending may have gone "
+              "through. The next run reads everything again and carries on." % type(err).__name__)
+        return 0
+
+
+def run(token):
     repo = os.environ.get("GITHUB_REPOSITORY", pr.DEFAULT_REPO)
+    if calls_are_low(token):
+        print("Dispatcher skipped this run: its account has few GitHub calls left this hour, and other tools need them.")
+        return 0
     if paused(repo, token):
         print("Dispatcher paused: pause-all is on. Nothing was posted.")
         return 0
@@ -478,9 +681,9 @@ def main(argv=None):
     except pr.Refused as err:
         print("Dispatcher could not read open pull requests: %s" % err)
         return 0
-    posted = 0
+    posted, waits = 0, Waits(now)
     for pull in pulls:
-        if not trusted_pull(pull):
+        if pull.get("draft") or not trusted_pull(pull):
             continue
         number = pull.get("number")
         sha = ((pull.get("head") or {}).get("sha") or "").lower()
@@ -500,24 +703,17 @@ def main(argv=None):
                  "author_association": pull.get("author_association"),
                  "head": pull.get("head")}
         for action in decide(state, now, status):
-            if action["kind"] != "ask":
-                continue
-            tried = set(action["skip"])
-            seat = action["to"]
-            while seat and seat not in tried:
-                tried.add(seat)
-                args = argparse.Namespace(pr=number, sha=sha, to=seat, sender=SENDER,
-                                          round=action["round"], roles=action["roles"],
-                                          details=ask_details(state["body"], seat, action["why"]),
-                                          repo=repo, dry_run=False, wait=False)
-                try:
-                    wake.do_send(args, token)
-                    posted += 1
-                    break
-                except pr.Refused as err:
-                    print("Left PR #%s for later: %s" % (number, err))
-                    seat = next_seat(state["body"], status, skip=tuple(tried))
-    reported = report_stuck(repo, token)
+            key, mark = "%s %s" % (number, "+".join(action["roles"])), ask_mark(state, checks)
+            if waits.active(key, mark):
+                print("PR #%s: the last ask was refused, so the next try waits." % number)
+            elif send_ask(repo, number, state, action, status, token):
+                posted += 1
+                waits.sent(key)
+            else:
+                waits.refused(key, mark)
+    # A quiet job only needs a look now and then, so the runs that comments and checks start leave it out.
+    timed = os.environ.get("GITHUB_EVENT_NAME", "schedule") == "schedule"
+    reported = report_stuck(repo, token) if timed else 0
     print("Dispatcher finished. Asks posted: %d. Stuck jobs reported: %d." % (posted, reported))
     return 0
 

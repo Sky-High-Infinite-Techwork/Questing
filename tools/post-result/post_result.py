@@ -1150,7 +1150,8 @@ def why_not_counted(role, result, builders, risky):
 def check_model(a, builders, risky):
     """Refuse a check by a model the gate would not count: one it doesn't know, or the one that built the PR.
 
-    A fail counts from any model, so it always posts. Its lease is taken without --model.
+    A fail counts from any model, so it always posts once the seat holds the lease. A final lease into main always
+    needs --model (check_confirmed_model). Any other check's lease can be taken without it.
     """
     _, _, where, _, models = builders
     if a.role not in CHECK_ROLES or getattr(a, "verdict", None) == "fail":  # a lease has no verdict

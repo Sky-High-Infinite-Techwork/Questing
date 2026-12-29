@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { defineAction } from "../action.ts";
 import { emergencyContact, endKey, id, moment, travelRadius, usPhone, words } from "../fields.ts";
+import { accountStanding } from "../standing.ts";
 
 const newPerson = z.object({ firstName: words(50), lastName: words(50), phone: usPhone });
 const code = z.string().regex(/^\d{6}$/);
@@ -28,7 +29,15 @@ export const requestSignUpCode = defineAction({
 export const signUp = defineAction({
   input: newPerson.extend({ code }),
   output: signedIn,
-  failures: ["wrong_code", "code_expired"],
+  failures: [
+    "wrong_code",
+    "code_expired",
+    /**
+     * An admin closed the account that had this number, and it was deleted since. Only answered
+     * after the right code, so nobody can ask about someone else's number.
+     */
+    "number_closed",
+  ],
 });
 
 export const requestLogInCode = defineAction({
@@ -91,6 +100,8 @@ export const loadMyAccount = defineAction({
     findsWork: z.boolean(),
     postsQuests: z.boolean(),
     isIdVerified: z.boolean(),
+    /** For the row on Home, and to stop a paused person at the first tap. Missing only from an older server. */
+    standing: accountStanding.optional(),
   }),
   failures: [],
 });

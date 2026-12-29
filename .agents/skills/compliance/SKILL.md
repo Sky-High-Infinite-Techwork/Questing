@@ -13,15 +13,23 @@ One compliance result for the exact head SHA, from a seat other than the builder
 
 1. Check the PR body for the builder seat. If it is your seat, pick another PR.
 2. Take the lease for role compliance.
-3. Licenses: list any new or changed dependency. Check its license is allowed for a commercial app. Flag copyleft licenses that would force sharing our code.
+3. Licenses: list any new or changed dependency. Check its license is allowed for a commercial app. Flag copyleft licenses that would force sharing our code. Follow [dependency-check](../dependency-check/SKILL.md).
 4. Privacy: check that new data collection is needed, stored safely, and matches the privacy notes in Questing-Ops. Point to the private file, do not copy it.
 5. Wording, for any user-facing or site text:
    - No fee numbers or tiers.
    - No tax or legal claims about barter.
-   - No chat retention period.
+   - No chat retention period on the website or in ads. The in-app delete screen uses its signed-off line.
    - A disclaimer on any global claim.
+   - The app and site say "businesses" or "posters", never "employers".
+   - Nothing says Questing handles taxes. The signed-off line on the earnings page is the only tax line allowed.
+   - No promise of a support reply time.
+   - The exact signed-off words and the decisions behind these rules are in `01-goals/DECISIONS.md` in Questing-Ops. If this list and that file differ, that file wins. If you can't open it, say so in the result.
 6. Legal questions go to Skyy through the needs-skyy label. Do not decide them.
 7. Post the result with role compliance.
+
+## When it runs
+
+The gate does not require a compliance result. A compliance fail blocks, but a missing result does not. So the critic, shield and probe each check the wording rules above when user-facing text changed, and the shield runs the dependency check when packages changed. Ask for a compliance result when a PR adds a dependency, collects new data, or changes website or legal text.
 
 ## Example of good work
 

@@ -83,6 +83,9 @@ test("a person who has not finished onboarding has no town", () => {
     isIdVerified: false,
   };
   assert.deepEqual(loadMyAccount.output.parse(account), account);
+  // An older server says nothing about the standing.
+  const paused = { ...account, standing: "paused" };
+  assert.deepEqual(loadMyAccount.output.parse(paused), paused);
   assert.equal(loadMyAccount.output.safeParse({ ...account, town: "" }).success, false);
   assert.equal(loadMyAccount.output.safeParse({ ...account, town: undefined }).success, false);
 });

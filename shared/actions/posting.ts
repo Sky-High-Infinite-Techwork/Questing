@@ -113,6 +113,7 @@ export const postQuest = defineAction({
   output: z.object({ questId: id, status: questStatus }),
   failures: [
     "id_not_verified",
+    "account_paused",
     "outside_area",
     "starts_in_past",
     "worker_unavailable",
