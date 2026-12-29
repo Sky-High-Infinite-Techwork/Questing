@@ -177,6 +177,15 @@ export const regularsOf = (...workerIds: string[]) =>
 export const offer = ({ db, sam }: World, questId: string, amountCents: number | null = null) =>
   db.offer.create({ data: { questId, workerId: sam, amountCents } });
 
+/** What each person was told, oldest first. */
+export async function told({ db }: World, accountId: string) {
+  const saved = await db.notification.findMany({
+    where: { accountId },
+    orderBy: { createdAt: "asc" },
+  });
+  return saved.map(({ kind, questId, newestLine }) => ({ kind, questId, line: newestLine }));
+}
+
 export async function hire(world: World, questId: string, status: "booked" | "done" | "canceled") {
   await world.db.quest.update({
     where: { id: questId },
