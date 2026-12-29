@@ -275,7 +275,9 @@ The ask doesn't wait for `phone-journeys-iphone` and `phone-journeys-android`, s
 - If the seat stopped after some of the roles, ask for the rest with `--roles`, 5 minutes after its last result.
 - If GitHub fails partway, it names the step. When the answer is unclear, run the same command again to finish it. When GitHub says no (like a 403), the same command would only be refused again, so it says who takes the review next.
 - duet starts on its label. If the ask went up and the label didn't, the same command within 5 minutes only adds the label, and posts no second ask.
-- `--out dot,grok` names seats that are out of usage now, so they are not named as the next one. Usage is private, so the tool can't look it up.
+- `--out dot,grok` names seats that are out of usage now. They are not asked and not named as the next one. Usage is private, so the tool can't look it up.
+- It sends nothing, not even a missing label, to a seat that is out, is switched off in `seats.json`, or may not review this kind of work. It also sends nothing while every building seat is out.
+- Who is next is worked out for each role alone. A seat that finished the critic can still be named for the probe.
 - `--dry-run` runs every check and prints the ask.
 
 See if the seat really started:
@@ -303,8 +305,8 @@ python3 tools/post-result/seats.py fix --failed duet
 python3 tools/post-result/seats.py fix --failed duet,dot --plan-by grok
 ```
 
-- **A review** goes to the first seat on the list from a company that built none of it. If none is left, the builder's company reviews it on another model in a fresh session. That last resort is never offered on a risky PR, which goes to evaluation instead.
-- **A fix** that hit its limit goes to the next seat that builds. If that one fails too, a seat that is neither of them evaluates the work. It is ready again once that seat has written the plan.
+- **A review** goes to the first seat on the list from a company that built none of it. If none is left, the builder's company reviews it on another model in a fresh session. On a risky PR, `wake.py` offers that only for the second place, once another company has the first. Until then a risky PR with nobody left goes to evaluation.
+- **A fix** that hit its limit goes to the next seat that builds. If that one fails too, a seat that is neither of them evaluates the work. It is ready again once that seat has written the plan. `--plan-by` is refused for a seat that failed the work, may not review risky work, or is not on the list. A finished plan still waits while every seat that builds is out.
 - **When every seat that builds is out**, all work pauses. A seat that only reviews never runs it alone.
 
 It only gives advice. The gate still decides which results count. The dispatcher and the gate don't read this list yet.

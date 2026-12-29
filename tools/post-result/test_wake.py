@@ -48,9 +48,9 @@ DOT_BUILT = {"body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: g
 BY_HAND = "[wake dot] Please review PR #28 as seat dot, provider gpt, for the critic role. Head %s. Round 1." % HEAD
 
 
-def ask(minutes_ago=0, to="dot", sha=HEAD, who="MEMBER", number=1):
+def ask(minutes_ago=0, to="dot", sha=HEAD, who="MEMBER", number=1, roles=("critic",)):
     """An ask that this tool wrote."""
-    fields = dict(pr=28, to=to, sender="grok", sha=sha, round=number, roles=["critic"], details=None)
+    fields = dict(pr=28, to=to, sender="grok", sha=sha, round=number, roles=list(roles), details=None)
     return comment(wake.build_ask(argparse.Namespace(**fields)), minutes_ago, who)
 
 
@@ -324,11 +324,83 @@ class SendTests(unittest.TestCase):
                 (dot, True, "dot,duet", "Pause: every building seat is out.")):
             with self.subTest(says, risky=risky, out=out):
                 self.refused(Board(comments, risky=risky), "PR #28 still waits on review. " + says, details="Please.",
-                             **({"out": out} if out else {}))
+                             roles="critic", **({"out": out} if out else {}))
 
-    def test_a_second_place_on_a_risky_pr_is_not_given_to_a_seat_that_did_its_part(self):
-        old = [ask(400), ask(200), result("grok", 100)]
-        self.refused(Board(old, risky=True), "Evaluation: no seat may take this", details="Please.")
+    def test_a_role_that_a_seat_did_never_hides_its_other_roles(self):
+        """GPT's critic result left the probe with nobody, though GPT could still take it."""
+        def next_for(roles, comments, *more, to="grok", **board):
+            code, out = run(Board(comments, risky=True, **board), "status", "--pr", "28", "--to", to, "--roles", roles,
+                            *more)
+            self.assertEqual(code, 1, out)
+            return out.splitlines()[-1]
+
+        done = [result("dot")]
+        self.assertEqual(next_for("probe", done, "--out", "grok"),
+                         "PR #28 still waits on review. Next: dot reviews it.")
+        # The seat that stopped after the critic can still be asked for the rest.
+        self.assertEqual(next_for("critic,shield,probe", done, "--out", "grok", to="dot"),
+                         "PR #28 still waits on review. For critic: Last resort: duet's company reviews it, on another "
+                         "model in a fresh session. No other company can. For shield, probe: Next: dot reviews it.")
+        # An ask counts only for the roles it named. Two asks nobody took are the most for the whole seat.
+        for asks, seat in (([ask(300)], "dot"), ([ask(300, roles=("critic", "probe"))], "grok"),
+                           ([ask(300, roles=("critic", "shield", "probe"))], "grok"),
+                           ([ask(30), comment("[Dot] No lease.", 20)], "dot"),
+                           ([ask(30, roles=("probe",)), comment("[Dot] No lease.", 20)], "grok"),
+                           ([ask(400), ask(200)], "grok")):
+            with self.subTest(seat, asks=len(asks)):
+                self.assertIn("Next: %s reviews it." % seat, next_for("probe", asks))
+
+    def test_the_second_place_on_a_risky_pr_can_go_to_the_builders_company(self):
+        """Only once another company has the first place, and never to a seat that already did this role."""
+        old = [ask(400), ask(200)]
+        self.refused(Board(old + [result("grok", 100)], risky=True), "Last resort: duet's company reviews it",
+                     details="Please.", roles="critic")
+        own = result("duet-9", 100)
+        own["body"] = own["body"].replace("Provider: gpt", "Provider: claude")
+        self.refused(Board(old + [own], risky=True), "Evaluation: no seat may take this", details="Please.",
+                     roles="critic", out="grok")
+
+    def test_a_role_with_every_place_taken_needs_nobody(self):
+        both = [result("grok", 100), result("duet-9", 100)]
+        self.refused(Board([ask(400), ask(200)] + both, risky=True), "still waits on review. For shield, probe: Next: "
+                     "grok reviews it.", details="Please.")
+        self.refused(Board([ask(400), ask(200)] + both, risky=True), "needs no other seat for critic: every place is "
+                     "taken", details="Please.", roles="critic")
+
+    def test_a_seat_that_is_out_or_switched_off_is_never_asked(self):
+        """--out only changed who was named next. The ask and its label still went to a seat that was out."""
+        for out, says in (("duet,dot", "every building seat is out, so all work waits"),
+                          ("dot", "seat dot is out of usage (--out). Nothing was posted. PR #28 still waits on review. "
+                                  "Next: grok reviews it.")):
+            for more in ({}, {"roles": "probe"}):
+                self.refused(Board(risky=True), says, out=out, **more)
+        # A building seat that is out leaves the others working.
+        self.assertEqual(send(Board(risky=True), out="duet")[0], 0)
+        # An ask that only misses its label stays without it.
+        board = Live(**DOT_BUILT)
+        board.fail = (1, wake.pr.Refused("no", status=403), False)
+        send(board, to="duet", sender="dot")
+        board.changes = []
+        self.refused(board, "seat duet is out of usage", to="duet", sender="dot", out="duet")
+        for switch, risky, says in (("available", False, "seat dot is switched off"),
+                                    ("may_review", False, "seat dot may not review"),
+                                    ("may_review_risky", True, "seat dot may not review risky work"),
+                                    ("may_review_risky", False, None)):
+            changed = [dict(s, **{switch: False}) if s["seat"] == "dot" else s for s in wake.seat_list.SEATS]
+            # next_reviewer took the real list as its default when it was made, so only the seat that is asked changes.
+            with self.subTest(switch, risky=risky), mock.patch.object(wake.seat_list, "SEATS", changed), \
+                    mock.patch.dict(wake.SEATS, {s["seat"]: s for s in changed if s["wake"]}):
+                if says:
+                    self.refused(Board(risky=risky), says)
+                else:
+                    self.assertEqual(send(Board(risky=risky))[0], 0)
+
+    def test_a_seat_that_is_out_does_not_wait_for_the_checks(self):
+        with mock.patch.object(wake, "wait_for_checks", side_effect=AssertionError("waited")):
+            code, out = run(Board(), "send", "--wait", "--pr", "28", "--sha", HEAD, "--to", "dot", "--from", "duet",
+                            "--round", "1", "--out", "dot")
+        self.assertEqual(code, 1)
+        self.assertIn("seat dot is out of usage", out)
 
     def test_a_section_goes_first_to_a_company_that_built_none_of_it(self):
         old = [ask(400, to="grok"), ask(200, to="grok")]

@@ -127,8 +127,14 @@ def asked_round(comments, seat, sha):
     return None
 
 
+def asked_for(body):
+    """The roles that an ask from this tool names, from its first line."""
+    found = re.search(r" for the (.+?) roles?, marked final", (body or "").split("\n")[0])
+    return re.split(r", | and ", found.group(1)) if found else []
+
+
 class Asks:
-    """This tool's asks to the seat on this head that led to no lease or result. at: the newest, None if there is none.
+    """This tool's asks to the seat on this head that led to no lease or result. role: count only asks for this role. at: the newest, None if there is none.
     count: how many. declined: the seat only answered the newest with a comment. waiting: too soon to ask again.
     unlabelled: the newest ask's comment, when the label that starts the seat never went on, so it started nobody.
 
@@ -136,8 +142,9 @@ class Asks:
     one extra ask, and the leases stop double work. answered_at is the seat's last lease or result on this head: an
     ask from before it was already answered."""
 
-    def __init__(self, comments, seat, sha, pull, answered_at=None):
-        found = [(pr.parse_time(c.get("created_at")), c) for c in tool_asks(comments, seat, sha)]
+    def __init__(self, comments, seat, sha, pull, answered_at=None, role=None):
+        found = [(pr.parse_time(c.get("created_at")), c) for c in tool_asks(comments, seat, sha)
+                 if role is None or role in asked_for(c["body"])]
         found = [(at, c) for at, c in found if at and not (answered_at and at <= answered_at)]
         self.at, self.count, self.declined, self.waiting, self.unlabelled = None, len(found), False, False, None
         if not found:
@@ -202,30 +209,69 @@ def label_is_on(pull, seat):
     return not label or label in [l.get("name") for l in pull.get("labels") or []]
 
 
-def next_step(a, builders, section, comments, sha, pull, skip=()):
-    """Who takes this review next, leaving out the seats in skip. The review never stops: it waits for somebody."""
-    risky, provs = bool(builders[3]), set(builders[1])
-    tried, asked = set(skip), {}
+def next_for_role(role, risky, provs, section, comments, sha, pull, out, skip):
+    """(step, seat) for one role of this review, or None when every place for it is taken. A role that a seat finished
+    says nothing about the seat's other roles, so each role is worked out alone."""
+    have = pr.live_leases(comments, role, sha) + pr.results_for(comments, role, sha)
+    if len({item["seat"] for item in have}) >= pr.slots(argparse.Namespace(role=role), risky):
+        return None
+    tried = set(skip) | {seat_list.base(item["seat"] or "") for item in have}
     for seat in SEATS:
-        work = Work(comments, seat, sha)
-        asks = Asks(comments, seat, sha, pull, work.last)
-        if asks.at and not asks.unlabelled:
-            asked[seat] = minutes_since(asks.at)
-        if (work.taken or asks.declined or asks.count >= MAX_ASKS
-                or asked.get(seat, 0) >= seat_list.HAND_ON_MINUTES):
+        last = Work(comments, seat, sha).last
+        asks = Asks(comments, seat, sha, pull, last, role)
+        waited = minutes_since(asks.at) if asks.at and not asks.unlabelled else 0
+        # The most asks is for the whole seat, like in do_send, so nobody is sent to a seat that can't be asked.
+        if (asks.declined or waited >= seat_list.HAND_ON_MINUTES
+                or Asks(comments, seat, sha, pull, last).count >= MAX_ASKS):
             tried.add(seat)
-    out = getattr(a, "out", None) or []  # the dispatcher calls do_send without it
-    step, seat = seat_list.next_reviewer(provs, risky, out, tried)
+    # On risky work, one of the two places must go to another company. Once it has, the builder's may take the other.
+    other_has_it = any(item["provider"] and item["provider"] not in provs for item in have)
+    step, seat = seat_list.next_reviewer(provs, risky, out, tried, own_company=other_has_it)
     if step not in ("review", "pause") and section and len(provs) > 1:
         # A company that built only a part of a section can still check what the others built.
         other = seat_list.next_reviewer((), risky, out, tried)
         step, seat = other if other[0] == "review" else (step, seat)
-    says = seat_list.say(step, seat)
-    if step == "review" and seat in asked:
-        says += " It was asked %d minutes ago." % asked[seat]
-    elif step == "review" and seat not in SEATS:
-        says += " Run the openrouter-review skill."
-    return "PR #%d still waits on review. %s" % (a.pr, says)
+    return step, seat
+
+
+def next_step(a, builders, section, comments, sha, pull, skip=()):
+    """Who takes each role of this review next, leaving out the seats in skip. The review never stops: it waits for
+    somebody."""
+    out = getattr(a, "out", None) or []  # the dispatcher calls do_send without it
+    says = {}
+    for role in a.roles:
+        found = next_for_role(role, bool(builders[3]), set(builders[1]), section, comments, sha, pull, out, skip)
+        if found is None:
+            continue
+        step, seat = found
+        text = seat_list.say(step, seat)
+        if step == "review" and seat not in SEATS:
+            text += " Run the openrouter-review skill."
+        elif step == "review":
+            asks = Asks(comments, seat, sha, pull, Work(comments, seat, sha).last)
+            if asks.at and not asks.unlabelled:
+                text += " It was asked %d minutes ago." % minutes_since(asks.at)
+        says.setdefault(text, []).append(role)
+    if not says:
+        return "PR #%d needs no other seat for %s: every place is taken on this head." % (a.pr, ", ".join(a.roles))
+    if list(says.values()) == [a.roles]:
+        return "PR #%d still waits on review. %s" % (a.pr, next(iter(says)))
+    return "PR #%d still waits on review. %s" % (a.pr, " ".join(
+        "For %s: %s" % (", ".join(roles), text) for text, roles in says.items()))
+
+
+def switched_off(a):
+    """Why the list of seats, or --out, says that this seat gets no work now. None when it may."""
+    out = getattr(a, "out", None) or []
+    if seat_list.paused(seat_list.SEATS, out):
+        return "every building seat is out, so all work waits until one is back"
+    if not SEATS[a.to]["available"]:
+        return "seat %s is switched off in seats.json" % a.to
+    if a.to in out:
+        return "seat %s is out of usage (--out)" % a.to
+    if not SEATS[a.to]["may_review"]:
+        return "seat %s may not review, by seats.json" % a.to
+    return None
 
 
 def change(what, waits, call, *args):
@@ -326,7 +372,8 @@ def wait_for_checks(a, token):
 
 def do_send(a, token):
     too_many = a.round > MAX_ROUND
-    deadline = wait_for_checks(a, token) if a.wait and not too_many else None
+    off = switched_off(a)
+    deadline = wait_for_checks(a, token) if a.wait and not too_many and not off else None
     pull = reviewable_pull(a, token)
     # The same proof of who built it that the lease needs, so nobody is asked for a review they can't take.
     builders = pr.builder_info(a.repo, a.pr, token)
@@ -336,6 +383,12 @@ def do_send(a, token):
         raise pr.Refused("round must be 1 to %d, so this tool wakes nobody for it any more. %s The next hourly run "
                          "takes it without an ask."
                          % (MAX_ROUND, next_step(a, builders, section, comments, a.sha, pull)))
+    if not off and not seat_list.may_review(SEATS[a.to], bool(builders[3])):
+        off = "seat %s may not review risky work, by seats.json" % a.to
+    if off:  # before anything is written, a missing label too
+        comments, _ = pr.read_comments(a.repo, a.pr, a.sha, token)
+        raise pr.Refused("%s. Nothing was posted. %s" % (
+            off, next_step(a, builders, section, comments, a.sha, pull, (a.to,))))
     seat = argparse.Namespace(repo=a.repo, pr=a.pr, sha=a.sha, seat=seat_to_ask(a.to, builders, section),
                               provider=SEATS[a.to]["provider"])
     seat.role = a.roles[0]
@@ -456,7 +509,9 @@ def do_status(a, token):
               % (waited, a.to, sha[:8]))
     try:
         builders = pr.builder_info(a.repo, a.pr, token)
-        print(next_step(a, builders, pr.brings_parts(a.repo, pull, token), comments, sha, pull, (a.to,)))
+        # A seat that took some roles, or was never asked, can still be asked for the rest.
+        print(next_step(a, builders, pr.brings_parts(a.repo, pull, token), comments, sha, pull,
+                        (a.to,) if asks.at else ()))
     except (pr.Refused,) + LOST as err:
         print("PR #%d still waits on review. Could not work out who is next: %s" % (a.pr, err))
     return 1
@@ -486,7 +541,7 @@ def main(argv=None):
                         help="the roles you asked for")
     for each in (send, status):
         each.add_argument("--out", type=seat_list.names, default=[],
-                          help="seats that are out of usage now, like dot,grok, so they are not named as the next one")
+                          help="seats that are out of usage now, like dot,grok. They are not asked, and not named as the next one")
     a = p.parse_args(argv)
     try:
         token = pr.get_token()

@@ -80,6 +80,10 @@ class ReviewTests(unittest.TestCase):
             for tried in ([], ["dot"], ["dot", "grok"]):
                 self.assertNotEqual(self.next(["claude"], risky=risky, tried=tried)[0], "last-resort")
 
+    def test_the_builders_company_takes_the_second_risky_place_once_another_company_has_the_first(self):
+        self.assertEqual(self.next(["claude"], tried=["dot"], own_company=True), ("review", "grok"))
+        self.assertEqual(self.next(["claude"], tried=["dot", "grok"], own_company=True), ("last-resort", "duet"))
+
     def test_a_switch_in_the_list_is_all_it_takes(self):
         def changed(name, **switch):
             return [dict(s, **switch) if s["seat"] == name else s for s in seats.SEATS]
@@ -106,6 +110,18 @@ class FixTests(unittest.TestCase):
                 self.assertRaises(ValueError, seats.next_fixer, failed, plan_by=own)
                 self.assertRaises(ValueError, seats.next_fixer, failed, plan_by=own.split("-")[0] + "-9")
             self.assertEqual(seats.next_fixer(failed, plan_by="grok"), ("ready", None))
+
+    def test_only_a_seat_that_may_evaluate_can_have_written_the_plan(self):
+        for planner in ("absent", "openrouter", "", "openrouter-2"):
+            for out in ([], ["duet", "dot"]):
+                with self.subTest(planner, out=out):
+                    self.assertRaises(ValueError, seats.next_fixer, ["duet", "dot"], out=out, plan_by=planner)
+        self.assertRaises(ValueError, seats.next_fixer, [])
+
+    def test_a_finished_plan_does_not_start_work_while_every_building_seat_is_out(self):
+        self.assertEqual(seats.next_fixer(["duet", "dot"], out=["duet", "dot"], plan_by="grok"), ("pause", None))
+        # The seat that wrote it may be out by now.
+        self.assertEqual(seats.next_fixer(["duet", "dot"], out=["grok"], plan_by="grok"), ("ready", None))
 
     def test_two_sessions_of_one_seat_are_one_try(self):
         self.assertEqual(seats.next_fixer(["duet", "duet-2"]), ("fix", "dot"))
@@ -135,7 +151,10 @@ class CommandTests(unittest.TestCase):
         for args, says in ((("review", "--built", "nobody"), "companies must be from"),
                            (("review", "--built", ""), "companies must be from"),
                            (("review", "--built", "gpt", "--out", "dott"), "unknown seat dott"),
-                           (("fix", "--failed", "duet,dot", "--plan-by", "dot-2"), "dot-2 failed this work")):
+                           (("fix", "--failed", "duet,dot", "--plan-by", "dot-2"), "dot-2 failed this work"),
+                           (("fix", "--failed", "duet,dot", "--plan-by", "absent"), "absent is not on the list"),
+                           (("fix", "--failed", "duet,dot", "--plan-by", "openrouter"), "openrouter may not evaluate"),
+                           (("fix", "--failed", ""), "name at least one seat")):
             code, out = run(*args)
             self.assertNotEqual(code, 0)
             self.assertIn(says, out)

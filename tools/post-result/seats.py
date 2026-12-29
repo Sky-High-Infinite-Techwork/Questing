@@ -60,9 +60,10 @@ def may_review(seat, risky):
     return seat["may_review"] and (seat["may_review_risky"] or not risky)
 
 
-def next_reviewer(built, risky, out=(), tried=(), seats=SEATS):
+def next_reviewer(built, risky, out=(), tried=(), seats=SEATS, own_company=False):
     """(step, seat) for a review that is still waiting. built: the companies that built it. tried: seats that were
-    asked and did not take it, or that already did their part.
+    asked and did not take it, or that already did their part. own_company: another company already has its place on this
+    risky work, so the builder's company may take the second one.
 
     step is "review", "last-resort" (the builder's company, another model, a fresh session), "evaluate" or "pause"."""
     if paused(seats, out):
@@ -71,9 +72,9 @@ def next_reviewer(built, risky, out=(), tried=(), seats=SEATS):
     for s in can:
         if s["provider"] not in built and s["seat"] not in tried:
             return "review", s["seat"]
-    # The gate always wants another company on risky work, so a last resort there would not count.
+    # The gate always wants another company on risky work, so a last resort alone would not count there.
     for s in can:
-        if s["provider"] in built and not risky:
+        if s["provider"] in built and (own_company or not risky):
             return "last-resort", s["seat"]
     return "evaluate", None
 
@@ -82,16 +83,26 @@ def next_fixer(failed, out=(), plan_by=None, seats=SEATS):
     """(step, seat) for a fix that hit its limit. failed: the seats that tried, the first builder first.
 
     One failed: the next building seat fixes it. Two failed, or nobody else builds: a seat that is neither of them
-    evaluates it. Once that seat wrote the plan (plan_by), the work is ready again. An evaluation is always a big job, so
-    a seat that may not review risky work never gets one.
+    evaluates it. Once that seat wrote the plan (plan_by), the work is ready again, but while every building seat is out
+    it still waits. An evaluation is always a big job, so a seat that may not review risky work never gets one, and its
+    plan does not count.
     step is "fix", "evaluate", "ready" or "pause". An evaluation with no seat waits for one to come back."""
     failed = {base(name) for name in failed}
-    if plan_by:
-        if base(plan_by) in failed:
+    if not failed:
+        raise ValueError("name at least one seat that failed this work")
+    if plan_by is not None:
+        # It may have run out of usage since it wrote the plan, so only what it may do counts here.
+        planner = next((s for s in seats if s["seat"] == base(plan_by)), None)
+        if planner is None:
+            raise ValueError("seat %s is not on the list, so its plan does not count" % (plan_by or "(empty)"))
+        if planner["seat"] in failed:
             raise ValueError("seat %s failed this work, so another seat writes the plan" % plan_by)
-        return "ready", None
+        if not may_review(planner, risky=True):
+            raise ValueError("seat %s may not evaluate, so its plan does not count" % plan_by)
     if paused(seats, out):
         return "pause", None
+    if plan_by is not None:
+        return "ready", None
     others = [s for s in working(seats, out) if s["seat"] not in failed]
     if len(failed) < 2:
         for s in others:
@@ -126,7 +137,7 @@ SAYS = {
     "fix": "Next: %s fixes it.",
     "evaluate": "Evaluation: %s reviews the whole thing on its top model and writes the plan.",
     "nobody": "Evaluation: no seat may take this now. The next one back that did not build it evaluates it.",
-    "ready": "Ready: the plan is written, so any seat may claim it.",
+    "ready": "Ready: the plan is written, so any seat that builds may claim it.",
     "pause": "Pause: every building seat is out. It waits until one is back.",
 }
 
