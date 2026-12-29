@@ -1,9 +1,9 @@
 // Which server may email, and that the stand-in sends one email for each key and nowhere else.
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import type { Email } from "../slots.ts";
@@ -85,6 +85,40 @@ await test("a blank key, address, subject or text is refused, and the key stays 
   assert.deepEqual(delivered, [first]);
 });
 
+await test("a line break or other control character in the address or subject is refused", async () => {
+  const { delivered, email } = setUp();
+  for (const character of ["\r\n", "\n", "\r", "\t", "\0", "\u007f", "\u0085"]) {
+    for (const part of ["to", "subject"] as const) {
+      for (const value of [character, first[part] + character + "more"]) {
+        await assert.rejects(email.send("one", { ...first, [part]: value }), invalid, part);
+      }
+    }
+  }
+  assert.deepEqual(delivered, []);
+  await email.send("one", { ...first, subject: "Zoë, your copy 🌲" });
+  assert.equal(delivered.length, 1);
+});
+
+await test("a delivery that changes its copy doesn't change what the key stands for", async () => {
+  const email = createTestEmail((sent) => void Object.assign(sent, { subject: "Changed" }));
+  await email.send("one", first);
+  await email.send("one", first);
+  await assert.rejects(email.send("one", { ...first, subject: "Changed" }), invalid);
+});
+
+await test("a failed delivery keeps its key, because it may have been sent", async () => {
+  const delivered: Email[] = [];
+  const email = createTestEmail((sent) => {
+    delivered.push(sent);
+    if (delivered.length === 1) throw new Error("no answer");
+  });
+  await assert.rejects(email.send("one", first), { message: "no answer" });
+  await assert.rejects(email.send("one", second), invalid);
+  assert.deepEqual(delivered, [first]);
+  await Promise.all([email.send("one", first), email.send("one", first)]);
+  assert.deepEqual(delivered, [first, first]);
+});
+
 await test("a failed delivery is unclear, not a clear no, and the same key can try again", async () => {
   const delivered: Email[] = [];
   let isDown = true;
@@ -114,6 +148,29 @@ await test("a test server adds each email to its file, even when they come at on
   const inOrder = (emails: unknown[]) => emails.map((sent) => JSON.stringify(sent)).sort();
   assert.deepEqual(inOrder(added), inOrder(more));
   assert.equal((await stat(file)).mode & 0o777, 0o600);
+});
+
+await test("very large emails sent at once each stay whole, on a line of their own", async (t) => {
+  const file = join(await makeFolder(t), "emails.jsonl");
+  const email = chooseEmail({ QUESTING_SITE: "test", QUESTING_EMAILS_FILE: file });
+  // Node writes more than 512 KiB in pieces.
+  const large = Array.from({ length: 40 }, (_, n) => ({
+    ...first,
+    subject: String(n),
+    text: String(n % 10).repeat(530_000),
+  }));
+  await Promise.all(large.map((message) => email.send(message.subject, message)));
+  assert.deepEqual(await readEmails(file), large);
+});
+
+await test("an email that couldn't be written doesn't stop the next one", async (t) => {
+  const folder = join(await makeFolder(t), "later");
+  const file = join(folder, "emails.jsonl");
+  const email = chooseEmail({ QUESTING_SITE: "test", QUESTING_EMAILS_FILE: file });
+  await assert.rejects(email.send("one", first), { code: "ENOENT" });
+  await mkdir(folder);
+  await email.send("two", second);
+  assert.deepEqual(await readEmails(file), [second]);
 });
 
 await test("a file that can't be written fails the email and keeps it out of the error", async (t) => {
@@ -151,6 +208,11 @@ await test("every server but a test one with somewhere to deliver refuses all em
     "test, with an empty file name": chooseEmail({
       QUESTING_SITE: "test",
       QUESTING_EMAILS_FILE: "",
+    }),
+    "test, with only spaces": chooseEmail({ QUESTING_SITE: "test", QUESTING_EMAILS_FILE: "  " }),
+    "test, with part of a path": chooseEmail({
+      QUESTING_SITE: "test",
+      QUESTING_EMAILS_FILE: relative(process.cwd(), file),
     }),
   };
   const message = "There is no email service on this server";
