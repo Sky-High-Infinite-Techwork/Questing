@@ -11,6 +11,7 @@ const common = [
   "not_found",
   "bad_input",
   "too_many_tries",
+  "account_closed",
   "server_error",
   "update_needed",
   "still_running",
