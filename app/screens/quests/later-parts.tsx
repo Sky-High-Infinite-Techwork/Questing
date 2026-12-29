@@ -37,6 +37,12 @@ export const WaitingOffers = () => null;
 /** Regulars (G2): the person's regular jobs, above Done. */
 export const RegularJobs = () => null;
 
+/** Live work (L5): Cancel, at the end of the status line of an active post. */
+export const CancelPost = () => null;
+
+/** Regulars (G1): Book again, at the end of a finished post. */
+export const BookAgain = () => null;
+
 const styles = StyleSheet.create({
   empty: { paddingVertical: 20, paddingHorizontal: 18, gap: 10, alignItems: "center" },
   centered: { textAlign: "center" },
