@@ -25,7 +25,7 @@ export const refusals = {
     "extra_work_not_open",
     "That extra work can’t be posted as its own quest anymore.",
   ),
-  alreadyHired: refusal("already_hired", "Someone is already hired, so the terms are locked."),
+  alreadyHired: refusal("already_hired", "Someone is already booked, so the terms are locked."),
   questClosed: refusal("quest_closed", "This quest is over, so it can’t be changed."),
   kindCannotChange: refusal(
     "kind_cannot_change",
