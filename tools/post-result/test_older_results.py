@@ -258,6 +258,15 @@ class WhatStillCounts(unittest.TestCase):
         self.repo.bring_main("main", "side")
         self.starts_over("is not a merge of main")
 
+    def test_a_merge_of_three_branches_before_main_came_in_starts_over(self):
+        self.repo.on_main(other=["two"])
+        self.repo.git("checkout", "-q", "-b", "side", "main~1")
+        self.repo.commit("side work", side=["x"])
+        self.repo.git("checkout", "-q", "work")
+        three = self.repo.bring_main("main", "side")
+        self.repo.moved()
+        self.starts_over("%s is a new commit" % three[:8])
+
     def test_a_rebase_starts_over(self):
         self.repo.on_main(other=["two"])
         self.repo.git("rebase", "-q", "main")
@@ -493,6 +502,18 @@ class WhatStillCounts(unittest.TestCase):
                 code, _, err = t.run(fake, *args)
                 self.assertEqual(code, 0, err)
         self.assertEqual(t.run(fake, "gate", "--pr", "24")[0], 0)
+
+    def test_a_result_for_a_place_that_is_still_filled_is_refused(self):
+        """Its lease was taken by hand, or before the history could be read."""
+        old = self.repo.reviewed
+        head = self.repo.moved()
+        for risky, comments in ((False, passes(old)), (True, two(old))):
+            lease = t.lease_comment(90, "critic", head, "grok", "grok")
+            fake = GitHub(self.repo, comments + [lease], risky=risky)
+            code, _, err = t.run(fake, *t.R("critic", "grok", "grok", "pass", sha=head))
+            self.assertEqual((code, fake.posted), (1, []), err)
+            fake = GitHub(self.repo, [lease], risky=risky)  # with no older pass, the same result goes through
+            self.assertEqual(t.run(fake, *t.R("critic", "grok", "grok", "pass", sha=head))[0], 0)
 
     def test_one_lease_looks_at_the_history_once(self):
         head = self.repo.moved()

@@ -21,7 +21,7 @@ One plan-check pass on the exact head of a section PR into main, from a seat oth
    python3 tools/post-result/post_result.py result --pr <pr> --role plan-check --sha <sha> --seat <seat> --provider <provider> --model <model> --verdict pass --notes "Plan check: <link to the plan check comment>"
    ```
 
-6. A new push needs a new plan-check on the new head.
+6. A new push needs a new plan-check on the new head, unless only main came in and the gate says the old one still counts.
 
 ## Speed
 
