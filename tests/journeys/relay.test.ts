@@ -81,6 +81,25 @@ await test("an open relay passes everything on, on both addresses, and keeps no 
   });
 });
 
+await test("a relay can pass everything on to another server from then on", async () => {
+  const other = createServer((_, reply) => reply.end("the other server")).listen(0, "127.0.0.1");
+  await once(other, "listening");
+  try {
+    await withRelay(async ({ relay, url }) => {
+      await fetch(`${url}/first`);
+      relay.passTo(`http://127.0.0.1:${String((other.address() as AddressInfo).port)}`);
+      assert.equal(await (await fetch(`${url}/second`)).text(), "the other server");
+      assert.deepEqual(
+        relay.seen.map(({ path }) => path),
+        ["/first", "/second"],
+      );
+    });
+  } finally {
+    other.close();
+    other.closeAllConnections();
+  }
+});
+
 await test("a closed relay refuses, and works again on the same port", async () => {
   await withRelay(async ({ relay, url, reached }) => {
     await fetch(url);
