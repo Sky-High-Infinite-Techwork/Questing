@@ -103,8 +103,10 @@ A lease stops two seats from doing the same job on the same tip.
 2. Take the lease:
 
    ```
-   python3 tools/post-result/post_result.py lease --pr <pr> --role shield --sha <sha> --seat <your seat> --provider <your provider> --model <your model>
+   python3 tools/post-result/post_result.py lease --pr <pr> --role shield --sha <sha> --seat <your seat> --provider <your provider> --model <your model> --proof own
    ```
+
+   Grok may use `--proof setting` with `--model grok-4.7` when the run has no record of its own. GPT may do the same with `--model gpt-6.3-astra`.
 
 3. If the script says "Lease won", do the job.
 4. If it says the lease is held or lost, stop. Another seat is doing it.

@@ -1,0 +1,521 @@
+#!/usr/bin/env python3
+"""Hand out review and full-test jobs, and report stuck jobs. Plain Python, no AI, safe to run twice.
+
+  python3 tools/dispatcher/dispatch.py
+
+Without DISPATCHER_BOT_TOKEN this does nothing and says why. With the token it posts as
+SkyHigh-Mythos-Bot through tools/post-result/wake.py. Usage numbers from private Questing-Ops
+are read in memory and never printed.
+
+A stuck job is only reported. This script never changes a label, an owner or a claim. Whoever picks
+the job up follows "Taking over a stale job" in START-HERE.md.
+"""
+import argparse
+import base64
+import os
+import re
+import sys
+from datetime import datetime, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "post-result"))
+import post_result as pr  # noqa: E402
+import wake  # noqa: E402
+
+CLAIM_MINUTES = 5
+FULL_TEST_MINUTES = 30
+STUCK_MINUTES = 120
+GROK_CAP = 95  # Grok stops at 95% used
+SEAT_PROVIDER = {"dot": "gpt", "duet": "claude", "grok": "grok"}
+BOARD_SIDE = {"dot": "GPT", "duet": "Claude", "grok": "Grok"}
+# A job with one of these labels is waiting on someone, so it is not reported as stuck.
+HOLD_LABELS = ("who:human", "review", "blocked", "evaluation", "needs-skyy")
+# Different company first. Same company only when no other company can take the job.
+ORDER = ("duet", "dot", "grok")
+CLAIM_WHY = "5-minute claim timeout"
+FULL_TEST_WHY = "30-minute full-test backup"
+SENDER = "dispatcher"
+FULL_ROLES = ["critic", "shield", "probe"]
+ROLE_RE = re.compile(r"for the (.+?) roles?, marked final", re.I)
+ROUND_RE = re.compile(r"Round (\d+)\.")
+STATUS_RE = re.compile(r"^\|\s*Grok\s*\|\s*([a-z]+)\s*\|", re.I | re.M)
+BOARD_ROW = re.compile(r"^\|\s*(Claude|GPT|Grok)\s*\|\s*([a-z]+)\s*\|", re.I | re.M)
+USAGE_RE = re.compile(r"Grok,\s*weekly[^|]*\|\s*([0-9]+(?:\.[0-9]+)?)\s*%", re.I)
+STUCK_MARK = "<!-- questing-stuck -->"
+# Posting a notice moves the job's own updated time. A move later than this came from someone else.
+NOTICE_SECONDS = 60
+# Watching or mentioning a job is not work on it.
+QUIET_EVENTS = ("mentioned", "subscribed", "unsubscribed")
+
+
+def minutes_since(at, now):
+    if not at:
+        return None
+    return (now - at).total_seconds() / 60.0
+
+
+def grok_capped(status_text):
+    """True when the board says capped, the percent is 95 or more, or the reading is missing."""
+    if not status_text:
+        return True
+    row = STATUS_RE.search(status_text)
+    if row and row.group(1).lower() == "capped":
+        return True
+    found = USAGE_RE.search(status_text)
+    if not found:
+        return True
+    return float(found.group(1)) >= GROK_CAP
+
+
+def board_status(status_text, side):
+    """The status word on that side's board row, or empty when the row is missing."""
+    for match in BOARD_ROW.finditer(status_text or ""):
+        if match.group(1).lower() == side.lower():
+            return match.group(2).lower()
+    return ""
+
+
+def seat_capped(seat, status_text):
+    """True when this seat must not be asked. Grok stays off when usage cannot be read."""
+    if seat == "grok":
+        return grok_capped(status_text)
+    side = BOARD_SIDE.get(seat)
+    return bool(side) and board_status(status_text, side) == "capped"
+
+
+def held(labels):
+    """True when the job is waiting on a person, a check, a block, evaluation, or Skyy."""
+    return any(name in labels for name in HOLD_LABELS)
+
+
+def builder_providers(body):
+    return sorted(pr.builder_names(body or "")[1])
+
+
+def builder_seats(body):
+    return sorted(pr.builder_names(body or "")[0])
+
+
+def is_risky(body):
+    found = pr.RISKY_LINE.search(body or "")
+    return bool(found and found.group(1).lower() == "yes")
+
+
+def is_builder_seat(seat, body):
+    return any(wake.is_seat(name, seat) or wake.is_seat(seat, name) for name in builder_seats(body))
+
+
+def eligible(seat, body, status_text):
+    """A seat may take this job. The builder seat never reviews its own PR."""
+    if seat not in SEAT_PROVIDER:
+        return False
+    if is_builder_seat(seat, body):
+        return False
+    if is_risky(body) and SEAT_PROVIDER[seat] in set(builder_providers(body)):
+        return False
+    if seat_capped(seat, status_text):
+        return False
+    return True
+
+
+def next_seat(body, status_text, skip=()):
+    """Next eligible seat. Different company from the builder first. Same company only if no other can."""
+    builders = set(builder_providers(body))
+    ranked = []
+    for seat in ORDER:
+        if seat in skip or not eligible(seat, body, status_text):
+            continue
+        same = SEAT_PROVIDER[seat] in builders
+        ranked.append((1 if same else 0, ORDER.index(seat), seat))
+    ranked.sort()
+    return ranked[0][2] if ranked else None
+
+
+def ask_roles(body):
+    """Roles named on the ask's first line. Words elsewhere in the comment do not count."""
+    first = (body or "").splitlines()[0] if body else ""
+    found = ROLE_RE.search(first)
+    if not found:
+        return ["critic"]
+    text = found.group(1).lower()
+    roles = [role for role in FULL_ROLES if re.search(r"\b%s\b" % role, text)]
+    return roles or ["critic"]
+
+
+def next_round(comments):
+    """The round for a new head: one more than the highest round already asked on this PR. None after round 6."""
+    highest = 0
+    for comment in comments or []:
+        body = comment.get("body") or ""
+        if "questing-wake" not in body:
+            continue
+        highest = max(highest, ask_round(body))
+    if highest >= wake.MAX_ROUND:
+        return None
+    return highest + 1
+
+
+def ask_round(body):
+    first = (body or "").splitlines()[0] if body else ""
+    found = ROUND_RE.search(first)
+    if not found:
+        return 1
+    number = int(found.group(1))
+    return number if 1 <= number <= wake.MAX_ROUND else wake.MAX_ROUND
+
+
+def role_asks(comments, sha, role):
+    """{seat: (when it was last asked for this role, True when that seat was only asked to stand in)}."""
+    found = {}
+    for seat in ORDER:
+        for comment in wake.tool_asks(comments, seat, sha):
+            at = pr.parse_time(comment.get("created_at"))
+            if at and role in ask_roles(comment.get("body")) and (seat not in found or at > found[seat][0]):
+                found[seat] = (at, stands_in(comment["body"]))
+    return found
+
+
+def stands_in(body):
+    """True for the dispatcher's own ask to a seat that takes over from one that did not start."""
+    return any(line.startswith((CLAIM_WHY, FULL_TEST_WHY)) for line in body.splitlines())
+
+
+def role_takers(comments, sha, role, body):
+    """Two things: {seat: provider} for each seat that has this role on this head, and True when a check failed it.
+
+    A live lease or a result counts. A result the gate ignores does not, and neither does that seat's lease.
+    """
+    seats, providers, models = pr.builder_names(body)
+    risky = is_risky(body)
+    results = pr.results_for(comments, role, sha)
+    counted = [r for r in results if not pr.why_not_counted(role, r, (seats, providers, "", risky, models), risky)]
+    spent = {r["seat"] for r in results} - {r["seat"] for r in counted}
+    leases = [lease for lease in pr.live_leases(comments, role, sha) if lease["seat"] not in spent]
+    return ({i["seat"]: i["provider"] for i in leases + counted if i["seat"]},
+            any(r["verdict"] == "fail" for r in counted))
+
+
+def open_role(comments, sha, role, body, now):
+    """True when somebody still has to be asked for this role on this head.
+
+    Each first ask is for one place. The place is open when the asked seat has not taken the role in time and nobody
+    stands in for it. A stand-in is a seat this script asked, while its own 5 minutes run, or a seat that took the role
+    without being asked. On a risky PR a seat from the builder's company can't stand in for one from another company.
+    """
+    takers, failed = role_takers(comments, sha, role, body)
+    if failed or (takers and not is_risky(body)):
+        return False
+    builders = set(builder_providers(body))
+    asks = role_asks(comments, sha, role)
+
+    def took(seat):
+        return any(wake.is_seat(name, seat) for name in takers)
+
+    def late(seat):
+        return not took(seat) and minutes_since(asks[seat][0], now) >= CLAIM_MINUTES
+
+    unasked = [name for name, provider in takers.items()
+               if provider not in builders and not any(wake.is_seat(name, seat) for seat in asks)]
+    if not asks:
+        return not unasked
+    waiting = [seat for seat in asks if not asks[seat][1] and late(seat)]
+    helping = [seat for seat in asks if asks[seat][1] and not late(seat)]
+    return len(waiting) > len(helping) + len(unasked)
+
+
+def any_ask(comments, sha):
+    return any(wake.tool_asks(comments, seat, sha) for seat in ORDER)
+
+
+def ask_details(body, seat, why):
+    lines = [why]
+    if SEAT_PROVIDER.get(seat) in set(builder_providers(body)):
+        lines.append("Use a fresh session and the top model. This seat did not build the PR.")
+    if is_risky(body):
+        lines.append("This PR is risky. A checker from another company, or a person, is still needed.")
+    return " ".join(lines)
+
+
+def decide(pr_state, now, status_text):
+    """Return the actions for one open PR. Each action is safe to compute twice."""
+    actions = []
+    body = pr_state.get("body") or ""
+    sha = pr_state.get("sha") or ""
+    comments = pr_state.get("comments") or []
+    if pr_state.get("draft") or pr_state.get("base") != "main" or pr_state.get("state") != "open":
+        return actions
+    if not pr_state.get("checks_green"):
+        return actions
+    if not trusted_pull(pr_state):
+        return actions
+
+    first = not any_ask(comments, sha)
+    if first:
+        rnd = next_round(comments)
+    else:
+        rnd = max(ask_round(c.get("body")) for seat in ORDER for c in wake.tool_asks(comments, seat, sha))
+    if not rnd:
+        return actions
+
+    # Each role is looked at alone, so a seat that took one role never hides the others. The first ask carries every
+    # open role, and later asks carry only the roles that somebody was asked for and that are still open.
+    for role in FULL_ROLES:
+        asks = role_asks(comments, sha, role)
+        if not (first or asks) or not open_role(comments, sha, role, body, now):
+            continue
+        takers = role_takers(comments, sha, role, body)[0]
+        skip = tuple(seat for seat in ORDER if seat in asks or any(wake.is_seat(name, seat) for name in takers))
+        seat, why = next_seat(body, status_text, skip=skip), "final test" if first else CLAIM_WHY
+        if (role == "probe" and "dot" in asks and minutes_since(asks["dot"][0], now) >= FULL_TEST_MINUTES
+                and "grok" not in skip and eligible("grok", body, status_text)):
+            seat, why = "grok", FULL_TEST_WHY
+        if not seat:
+            continue
+        same = [a for a in actions if a["to"] == seat]
+        if same:
+            same[0]["roles"].append(role)
+            same[0]["why"] = why
+            same[0]["skip"] = tuple(sorted(set(same[0]["skip"] + skip)))
+        else:
+            actions.append({"kind": "ask", "to": seat, "roles": [role], "round": rnd, "why": why, "skip": skip})
+    for action in actions:
+        action["details"] = ask_details(body, action["to"], action["why"])
+    return actions
+
+
+def trusted_pull(pull):
+    """Only a trusted author, and only a head in this repository."""
+    assoc = (pull.get("author_association") or "").upper()
+    if assoc not in pr.TRUSTED_ASSOCIATIONS:
+        return False
+    head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+    repo = ((head.get("repo") or {}).get("full_name") or "")
+    base = pull.get("base") if isinstance(pull.get("base"), dict) else {}
+    base_repo = ((base.get("repo") or {}).get("full_name") or pr.DEFAULT_REPO)
+    if not repo or repo != base_repo:
+        return False
+    return True
+
+
+def newest(times):
+    """The latest of these times. Missing times are left out."""
+    known = [at for at in times if at]
+    return max(known) if known else None
+
+
+def is_notice(comment):
+    """The dispatcher's own stuck notice. A quote of the mark does not count."""
+    return pr.trusted(comment) and (comment.get("body") or "").startswith(STUCK_MARK)
+
+
+def linked_pulls(number, comments, pulls):
+    """Trusted pull requests for this job, into any branch.
+
+    A pull request counts when its text names the job, or when a "Branch or PR:" line on the job
+    names the pull request or its branch.
+    """
+    names_job = re.compile(r"(?:#|issues/)%d\b" % number)
+    lines = [line for comment in comments if pr.trusted(comment) and not is_notice(comment)
+             for line in pr.NOTE_PR_LINE.findall(comment.get("body") or "")]
+    noted = {int(digits) for line in lines for name in pr.NOTE_PR_NAME.findall(line)
+             for digits in re.findall(r"\d+", name)}
+    words = {word for line in lines for word in re.split(r"[\s`*,;()<>]+", line)}
+    found = []
+    for pull in pulls:
+        if (pull.get("author_association") or "").upper() not in pr.TRUSTED_ASSOCIATIONS:
+            continue
+        branch = (pull.get("head") or {}).get("ref")
+        text = "%s\n%s" % (pull.get("title") or "", pull.get("body") or "")
+        if pull.get("number") in noted or (branch and branch in words) or names_job.search(text):
+            found.append(pull)
+    return found
+
+
+def stuck_notice(issue, comments, events, pulls, now):
+    """The notice to post for a claimed job nobody has moved for 2 hours, or None.
+
+    Each quiet spell is reported once. New work after a notice starts a new spell.
+    """
+    labels = issue_labels(issue)
+    if issue.get("pull_request") or issue.get("state") != "open" or "claimed" not in labels or held(labels):
+        return None
+    reported = newest(pr.parse_time(c.get("created_at")) for c in comments if is_notice(c))
+    moved = [pr.parse_time(c.get(key)) for c in comments if pr.trusted(c) and not is_notice(c)
+             for key in ("created_at", "updated_at")]
+    moved += [pr.parse_time(e.get("created_at")) for e in events if e.get("event") not in QUIET_EVENTS]
+    moved += [pr.parse_time(pull.get("updated_at")) for pull in linked_pulls(issue.get("number"), comments, pulls)]
+    changed = pr.parse_time(issue.get("updated_at"))
+    if changed and not (reported and abs((changed - reported).total_seconds()) <= NOTICE_SECONDS):
+        moved.append(changed)
+    last = newest(moved)
+    if not last or minutes_since(last, now) < STUCK_MINUTES or (reported and reported > last):
+        return None
+    return ("%s\nThis job looks stuck. Nothing has moved on it, or on its pull requests, since %s UTC. "
+            "The claim is unchanged. If you hold it, post a check-in. If you are free, follow "
+            "\"Taking over a stale job\" in START-HERE.md. This notice is not a check-in."
+            % (STUCK_MARK, last.strftime("%Y-%m-%d %H:%M")))
+
+
+def token_or_stop():
+    token = os.environ.get("DISPATCHER_BOT_TOKEN", "").strip()
+    if token:
+        return token
+    print("Dispatcher is off: DISPATCHER_BOT_TOKEN is not set. Nothing was posted. "
+          "Skyy adds that secret when SkyHigh-Mythos-Bot should hand out jobs.")
+    return None
+
+
+def read_status(token):
+    """Read STATUS.md from private Questing-Ops. On any failure, return empty so Grok stays off."""
+    try:
+        data = pr.api("GET", "/repos/SkyyPlayz/Questing-Ops/contents/STATUS.md", token)
+    except pr.Refused:
+        return ""
+    if not isinstance(data, dict) or not data.get("content"):
+        return ""
+    try:
+        return base64.b64decode(data["content"]).decode("utf-8")
+    except (ValueError, UnicodeError):
+        return ""
+
+
+def pages(path, token):
+    """Read every page of a GitHub list. A missing list is empty."""
+    found, page = [], 1
+    while True:
+        join = "&" if "?" in path else "?"
+        batch = pr.api("GET", "%s%spage=%d" % (path, join, page), token)
+        if batch is None:
+            batch = []
+        if not isinstance(batch, list):
+            raise pr.Refused("GitHub list was unreadable")
+        found.extend(batch)
+        if len(batch) < 100:
+            return found
+        page += 1
+
+
+def checks_green(checks):
+    if not isinstance(checks, dict) or not isinstance(checks.get("check_runs"), list):
+        return False
+    names = {r.get("name") for r in checks["check_runs"]
+             if isinstance(r, dict) and r.get("conclusion") == "success"}
+    return {"soft-checks", "full-checks"} <= names
+
+
+def paused(repo, token):
+    try:
+        return bool(pr.pause_all_issues(repo, token))
+    except pr.Refused:
+        return True
+
+
+def issue_labels(issue):
+    labels = []
+    for label in issue.get("labels") or []:
+        name = label if isinstance(label, str) else (label.get("name") if isinstance(label, dict) else None)
+        if name:
+            labels.append(name)
+    return labels
+
+
+def job_pulls(repo, token):
+    """Every open pull request, into any branch, and the latest closed ones. A merge is work on the job too."""
+    closed = pr.api("GET", "/repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=100" % repo, token)
+    if not isinstance(closed, list):
+        raise pr.Refused("GitHub list was unreadable")
+    return pages("/repos/%s/pulls?state=open&per_page=100" % repo, token) + closed
+
+
+def report_stuck(repo, token):
+    """Post one notice on each stuck job. Changes nothing else. Returns how many were posted."""
+    try:
+        jobs = pages("/repos/%s/issues?state=open&labels=claimed&per_page=100" % repo, token)
+    except pr.Refused as err:
+        print("Dispatcher could not read claimed jobs: %s" % err)
+        return 0
+    posted = 0
+    for job in jobs:
+        number = job.get("number")
+        idle = minutes_since(pr.parse_time(job.get("updated_at")), datetime.now(timezone.utc))
+        if job.get("pull_request") or idle is None or idle < STUCK_MINUTES:
+            continue
+        try:
+            # The list may be old by now, so everything is read again right before the notice.
+            comments = pr.list_comments(repo, number, token)
+            events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, number), token)
+            pulls = job_pulls(repo, token)
+            issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
+            if not isinstance(issue, dict):
+                raise pr.Refused("the job was unreadable")
+            note = stuck_notice(issue, comments, events, pulls, datetime.now(timezone.utc))
+            if not note:
+                continue
+            if paused(repo, token):
+                print("Dispatcher paused: pause-all is on. No more notices were posted.")
+                return posted
+            pr.post_comment(repo, number, token, note)
+            posted += 1
+        except pr.Refused as err:
+            print("Left issue #%s unreported: %s" % (number, err))
+    return posted
+
+
+def main(argv=None):
+    argparse.ArgumentParser(description="Hand out Questing jobs. Does nothing without DISPATCHER_BOT_TOKEN.").parse_args(argv)
+    token = token_or_stop()
+    if not token:
+        return 0
+    repo = os.environ.get("GITHUB_REPOSITORY", pr.DEFAULT_REPO)
+    if paused(repo, token):
+        print("Dispatcher paused: pause-all is on. Nothing was posted.")
+        return 0
+    status = read_status(token)
+    now = datetime.now(timezone.utc)
+    print("Dispatcher is on. Usage readings stay in memory.")
+    try:
+        pulls = pages("/repos/%s/pulls?state=open&base=main&per_page=100" % repo, token)
+    except pr.Refused as err:
+        print("Dispatcher could not read open pull requests: %s" % err)
+        return 0
+    posted = 0
+    for pull in pulls:
+        if not trusted_pull(pull):
+            continue
+        number = pull.get("number")
+        sha = ((pull.get("head") or {}).get("sha") or "").lower()
+        try:
+            comments = pr.list_comments(repo, number, token)
+            checks = pr.api("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), token) or {}
+        except pr.Refused:
+            continue
+        state = {"body": pull.get("body") or "", "sha": sha, "comments": comments,
+                 "draft": pull.get("draft"), "base": ((pull.get("base") or {}).get("ref")),
+                 "state": pull.get("state"), "checks_green": checks_green(checks),
+                 "author_association": pull.get("author_association"),
+                 "head": pull.get("head")}
+        for action in decide(state, now, status):
+            if action["kind"] != "ask":
+                continue
+            tried = set(action["skip"])
+            seat = action["to"]
+            while seat and seat not in tried:
+                tried.add(seat)
+                args = argparse.Namespace(pr=number, sha=sha, to=seat, sender=SENDER,
+                                          round=action["round"], roles=action["roles"],
+                                          details=ask_details(state["body"], seat, action["why"]),
+                                          repo=repo, dry_run=False, wait=False)
+                try:
+                    wake.do_send(args, token)
+                    posted += 1
+                    break
+                except pr.Refused as err:
+                    print("Left PR #%s for later: %s" % (number, err))
+                    seat = next_seat(state["body"], status, skip=tuple(tried))
+    reported = report_stuck(repo, token)
+    print("Dispatcher finished. Asks posted: %d. Stuck jobs reported: %d." % (posted, reported))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

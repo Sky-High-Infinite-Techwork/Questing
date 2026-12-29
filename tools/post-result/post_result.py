@@ -14,7 +14,7 @@ built the PR, or when it cannot tell which seat built it.
 It never prints the token.
 
 Examples:
-  python3 tools/post-result/post_result.py lease  --pr 24 --role probe --sha <40-char sha> --seat grok --provider grok
+  python3 tools/post-result/post_result.py lease  --pr 24 --role probe --sha <40-char sha> --seat grok --provider grok --model grok-4.7 --proof setting
   python3 tools/post-result/post_result.py result --pr 24 --role probe --sha <40-char sha> --seat brother --provider human \
       --verdict pass --file findings.md
   python3 tools/post-result/post_result.py gate   --pr 24
@@ -73,6 +73,12 @@ FINAL_MODELS = {
     "grok": ("grok-4.7",),
     "human": ("human",),
     "openrouter": ("moonshotai/kimi-k3.1-pro", "minimax/minimax-m4", "z-ai/glm-5.4"),  # as in openrouter_review.py
+}
+# Owner settings that count as model proof when a run has no record of its own.
+# GPT: Vin's task setting, accepted by Skyy, Dec 27, 2026. Grok: Skyy's Grok setting, accepted Dec 28, 2026, 6:29 AM MT.
+SETTING_PROOF = {
+    "gpt": "gpt-6.3-astra",
+    "grok": "grok-4.7",
 }
 # Every model a builder or a checker may name: one id each, and the other ways it is written. Case, spaces, dots and a
 # leading "claude-" make no difference. Add a new model before its first job. Never remove one, and never move a short name
@@ -840,7 +846,7 @@ def results_for(comments, role, sha):
     return found
 
 
-def build_lease(role, sha, seat, provider, pr, risky, model=None):
+def build_lease(role, sha, seat, provider, pr, risky, model=None, proof=None):
     lines = [
         lease_marker(role, sha),
         "### Lease: %s on PR #%d" % (role, pr),
@@ -851,6 +857,8 @@ def build_lease(role, sha, seat, provider, pr, risky, model=None):
     ]
     if model:
         lines.append("Model: %s" % model)
+    if proof:
+        lines.append("Proof: %s" % proof)
     lines += [
         "Taken: %s" % utc_now(),
         "",
@@ -980,6 +988,25 @@ def check_top_model(a):
                       "must be done again on one. Nothing was posted." % (a.role, weak))
 
 
+def check_confirmed_model(a):
+    """Refuse a final review lease when the seat's model is not confirmed, before any review work starts."""
+    if a.role not in FINAL_ROLES:
+        return
+    if not a.model:
+        raise Refused("A final %s lease needs --model, so an unconfirmed model is refused before the review. "
+                      "Nothing was posted." % a.role)
+    proof = (getattr(a, "proof", None) or "").strip().lower()
+    if proof not in ("own", "setting"):
+        raise Refused("A final %s lease needs --proof own (this run's record) or --proof setting (the owner's "
+                      "setting). Nothing was posted." % a.role)
+    if proof == "setting":
+        allowed = SETTING_PROOF.get(a.provider)
+        if a.model != allowed:
+            raise Refused("The owner's setting counts as proof only for GPT (%s) and Grok (%s). This %s lease "
+                          "names %s. Nothing was posted."
+                          % (SETTING_PROOF["gpt"], SETTING_PROOF["grok"], a.provider, a.model))
+
+
 def review_slots(a, comments, builders, risky, posting=False):
     """Return competing leases and capacity for this role on this exact tip."""
     providers = builders[1]
@@ -1039,6 +1066,8 @@ def do_lease(a, token):
     builders = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
     into_main = base_ref(a.repo, a.pr, token) == "main"
     risky = bool(builders[3]) and into_main
+    if into_main and a.role in FINAL_ROLES:
+        check_confirmed_model(a)
     if a.model:
         check_model(a, builders, risky)
         if into_main:
@@ -1056,7 +1085,7 @@ def do_lease(a, token):
         raise Refused("The %s lease on %s is already held by %s. Skip this job, unless that lease is dead "
                       "(no update for 30 minutes), in which case say so on the PR first."
                       % (a.role, a.sha[:8], ", ".join(str(l["seat"]) for l in existing)))
-    body = build_lease(a.role, a.sha, a.seat, a.provider, a.pr, risky, a.model)
+    body = build_lease(a.role, a.sha, a.seat, a.provider, a.pr, risky, a.model, getattr(a, "proof", None))
     if a.dry_run:
         print(body)
         print("\nDry run. Nothing was posted.")
@@ -1825,6 +1854,8 @@ def main(argv=None):
     p.add_argument("--provider", choices=PROVIDERS, help="claude, gpt, grok, human or openrouter")
     p.add_argument("--model", help="the model you used, in full, like claude-fable-5-2. A final check needs a top model. "
                    "Use 'human' if you are a person")
+    p.add_argument("--proof", choices=("own", "setting"),
+                   help="how the model is confirmed. own: this run's record. setting: GPT's or Grok's owner setting")
     p.add_argument("--final", action="store_true", help="this is the full check of a PR into main. A critic, shield or probe pass there needs it")
     p.add_argument("--verdict", choices=VERDICTS, help="required for result")
     p.add_argument("--file", help="markdown file with the findings, added under the result")
