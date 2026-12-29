@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import re
 import subprocess
@@ -2764,6 +2765,17 @@ class SeatNames(unittest.TestCase):
                 self.assertTrue(pr.seat_problem(seat, provider), (seat, provider))
         self.assertEqual(set(pr.AI_SEATS), set(pr.PROVIDERS) - {"human"})
 
+    def test_every_seat_that_gets_asked_can_post(self):
+        """seats.json says who is asked, AI_SEATS whose results count. A seat in only the first would work for nothing."""
+        with open(os.path.join(HERE, "seats.json"), encoding="utf-8") as source:
+            seats = json.load(source)["seats"]
+        self.assertTrue(seats)
+        for s in seats:
+            # OpenRouter is one entry there. Each of its models posts under its maker's name.
+            names = pr.AI_SEATS["openrouter"] if s["seat"] == "openrouter" else [s["seat"]]
+            for name in names:
+                self.assertEqual(pr.seat_problem(name, s["provider"]), "", name)
+
     def test_a_lease_or_result_needs_a_seat_of_its_company(self):
         for seat, provider in (("dot-2", "claude"), ("duet-1", "claude"), ("grok", "human"), ("checker", "gpt")):
             for args in (L("critic", seat, provider), R("critic", seat, provider, "pass"), R("critic", seat, provider, "fail")):
@@ -2845,13 +2857,6 @@ class SeatNames(unittest.TestCase):
         self.assertIn("- Every pass is from a session of its own.", out)
         del cs[0]["user"]  # a closed account
         self.assertIn("critic: ok [dot/gpt/gpt-6.3-astra pass final]", run(FakeGitHub(comments=cs), "gate", "--pr", "24")[1])
-
-    def test_the_seats_that_can_be_woken_are_in_the_list(self):
-        spec = importlib.util.spec_from_file_location("wake", os.path.join(HERE, "wake.py"))
-        wake = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(wake)
-        for seat, about in wake.SEATS.items():
-            self.assertEqual(pr.seat_problem(seat, about["provider"]), "")
 
 
 class SameModel(unittest.TestCase):

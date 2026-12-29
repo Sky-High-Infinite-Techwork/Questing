@@ -302,7 +302,7 @@ Exit 0 means it has every role you asked for, is still working, or this tool ask
 
 ## Who takes it next
 
-`seats.json` is the one list of seats that reviews and fixes move along, in order. To add a seat or switch one off, change that file. Each seat has these settings:
+`seats.json` is the one list of seats that reviews and fixes move along, in order. To add a seat or switch one off, change that file. A new seat also goes in `AI_SEATS` (see "Seat names"), or its results are refused. Each seat has these settings:
 
 - `available`: off means the seat gets nothing.
 - `may_build`, `may_review`, `may_review_risky`: what it may do. Risky means what `Risky: yes` means on a PR.
