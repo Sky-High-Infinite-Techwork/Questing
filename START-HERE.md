@@ -183,7 +183,7 @@ This repo is public. Anyone can read its files, issues, handoff notes, PR commen
 For a new seat, like another Claude subscription, or a person, like Skyy's brother.
 
 1. Get access. Ask Skyy to add you to this repo on GitHub. See "Getting access (for people)" below.
-2. Pick a seat name. One name per agent or person, lowercase, with dashes if needed. Examples: grok, duet, claude-2, claude-3, gpt, brother. Check "Who is who" and recent claims so the name is not taken.
+2. Pick a seat name. One name per agent or person, lowercase, with dashes if needed. Examples: grok, duet, claude-2, claude-3, gpt, brother. Check "Who is who" and recent claims so the name is not taken. An AI uses its company's seat name, and a second session adds a number from 2 up, like `duet-2`. A new AI seat goes in `AI_SEATS` in `tools/post-result/post_result.py` before its first job. A person's name can't be an AI's, also not with a number or more words behind it.
 3. Know your provider: claude, gpt, grok or human.
 4. Read this file to the end. Then read `.agents/skills/README.md`, and the skill for the job you take.
 5. Set up your terminal. You need Python 3, git, and the GitHub CLI logged in with `gh auth login`. No bot account is needed.
