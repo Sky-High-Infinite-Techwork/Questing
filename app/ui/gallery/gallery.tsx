@@ -150,7 +150,7 @@ function Buttons() {
       <Button label="Post it" onPress={nothing} />
       <Button label="Post it" onPress={nothing} isReady={false} />
       <Button label="Sending…" onPress={nothing} isBusy />
-      <Button label="Hire again" onPress={nothing} isReady={false} note={words.needsSignal} />
+      <Button label="Book again" onPress={nothing} isReady={false} note={words.needsSignal} />
       <Button label="Stay signed in" kind="second" onPress={nothing} />
       <Button label="Delete my account" kind="danger" onPress={nothing} />
       <Button label="Not yet" kind="plain" onPress={nothing} />

@@ -62,8 +62,8 @@ test("only a button that asks for it taps the hand, and it works on a phone that
 });
 
 test("a note shows under the button and is read with it, once", async () => {
-  await show(<Button label="Hire again" onPress={onPress} note="No signal." />);
-  expect(screen.getByRole("button", { name: "Hire again" })).toHaveProp(
+  await show(<Button label="Book again" onPress={onPress} note="No signal." />);
+  expect(screen.getByRole("button", { name: "Book again" })).toHaveProp(
     "accessibilityHint",
     "No signal.",
   );
