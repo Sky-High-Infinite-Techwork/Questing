@@ -47,7 +47,6 @@ export function CodeStep({ code, isChecking, onChange, onResend }: Props) {
           onChangeText={(typed) => {
             onChange(typed.replace(/\D/g, "").slice(0, CODE_LENGTH));
           }}
-          isNumber
           inputMode="numeric"
           autoComplete="one-time-code"
           autoFocus

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
 import { useState } from "react";
+import type { TextStyle } from "react-native";
 
 import { TypedInput } from "./typed-input";
 
@@ -8,12 +9,12 @@ let taken = "";
 
 interface BoxProps {
   isNumber?: boolean;
-  color?: string;
+  look?: TextStyle;
   show?: (text: string) => string;
   take?: (typed: string) => string;
 }
 
-function Box({ isNumber, color = "black", show = same, take = same }: BoxProps) {
+function Box({ isNumber, look, show = same, take = same }: BoxProps) {
   const [text, setText] = useState("");
   return (
     <TypedInput
@@ -24,7 +25,7 @@ function Box({ isNumber, color = "black", show = same, take = same }: BoxProps) 
         taken = take(typed);
         setText(taken);
       }}
-      style={{ color }}
+      style={look}
     />
   );
 }
@@ -78,10 +79,22 @@ test("what the app doesn't take leaves the box at once", async () => {
   expect(told()).toBe("12-34");
 });
 
-test("a new look keeps what was typed", async () => {
+const looks: TextStyle[] = [
+  { color: "white" },
+  { fontSize: 20 },
+  { fontFamily: "Bold" },
+  { fontWeight: "bold" },
+  { fontStyle: "italic" },
+  { fontVariant: ["tabular-nums"] },
+  { letterSpacing: 1 },
+  { lineHeight: 30 },
+  { textAlign: "right" },
+];
+
+test.each(looks)("a new look keeps what was typed: %j", async (look) => {
   await render(<Box />);
   await fireEvent(box(), "focus");
   await type("Rob");
-  await screen.rerender(<Box color="white" />);
+  await screen.rerender(<Box look={look} />);
   expect(told()).toBe("Rob");
 });

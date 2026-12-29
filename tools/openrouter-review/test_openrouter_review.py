@@ -321,7 +321,8 @@ class PullRequest(github.FakeGitHub):
     """A risky section PR into main, built by one company, already passed by a second seat of that company."""
 
     def __init__(self, provider, native_pass=True):
-        body = "Fixes #12\nBuilder seat: builder-1\nBuilder provider: %s\nBuilder model: big\nRisky: yes" % provider
+        body = "Fixes #12\nBuilder seat: builder-1\nBuilder provider: %s\nBuilder model: %s\nRisky: yes" % (
+            provider, github.BUILT_ON[provider])
         passes = [github.result_comment(i, role, HEAD, "checker-2", provider, "pass") for i, role in enumerate(ROLES)]
         # What the gate also wants on a section PR. It is always here, so these tests turn on the reviews alone.
         plan = github.result_comment(20, "plan-check", HEAD, "checker-2", provider, "pass", final=False, notes=github.PLAN)
@@ -502,6 +503,17 @@ class WholeRunTests(unittest.TestCase):
         fake.issues[13] = {"title": "payments P1", "labels": []}
         fake.issue_comments[13] = [{"id": 2, "body": "Handoff note\nBranch or PR: PR #99", "author_association": "OWNER"}]
         fake.body += "\nSee #13 and #404"
+        code, _, out = self.run_tool(fake, Model(*full_review()))
+        self.assertEqual((code, self.asked), (0, ["credit", "models"]), out)
+
+    def test_a_deleted_issue_does_not_end_the_review(self):
+        class Deleted(PullRequest):
+            def __call__(self, method, path, token, body=None):
+                if re.search(r"/issues/19($|/)", path):
+                    raise tool.board.Refused("GitHub answered 410", status=410)
+                return super().__call__(method, path, token, body)
+        fake = Deleted("claude")
+        fake.body += "\nSee #19"
         code, _, out = self.run_tool(fake, Model(*full_review()))
         self.assertEqual((code, self.asked), (0, ["credit", "models"]), out)
 

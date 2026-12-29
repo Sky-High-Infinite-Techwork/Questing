@@ -15,6 +15,9 @@ import {
   type Weather,
 } from "../server/src/services/slots.ts";
 
+// The pretend payments refuse to start anywhere else.
+process.env.QUESTING_SITE = "test";
+
 type FakeIdCheck = {
   person: string;
   result: IdCheckResult;
@@ -35,6 +38,8 @@ export function fakeServices() {
   // Set a town's weather here. Every other town is clear.
   const weather = new Map<ServiceTown, Weather>();
   const payouts: { id: string; worker: string; cents: number }[] = [];
+  // What the store holds, by key. A test puts a file here to stand for a phone sending it.
+  const stored = new Map<string, Uint8Array>();
   // Add one to make a payment call fail in that way.
   const paymentControls: PaymentControl[] = [];
   const payments = createTestPayments(noteEachPayout(payouts), () => paymentControls.splice(0));
@@ -115,11 +120,25 @@ export function fakeServices() {
           for (const [id, check] of idChecks) if (check.person === person) idChecks.delete(id);
         }),
     },
+    files: {
+      linkToSend: (key, contentType) =>
+        call("files", () => ({
+          url: `https://files.example/send/${key}`,
+          headers: { "Content-Type": contentType },
+        })),
+      linkToOpen: (key) => call("files", () => `https://files.example/open/${key}`),
+      read: (key) => call("files", () => stored.get(key) ?? null),
+      delete: (key) =>
+        call("files", () => {
+          stored.delete(key);
+        }),
+    },
   };
   return {
     services,
     offline,
     idChecks,
+    stored,
     texts,
     notifications,
     emails,
@@ -133,9 +152,10 @@ export function fakeServices() {
 function noteEachPayout(payouts: { id: string; worker: string; cents: number }[]): Ledger {
   const ledger = createMemoryLedger();
   return {
+    ...ledger,
     change: (id, change) =>
-      ledger.change(id, (before) => {
-        const after = change(before);
+      ledger.change(id, (before, round) => {
+        const after = change(before, round);
         if (after !== before && after?.state === "captured" && after.paidTo !== null) {
           payouts.push({ id, worker: after.paidTo, cents: after.cents });
         }
