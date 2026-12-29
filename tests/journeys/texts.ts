@@ -12,14 +12,14 @@ export function textsIn(file: string): Text[] {
 
 /** Every code texted so far, to keep them out of what a run shows. */
 export function codesIn(file: string): string[] {
-  return textsIn(file).map(({ code }) => code);
+  return textsIn(file).flatMap((text) => ("code" in text ? [text.code] : []));
 }
 
 /** The phone is written like +13075550100. */
 export function newestCode(file: string, phone: string): string {
-  const text = textsIn(file)
-    .filter((sent) => sent.phone === phone)
+  const code = textsIn(file)
+    .flatMap((sent) => (sent.phone === phone && "code" in sent ? [sent.code] : []))
     .at(-1);
-  if (!text) throw new Error("That phone was never texted.");
-  return text.code;
+  if (code === undefined) throw new Error("That phone was never texted a code.");
+  return code;
 }

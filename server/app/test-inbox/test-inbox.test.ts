@@ -49,6 +49,15 @@ await test("a code for a made-up number shows, newest first, and any other numbe
   });
 });
 
+await test("a notice shows its words, and follows the same rule about numbers", async () => {
+  await withInbox(async (db) => {
+    const texts = chooseTexts(settings, deliverToInbox(settings, db));
+    await texts.sendNotice("+13075550142", "Something changed.");
+    await assert.rejects(texts.sendNotice("+13075550200", "No."), /only texts made-up numbers/);
+    assert.deepEqual(await words(db), ["Something changed."]);
+  });
+});
+
 await test("a message is deleted after an hour, and a new round empties the inbox", async () => {
   await withInbox(async (db) => {
     const texts = chooseTexts(settings, deliverToInbox(settings, db));

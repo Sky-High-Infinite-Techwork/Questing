@@ -87,6 +87,38 @@ test("many sessions can have no end key, and no two can share one", async () => 
   await assert.rejects(signIn({ endKeyHash: "hash" }), { code: "P2002" });
 });
 
+test("a code for a new number belongs to its account, and goes with it", async () => {
+  const { id: accountId } = await db.account.create({ data: {} });
+  const phone = randomUUID();
+  const code = { phone, codeHash: "hash", expiresAt: two };
+  await db.loginCode.create({ data: { ...code, accountId } });
+  await db.loginCode.create({ data: code });
+  await db.account.delete({ where: { id: accountId } });
+  // The code for logging in stays. The other one never turns into one.
+  assert.equal(await db.loginCode.count({ where: { phone } }), 1);
+});
+
+test("one email waits at a time, next to any that were confirmed or replaced", async () => {
+  const accountId = await addPerson();
+  const link = (changes: Partial<Prisma.EmailLinkUncheckedCreateInput> = {}) =>
+    db.emailLink.create({
+      data: {
+        accountId,
+        address: "rowan@example.com",
+        tokenHash: randomUUID(),
+        expiresAt: two,
+        ...changes,
+      },
+    });
+  await link({ confirmedAt: noon });
+  await link({ endedAt: noon });
+  const waiting = await link();
+  await assert.rejects(link(), { code: "P2002" });
+  await db.emailLink.update({ where: { id: waiting.id }, data: { endedAt: noon } });
+  await link();
+  await link({ accountId: await addPerson() });
+});
+
 test("a help request has no pay", async () => {
   const { id } = await addQuest({ kind: "help", payCents: null, payUnit: null });
   assert.ok(id);

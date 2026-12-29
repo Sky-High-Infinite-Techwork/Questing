@@ -32,7 +32,14 @@ export interface Services {
     /** The same, by the hold's id. */
     readHold(id: string): Promise<Hold | null>;
   };
-  sms: { sendCode(phone: string, code: string): Promise<void> };
+  sms: {
+    sendCode(phone: string, code: string): Promise<void>;
+    /**
+     * Texts plain words, such as "your number was changed". There is no key, so repeating an unclear
+     * one can text twice.
+     */
+    sendNotice(phone: string, words: string): Promise<void>;
+  };
   push: { send(person: string, message: string): Promise<void> };
   email: {
     /**
