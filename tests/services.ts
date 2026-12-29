@@ -35,6 +35,8 @@ export function fakeServices() {
   const texts: Text[] = [];
   const sms = createTestTexts((text) => void texts.push(text));
   const notifications: { person: string; message: string }[] = [];
+  // Each key goes out once for as long as these services live. So after a test empties this list,
+  // sending the same email with the same key again adds nothing.
   const emails: (Email & { key: string })[] = [];
   const email = chooseEmail(process.env, (sent, key) => void emails.push({ key, ...sent }));
   // Set a town's weather here. Every other town keeps the test server's weather.
