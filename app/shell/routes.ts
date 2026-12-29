@@ -1,12 +1,26 @@
 // The names of every screen a person can go to, and what each one needs to open.
 // It holds only types, so a screen can use it without importing the screens beside it.
+import type { QuestDetails } from "@questing/shared/actions/posting";
 import type { NavigatorScreenParams } from "@react-navigation/native";
 
-export type TabName = "Home" | "Map" | "Quests" | "Profile";
+export type TabRoutes = {
+  Home: undefined;
+  Map: undefined;
+  /** Without a side, it opens on Working. */
+  Quests: { side: "working" | "posted" } | undefined;
+  Profile: undefined;
+};
+
+export type TabName = keyof TabRoutes;
 
 /** Every screen besides the tabs opens over them, which hides the tab bar. */
 export type Routes = {
-  Tabs: NavigatorScreenParams<Record<TabName, undefined>> | undefined;
-  PostQuest: undefined;
+  Tabs: NavigatorScreenParams<TabRoutes> | undefined;
+  /** With an id, it opens that post, which is still in this phone's outbox. */
+  PostQuest: { outboxId: number } | undefined;
+  /** The form puts this in its own place, so Back never returns to a form that was sent. */
+  QuestPosted: { outboxId: number; quest: QuestDetails; names: readonly string[] };
+  /** The poster's own post. `pickTime` opens it on its day and time. */
+  YourPost: { questId: string; pickTime?: true };
   VerifyId: undefined;
 };
