@@ -7,7 +7,7 @@ description: Use when a Questing section PR goes into main, to record that the s
 
 ## Finished result
 
-One plan-check pass on the exact head of a section PR into main, from a seat other than the builder, with a link to the plan's passed check in Questing-Ops.
+One plan-check pass that counts on the exact head of a section PR into main, from a seat other than the builder, with a link to the plan's passed check in Questing-Ops.
 
 ## Steps
 
