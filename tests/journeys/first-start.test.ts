@@ -33,12 +33,16 @@ const mac: Ask = (program, ...words) => {
   if (program === "sudo")
     return Promise.resolve(
       [
-        `Analysis of sampling ${words[2] ?? ""}`,
-        "Call graph:",
-        "    845 Thread_1   DispatchQueue_1: com.apple.main-thread  (serial)",
-        "    + 845 stuckHere  (in SpringBoard)",
-        "    845 Thread_2",
-        "    + 845 somethingElse  (in SpringBoard)",
+        // The shape of a real report, from a trial on GitHub's Mac.
+        "Date/Time:        2026-12-29 22:50:28.986 +0000",
+        `Process:          SpringBoard [${words[2] ?? ""}]`,
+        "",
+        '  Thread 0x1bc2    DispatchQueue "com.apple.main-thread"(1)    10 samples (1-10)',
+        "  10  start + 6992 (dyld + 132324) [0x104d244e4]",
+        "    10  stuckHere + 20 (SpringBoard + 45284) [0x104c4f0e4]",
+        "",
+        '  Thread 0x2ab8    DispatchQueue "com.apple.root.utility-qos"(10)    1 sample (10)',
+        "  1  somethingElse + 1 (SpringBoard + 42325) [0x2378c9555]",
       ].join("\n"),
     );
   return Promise.resolve(first === "simctl" ? "the home screen's own words\n" : "");
@@ -70,7 +74,10 @@ await test("a phone that never answers leaves behind what its home screen was do
   assert.match(written, /no answer yet after/);
   assert.match(written, /load \{ 312\.40/);
   assert.match(written, /home screen: 4321 {2}0\.1 S/);
-  assert.match(written, /main-thread[^\n]*\n {4}\+ 845 stuckHere/);
+  assert.match(
+    written,
+    /22:50:28[^\n]*\n[^\n]*main-thread[^\n]*\n[^\n]*start[^\n]*\n {4}10 {2}stuckHere/,
+  );
   assert.ok(!written.includes("somethingElse"), "Only the main thread is worth reading.");
   assert.match(written, /what the home screen logged\nthe home screen's own words/);
 });

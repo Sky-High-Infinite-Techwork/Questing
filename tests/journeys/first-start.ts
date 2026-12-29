@@ -25,7 +25,7 @@ export type Ask = (program: string, ...words: string[]) => Promise<string>;
 
 const ask: Ask = async (program, ...words) => {
   try {
-    const options = { maxBuffer: 100_000_000, timeout: 60_000 };
+    const options = { maxBuffer: 100_000_000, timeout: 90_000 };
     return (await execute(program, words, options)).stdout;
   } catch (error) {
     return `${program} gave no answer: ${String(error).split("\n")[0] ?? ""}`;
@@ -59,16 +59,17 @@ function machine(load: string, programs: string): { board: string | undefined; l
   };
 }
 
-/** What the program's main thread was doing. The rest of a sample is thousands of lines. */
-function mainThread(sample: string): string[] {
-  const lines = sample.split("\n");
+/** What the program's main thread was doing, and when. The rest of a report is hundreds of lines. */
+function mainThread(report: string): string[] {
+  const lines = report.split("\n");
   const start = lines.findIndex((line) => line.includes("com.apple.main-thread"));
-  if (start < 0) return [`no main thread in the sample: ${sample.trim().slice(0, 300)}`];
-  const after = lines.slice(start + 1);
-  const end = after.findIndex((line) => /^ {4}\d+ Thread_|^\s*$/.test(line));
-  return [lines[start] ?? "", ...after.slice(0, end < 0 ? undefined : end)]
-    .slice(0, 70)
-    .map((line) => line.slice(0, 210));
+  if (start < 0) return [`no main thread in the report: ${report.trim().slice(0, 300)}`];
+  const thread = lines.slice(start);
+  const end = thread.findIndex((line) => line.trim() === "");
+  return [
+    lines.find((line) => line.startsWith("Date/Time:")) ?? "",
+    ...thread.slice(0, end < 0 ? undefined : end).slice(0, 70),
+  ].map((line) => line.slice(0, 210));
 }
 
 export function watchFirstStart(
@@ -100,7 +101,10 @@ export function watchFirstStart(
       ...lines,
     );
     if (board === undefined) return;
-    write(...mainThread(await run("sudo", "-n", "sample", board, "2", "-mayDie")));
+    // One second, looking every 100 ms. It took 25 to 37 s on a busy Mac, and it can look at a frozen program.
+    // `sample` took more than 90 s there, so it never showed anything.
+    const words = [board, "1", "100", "-onlyTarget", "-noBinary", "-stdout"];
+    write(...mainThread(await run("sudo", "-n", "spindump", ...words)));
   };
 
   /** When the lookup began and ended, for the home screen's own log. */
