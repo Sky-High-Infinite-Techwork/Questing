@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Hand out review, full-test and stuck jobs. Plain Python, no AI, safe to run twice.
+"""Hand out review and full-test jobs, and report stuck jobs. Plain Python, no AI, safe to run twice.
 
   python3 tools/dispatcher/dispatch.py
 
 Without DISPATCHER_BOT_TOKEN this does nothing and says why. With the token it posts as
 SkyHigh-Mythos-Bot through tools/post-result/wake.py. Usage numbers from private Questing-Ops
 are read in memory and never printed.
+
+A stuck job is only reported. This script never changes a label, an owner or a claim. Whoever picks
+the job up follows "Taking over a stale job" in START-HERE.md.
 """
 import argparse
 import base64
@@ -25,8 +28,7 @@ STUCK_MINUTES = 120
 GROK_CAP = 95  # Grok stops at 95% used
 SEAT_PROVIDER = {"dot": "gpt", "duet": "claude", "grok": "grok"}
 BOARD_SIDE = {"dot": "GPT", "duet": "Claude", "grok": "Grok"}
-LABEL_OWNER = {"orch:grok": "grok", "orch:duet": "duet", "orch:dot": "dot"}
-# A job with one of these labels is not a stuck claim the dispatcher may release.
+# A job with one of these labels is waiting on someone, so it is not reported as stuck.
 HOLD_LABELS = ("who:human", "review", "blocked", "evaluation", "needs-skyy")
 # Different company first. Same company only when no other company can take the job.
 ORDER = ("duet", "dot", "grok")
@@ -37,6 +39,13 @@ ROUND_RE = re.compile(r"Round (\d+)\.")
 STATUS_RE = re.compile(r"^\|\s*Grok\s*\|\s*([a-z]+)\s*\|", re.I | re.M)
 BOARD_ROW = re.compile(r"^\|\s*(Claude|GPT|Grok)\s*\|\s*([a-z]+)\s*\|", re.I | re.M)
 USAGE_RE = re.compile(r"Grok,\s*weekly[^|]*\|\s*([0-9]+(?:\.[0-9]+)?)\s*%", re.I)
+STUCK_MARK = "<!-- questing-stuck -->"
+# Posting a notice moves the job's own updated time. A move later than this came from someone else.
+NOTICE_SECONDS = 60
+# Watching or mentioning a job is not work on it.
+QUIET_EVENTS = ("mentioned", "subscribed", "unsubscribed")
+
+
 def minutes_since(at, now):
     if not at:
         return None
@@ -94,27 +103,27 @@ def is_builder_seat(seat, body):
     return any(wake.is_seat(name, seat) or wake.is_seat(seat, name) for name in builder_seats(body))
 
 
-def eligible(seat, body, status_text, for_review=True):
+def eligible(seat, body, status_text):
     """A seat may take this job. The builder seat never reviews its own PR."""
     if seat not in SEAT_PROVIDER:
         return False
-    if for_review and is_builder_seat(seat, body):
+    if is_builder_seat(seat, body):
         return False
-    if for_review and is_risky(body) and SEAT_PROVIDER[seat] in set(builder_providers(body)):
+    if is_risky(body) and SEAT_PROVIDER[seat] in set(builder_providers(body)):
         return False
     if seat_capped(seat, status_text):
         return False
     return True
 
 
-def next_seat(body, status_text, skip=(), for_review=True):
+def next_seat(body, status_text, skip=()):
     """Next eligible seat. Different company from the builder first. Same company only if no other can."""
     builders = set(builder_providers(body))
     ranked = []
     for seat in ORDER:
-        if seat in skip or not eligible(seat, body, status_text, for_review=for_review):
+        if seat in skip or not eligible(seat, body, status_text):
             continue
-        same = for_review and SEAT_PROVIDER[seat] in builders
+        same = SEAT_PROVIDER[seat] in builders
         ranked.append((1 if same else 0, ORDER.index(seat), seat))
     ranked.sort()
     return ranked[0][2] if ranked else None
@@ -242,136 +251,63 @@ def trusted_pull(pull):
     return True
 
 
-def claim_owners(labels):
-    """Every owner label on the job, sorted. More than one is ambiguous."""
-    return tuple(sorted(label for label in labels if label in LABEL_OWNER))
+def newest(times):
+    """The latest of these times. Missing times are left out."""
+    known = [at for at in times if at]
+    return max(known) if known else None
 
 
-def claim_owner(labels):
-    owners = claim_owners(labels)
-    if len(owners) != 1:
-        return None
-    return LABEL_OWNER[owners[0]]
+def is_notice(comment):
+    """The dispatcher's own stuck notice. A quote of the mark does not count."""
+    return pr.trusted(comment) and (comment.get("body") or "").startswith(STUCK_MARK)
 
 
-def stuck_claim(issue, now):
-    """Release a bot claim idle for 2 hours. Never a person's claim, and never a job waiting on a check."""
-    labels = set(issue.get("labels") or [])
-    if "claimed" not in labels or held(labels):
-        return None
-    updated = issue.get("updated_at") or ""
-    age = minutes_since(pr.parse_time(updated), now)
-    if age is None or age < STUCK_MINUTES:
-        return None
-    if len(claim_owners(labels)) > 1:
-        return None
-    owner = claim_owner(labels)
-    nxt = next_seat(issue.get("body") or "", issue.get("status_text") or "",
-                    skip=((owner,) if owner else ()), for_review=False)
-    if owner and nxt == owner:
-        nxt = None
-    return {"kind": "release", "issue": issue.get("number"), "next": nxt, "owner": owner,
-            "claim": updated, "why": "2-hour stuck job"}
+def linked_pulls(number, comments, pulls):
+    """Trusted pull requests for this job, into any branch.
 
-
-def release_mark(owner):
-    return "<!-- questing-release owner=%s -->" % (owner or "none")
-
-
-def job_pr_active(pulls, comments_by_pr, issue_number, now):
-    """True when an open PR names this job and that PR moved inside the stuck limit."""
-    needle = re.compile(r"(?:#|issues/)%d\b" % issue_number)
-    for pull in pulls or []:
-        if not needle.search(pull.get("body") or ""):
+    A pull request counts when its text names the job, or when a "Branch or PR:" line on the job
+    names the pull request or its branch.
+    """
+    names_job = re.compile(r"(?:#|issues/)%d\b" % number)
+    lines = [line for comment in comments if pr.trusted(comment) and not is_notice(comment)
+             for line in pr.NOTE_PR_LINE.findall(comment.get("body") or "")]
+    noted = {int(digits) for line in lines for name in pr.NOTE_PR_NAME.findall(line)
+             for digits in re.findall(r"\d+", name)}
+    words = {word for line in lines for word in re.split(r"[\s`*,;()<>]+", line)}
+    found = []
+    for pull in pulls:
+        if (pull.get("author_association") or "").upper() not in pr.TRUSTED_ASSOCIATIONS:
             continue
-        times = [pr.parse_time(pull.get("updated_at"))]
-        for comment in comments_by_pr.get(pull.get("number"), []):
-            times.append(pr.parse_time(comment.get("created_at")))
-        times = [t for t in times if t]
-        if times and minutes_since(max(times), now) < STUCK_MINUTES:
-            return True
-    return False
-
-
-def release_comment(comments):
-    """The dispatcher's own release comment. A quote of the mark does not count."""
-    found = None
-    for comment in comments or []:
-        if not pr.trusted(comment):
-            continue
-        if (comment.get("body") or "").startswith("<!-- questing-release"):
-            found = comment
+        branch = (pull.get("head") or {}).get("ref")
+        text = "%s\n%s" % (pull.get("title") or "", pull.get("body") or "")
+        if pull.get("number") in noted or (branch and branch in words) or names_job.search(text):
+            found.append(pull)
     return found
 
 
-def comment_follows(comment, release):
-    """True when comment is after release. Comment ids break a same-second tie. None means the order is unknown."""
-    at = pr.parse_time((comment or {}).get("created_at"))
-    released_at = pr.parse_time((release or {}).get("created_at"))
-    if at and released_at and at != released_at:
-        return at > released_at
-    cid, rid = (comment or {}).get("id"), (release or {}).get("id")
-    if isinstance(cid, int) and isinstance(rid, int):
-        return cid > rid
-    return None
+def stuck_notice(issue, comments, events, pulls, now):
+    """The notice to post for a claimed job nobody has moved for 2 hours, or None.
 
-
-def claimed_after(comments, release):
-    """True when a trusted claim was posted after this release, or the order cannot be told."""
-    for comment in comments or []:
-        if not pr.trusted(comment):
-            continue
-        follows = comment_follows(comment, release)
-        if follows is False:
-            continue
-        body = comment.get("body") or ""
-        first = body.splitlines()[0] if body else ""
-        if follows is None or "Builder seat:" in body or "claim" in first.lower():
-            return True
-    return False
-
-
-def release_owner(release):
-    found = re.search(r"owner=([a-z0-9-]+)", (release or {}).get("body") or "")
-    return found.group(1) if found else None
-
-
-def claimed_label_after(events, release):
-    """True when the claimed label was added after this release, or the timing is too close to tell.
-
-    Labels can land before the claim comment. GitHub times are whole seconds, so a claimed
-    event in the same second as the release is ambiguous and counts as a new claim.
+    Each quiet spell is reported once. New work after a notice starts a new spell.
     """
-    released_at = pr.parse_time((release or {}).get("created_at"))
-    for event in events or []:
-        if not isinstance(event, dict) or event.get("event") != "labeled":
-            continue
-        label = ((event.get("label") or {}).get("name") or "")
-        if label != "claimed":
-            continue
-        at = pr.parse_time(event.get("created_at"))
-        if not at or not released_at or at >= released_at:
-            return True
-    return False
-
-
-def claim_changed_after(comments, events, release):
-    """True when this claim started after the release, by comment or by the claimed label."""
-    return claimed_after(comments, release) or claimed_label_after(events, release)
-
-
-def unfinished_release(labels, comments, events=()):
-    """Finish only a release this dispatcher started for the current claim and did not finish."""
-    if held(labels) or len(claim_owners(labels)) > 1:
-        return False
-    release = release_comment(comments)
-    if not release or claim_changed_after(comments, events, release):
-        return False
-    owner = release_owner(release)
-    current = claim_owner(labels)
-    if owner and current and owner != current and owner != "none":
-        return False
-    return "claimed" in labels or any(label in LABEL_OWNER for label in labels) or "ready" not in labels
+    labels = issue_labels(issue)
+    if issue.get("pull_request") or issue.get("state") != "open" or "claimed" not in labels or held(labels):
+        return None
+    reported = newest(pr.parse_time(c.get("created_at")) for c in comments if is_notice(c))
+    moved = [pr.parse_time(c.get(key)) for c in comments if pr.trusted(c) and not is_notice(c)
+             for key in ("created_at", "updated_at")]
+    moved += [pr.parse_time(e.get("created_at")) for e in events if e.get("event") not in QUIET_EVENTS]
+    moved += [pr.parse_time(pull.get("updated_at")) for pull in linked_pulls(issue.get("number"), comments, pulls)]
+    changed = pr.parse_time(issue.get("updated_at"))
+    if changed and not (reported and abs((changed - reported).total_seconds()) <= NOTICE_SECONDS):
+        moved.append(changed)
+    last = newest(moved)
+    if not last or minutes_since(last, now) < STUCK_MINUTES or (reported and reported > last):
+        return None
+    return ("%s\nThis job looks stuck. Nothing has moved on it, or on its pull requests, since %s UTC. "
+            "The claim is unchanged. If you hold it, post a check-in. If you are free, follow "
+            "\"Taking over a stale job\" in START-HERE.md. This notice is not a check-in."
+            % (STUCK_MARK, last.strftime("%Y-%m-%d %H:%M")))
 
 
 def token_or_stop():
@@ -437,128 +373,46 @@ def issue_labels(issue):
     return labels
 
 
-def recent_seat_activity(comments, now):
-    """True when a trusted comment other than our own release is newer than the stuck limit."""
-    for comment in comments or []:
-        if not pr.trusted(comment):
-            continue
-        body = comment.get("body") or ""
-        if body.startswith("<!-- questing-release"):
-            continue
-        at = pr.parse_time(comment.get("created_at"))
-        if at and minutes_since(at, now) < STUCK_MINUTES:
-            return True
-    return False
+def job_pulls(repo, token):
+    """Every open pull request, into any branch, and the latest closed ones. A merge is work on the job too."""
+    closed = pr.api("GET", "/repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=100" % repo, token)
+    if not isinstance(closed, list):
+        raise pr.Refused("GitHub list was unreadable")
+    return pages("/repos/%s/pulls?state=open&per_page=100" % repo, token) + closed
 
 
-def release_still_current(repo, token, number, seen_labels, action, now, started=False):
-    """Re-read pause, the issue, comments and label events. False means do not write."""
-    if paused(repo, token):
-        return False
+def report_stuck(repo, token):
+    """Post one notice on each stuck job. Changes nothing else. Returns how many were posted."""
     try:
-        issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
-        comments = pr.list_comments(repo, number, token)
-        events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, number), token)
-    except pr.Refused:
-        return False
-    if not isinstance(issue, dict) or not isinstance(events, list):
-        return False
-    if issue.get("state") != "open":
-        return False
-    labels = issue_labels(issue)
-    if "claimed" not in labels or held(labels):
-        return False
-    owners = claim_owners(labels)
-    seen_owners = claim_owners(seen_labels)
-    if len(owners) > 1 or len(seen_owners) > 1:
-        return False
-    current = claim_owner(labels)
-    seen = claim_owner(seen_labels)
-    release = release_comment(comments)
-    # After this release has started, our own owner-label delete is allowed. A new owner is not.
-    in_progress = started or bool(action.get("retry")) or bool(
-        release and not claim_changed_after(comments, events, release))
-    if in_progress:
-        if owners and owners != seen_owners:
-            return False
-        if not release:
-            return False
-        later = []
-        for comment in comments:
-            if comment is release or (comment.get("body") or "").startswith("<!-- questing-release"):
+        jobs = pages("/repos/%s/issues?state=open&labels=claimed&per_page=100" % repo, token)
+    except pr.Refused as err:
+        print("Dispatcher could not read claimed jobs: %s" % err)
+        return 0
+    posted = 0
+    for job in jobs:
+        number = job.get("number")
+        idle = minutes_since(pr.parse_time(job.get("updated_at")), datetime.now(timezone.utc))
+        if job.get("pull_request") or idle is None or idle < STUCK_MINUTES:
+            continue
+        try:
+            # The list may be old by now, so everything is read again right before the notice.
+            comments = pr.list_comments(repo, number, token)
+            events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, number), token)
+            pulls = job_pulls(repo, token)
+            issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
+            if not isinstance(issue, dict):
+                raise pr.Refused("the job was unreadable")
+            note = stuck_notice(issue, comments, events, pulls, datetime.now(timezone.utc))
+            if not note:
                 continue
-            follows = comment_follows(comment, release)
-            if follows is None and pr.trusted(comment):
-                return False
-            if follows:
-                later.append(comment)
-        # A comment after this release is new activity, even when the clock says it is old.
-        spoke = any(pr.trusted(comment) for comment in later)
-        return not claim_changed_after(comments, events, release) and not spoke
-    if owners != seen_owners:
-        return False
-    age = minutes_since(pr.parse_time(issue.get("updated_at")), now)
-    if age is None or age < STUCK_MINUTES:
-        return False
-    return not recent_seat_activity(comments, now)
-
-
-def fresh_labels(repo, token, number):
-    """Current labels, or None when the issue cannot be read."""
-    try:
-        issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
-    except pr.Refused:
-        return None
-    if not isinstance(issue, dict):
-        return None
-    return issue_labels(issue)
-
-
-def finish_release(repo, token, number, labels, action):
-    """Clear the stuck claim. Safe to call again if an earlier try stopped halfway."""
-    def guard(started):
-        if not release_still_current(repo, token, number, labels, action, datetime.now(timezone.utc), started):
-            raise pr.Refused("the claim changed before the release. Nothing more was written.")
-
-    guard(False)
-    try:
-        comments = pr.list_comments(repo, number, token)
-        events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, number), token)
-    except pr.Refused:
-        raise pr.Refused("the claim could not be read again. Nothing more was written.")
-    latest = release_comment(comments)
-    started = bool(action.get("retry"))
-    if not latest or claim_changed_after(comments, events, latest):
-        guard(False)
-        owner = action.get("owner") or claim_owner(labels)
-        note = ("%s\nReleased: no update from the seat for 2 hours. Offered to %s."
-                % (release_mark(owner), action.get("next") or "the next eligible seat"))
-        pr.post_comment(repo, number, token, note)
-        started = True
-    else:
-        started = True
-    # Add ready before dropping claimed, so a failed write leaves a state the next run still lists.
-    guard(started)
-    now_labels = fresh_labels(repo, token, number)
-    if now_labels is None:
-        raise pr.Refused("the claim could not be read again. Nothing more was written.")
-    if "ready" not in now_labels:
-        guard(started)
-        pr.api("POST", "/repos/%s/issues/%d/labels" % (repo, number), token, {"labels": ["ready"]})
-    now_labels = fresh_labels(repo, token, number)
-    if now_labels is None:
-        raise pr.Refused("the claim could not be read again. Nothing more was written.")
-    expected = set(claim_owners(labels))
-    for label in list(now_labels):
-        if label in expected:
-            guard(started)
-            pr.api("DELETE", "/repos/%s/issues/%d/labels/%s" % (repo, number, label), token)
-    now_labels = fresh_labels(repo, token, number)
-    if now_labels is None:
-        raise pr.Refused("the claim could not be read again. Nothing more was written.")
-    if "claimed" in now_labels:
-        guard(started)
-        pr.api("DELETE", "/repos/%s/issues/%d/labels/claimed" % (repo, number), token)
+            if paused(repo, token):
+                print("Dispatcher paused: pause-all is on. No more notices were posted.")
+                return posted
+            pr.post_comment(repo, number, token, note)
+            posted += 1
+        except pr.Refused as err:
+            print("Left issue #%s unreported: %s" % (number, err))
+    return posted
 
 
 def main(argv=None):
@@ -612,42 +466,8 @@ def main(argv=None):
                 except pr.Refused as err:
                     print("Left PR #%s for later: %s" % (number, err))
                     seat = next_seat(state["body"], status, skip=tuple(tried))
-    try:
-        issues = pages("/repos/%s/issues?state=open&labels=claimed&per_page=100" % repo, token)
-    except pr.Refused:
-        issues = []
-    released = 0
-    for issue in issues:
-        if issue.get("pull_request"):
-            continue
-        labels = [lb.get("name") for lb in issue.get("labels") or [] if isinstance(lb, dict) or isinstance(lb, str)]
-        labels = [lb if isinstance(lb, str) else lb.get("name") for lb in labels]
-        try:
-            comments = pr.list_comments(repo, issue.get("number"), token)
-        except pr.Refused:
-            continue
-        action = stuck_claim({"number": issue.get("number"), "labels": labels,
-                              "updated_at": issue.get("updated_at"), "body": issue.get("body") or "",
-                              "status_text": status}, now)
-        if action and job_pr_active(pulls, {}, issue.get("number"), now):
-            # Pull updated_at moves on a push, an ask, a lease or a result.
-            action = None
-        if not action:
-            try:
-                events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, issue.get("number")), token)
-            except pr.Refused:
-                # Without the label history, a new claim can look like an unfinished release.
-                continue
-            if unfinished_release(labels, comments, events) and not job_pr_active(pulls, {}, issue.get("number"), now):
-                action = {"next": None, "retry": True}
-            else:
-                continue
-        try:
-            finish_release(repo, token, issue.get("number"), labels, action)
-            released += 1
-        except pr.Refused as err:
-            print("Left issue #%s claimed: %s" % (issue.get("number"), err))
-    print("Dispatcher finished. Asks posted: %d. Stuck claims released: %d." % (posted, released))
+    reported = report_stuck(repo, token)
+    print("Dispatcher finished. Asks posted: %d. Stuck jobs reported: %d." % (posted, reported))
     return 0
 
 

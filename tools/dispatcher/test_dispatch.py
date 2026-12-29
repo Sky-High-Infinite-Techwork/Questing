@@ -1,4 +1,5 @@
 """Offline tests for the job dispatcher. Run: python3 tools/dispatcher/test_dispatch.py"""
+import copy
 import os
 import sys
 import unittest
@@ -10,8 +11,6 @@ sys.path.insert(0, os.path.join(HERE, "..", "post-result"))
 import dispatch  # noqa: E402
 import wake  # noqa: E402
 
-RELEASE_MARK = "questing-release"
-
 HEAD = "a" * 40
 NOW = datetime(2026, 12, 28, 14, 0, tzinfo=timezone.utc)
 UNDER = "| Grok | available | x | y | z |\n| Grok, weekly, shared plan | 6.3% | later | now |"
@@ -22,6 +21,11 @@ GPT_BUILT = "Builder seat: dot\nBuilder provider: gpt"
 
 def stamp(minutes_ago):
     return (NOW - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ago(minutes):
+    """A time measured from the real clock, which main() uses."""
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def ask(seat, minutes_ago, roles="critic"):
@@ -106,24 +110,6 @@ class Tests(unittest.TestCase):
         self.assertEqual(seat, "duet")
         self.assertIsNone(dispatch.next_seat(CLAUDE_BUILT, OVER, skip=("dot",)))
 
-    def test_two_hour_claim_is_released(self):
-        issue = {"number": 12, "labels": ["claimed", "orch:dot"], "updated_at": stamp(121),
-                 "body": "Builder seat: duet\nBuilder provider: claude", "status_text": UNDER}
-        action = dispatch.stuck_claim(issue, NOW)
-        self.assertEqual(action["kind"], "release")
-        self.assertEqual(action["next"], "duet")
-        self.assertNotEqual(action["next"], "dot")
-        fresh = dict(issue, updated_at=stamp(30))
-        self.assertIsNone(dispatch.stuck_claim(fresh, NOW))
-
-    def test_person_claim_and_review_wait_are_left_alone(self):
-        person = {"number": 12, "labels": ["claimed", "who:human"], "updated_at": stamp(180),
-                  "body": "", "status_text": UNDER}
-        waiting = {"number": 13, "labels": ["claimed", "orch:dot", "review"], "updated_at": stamp(180),
-                   "body": "", "status_text": UNDER}
-        self.assertIsNone(dispatch.stuck_claim(person, NOW))
-        self.assertIsNone(dispatch.stuck_claim(waiting, NOW))
-
     def test_final_test_is_asked_without_waiting_for_the_heartbeat(self):
         actions = dispatch.decide(state([]), NOW, UNDER)
         self.assertEqual(actions[0]["why"], "final test")
@@ -175,28 +161,27 @@ class Tests(unittest.TestCase):
 
 
 class FakeGitHub:
-    """A fake GitHub for main(). Records writes. No network."""
+    """A fake GitHub for main(). Hands out copies, honors the base filter and records writes. No network."""
 
     def __init__(self):
         self.pulls = []
+        self.closed = []
         self.issues = []
         self.comments = {}
-        self.labels = {}
+        self.events = {}
         self.checks = {"total_count": 2, "check_runs": [
             {"name": "soft-checks", "status": "completed", "conclusion": "success"},
             {"name": "full-checks", "status": "completed", "conclusion": "success"}]}
         self.paused = []
         self.writes = []
-        self.fail_delete = False
-        self.fail_at = 0
-        self.updated = stamp(180)
-        self.events = {}
-        self.clock = NOW
-
-    def now_stamp(self):
-        return self.clock.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.fail = None  # a piece of a path that GitHub refuses to read
+        self.after_list = None  # runs once, right after the claimed list is read
+        self.fail_post = False
 
     def api(self, method, path, token, body=None):
+        return copy.deepcopy(self.answer(method, path, body))
+
+    def answer(self, method, path, body):
         if method == "POST" and path == "/graphql":
             repo = dispatch.pr.DEFAULT_REPO
             return {"data": {"repository": {"pullRequest": {
@@ -205,33 +190,25 @@ class FakeGitHub:
                 "timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
         if method != "GET":
             self.writes.append((method, path, body))
-            self.touch()
-            if self.fail_at and len(self.writes) == self.fail_at:
-                self.fail_at = 0
-                raise dispatch.pr.Refused("write failed once")
-            if self.fail_delete and method == "DELETE" and "/labels/" in path:
-                self.fail_delete = False
-                raise dispatch.pr.Refused("label delete failed")
-            if method == "DELETE" and "/labels/" in path:
-                number = int(path.split("/issues/")[1].split("/")[0])
-                label = path.rsplit("/", 1)[1]
-                self.labels[number] = [n for n in self.labels.get(number, []) if n != label]
-            if method == "POST" and path.endswith("/labels"):
-                number = int(path.split("/issues/")[1].split("/")[0])
-                self.labels.setdefault(number, [])
-                self.labels[number].extend(body.get("labels") or [])
             return {}
+        if self.fail and self.fail in path:
+            raise dispatch.pr.Refused("read failed")
         if "labels=pause-all" in path:
             return [{"number": n} for n in self.paused]
         if "/pulls?" in path:
             if "state=closed" in path:
+                return self.closed
+            if "page=1" not in path.split("per_page=100")[-1]:
                 return []
-            return self.pulls if "page=1" in path else []
+            return [p for p in self.pulls if "base=main" not in path or p["base"]["ref"] == "main"]
         if "/issues?" in path and "labels=claimed" in path:
-            return self.issues if "page=1" in path else []
+            listed = copy.deepcopy(self.issues)
+            if self.after_list:
+                change, self.after_list = self.after_list, None
+                change()
+            return listed
         if "/events?" in path:
-            number = int(path.split("/issues/")[1].split("/")[0])
-            return self.events.get(number, []) if "page=1" in path else []
+            return self.events.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if path.endswith("/pulls/28"):
             pull = self.pulls[0] if self.pulls else {}
             head = dict(pull.get("head") or {"sha": HEAD})
@@ -240,38 +217,33 @@ class FakeGitHub:
             return dict(pull, labels=pull.get("labels") or [], changed_files=0, head=head,
                         base=pull.get("base") or {"ref": "main"}, merged_at=None)
         if "/issues/389/comments" in path:
-            return self.comments.get(389, []) if "page=1" in path or "page=" not in path else []
+            return self.comments.get(389, [])
         if path.endswith("/issues/389"):
             return {"number": 389, "body": "", "labels": [{"name": "claimed"}, {"name": "orch:grok"}],
                     "state": "open"}
-        if "/issues/" in path and path.rsplit("/", 1)[-1].isdigit() and "/comments" not in path and "/events" not in path:
+        if "/issues/" in path and path.rsplit("/", 1)[-1].isdigit():
             number = int(path.rsplit("/", 1)[-1])
-            issue = next((item for item in self.issues if item.get("number") == number), {"number": number, "body": ""})
-            labels = self.labels.get(number, [lb.get("name") for lb in issue.get("labels") or [] if isinstance(lb, dict)])
-            return dict(issue, labels=[{"name": name} for name in labels],
-                        state=issue.get("state") or "open",
-                        updated_at=issue.get("updated_at") or self.updated)
+            return next(item for item in self.issues if item["number"] == number)
         if "/check-runs" in path:
             return self.checks
         if path.endswith("/contents/STATUS.md"):
             return {}
         raise AssertionError(path)
 
-    def touch(self):
-        self.clock = self.clock + timedelta(seconds=1)
-        self.updated = self.now_stamp()
-        for issue in self.issues:
-            issue["updated_at"] = self.updated
-
     def comments_for(self, repo, number, token):
-        return list(self.comments.get(number, []))
+        return copy.deepcopy(self.comments.get(number, []))
 
     def post(self, repo, number, token, body):
+        if self.fail_post:
+            raise dispatch.pr.Refused("post failed")
         self.writes.append(("COMMENT", number, body))
-        self.touch()
         self.comments.setdefault(number, []).append(
-            {"id": len(self.writes), "body": body, "created_at": self.now_stamp(), "author_association": "MEMBER"})
-        return {"id": len(self.writes)}
+            {"id": 1000 + len(self.writes), "body": body, "created_at": ago(0), "updated_at": ago(0),
+             "author_association": "MEMBER"})
+        for issue in self.issues:
+            if issue["number"] == number:
+                issue["updated_at"] = ago(0)
+        return {"id": 1000 + len(self.writes)}
 
 
 class MainTests(unittest.TestCase):
@@ -329,35 +301,13 @@ class MainTests(unittest.TestCase):
         self.assertEqual(dispatch.main([]), 0)
         self.assertEqual(self.sent, [])
 
-    def test_pause_all_stops_asks_and_releases(self):
+    def test_pause_all_stops_asks_and_notices(self):
         self.fake.paused = [1]
         self.fake.pulls = [self.pull()]
         self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
                              "updated_at": stamp(180), "body": ""}]
         dispatch.main([])
         self.assertEqual(self.sent, [])
-        self.assertEqual(self.fake.writes, [])
-
-    def test_release_uses_real_labels_and_finishes_after_a_failed_delete(self):
-        self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
-                             "updated_at": stamp(180), "body": "Builder seat: grok\nBuilder provider: grok"}]
-        self.fake.labels[12] = ["claimed", "orch:dot"]
-        self.fake.fail_delete = True
-        dispatch.main([])
-        self.assertTrue(any(RELEASE_MARK in (c.get("body") or "") or "questing-release" in (c.get("body") or "")
-                            for c in self.fake.comments.get(12, [])))
-        self.fake.issues[0]["labels"] = [{"name": n} for n in self.fake.labels[12]]
-        dispatch.main([])
-        self.assertNotIn("claimed", self.fake.labels[12])
-        self.assertNotIn("orch:dot", self.fake.labels[12])
-        self.assertIn("ready", self.fake.labels[12])
-
-    def test_human_claim_is_not_released_by_main(self):
-        self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "who:human"}],
-                             "updated_at": stamp(180), "body": ""}]
-        self.fake.labels[12] = ["claimed", "who:human"]
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "who:human"])
         self.assertEqual(self.fake.writes, [])
 
     def test_new_head_uses_the_next_round_and_stops_after_six(self):
@@ -373,381 +323,174 @@ class MainTests(unittest.TestCase):
         dispatch.main([])
         self.assertEqual(self.sent, [])
 
-    def test_each_release_write_can_fail_once_and_the_next_run_finishes(self):
-        for fail_at in (1, 2, 3, 4):
-            self.fake = FakeGitHub()
-            dispatch.pr.api = self.fake.api
-            dispatch.pr.list_comments = self.fake.comments_for
-            dispatch.pr.post_comment = self.fake.post
-            self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
-                                 "updated_at": stamp(180), "body": ""}]
-            self.fake.labels[12] = ["claimed", "orch:dot"]
-            self.fake.fail_at = fail_at
-            dispatch.main([])
-            self.fake.issues[0]["labels"] = [{"name": n} for n in self.fake.labels.get(12, ["claimed", "orch:dot"])]
-            dispatch.main([])
-            labels = self.fake.labels.get(12, [])
-            self.assertNotIn("claimed", labels, fail_at)
-            self.assertNotIn("orch:dot", labels, fail_at)
-            self.assertIn("ready", labels, fail_at)
-            marks = [c for c in self.fake.comments.get(12, []) if "questing-release" in (c.get("body") or "")]
-            self.assertEqual(len(marks), 1, fail_at)
+    def stuck(self, extra=(), **changes):
+        """Job 12, claimed by GPT, with nothing on it for 3 hours."""
+        self.fake.issues = [dict({"number": 12, "state": "open", "updated_at": ago(180), "body": "",
+                                  "labels": [{"name": n} for n in ["claimed", "orch:dot"] + list(extra)]},
+                                 **changes)]
 
-    def test_a_claim_after_a_release_is_kept(self):
-        self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
-                             "updated_at": stamp(180), "body": ""}]
-        self.fake.labels[12] = ["claimed", "orch:dot"]
-        dispatch.main([])
-        self.assertIn("ready", self.fake.labels[12])
-        later = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.fake.comments.setdefault(12, []).append({
-            "id": 90, "author_association": "MEMBER", "created_at": later,
-            "body": "[duet] Claim\nBuilder seat: duet\nBuilder provider: claude"})
-        self.fake.labels[12] = ["claimed", "orch:duet"]
-        self.fake.issues[0]["labels"] = [{"name": "claimed"}, {"name": "orch:duet"}]
-        self.fake.issues[0]["updated_at"] = later
+    def run_main(self):
+        """Run once. Returns the jobs that got a notice, and checks that nothing but notices was written."""
+        before = copy.deepcopy([i["labels"] for i in self.fake.issues])
         self.fake.writes.clear()
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:duet"])
-        self.assertEqual(self.fake.writes, [])
+        self.assertEqual(dispatch.main([]), 0)
+        self.assertEqual([i["labels"] for i in self.fake.issues], before)
+        for write in self.fake.writes:
+            self.assertEqual(write[0], "COMMENT", write)
+            self.assertTrue(write[2].startswith(dispatch.STUCK_MARK), write)
+        return [write[1] for write in self.fake.writes]
 
-    def test_labels_before_the_claim_comment_keep_the_claim(self):
-        self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
-                             "updated_at": stamp(180), "body": ""}]
-        self.fake.labels[12] = ["claimed", "orch:dot"]
-        dispatch.main([])
-        later = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.fake.labels[12] = ["claimed", "orch:duet"]
-        self.fake.issues[0]["labels"] = [{"name": "claimed"}, {"name": "orch:duet"}]
-        self.fake.issues[0]["updated_at"] = later
-        self.fake.events[12] = [{"event": "labeled", "created_at": later, "label": {"name": "claimed"}}]
-        self.fake.writes.clear()
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:duet"])
-        self.assertEqual(self.fake.writes, [])
+    def comment(self, minutes, body="[dot] Check-in: still working", **extra):
+        item = {"id": 7, "author_association": "MEMBER", "created_at": ago(minutes), "updated_at": ago(minutes),
+                "body": body}
+        item.update(extra)
+        self.fake.comments.setdefault(12, []).append(item)
 
-    def test_a_second_release_posts_its_own_comment_and_can_finish_after_a_failed_write(self):
-        for fail in ("owner", "claimed"):
-            self.fake = FakeGitHub()
-            dispatch.pr.api = self.fake.api
-            dispatch.pr.list_comments = self.fake.comments_for
-            dispatch.pr.post_comment = self.fake.post
-            self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
-                                 "updated_at": stamp(180), "body": ""}]
-            self.fake.labels[12] = ["claimed", "orch:dot"]
+    def test_a_stuck_job_is_reported_and_its_claim_is_untouched(self):
+        self.stuck()
+        self.assertEqual(self.run_main(), [12])
+        note = self.fake.writes[0][2]
+        self.assertIn("The claim is unchanged", note)
+        # The review tools read builder lines and wake asks from comments, so a notice has neither.
+        self.assertEqual(dispatch.pr.builder_names(note), dispatch.pr.builder_names(""))
+        self.assertNotIn("[wake", note)
+
+    def test_the_script_has_no_way_to_change_a_label(self):
+        with open(dispatch.__file__, encoding="utf-8") as source:
+            text = source.read()
+        for write in ('"DELETE"', '"POST"', '"PATCH"', '"PUT"'):
+            self.assertNotIn(write, text)
+
+    def test_a_quiet_spell_is_reported_once(self):
+        self.stuck()
+        self.assertEqual(self.run_main(), [12])
+        self.assertEqual(self.run_main(), [])
+        # Three hours after the notice, with nothing new, it still stays quiet.
+        self.fake.comments[12][0].update(created_at=ago(180), updated_at=ago(180))
+        for seconds in (0, 1):
+            self.fake.issues[0]["updated_at"] = ago(180 - seconds / 60.0)
+            self.assertEqual(self.run_main(), [])
+
+    def test_new_work_after_a_notice_starts_a_new_spell(self):
+        for what in ("comment", "event", "issue", "pull"):
+            self.fake.comments, self.fake.events, self.fake.pulls = {}, {}, []
+            self.stuck(updated_at=ago(400))
+            self.comment(400, dispatch.STUCK_MARK + "\nThis job looks stuck.")
+            self.assertEqual(self.run_main(), [], what)
+            if what == "comment":
+                self.comment(150)
+            if what == "event":
+                self.fake.events[12] = [{"event": "assigned", "created_at": ago(150)}]
+            if what == "issue":
+                self.fake.issues[0]["updated_at"] = ago(150)
+            if what == "pull":
+                self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(150))]
+            self.assertEqual(self.run_main(), [12], what)
+            self.assertEqual(self.run_main(), [], what)
+
+    def test_a_failed_notice_is_posted_by_the_next_run(self):
+        self.stuck()
+        self.fake.fail_post = True
+        self.assertEqual(self.run_main(), [])
+        self.fake.fail_post = False
+        self.assertEqual(self.run_main(), [12])
+
+    def test_a_job_that_moved_or_waits_on_someone_is_not_reported(self):
+        self.stuck(updated_at=ago(110))
+        self.assertEqual(self.run_main(), [])
+        for label in dispatch.HOLD_LABELS:
+            self.stuck([label])
+            self.assertEqual(self.run_main(), [], label)
+        self.stuck(state="closed")
+        self.assertEqual(self.run_main(), [])
+        self.stuck(pull_request={"url": "x"})
+        self.assertEqual(self.run_main(), [])
+
+    def test_a_fresh_pull_request_into_main_or_a_section_counts_as_work(self):
+        for base in ("main", "section/accounts"):
+            where = {"ref": base, "repo": {"full_name": dispatch.pr.DEFAULT_REPO}}
+            self.stuck()
+            self.fake.pulls = [self.pull(body="Fixes #12", base=where, draft=True, updated_at=ago(5))]
+            self.assertEqual(self.run_main(), [], base)
+            self.fake.pulls[0]["updated_at"] = ago(180)
+            self.assertEqual(self.run_main(), [12], base)
+            self.fake.comments = {}
+
+    def test_a_pull_request_that_moves_during_the_run_counts_as_work(self):
+        self.stuck()
+        self.fake.pulls = [self.pull(body="Fixes #12", draft=True, updated_at=ago(180))]
+        self.fake.after_list = lambda: self.fake.pulls[0].update(updated_at=ago(0))
+        self.assertEqual(self.run_main(), [])
+
+    def test_a_pull_request_that_moves_right_after_the_notice_keeps_the_claim(self):
+        self.stuck()
+        self.fake.pulls = [self.pull(body="Fixes #12", draft=True, updated_at=ago(180))]
+        old = self.fake.post
+
+        def post(repo, number, token, body):
+            result = old(repo, number, token, body)
+            self.fake.pulls[0]["updated_at"] = ago(0)
+            return result
+
+        dispatch.pr.post_comment = post
+        self.assertEqual(self.run_main(), [12])  # run_main checks that no label changed
+        self.assertEqual(self.run_main(), [])
+
+    def test_a_change_during_the_run_stops_the_notice(self):
+        def label(name):
+            return lambda: self.fake.issues[0]["labels"].append({"name": name})
+
+        changes = {
+            "check-in": lambda: self.comment(0),
+            "stale list": lambda: self.fake.issues[0].update(updated_at=ago(0)),
+            "closed": lambda: self.fake.issues[0].update(state="closed"),
+            "paused": lambda: self.fake.paused.append(9),
+            "unclaimed": lambda: self.fake.issues[0].update(labels=[{"name": "ready"}]),
+            "person": label("who:human"),
+            "evaluation": label("evaluation"),
+        }
+        for name, change in changes.items():
+            self.fake.comments, self.fake.paused = {}, []
+            self.stuck()
+            self.fake.after_list = change
+            self.fake.writes.clear()
             dispatch.main([])
-            later = self.fake.now_stamp()
-            self.fake.clock = self.fake.clock + timedelta(seconds=30)
-            self.fake.comments[12].append({
-                "id": 91, "author_association": "MEMBER", "created_at": later,
-                "body": "[duet] Claim\nBuilder seat: duet\nBuilder provider: claude"})
-            self.fake.labels[12] = ["claimed", "orch:duet"]
-            self.fake.issues[0]["labels"] = [{"name": "claimed"}, {"name": "orch:duet"}]
-            self.fake.issues[0]["updated_at"] = stamp(190)
-            self.fake.events[12] = [{"event": "labeled", "created_at": later, "label": {"name": "claimed"}}]
-            # Comment, ready, owner label, claimed label. Earlier writes stay in the log.
-            self.fake.fail_at = len(self.fake.writes) + (3 if fail == "owner" else 4)
-            dispatch.main([])
-            self.fake.issues[0]["labels"] = [{"name": n} for n in self.fake.labels[12]]
-            self.fake.issues[0]["updated_at"] = self.fake.now_stamp()
-            dispatch.main([])
-            marks = [c for c in self.fake.comments[12] if (c.get("body") or "").startswith("<!-- questing-release")]
-            self.assertEqual(len(marks), 2, fail)
-            self.assertNotIn("claimed", self.fake.labels[12], fail)
-            self.assertNotIn("orch:duet", self.fake.labels[12], fail)
-            self.assertIn("ready", self.fake.labels[12], fail)
+            self.assertEqual(self.fake.writes, [], name)
 
-    def test_a_released_job_waiting_on_a_check_keeps_its_new_claim(self):
-        self.fake.comments[12] = [{"id": 1, "author_association": "MEMBER", "created_at": stamp(10),
-                                   "body": "<!-- questing-release -->\nReleased."}]
-        self.fake.comments[12].append({
-            "id": 2, "author_association": "MEMBER", "created_at": stamp(1),
-            "body": "[dot] Claim\nBuilder seat: dot\nBuilder provider: gpt"})
-        self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}, {"name": "review"}],
-                             "updated_at": stamp(1), "body": ""}]
-        self.fake.labels[12] = ["claimed", "orch:dot", "review"]
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "review"])
-        self.assertEqual(self.fake.writes, [])
+    def test_a_pull_request_named_only_in_the_handoff_note_counts(self):
+        for line in ("Branch or PR: PR #28, work", "**Branch or PR:** `work`"):
+            self.fake.comments = {}
+            self.stuck()
+            self.comment(170, "Handoff note\n" + line)
+            pull = self.pull(body="No job named", draft=True, updated_at=ago(5))
+            pull["head"]["ref"] = "work"
+            self.fake.pulls = [pull]
+            self.assertEqual(self.run_main(), [], line)
 
-    def test_open_pr_activity_keeps_the_claim(self):
-        self.fake.issues = [{"number": 389, "labels": [{"name": "claimed"}, {"name": "orch:grok"},
-                                                       {"name": "ready"}, {"name": "speed-fix"}],
-                             "updated_at": stamp(180), "body": ""}]
-        self.fake.labels[389] = ["claimed", "orch:grok", "ready", "speed-fix"]
-        recent = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.fake.pulls = [self.pull(body="Fixes #389\n" + GPT_BUILT, updated_at=recent)]
-        dispatch.main([])
-        self.assertIn("claimed", self.fake.labels[389])
-        self.assertIn("orch:grok", self.fake.labels[389])
+    def test_a_merge_counts_as_work(self):
+        self.stuck()
+        self.fake.closed = [self.pull(body="Fixes #12", state="closed", updated_at=ago(30))]
+        self.assertEqual(self.run_main(), [])
 
-    def test_a_release_stops_when_the_claim_changes_during_the_read(self):
-        def start():
-            self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}],
-                                 "updated_at": stamp(180), "body": ""}]
-            self.fake.labels[12] = ["claimed", "orch:dot"]
+    def test_an_edited_handoff_note_counts_as_work(self):
+        self.stuck()
+        self.comment(170, "Handoff note", updated_at=ago(20))
+        self.assertEqual(self.run_main(), [])
 
-        start()
-        old = self.fake.comments_for
-        def checkin(repo, number, token):
-            self.fake.comments[12] = [{"id": 7, "author_association": "MEMBER",
-                                       "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                       "body": "[dot] Check-in: still working"}]
-            return old(repo, number, token)
-        dispatch.pr.list_comments = checkin
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
-        self.assertEqual(self.fake.writes, [])
+    def test_other_jobs_and_outsiders_do_not_count_as_work(self):
+        self.stuck()
+        self.fake.pulls = [self.pull(body="Fixes #123", draft=True, updated_at=ago(5)),
+                           self.pull(body="Fixes #12", draft=True, updated_at=ago(5), author_association="NONE")]
+        self.comment(5, "still working", author_association="NONE")
+        self.fake.events[12] = [{"event": "subscribed", "created_at": ago(5)}]
+        self.assertEqual(self.run_main(), [12])
 
-        self.fake = FakeGitHub()
-        dispatch.pr.api = self.fake.api
-        dispatch.pr.list_comments = self.fake.comments_for
-        dispatch.pr.post_comment = self.fake.post
-        start()
-        def pause_now(repo, number, token):
-            self.fake.paused = [9]
-            return self.fake.comments_for(repo, number, token)
-        dispatch.pr.list_comments = pause_now
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
-        self.assertEqual(self.fake.writes, [])
-
-        self.fake = FakeGitHub()
-        dispatch.pr.api = self.fake.api
-        dispatch.pr.post_comment = self.fake.post
-        start()
-        def human_now(repo, number, token):
-            self.fake.labels[12] = ["claimed", "orch:dot", "who:human"]
-            self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
-            return self.fake.comments_for(repo, number, token)
-        dispatch.pr.list_comments = human_now
-        dispatch.main([])
-        self.assertIn("claimed", self.fake.labels[12])
-        self.assertIn("who:human", self.fake.labels[12])
-        self.assertNotIn("ready", self.fake.labels[12])
-        self.assertEqual(self.fake.writes, [])
-
-        self.fake = FakeGitHub()
-        dispatch.pr.api = self.fake.api
-        dispatch.pr.list_comments = self.fake.comments_for
-        dispatch.pr.post_comment = self.fake.post
-        self.fake.issues = [{"number": 12, "labels": [{"name": "claimed"}, {"name": "orch:dot"}, {"name": "blocked"}],
-                             "updated_at": stamp(180), "body": ""}]
-        self.fake.labels[12] = ["claimed", "orch:dot", "blocked"]
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "blocked"])
-        self.assertEqual(self.fake.writes, [])
-
-    def stuck_dot(self, extra=()):
-        labels = ["claimed", "orch:dot"] + list(extra)
-        self.fake.issues = [{"number": 12, "labels": [{"name": name} for name in labels],
-                             "updated_at": stamp(180), "body": ""}]
-        self.fake.labels[12] = list(labels)
-
-    def test_evaluation_claim_is_not_released(self):
-        self.stuck_dot(["evaluation"])
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "evaluation"])
-        self.assertEqual(self.fake.writes, [])
-
-    def test_a_change_after_the_release_comment_stops_the_rest(self):
-        def after_comment(change):
-            self.fake = FakeGitHub()
-            dispatch.pr.api = self.fake.api
-            dispatch.pr.list_comments = self.fake.comments_for
-            dispatch.pr.post_comment = self.fake.post
-            dispatch.pr.pause_all_issues = lambda repo, token: list(self.fake.paused)
-            self.stuck_dot()
-            old = self.fake.post
-
-            def post(repo, number, token, body):
-                result = old(repo, number, token, body)
-                if "questing-release" in body:
-                    change()
-                return result
-
-            dispatch.pr.post_comment = post
-            dispatch.main([])
-
-        def checkin():
-            self.fake.comments.setdefault(12, []).append({
-                "id": 99, "author_association": "MEMBER",
-                "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "body": "[dot] Check-in: still working"})
-
-        after_comment(checkin)
-        self.assertIn("claimed", self.fake.labels[12])
-        self.assertIn("orch:dot", self.fake.labels[12])
-        self.assertNotIn("ready", self.fake.labels[12])
-        self.assertEqual([w[0] for w in self.fake.writes], ["COMMENT"])
-
-        after_comment(lambda: setattr(self.fake, "paused", [9]))
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
-        self.assertEqual([w[0] for w in self.fake.writes], ["COMMENT"])
-
-        def human():
-            self.fake.labels[12] = ["claimed", "orch:dot", "who:human"]
-            self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
-
-        after_comment(human)
-        self.assertIn("claimed", self.fake.labels[12])
-        self.assertIn("who:human", self.fake.labels[12])
-        self.assertNotIn("ready", self.fake.labels[12])
-        self.assertEqual([w[0] for w in self.fake.writes], ["COMMENT"])
-
-        def evaluation():
-            self.fake.labels[12] = ["claimed", "orch:dot", "evaluation"]
-            self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
-
-        after_comment(evaluation)
-        self.assertIn("claimed", self.fake.labels[12])
-        self.assertIn("evaluation", self.fake.labels[12])
-        self.assertNotIn("ready", self.fake.labels[12])
-        self.assertEqual([w[0] for w in self.fake.writes], ["COMMENT"])
-
-    def test_a_retry_stops_when_the_claim_changes_after_a_partial_release(self):
-        self.stuck_dot()
-        self.fake.fail_at = 2
-        dispatch.main([])
-        self.assertIn("claimed", self.fake.labels[12])
-        self.fake.comments.setdefault(12, []).append({
-            "id": 99, "author_association": "MEMBER",
-            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "body": "[dot] Check-in: still working"})
-        self.fake.writes.clear()
-        dispatch.main([])
-        self.assertIn("claimed", self.fake.labels[12])
-        self.assertIn("orch:dot", self.fake.labels[12])
-        self.assertEqual(self.fake.writes, [])
-
-        self.fake = FakeGitHub()
-        dispatch.pr.api = self.fake.api
-        dispatch.pr.list_comments = self.fake.comments_for
-        dispatch.pr.post_comment = self.fake.post
-        self.stuck_dot()
-        self.fake.fail_at = 2
-        dispatch.main([])
-        self.fake.labels[12] = ["claimed", "orch:dot", "evaluation"]
-        self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
-        self.fake.writes.clear()
-        dispatch.main([])
-        self.assertIn("claimed", self.fake.labels[12])
-        self.assertIn("evaluation", self.fake.labels[12])
-        self.assertEqual(self.fake.writes, [])
-
-    def test_closed_ambiguous_and_needs_skyy_claims_are_not_released(self):
-        self.stuck_dot()
-        self.fake.issues[0]["state"] = "closed"
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
-        self.assertEqual(self.fake.writes, [])
-
-        self.fake = FakeGitHub()
-        dispatch.pr.api = self.fake.api
-        dispatch.pr.list_comments = self.fake.comments_for
-        dispatch.pr.post_comment = self.fake.post
-        self.stuck_dot(["needs-skyy"])
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "needs-skyy"])
-        self.assertEqual(self.fake.writes, [])
-
-        self.fake = FakeGitHub()
-        dispatch.pr.api = self.fake.api
-        dispatch.pr.list_comments = self.fake.comments_for
-        dispatch.pr.post_comment = self.fake.post
-        self.stuck_dot(["orch:duet"])
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "orch:duet"])
-        self.assertEqual(self.fake.writes, [])
-
-    def test_a_same_second_change_stops_before_the_label_writes(self):
-        def release_stamp():
-            release = [c for c in self.fake.comments[12] if "questing-release" in (c.get("body") or "")][-1]
-            return release
-
-        def after_comment(change):
-            self.fake = FakeGitHub()
-            dispatch.pr.api = self.fake.api
-            dispatch.pr.list_comments = self.fake.comments_for
-            self.stuck_dot()
-            old = self.fake.post
-
-            def post(repo, number, token, body):
-                result = old(repo, number, token, body)
-                if "questing-release" in body:
-                    change()
-                return result
-
-            dispatch.pr.post_comment = post
-            dispatch.main([])
-            self.assertEqual([w[0] for w in self.fake.writes], ["COMMENT"])
-
-        def checkin():
-            release = release_stamp()
-            self.fake.comments[12].append({
-                "id": 99, "author_association": "MEMBER", "created_at": release["created_at"],
-                "body": "[dot] Check-in: still working"})
-
-        after_comment(checkin)
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
-
-        def claimed_event():
-            release = release_stamp()
-            self.fake.events[12] = [{"event": "labeled", "created_at": release["created_at"],
-                                     "label": {"name": "claimed"}}]
-
-        after_comment(claimed_event)
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
-
-        def second_owner():
-            self.fake.labels[12] = ["claimed", "orch:dot", "orch:duet"]
-            self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
-
-        after_comment(second_owner)
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "orch:duet"])
-        self.assertNotIn("ready", self.fake.labels[12])
-
-        def close_issue():
-            self.fake.issues[0]["state"] = "closed"
-
-        after_comment(close_issue)
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
-
-        def hold_for_skyy():
-            self.fake.labels[12] = ["claimed", "orch:dot", "needs-skyy"]
-            self.fake.issues[0]["labels"] = [{"name": name} for name in self.fake.labels[12]]
-
-        after_comment(hold_for_skyy)
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot", "needs-skyy"])
-
-    def test_a_retry_stops_on_a_same_second_check_in(self):
-        self.stuck_dot()
-        self.fake.fail_at = 2
-        dispatch.main([])
-        release = [c for c in self.fake.comments[12] if "questing-release" in (c.get("body") or "")][-1]
-        self.fake.comments[12].append({
-            "id": 99, "author_association": "MEMBER", "created_at": release["created_at"],
-            "body": "[dot] Check-in: still working"})
-        self.fake.writes.clear()
-        dispatch.main([])
-        self.assertEqual(self.fake.labels[12], ["claimed", "orch:dot"])
-        self.assertEqual(self.fake.writes, [])
-
-        self.fake = FakeGitHub()
-        dispatch.pr.api = self.fake.api
-        dispatch.pr.list_comments = self.fake.comments_for
-        dispatch.pr.post_comment = self.fake.post
-        self.stuck_dot()
-        self.fake.fail_at = 2
-        dispatch.main([])
-        release = [c for c in self.fake.comments[12] if "questing-release" in (c.get("body") or "")][-1]
-        self.fake.events[12] = [{"event": "labeled", "created_at": release["created_at"],
-                                 "label": {"name": "claimed"}}]
-        self.fake.issues[0]["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.fake.writes.clear()
-        dispatch.main([])
-        self.assertIn("claimed", self.fake.labels[12])
-        self.assertEqual(self.fake.writes, [])
+    def test_a_read_that_fails_reports_nothing(self):
+        for path in ("/events?", "/pulls?state=closed", "/pulls?state=open&per_page", "/issues/12", "labels=claimed"):
+            self.fake.comments = {}
+            self.stuck()
+            self.fake.fail = path
+            self.assertEqual(self.run_main(), [], path)
 
     def test_main_posts_through_the_real_wake_send(self):
         dispatch.wake.do_send = self.old_send

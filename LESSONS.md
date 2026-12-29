@@ -73,6 +73,4 @@ Line format:
 - 2026-12-29 | what: a stuck claim in evaluation was released as ready | why: the release skipped review and blocked jobs, and did not treat evaluation as a hold | root cause: the hold list did not include every label that means the job is waiting | role: builder | repeats: 1 | guarded: dispatcher tests
 - 2026-12-29 | what: the dispatcher asked a capped Claude seat | why: only Grok's board row was read | root cause: the cap check was written for one seat, not for every seat on the board | role: builder | repeats: 1 | guarded: dispatcher tests
 - 2026-12-29 | what: a stuck-job release kept going after a second owner, a closed issue, a needs-skyy hold, or a same-second check-in | why: the owner check read one label, the issue state was not read, and same-second events were treated as older | root cause: the release compared a partial snapshot, and GitHub times are only whole seconds | role: builder | repeats: 1 | guarded: dispatcher tests
-
-
-
+- 2026-12-29 | what: five rounds of fixes to the stuck-job release each left another race, the last in jobs whose pull request goes into a section branch | why: every round added one more check before the writes | root cause: the script took a claim away from several separate reads and writes, so work could always land in between | role: builder | repeats: 5 | guarded: dispatcher tests, and the script now only reports a stuck job
