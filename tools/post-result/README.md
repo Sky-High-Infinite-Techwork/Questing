@@ -212,7 +212,7 @@ So a new commit, a rebase or a force-push still needs new reviews. Other rules d
 
 The gate, `lease`, `result`, `wake.py`, the dispatcher and the OpenRouter review all go by this. The dispatcher asks nobody while the history can't be read. They print each older result, whether it counts, and why not. In the gate, a result that carried over shows the commit it was posted on, like `pass final from 1234abcd`.
 
-GitHub's API can't show whether a merge commit holds a change of its own. So the script reads the history with git, in a temporary folder that it deletes. Git gets no login and none of this computer's git settings, only where programs are and, for the fetch, the proxy and certificate settings. That happens only when the newest commit is a merge and an older commit has results. If git or GitHub can't show the history or a diff in full, passes don't carry over, and the script says why. If a fail may be among them, or a pass is missing, the gate isn't ready until the history can be read.
+GitHub's API can't show whether a merge commit holds a change of its own. So the script reads the history with git, in a temporary folder that it deletes. Git gets no login, none of this computer's git settings and an empty home folder, only where programs are and, for the fetch, the proxy and certificate settings. That happens only when the newest commit is a merge and an older commit has results. If git or GitHub can't show the history or a diff in full, passes don't carry over, and the script says why. If a fail may be among them, or a pass is missing, the gate isn't ready until the history can be read.
 
 ## The gate as a GitHub check
 

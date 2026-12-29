@@ -890,12 +890,13 @@ class History:
 
     def git(self, *args, answers=(0,), fetching=False):
         """What git printed. With more than one possible answer: (exit code, what it printed)."""
-        # The history is public, so git needs no login. Without HOME it can't find a saved one either.
+        # The history is public, so git needs no login. Its home is the throwaway folder, which holds no saved login.
+        # Leaving HOME out isn't enough: git's download part then looks up the real home itself and reads its .netrc.
         needs = GIT_NEEDS + (FETCH_NEEDS if fetching else ())
         env = {name: os.environ[name] for name in needs if name in os.environ}
         # Settings on this computer must not change a merge, a diff or where the history comes from.
-        env.update(GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-                   GIT_ATTR_NOSYSTEM="1")
+        env.update(HOME=self.folder.name, GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
         try:
             ran = subprocess.run(["git", "-c", "core.attributesFile=" + os.devnull, "--git-dir", self.folder.name] + list(args), env=env, stdin=subprocess.DEVNULL,
                                  capture_output=True, timeout=GIT_SECONDS)
