@@ -1,4 +1,4 @@
-// Changing the phone number, which is what a person logs in with, and telling the old one.
+// Changing the phone number, which is what a person logs in with, and telling its owner.
 import * as contracts from "@questing/shared/actions/contact";
 
 import type { PrismaClient } from "../../../prisma/generated/client.ts";
@@ -11,6 +11,7 @@ import { checkCode, deleteOldCodes, makeCode, takeAccountTurn } from "../codes.t
 import { badCode, sendCode } from "../send-code.ts";
 import { isNumberClosed } from "../standing/number-mark.ts";
 import { readStanding } from "../standing/refuse-when-paused.ts";
+import { emailAboutNumber } from "./email-notices.ts";
 
 const day = 24 * 60 * 60_000;
 
@@ -92,10 +93,11 @@ export function createNumberActions({ db, sms, clock, numberKey }: Setup): Regis
             // They still want to hear when Questing opens in their town, on the number they have now.
             await tx.waitlistEntry.deleteMany({ where: { phone } });
             await tx.waitlistEntry.updateMany({ where: { phone: oldPhone }, data: { phone } });
-            const { id } = await tx.numberChange.create({
+            const change = await tx.numberChange.create({
               data: { accountId, oldPhone, changedAt: now },
             });
-            await schedule(tx, { kind: "text_old_number", key: id, runAt: now });
+            await schedule(tx, { kind: "text_old_number", key: change.id, runAt: now });
+            await emailAboutNumber(tx, change);
             return { ok: true, data: {} } as const;
           },
           phone,

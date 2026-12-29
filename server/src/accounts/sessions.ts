@@ -60,11 +60,12 @@ export function createFindPerson(db: PrismaClient, clock: () => Date): FindPerso
   };
 }
 
-function makeSecret(): string {
+/** Too long to guess. Only its hash is ever stored. */
+export function makeSecret(): string {
   return randomBytes(32).toString("base64url");
 }
 
-/** For tokens and end keys only. They are long and random, so a fast hash is safe here. */
+/** For what makeSecret makes, and nothing a person picks. Those are long and random, so a fast hash is safe here. */
 export function hashSecret(secret: string): string {
   return createHash("sha256").update(secret).digest("base64");
 }
