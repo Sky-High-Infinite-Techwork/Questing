@@ -485,9 +485,14 @@ def main(argv=None):
         number = pull.get("number")
         sha = ((pull.get("head") or {}).get("sha") or "").lower()
         try:
-            comments = pr.list_comments(repo, number, token)
             checks = pr.api("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), token) or {}
+            if pull.get("draft") or not checks_green(checks):
+                continue  # nothing to ask for yet, so its history isn't read
+            comments, unsure = pr.read_comments(repo, number, sha, token)  # with the reviews that still count on this head
         except pr.Refused:
+            continue
+        if unsure:
+            print("Left PR #%s for later: %s" % (number, "; ".join(why for why, _ in unsure)))
             continue
         state = {"body": pull.get("body") or "", "sha": sha, "comments": comments,
                  "draft": pull.get("draft"), "base": ((pull.get("base") or {}).get("ref")),

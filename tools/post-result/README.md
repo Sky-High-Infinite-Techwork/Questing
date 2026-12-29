@@ -210,7 +210,7 @@ So a new commit, a rebase or a force-push still needs new reviews. Other rules d
 - **A fail carries over too, and through any merge of main.** Only a commit of its own with the fix clears it. Then the fixed head gets new reviews.
 - A lease never carries over. A seat that is still checking when main comes in takes a new lease for the new head.
 
-The gate, `lease`, `result` and `wake.py` all go by this. They print each older result, whether it counts, and why not. In the gate, a result that carried over shows the commit it was posted on, like `pass final from 1234abcd`.
+The gate, `lease`, `result`, `wake.py`, the dispatcher and the OpenRouter review all go by this. The dispatcher asks nobody while the history can't be read. They print each older result, whether it counts, and why not. In the gate, a result that carried over shows the commit it was posted on, like `pass final from 1234abcd`.
 
 GitHub's API can't show whether a merge commit holds a change of its own. So the script reads the history with git, in a temporary folder that it deletes. That happens only when the newest commit is a merge and an older commit has results. If git or GitHub can't show the history or a diff in full, passes don't carry over, and the script says why. If a fail may be among them, or a pass is missing, the gate isn't ready until the history can be read.
 
