@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { Agent, createServer, get, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 
@@ -21,6 +21,16 @@ async function canListenOn(host: string): Promise<boolean> {
   }
   server.close();
   return true;
+}
+
+/**
+ * Asks straight from this machine, with an agent of its own. On a machine with a proxy, `fetch` sends
+ * `[::1]` there unless NO_PROXY has it with the brackets, and the proxy can't reach this machine.
+ */
+async function askDirectly(url: string): Promise<number | undefined> {
+  const [answer] = (await once(get(url, { agent: new Agent() }), "response")) as [IncomingMessage];
+  answer.resume();
+  return answer.statusCode;
 }
 
 /** A small server that counts what reached it, with a relay in front. */
@@ -63,7 +73,7 @@ await test("an open relay passes everything on, on both addresses, and keeps no 
     assert.equal(answer.headers.get("x-kind"), "test");
     assert.equal(await answer.text(), "got hello");
     const other = hasNewerAddress ? "[::1]" : "127.0.0.1";
-    assert.equal((await fetch(`http://${other}:${String(port)}/build`)).status, 201);
+    assert.equal(await askDirectly(`http://${other}:${String(port)}/build`), 201);
     assert.deepEqual(relay.seen, [
       { method: "POST", path: "/actions/post", appCommit: "abc" },
       { method: "GET", path: "/build", appCommit: undefined },
