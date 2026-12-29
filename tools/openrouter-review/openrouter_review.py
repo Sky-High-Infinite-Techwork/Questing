@@ -471,8 +471,11 @@ def review(a):
         raise Stopped("GitHub did not list every changed file, so this can't be cleared for an outside model. "
                       "%s. %s" % (limits.RULE, limits.WHO))
     check_allowed(paths, names, texts)
-    if a.post and outside_check_exists(board.list_comments(REPO, a.pr, token), sha, a.roles):
-        raise Stopped("an outside model already has this version, so another is not needed")
+    if a.post:
+        into_main = pull["base"]["ref"] == "main"  # there, a check from before main came in may still count
+        comments = board.read_comments(REPO, a.pr, sha, token)[0] if into_main else board.list_comments(REPO, a.pr, token)
+        if outside_check_exists(comments, sha, a.roles):
+            raise Stopped("an outside model already has this version, so another is not needed")
     box = Sandbox("https://github.com/" + REPO, sha, pull["base"]["sha"])
     try:
         check_allowed(box.diffs, names, texts, box.diffs)  # the exact version, with both names of a moved file

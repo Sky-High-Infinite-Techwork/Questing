@@ -114,7 +114,8 @@ async function makeWorld({ db, poster, worker, port }: Fixture) {
     standing: () => readStanding(db, poster.id),
     codeFor: async (action: "requestSignUpCode" | "requestLogInCode") => {
       assert.equal((await send(action, pat)).ok, true);
-      return texts.at(-1)?.code ?? assert.fail("No code was texted");
+      const text = texts.at(-1);
+      return text && "code" in text ? text.code : assert.fail("No code was texted");
     },
   };
 }

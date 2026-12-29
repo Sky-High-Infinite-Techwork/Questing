@@ -7,7 +7,7 @@ description: Use when a Questing PR into main changes .github/workflows/phone-jo
 
 ## Finished result
 
-One phone-check pass on the exact head, from a seat other than the builder, saying the changed phone run is still honest.
+One phone-check pass that counts on the exact head, from a seat other than the builder, saying the changed phone run is still honest.
 
 ## Steps
 
