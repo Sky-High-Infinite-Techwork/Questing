@@ -1017,10 +1017,7 @@ class BoxTests(unittest.TestCase):
                         tool.check_allowed(diffs, ["Change"], {}, diffs)
                 else:
                     tool.check_allowed(diffs, ["Change"], {}, diffs)
-        for before, after, why in ((fine, fine[:-1], "has no new line at its end"), ("", fine[:-1], "has no new line at its end"),
-                                   (fine[:-1], fine[:-1].replace("a guess", "no guess"), "has no new line at its end"),
-                                   (fine + "one\ntwo", fine.replace("a guess", "no guess") + "one\ntwo", "has no new line at its end"),
-                                   (fine, "call 307 555 0120", "may hold something private"), (fine[:-1], fine, None)):
+        for before, after, why in ((fine, "call 307 555 0120", "may hold something private"), (fine[:-1], fine, None)):
             box, versions = self.git_box({path: before}, {path: after})
             with self.subTest(before=before, after=after):
                 why_not = limits.lesson_refusal(box.changes(*versions)[0])
@@ -1047,6 +1044,35 @@ class BoxTests(unittest.TestCase):
             return done.returncode, done.stdout.decode("utf-8", "replace")
         box.run = run
         return box, versions
+
+    def test_a_changed_lesson_with_a_fault_stops_the_review_even_when_the_diff_does_not_show_it(self):
+        fine, path = b"- 2026-12-30 | what: a tab jumped | why: a guess | root cause: no test | role: builder\n", "metrics/lessons/2026-12-30-605-edge.md"
+        no_end, not_text = "has no new line at its end", "holds a byte that is not text, on line %d,"
+        def edit(text):
+            return text.replace(b"a guess", b"no guess", 1)
+        far, bad = fine * 8, fine * 7 + b"a \xff byte\n"  # git shows three lines around a change, so not the last one here
+        cases = [(fine, fine[:-1], no_end), (b"", fine[:-1], no_end), (fine[:-1], edit(fine[:-1]), no_end),
+                 (far[:-1], edit(far[:-1]), no_end), (bad, edit(bad), not_text % 8), (fine, edit(fine) + b"\xff\n", not_text % 2),
+                 (fine[:-1], fine, None), (far[:-1], edit(far), None), (bad, edit(far), None), (fine, b"", None)]
+        for place in (path, "LESSONS.md"):
+            for before, after, why in cases:
+                with self.subTest(place, before=before, after=after):
+                    if why:
+                        with self.assertRaisesRegex(sandbox.SandboxError, "%s.* %s.*Nothing was sent" % (re.escape(place), why)):
+                            self.real_box({place: before}, {place: after})
+                    else:
+                        self.assertEqual(list(self.real_box({place: before}, {place: after})[0].diffs), [place])
+        # A fault in a lesson that this change leaves alone, or takes out, or in a file that is no lesson, is not this change's.
+        self.real_box({"LESSONS.md": bad[:-1], "app.py": "one\n"}, {"app.py": b"two \xff"})
+        source, (old, _) = self.git_box({path: bad[:-1], "app.py": "one\n"}, {"app.py": "two\n"})
+        source._git("rm", "-q", path)
+        source._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+        box = sandbox.Sandbox.__new__(sandbox.Sandbox)
+        box.dir = tempfile.mkdtemp()
+        self.addCleanup(sandbox.shutil.rmtree, box.dir)
+        box.repo = os.path.join(box.dir, "repo")
+        box._checkout(source.repo, source._git("rev-parse", "HEAD").strip(), old)
+        self.assertEqual(sorted(box.diffs), ["app.py", path])
 
     PRIVATE_WORDS = "zebra.person@example.invalid"
 

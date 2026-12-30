@@ -110,13 +110,9 @@ def lesson_refusal(diffs):
         head, cut, body = diff.partition("\n@@ ")
         if not cut or re.search(r"(?m)^(new|old|deleted)( file)? mode (?!100644$)|^index \S+ (?!100644$)", head):
             return "%s is not a plain text file. %s. %s" % (path, RULE, WHO)
-        above = ""
         for line in ("@@ " + body).split("\n"):
-            if line == NO_LAST_LINE_END:
-                if above != "-":  # under a removed line it is about the old version, and this change puts it right
-                    return "%s has no new line at its end, so add one. Nothing was sent" % path
+            if line == NO_LAST_LINE_END:  # Git's words, not the lesson's. sandbox.py reads the whole file for this fault.
                 continue
-            above = line[:1]
             line = re.sub(r"^@@ -\d+(,\d+)? \+\d+(,\d+)? @@", "", line)  # git may repeat an older line after this
             area = area_of(line, AREAS + CODE)
             if area:
