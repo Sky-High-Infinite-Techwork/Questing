@@ -6,16 +6,13 @@
 //
 // `--date 20261229` picks a build, else the newest. `--allow-size-change` skips the 20% check, once a person has looked.
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { copyFile, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { VectorTile } from "@mapbox/vector-tile";
 import { PbfReader } from "pbf";
-import { openArea, sizeOf, tileAt } from "./area-file.ts";
+import { afton, openArea, sha256Of, sizeOf, tileAt } from "./area-file.ts";
 
 /** The version of the `pmtiles` command line tool. The workflow installs this one. */
 export const toolVersion = "1.31.2";
@@ -24,7 +21,6 @@ const builds = "https://build.protomaps.com";
 const megabyte = 1_000_000;
 /** The deepest level Protomaps has. The default download was 286 MB there on 2026-12-29, under its limit. */
 const deepest = 15;
-const afton = { lon: -110.932, lat: 42.725 };
 
 /** The default download: 150 miles around Afton, as the box the phone saves. */
 const defaultDownload: Edges = [-113.884, 40.553, -107.98, 44.897];
@@ -91,7 +87,7 @@ export async function buildArea(choices: BuildChoices, tools: Tools): Promise<vo
       build: date,
       tool: toolVersion,
       bytes,
-      sha256: await sha256(fresh),
+      sha256: await sha256Of(fresh),
     };
     await writeFile(freshNote, `${JSON.stringify(about, null, 2)}\n`);
     await putInPlace(out, fresh, freshNote);
@@ -233,12 +229,6 @@ async function sizeOfRest(folder: string): Promise<number> {
     bytes += (await stat(join(entry.parentPath, entry.name))).size;
   }
   return bytes;
-}
-
-async function sha256(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  await pipeline(createReadStream(path), hash);
-  return hash.digest("hex");
 }
 
 function inMegabytes(bytes: number): string {
