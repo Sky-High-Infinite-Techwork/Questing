@@ -2,7 +2,16 @@ import type { TestContext } from "node:test";
 import type { BuildChoices, Tools } from "./build-area.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFile, mkdtemp, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -154,6 +163,46 @@ test("full must be told about the live file, and passes when there is none", asy
   await stops(/Say how big the live file is/, full);
   await build({ ...full, liveBytes: "none" });
   assert.match(logged.join("\n"), /there is none yet/);
+});
+
+test("a live size that can't be a file's stops it before it asks for a map", async (t) => {
+  const { asked, stops } = await setUp(t);
+  for (const liveBytes of [-1, 0, 0.5, 1000.5, NaN, Infinity, -Infinity, 2 ** 53]) {
+    await stops(/in whole bytes/, { ...full, liveBytes });
+  }
+  assert.deepEqual(asked, []);
+});
+
+test("a note that can't be replaced leaves the old map alone", async (t) => {
+  const { out, build } = await setUp(t);
+  await mkdir(join(out, "area.build.json"));
+  await assert.rejects(build());
+  assert.deepEqual((await readdir(out)).sort(), ["area.build.json", "area.pmtiles"]);
+  assert.equal(await readFile(join(out, "area.pmtiles"), "utf8"), live);
+});
+
+test("a map that can't be replaced leaves the old note alone", async (t) => {
+  const { out, build } = await setUp(t);
+  const map = join(out, "area.pmtiles");
+  await rm(map);
+  await mkdir(map);
+  await assert.rejects(build());
+  assert.deepEqual(await readdir(out), ["area.pmtiles"]);
+
+  await writeFile(join(out, "area.build.json"), "the old note");
+  await assert.rejects(build());
+  assert.deepEqual((await readdir(out)).sort(), ["area.build.json", "area.pmtiles"]);
+  assert.equal(await readFile(join(out, "area.build.json"), "utf8"), "the old note");
+});
+
+test("a new map and its note replace the old two", async (t) => {
+  const { out, build } = await setUp(t);
+  await writeFile(join(out, "area.build.json"), "the old note");
+  await build();
+  assert.deepEqual((await readdir(out)).sort(), ["area.build.json", "area.pmtiles"]);
+  const note = await readFile(join(out, "area.build.json"), "utf8");
+  assert.equal((JSON.parse(note) as { bytes: number }).bytes, await sizeOf(tinyMap));
+  assert.equal(await sizeOf(join(out, "area.pmtiles")), await sizeOf(tinyMap));
 });
 
 test("full that changed more than 20% stops, unless a person allows it", async (t) => {

@@ -8,7 +8,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
@@ -67,12 +67,11 @@ export interface BuildChoices {
 /** Builds one area. Any failed check throws and leaves what was in the folder alone. */
 export async function buildArea(choices: BuildChoices, tools: Tools): Promise<void> {
   const { name, area, out } = choices;
-  if (name === "full" && choices.liveBytes === undefined) {
-    throw new Error("Say how big the live file is, or that there is none.");
-  }
+  checkLiveBytes(choices);
   const date = choices.date ?? (await newestBuild(tools));
   await mkdir(out, { recursive: true });
   const fresh = join(out, "area.new.pmtiles");
+  const freshNote = join(out, "area.build.new.json");
   try {
     const cut = [`--bbox=${area.edges.join(",")}`, `--maxzoom=${String(area.maxZoom)}`];
     tools.log(await tools.pmtiles("extract", `${builds}/${date}.pmtiles`, fresh, ...cut));
@@ -94,12 +93,39 @@ export async function buildArea(choices: BuildChoices, tools: Tools): Promise<vo
       bytes,
       sha256: await sha256(fresh),
     };
-    await rename(fresh, join(out, "area.pmtiles"));
-    await writeFile(join(out, "area.build.json"), `${JSON.stringify(about, null, 2)}\n`);
+    await writeFile(freshNote, `${JSON.stringify(about, null, 2)}\n`);
+    await putInPlace(out, fresh, freshNote);
     tools.log(`Built ${name}: ${JSON.stringify(about)}`);
   } finally {
     await rm(fresh, { force: true });
+    await rm(freshNote, { force: true });
   }
+}
+
+/** The new map and its note go in together. If either can't, the old two stay. */
+async function putInPlace(out: string, fresh: string, freshNote: string): Promise<void> {
+  const note = join(out, "area.build.json");
+  const oldNote = join(out, "area.build.old.json");
+  const hadNote = (await readdir(out)).includes("area.build.json");
+  try {
+    if (hadNote) await copyFile(note, oldNote);
+    await rename(freshNote, note);
+    try {
+      await rename(fresh, join(out, "area.pmtiles"));
+    } catch (error) {
+      await (hadNote ? rename(oldNote, note) : rm(note));
+      throw error;
+    }
+  } finally {
+    await rm(oldNote, { force: true });
+  }
+}
+
+/** A size that can't be a file's would let any change through, so it stops the build before it starts. */
+function checkLiveBytes({ name, liveBytes }: BuildChoices): void {
+  if (liveBytes === "none" || (liveBytes === undefined && name === "tiny")) return;
+  if (Number.isSafeInteger(liveBytes) && Number(liveBytes) > 0) return;
+  throw new Error("Say how big the live file is, in whole bytes, or that there is none.");
 }
 
 /** Prints the default download's size at every zoom level, without downloading the map. */
@@ -249,7 +275,7 @@ async function main(): Promise<void> {
   }
   const live = values["live-bytes"];
   const liveBytes = live === undefined || live === "none" ? live : Number(live);
-  if ((name !== "full" && name !== "tiny") || !values.out || Number.isNaN(liveBytes)) {
+  if ((name !== "full" && name !== "tiny") || !values.out) {
     throw new Error("See the top of server/maps/build-area.ts for how to run it.");
   }
   await buildArea(
