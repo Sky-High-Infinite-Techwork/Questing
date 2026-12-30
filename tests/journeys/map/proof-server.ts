@@ -1,6 +1,7 @@
 // Tells app/journey/map-proof.tsx what to show and hears what the map says. It also serves one made-up map
 // picture, so the run can see what the phone keeps of it with no signal.
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { deflateSync } from "node:zlib";
@@ -73,6 +74,8 @@ export async function startProofServer(publicUrl: string) {
         { id: "orange", type: "raster", source: "orange", paint: { "raster-fade-duration": 0 } },
       ];
       send("application/json", JSON.stringify({ version: 8, sources, layers }));
+    } else if (url === "/journey/map-letters.pbf") {
+      send("application/x-protobuf", readFileSync(new URL("letters.pbf", import.meta.url)));
     } else if (kind === "map-tile") {
       tiles.push(url);
       send("image/png", tile);

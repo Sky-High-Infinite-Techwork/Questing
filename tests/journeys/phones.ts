@@ -75,7 +75,8 @@ export function twoFingersOnAndroid(devices: string): string {
   const [SLOT, X, Y, ID, PRESSURE] = [0x2f, 0x35, 0x36, 0x39, 0x3a];
   /** `where` gives finger 0 or 1 its place, as shares of the screen's width from the middle. */
   const move = (where: (side: -1 | 1, part: number) => readonly [number, number]) => {
-    const steps = 20;
+    // Few big steps: the map takes a slow spread or turn for a drag.
+    const steps = 6;
     for (let step = 0; step <= steps; step += 1) {
       for (const [finger, side] of [
         [0, -1],

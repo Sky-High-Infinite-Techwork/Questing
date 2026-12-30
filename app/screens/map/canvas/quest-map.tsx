@@ -1,5 +1,12 @@
 // The map itself. Only this folder imports the map library, so the rest of the app never depends on it.
-import { Camera, type CameraRef, Map, type MapRef, Marker } from "@maplibre/maplibre-react-native";
+import {
+  Camera,
+  type CameraRef,
+  Map,
+  type MapRef,
+  Marker,
+  ViewAnnotation,
+} from "@maplibre/maplibre-react-native";
 import {
   Component,
   type ReactElement,
@@ -30,6 +37,8 @@ interface Props {
   readonly onCantStart: () => void;
   /** TRIAL ONLY: lets fingers turn and tilt the map, to show that the run's fingers can. */
   readonly canTurn?: boolean;
+  /** Where the map is each time it comes to rest, and nothing while it moves. */
+  readonly onRest?: (view: MapView | undefined) => void;
   readonly children?: ReactNode;
   readonly ref?: Ref<QuestMapRef>;
 }
@@ -51,6 +60,7 @@ function StartingMap({
   onStarted,
   onCantStart,
   canTurn = false,
+  onRest,
   children,
   ref,
 }: Props) {
@@ -71,7 +81,8 @@ function StartingMap({
       camera.current?.easeTo({ center: [lng, lat], zoom, duration: ms, easing: "linear" });
     },
     look: async () => {
-      if (!map.current) throw new Error("The map isn't on the screen.");
+      // On Android the whole app stops when the library is asked this before the map is there.
+      if (!map.current || !hasStarted) throw new Error("The map hasn't started.");
       const [[lng, lat], zoom, turn, tilt] = await Promise.all([
         map.current.getCenter(),
         map.current.getZoom(),
@@ -96,6 +107,10 @@ function StartingMap({
         setHasStarted(true);
         onStarted?.();
       }}
+      onRegionWillChange={() => onRest?.(undefined)}
+      onRegionDidChange={({ nativeEvent: { center, zoom } }) =>
+        onRest?.({ lng: center[0], lat: center[1], zoom })
+      }
     >
       <Camera
         ref={camera}
@@ -111,17 +126,21 @@ export function OnMap({
   id,
   spot,
   onPress,
+  asPicture = false,
   children,
 }: {
+  /** TRIAL ONLY: the library's other way, which draws a still picture of the view on Android. */
+  readonly asPicture?: boolean;
   readonly id: string;
   readonly spot: MapSpot;
   readonly onPress?: () => void;
   readonly children: ReactElement;
 }) {
+  const Kind = asPicture ? ViewAnnotation : Marker;
   return (
-    <Marker id={id} lngLat={[spot.lng, spot.lat]} anchor="bottom" {...(onPress && { onPress })}>
+    <Kind id={id} lngLat={[spot.lng, spot.lat]} anchor="bottom" {...(onPress && { onPress })}>
       {children}
-    </Marker>
+    </Kind>
   );
 }
 

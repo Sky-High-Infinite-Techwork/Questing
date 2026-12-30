@@ -1,10 +1,11 @@
 // Only for the simulated phone run. It shows the map library with made-up pins, does the moves the run
 // asks for, and tells the run what the map says about itself. See tests/journeys/map/.
 import Constants from "expo-constants";
-import { File, Paths } from "expo-file-system";
+import { Directory, File, Paths } from "expo-file-system";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 
+import { DrawnPins, SpokenPins } from "../screens/map/canvas/drawn-pins";
 import type { MapView } from "../screens/map/canvas/places";
 import { OnMap, QuestMap, type QuestMapRef } from "../screens/map/canvas/quest-map";
 import type { MapSetup, ProofPin } from "./map-setup";
@@ -22,6 +23,26 @@ interface Ask {
 const launch = String(Date.now());
 const kept = new File(Paths.document, "journey-map.json");
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const letters = new Directory(Paths.document, "map-letters", "Letters");
+const icons = {
+  job: require("./pin-job.png") as number,
+  group: require("./pin-group.png") as number,
+};
+
+/** The pins' letters are a file on the phone, so they never wait for a signal. */
+async function keepLetters() {
+  const file = new File(letters, "0-255.pbf");
+  if (file.exists) return;
+  letters.create({ intermediates: true, idempotent: true });
+  const answer = await fetch(`${serverUrl}/journey/map-letters.pbf`);
+  await file.write(new Uint8Array(await answer.arrayBuffer()));
+}
+
+function withLetters({ mapStyle, kind }: MapSetup): MapSetup["mapStyle"] {
+  if (kind !== "drawn" || typeof mapStyle === "string") return mapStyle;
+  return { ...mapStyle, glyphs: `${letters.parentDirectory.uri}{fontstack}/{range}.pbf` };
+}
 
 export function keptMapSetup(): MapSetup | null {
   return kept.exists ? (JSON.parse(kept.textSync()) as MapSetup) : null;
@@ -41,6 +62,7 @@ export function MapProof() {
   const [isMoving, setIsMoving] = useState(false);
   const [opened, setOpened] = useState("nothing");
   const [state, setState] = useState("starting");
+  const [rest, setRest] = useState<MapView>();
   const map = useRef<QuestMapRef>(null);
   const said = useRef({ state, opened });
   useEffect(() => {
@@ -52,6 +74,7 @@ export function MapProof() {
     let done = 0;
     const doIt = async ({ show, moves }: Ask) => {
       if (show) {
+        if (show.kind === "drawn") await keepLetters();
         kept.writeSync(JSON.stringify(show));
         setState("starting");
         setSetup(show);
@@ -92,15 +115,17 @@ export function MapProof() {
   const open = useCallback((name: string) => {
     setOpened(name);
   }, []);
+  const drawn = setup?.kind === "drawn" ? setup.pins.map(toDrawn) : [];
   const words = `Map ${state}. Opened ${opened}.`;
   return (
     <View style={styles.screen}>
       {setup && state !== "can't start" && (
         <QuestMap
-          key={JSON.stringify([setup.mapStyle, setup.pins.length, setup.canTurn])}
+          key={JSON.stringify([setup.mapStyle, setup.pins.length, setup.canTurn, setup.kind])}
           ref={map}
           start={setup.start}
-          mapStyle={setup.mapStyle}
+          mapStyle={withLetters(setup)}
+          onRest={setRest}
           canTurn={setup.canTurn === true}
           onStarted={() => {
             setState("started");
@@ -109,10 +134,29 @@ export function MapProof() {
             setState("can't start");
           }}
         >
-          {setup.pins.map((pin) => (
-            <Pin key={pin.name} pin={pin} onOpen={open} />
-          ))}
+          {setup.kind === "drawn" ? (
+            <DrawnPins
+              pins={drawn}
+              icons={icons}
+              onOpen={(name) => {
+                open(`${name} by the map`);
+              }}
+            />
+          ) : (
+            setup.pins.map((pin) => (
+              <Pin key={pin.name} pin={pin} asPicture={setup.kind === "picture"} onOpen={open} />
+            ))
+          )}
         </QuestMap>
+      )}
+      {rest && (
+        <SpokenPins
+          pins={drawn}
+          view={rest}
+          onOpen={(name) => {
+            open(`${name} by its name`);
+          }}
+        />
       )}
       <View style={[styles.bar, isMoving && styles.moving]}>
         {/* It turns during both runs, with pins and with none, so the phone always has frames to count. */}
@@ -122,16 +166,21 @@ export function MapProof() {
   );
 }
 
+const toDrawn = ({ isBubble, ...pin }: ProofPin) => ({ ...pin, icon: isBubble ? "group" : "job" });
+
 const Pin = memo(function Pin({
   pin,
+  asPicture,
   onOpen,
 }: {
   readonly pin: ProofPin;
+  readonly asPicture: boolean;
   readonly onOpen: (name: string) => void;
 }) {
   return (
     <OnMap
       id={pin.name}
+      asPicture={asPicture}
       spot={pin}
       onPress={() => {
         onOpen(`${pin.name} by the map`);

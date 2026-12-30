@@ -4,7 +4,7 @@ on:
   push:
     branches: [claude/project-thread-7fatu0]
 concurrency:
-  group: map-trial
+  group: map-trial-${{ github.sha }}
   cancel-in-progress: true
 permissions:
   contents: read

@@ -107,36 +107,40 @@ export const journey: PhoneJourney = async (phone) => {
     phone.setReduceMotion(false);
     phone.openApp();
 
-    for (const shown of [[], pins]) {
-      const count = String(shown.length);
-      await check(`moving with ${count} pins`, async () => {
-        await server.show({ start: afton, mapStyle: style, pins: shown });
+    // On an iPhone a "picture" is the same thing as a "marker".
+    const isIphone = phone.frameReport() === "";
+    const others = isIphone ? [] : (["picture"] as const);
+    for (const kind of ["none", "marker", ...others, "drawn"] as const) {
+      await check(`moving, ${kind}`, async () => {
+        const pinsAndKind = kind === "none" ? { pins: [] } : { pins, kind };
+        await server.show({ start: afton, mapStyle: style, ...pinsAndKind });
         await started();
         await pause(3000);
-        await picture(`still-${count}`);
+        const stillBefore = tipDistances(await picture(`still-${kind}`));
         phone.frameReport();
-        const stop = await phone.film(inProof(`moves-${count}.mp4`));
+        const stop = await phone.film(inProof(`moves-${kind}.mp4`));
         await server.move(moves);
         const report = phone.frameReport();
         await stop();
-        const film = await readFilm(inProof(`moves-${count}.mp4`), points);
+        const film = await readFilm(inProof(`moves-${kind}.mp4`), points);
         const frames = /Total frames rendered: \d+/.exec(report)?.[0];
         const slowest = /90th percentile: \d+ms/.exec(report)?.[0];
-        const still = tipDistances(await picture(`after-${count}`));
+        const still = tipDistances(await picture(`after-${kind}`));
         return {
           ...film,
           frames,
           slowest,
-          still: still.length,
-          stillFarthest: Math.max(0, ...still),
+          stillBefore: [stillBefore.length, Math.max(0, ...stillBefore)],
+          still: [still.length, Math.max(0, ...still)],
         };
       });
+      if (kind !== "marker" && kind !== "drawn") continue;
+      await check(`spoken names and taps, ${kind}`, async () => {
+        await phone.taps("map/pins.yaml");
+        await pause(1500);
+        return server.said;
+      });
     }
-
-    await check("spoken names and taps", async () => {
-      await phone.taps("map/pins.yaml");
-      return server.said;
-    });
 
     for (const canTurn of [false, true]) {
       await check(`two fingers, ${canTurn ? "allowed to turn" : "as in the app"}`, async () => {
@@ -182,7 +186,7 @@ export const journey: PhoneJourney = async (phone) => {
       patches(frame, "tile").reduce((sum, { size }) => sum + size, 0) /
       (frame.width * frame.height);
     await check("no signal, with map pictures seen before", async () => {
-      await server.show({ start: afton, mapStyle: server.styleUrl, pins });
+      await server.show({ start: afton, mapStyle: server.styleUrl, pins: [] });
       await started();
       await pause(5000);
       const before = orangeIn(await picture("signal"));
@@ -199,7 +203,7 @@ export const journey: PhoneJourney = async (phone) => {
 
     await check("no signal, plain style", async () => {
       phone.openApp();
-      await server.show({ start: afton, mapStyle: style, pins });
+      await server.show({ start: afton, mapStyle: style, pins, kind: "drawn" });
       await started();
       phone.closeApp();
       await phone.cutSignal();

@@ -13,4 +13,6 @@ export interface MapSetup {
   readonly mapStyle: MapStyle | string;
   readonly pins: readonly ProofPin[];
   readonly canTurn?: boolean;
+  /** Our own views, still pictures of them, or pins the map draws. */
+  readonly kind?: "marker" | "picture" | "drawn";
 }
