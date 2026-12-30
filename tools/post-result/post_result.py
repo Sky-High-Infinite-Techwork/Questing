@@ -823,15 +823,13 @@ def field(body, name):
 
 
 def read_verdict(body):
-    """What a result says: "pass", "fail", "unclear", or None without a verdict line. Only the first verdict line counts.
-    A pass must be written exactly as the tool writes it, with nothing after it, so "pass or fail" is unclear.
-    A fail counts however it is written, like **Verdict:** Failed."""
-    m = re.search(r"^[ \t>*_`#+-]*verdict[ \t*_`]*:(.*)", body, re.I | re.M)
-    if not m:
-        return None
-    if re.match(r"[\W_]*fail", m.group(1), re.I):
+    """What a result says: "pass", "fail" or "unclear". The first line with the word "verdict" decides, whatever stands in
+    front of the word. A pass must be written exactly as the tool writes it, with nothing around it. A fail counts however
+    it is written, like "1. **Verdict:** Failed". Anything else is unclear, and so is no such line. An unclear one blocks."""
+    m = re.search(r"^.*?verdict(.*)", body, re.I | re.M)
+    if m and re.match(r"[\W_]*fail", m.group(1), re.I):
         return "fail"
-    return "pass" if re.fullmatch(r"Verdict:[ \t]*pass\s*", m.group()) else "unclear"
+    return "pass" if m and re.fullmatch(r"Verdict:[ \t]*pass\s*", m.group()) else "unclear"
 
 
 def whole_line(body, name):
@@ -941,7 +939,7 @@ def model_line(body):
     return whole_line(body, "Model")
 
 
-UNCLEAR = "its verdict is neither pass nor fail"
+UNCLEAR = "it says neither pass nor fail"
 
 
 def result_prefix(role, sha):
@@ -951,8 +949,6 @@ def result_prefix(role, sha):
 def why_incomplete(role, body):
     """Why this pass counts for nothing as it was posted. Empty when it is complete, and for a fail, which always blocks."""
     body = result_text(body)
-    if not read_verdict(body):
-        return "it shows no verdict"
     if read_verdict(body) == "unclear":
         return UNCLEAR
     if role in FINAL_ROLES and read_verdict(body) == "pass" and whole_line(body, "Final") != "yes":
@@ -1137,7 +1133,7 @@ def read_comments(repo, pr, sha, token, known=None):
     for c in comments:
         body = c.get("body") or ""
         verdict = read_verdict(result_text(body))
-        results += [(old, "%s %s by %s" % (role, verdict or "result", field(body, "Seat")), verdict in ("fail", "unclear"))
+        results += [(old, "%s %s by %s" % (role, verdict, field(body, "Seat")), verdict in ("fail", "unclear"))
                     for _, role, old in RESULT_MARK.findall(body) if role in CHECK_ROLES and old != sha]
     older = list(dict.fromkeys(old for old, _, _ in results))
     new = [old for old in older if old not in known]

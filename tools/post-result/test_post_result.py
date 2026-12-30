@@ -802,9 +802,10 @@ class Tests(unittest.TestCase):
 
     def test_what_a_pass_hides_in_a_comment_does_not_count(self):
         """Posted without the script. Every line a pass rests on must be one that people can see."""
-        why = {"Final: yes": "it is not marked final", "Verdict: pass": "it shows no verdict"}
+        why = {"Final: yes": "- %s: needs 1 pass, has 0; the pass by dot does not count, because it is not marked final\n",
+               "Verdict: pass": "- %s: the result by dot can't be read, because it says neither pass nor fail."}
         for role in pr.GATE_ROLES:
-            for line, reason in why.items():
+            for line, said in why.items():
                 for hidden in ("<!--\n%s\n-->", "<!-- note\r\n%s\r\n-->", "<!-- note\n%s\n--> "):
                     for shown in ("", line.split(":")[0] + ": no\n") if line == "Final: yes" else ("",):
                         with self.subTest(role, line=line, hidden=hidden, shown=shown):
@@ -814,8 +815,7 @@ class Tests(unittest.TestCase):
                             self.assertEqual(pr.results_for(cs, role, HEAD), [])
                             code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
                             self.assertEqual(code, 1)
-                            self.assertIn("- %s: needs 1 pass, has 0; the pass by dot does not count, because %s\n"
-                                          % (role, reason), out)
+                            self.assertIn(said % role, out)
 
     def test_a_fail_blocks_even_when_hidden(self):
         whole = result_comment(1, "critic", HEAD, "dot", "gpt", "fail")
@@ -1878,7 +1878,10 @@ class Tests(unittest.TestCase):
                            ("Verdict: passed", "unclear"), ("**Verdict:** pass", "unclear"), ("Verdict: blocked", "unclear"),
                            ("Verdict:", "unclear"), ("Verdict: pass/fail", "unclear"), ("Verdict: pass or fail", "unclear"),
                            ("Verdict: pass pending fixes", "unclear"), ("Verdict: PASS", "unclear"), ("Verdict:\npass", "unclear"),
-                           ("Verdict: pass \r\nHead: x", "pass"), ("no line", None),
+                           ("Verdict: pass \r\nHead: x", "pass"), ("no line", "unclear"), ("", "unclear"),
+                           ("1. Verdict: fail", "fail"), ("1) **Verdict:** Failed", "fail"), ("a. Verdict: fail", "fail"),
+                           ("| Verdict | fail |", "fail"), ("\u2022 Verdict \u2013 fail", "fail"), ("My verdict: fail", "fail"),
+                           ("1. Verdict: pass", "unclear"), ("1) Verdict: blocked", "unclear"),
                            ("Verdict: pass\nNotes: the old one said\nVerdict: fail", "pass"),
                            ("**Verdict:** pass\nVerdict: fail", "unclear")):
             self.assertEqual(pr.read_verdict(text), said, text)
@@ -1896,8 +1899,16 @@ class Tests(unittest.TestCase):
                 self.assertEqual(code, 1, line)
                 self.assertIn("critic: the result by gpt can't be read", out)
                 self.assertNotIn("the pass by gpt", out, "it is not called a pass")
+            for line in ("1. Verdict: fail", "1) Verdict: failed", "a. Verdict: fail", "| Verdict | fail |", "Final verdict: fail"):
+                code, out, _ = gate(line, base=base)
+                self.assertEqual(code, 1, line)
+                self.assertIn("critic: fail by gpt", out)
+            for line in ("1. Verdict: blocked", "1) Verdict: blocked", "1. Verdict: pass", "Result: rejected", ""):
+                code, out, _ = gate(line, base=base)
+                self.assertEqual(code, 1, line)
+                self.assertIn("critic: the result by gpt can't be read", out)
             self.assertNotIn("can't be read", gate("Verdict: pass", base=base)[1])
-        self.assertEqual(gate("Verdict: pass", base="section/posting")[0], 0)
+            self.assertEqual(gate("Verdict: pass", base=base)[0], 0, "every other role is filled")
 
     def test_final_must_be_an_exact_yes(self):
         body = result_comment(1, "critic", HEAD, "gpt", "gpt", "pass")["body"]
