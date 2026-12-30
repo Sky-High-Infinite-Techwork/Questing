@@ -310,8 +310,9 @@ class WhatStillCounts(unittest.TestCase):
             return ran
         for word in ("init", "fetch", "rev-list", "merge-tree", "diff"):
             with self.subTest(word), mock.patch.object(pr.subprocess, "run", breaks(word)):
-                why = "git %s failed: fatal: broken %s" % (word, word)
+                why = "git %s failed with code 128" % word
                 out = self.starts_over(why)
+                self.assertNotIn("broken", out)  # git's own words can hold a login
                 self.assertIn("- could not tell whether the reviews of %s still count (%s)" % (self.repo.reviewed[:8], why), out)
         for error in (FileNotFoundError("git"), subprocess.TimeoutExpired("git", 60)):
             def fails(args, error=error, **kw):
@@ -343,7 +344,11 @@ class WhatStillCounts(unittest.TestCase):
             "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "XDG_CONFIG_HOME")}
         home = os.path.join(self.repo.root, "home")
         os.makedirs(home)
-        internet = {"HTTPS_PROXY": "http://proxy.invalid:1", "GIT_SSL_CAINFO": "/made-up-ca"}
+        trusted = os.path.join(self.repo.root, "ca.crt")
+        with open(trusted, "w", encoding="utf-8") as f:
+            f.write("made up")
+        os.chmod(trusted, 0o644)
+        internet = {"HTTPS_PROXY": "http://proxy.invalid:1", "GIT_SSL_CAINFO": trusted}
         real, seen = subprocess.run, []
 
         def ran(args, **kw):

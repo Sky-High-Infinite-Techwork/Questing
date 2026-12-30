@@ -333,7 +333,13 @@ class LeaseTests(Base):
 
         def asked_again(fake):
             fake.comments.append(ask(900))
-        for change in (new_head, paused, built_it, leased, checked, asked_again):
+
+        def taken(fake):
+            fake.comments.append(t.lease_comment(900, "critic", t.HEAD, "grok", "grok"))
+
+        def done(fake):
+            fake.comments.append(t.result_comment(900, "critic", t.HEAD, "grok", "grok", "pass"))
+        for change in (new_head, paused, built_it, leased, checked, asked_again, taken, done):
             with self.subTest(change.__name__):
                 fake = GitHub(comments=[ask(1)])
                 self.git_answers(BAD)
@@ -348,8 +354,95 @@ class LeaseTests(Base):
                 self.assertIn("show your seat as out", err)
                 self.assertEqual(fake.body != before, change is built_it)
 
+    def test_nothing_is_written_when_the_line_is_not_needed(self):
+        grok = t.lease_comment(2, "critic", t.HEAD, "grok", "grok")
+        passed = t.result_comment(2, "critic", t.HEAD, "grok", "grok", "pass")
+        failed = t.result_comment(2, "critic", t.HEAD, "grok", "grok", "fail")
+        third = t.lease_comment(3, "critic", t.HEAD, "duet-9", "claude")
+        for name, writes, found in (
+                ("paused", False, {"paused_issues": [7]}), ("new head", False, {"head": "c" * 40}), ("closed", False, {"state": "closed"}),
+                ("held", False, {"comments": [grok]}), ("done", False, {"comments": [passed]}),
+                ("the second place is free", True, {"comments": [grok], "files": RISKY}),
+                ("the second place is free, one done", True, {"comments": [passed], "files": RISKY}),
+                ("both places are held", False, {"comments": [grok, third], "files": RISKY}),
+                ("a fail blocks this head", False, {"comments": [failed], "files": RISKY})):
+            with self.subTest(name):
+                fake = GitHub(**dict({k: v for k, v in found.items() if k in ("comments", "files")}))
+                fake.comments = [ask(1)] + fake.comments
+                for part in ("paused_issues", "head", "state"):
+                    if part in found:
+                        setattr(fake, part, found[part])
+                fake.answer = mock.Mock(side_effect=fake.answer)
+                self.git_answers(BAD)
+                code, _, err = self.run_tool(fake, *NetworkTests.WITH_PR)
+                self.assertEqual((code, fake.answer.call_count, len(fake.posted)), (1, writes, writes))
+                self.assertIn("show your seat as out", err)
+
+    def test_a_finished_role_does_not_hold_up_the_others(self):
+        for verdict in ("pass", "fail"):
+            with self.subTest(verdict):
+                done = t.result_comment(3, "critic", t.HEAD, "grok", "grok", verdict)
+                fake = GitHub(comments=[ask(1), ask(2, roles=("shield",)), done])
+                self.git_answers(BAD)
+                self.run_tool(fake, *NetworkTests.WITH_PR)
+                self.assertEqual([re.search(r"ask=(\d+)", c["body"]).group(1) for c in fake.notes()], ["2"])
+
+    def test_a_builder_says_nothing(self):
+        fake = GitHub(comments=[ask(1)], body="Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-5\nRisky: no")
+        self.git_answers(BAD)
+        _, _, err = self.run_tool(fake, *NetworkTests.WITH_PR)
+        self.assertIn("could not be posted on the PR: Seat dot", err)
+        self.assertEqual((fake.posted, fake.claims), ([], {}))
+
+    def test_an_answer_without_a_number_may_still_be_a_line(self):
+        for answer in (None, [], {}, {"id": None}, {"id": "7"}, {"id": True}, {"id": 0}):
+            with self.subTest(answer=answer):
+                fake = GitHub(comments=[ask(1)])
+
+                def api(method, path, token, body=None):
+                    said = fake(method, path, token, body)
+                    return answer if path.endswith("/issues/24/comments") and method == "POST" else said
+                api.answer = fake.answer
+                self.git_answers(BAD)
+                code, _, err = self.lease(api)
+                self.assertEqual((code, len(fake.posted), list(fake.claims)), (1, 1, [1]))
+                self.assertIn("may have gone through", err)
+                self.assertIn("show your seat as out", err)
+                fake.now += timedelta(minutes=pr.CLAIM_MINUTES)
+                self.lease(api)
+                self.assertEqual(len(fake.posted), 1)  # the next session finds the line
+
+    def test_the_seat_hears_it_is_out_whatever_github_answers(self):
+        fake = GitHub(comments=[ask(1)])
+        fake.answer = lambda *_: (201, {"id": "x"}, None)
+        self.git_answers(BAD)
+        self.assertIn("show your seat as out", self.lease(fake)[2])
+        with mock.patch.object(pr, "list_comments", side_effect=KeyError("id")):
+            self.assertIn("show your seat as out", self.run_tool(fake, *NetworkTests.WITH_PR)[2])
+        self.assertEqual(fake.posted, [])
+
+    def test_in_the_same_second_the_number_says_what_came_first(self):
+        now = t.now_iso()
+        self.git_answers(BAD)
+        fake = GitHub(comments=[dict(ask(1), created_at=now)])
+        self.lease(fake)
+        fake.comments[-1]["created_at"] = now
+
+        def asks(role="critic"):
+            return wake.Asks(fake.comments, "dot", t.HEAD, {"number": 24, "labels": []},
+                             wake.Work(fake.comments, "dot", t.HEAD), role)
+        self.assertTrue(asks().declined)
+        fake.comments.append(dict(ask(5000), created_at=now))
+        self.assertEqual((asks().declined, asks().count), (False, 2))
+        fake.comments.append(dict(t.lease_comment(5001, "critic", t.HEAD, "dot", "gpt"), created_at=now))
+        self.assertEqual(asks().count, 0)
+        fake.comments.append(dict(ask(5002), created_at=now))
+        self.assertEqual(asks().count, 1)
+
     def test_a_check_that_can_not_finish_gives_no_lease_and_no_line(self):
-        for said, code, out in ((RESET, 128, ""), ("", 0, ""), ("", 0, "nothing useful"), ("fatal: bad", 128, MAIN)):
+        for said, code, out in ((RESET, 128, ""), ("", 0, ""), ("", 0, "nothing useful"), ("fatal: bad", 128, MAIN),
+                                ("", 0, "d" + MAIN), ("", 0, MAIN[1:]), ("", 0, "junk\n" + MAIN), ("", 0, MAIN + "junk"),
+                                ("", 0, MAIN.replace("main", "main2")), ("", 0, MAIN.replace("refs/", "refs/heads/x/refs/"))):
             with self.subTest(said=said, out=out):
                 fake = GitHub(comments=[ask(1)])
                 self.git_answers(said, code, out)
@@ -429,6 +522,13 @@ class GitTests(Base):
                 with self.assertRaises(pr.Unfinished):
                     pr.check_git_trust("a/b")
 
+    def test_a_good_answer_in_every_shape(self):
+        other = MAIN.replace("refs/", "refs/heads/x/refs/")
+        for said in (MAIN, "e" * 24 + MAIN, other + MAIN, MAIN + other):
+            with self.subTest(said):
+                self.git_answers("", 0, said)
+                pr.check_git_trust("a/b")
+
     def test_one_slip_is_forgiven(self):
         git = self.git_answers("")
         git.side_effect = [subprocess.CompletedProcess([], 128, b"", BAD.encode()), subprocess.CompletedProcess([], 0, MAIN.encode(), b"")]
@@ -448,11 +548,18 @@ class RealGitTests(Base):
 
     def setUp(self):
         super().setUp()
-        self.config = os.path.join(self.root, "config")
-        patch = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": self.config})
+        self.config, self.seen = os.path.join(self.root, "config"), os.path.join(self.root, "seen")
+        # Git finds the settings for the whole computer by itself. This one stands in the way, and writes down all it was given.
+        git = os.path.join(self.root, "bin", "git")
+        os.mkdir(os.path.dirname(git))
+        with open(git, "w", encoding="utf-8") as fh:
+            fh.write('#!/bin/sh\n{ echo "RUN $*"; env; } >> "%s"\nGIT_CONFIG_SYSTEM="%s" exec "%s" "$@"\n'
+                     % (self.seen, self.config, shutil.which("git")))
+        os.chmod(git, 0o755)
+        patch = mock.patch.dict(os.environ, {"PATH": os.path.dirname(git) + os.pathsep + os.environ["PATH"]})
         patch.start()
         self.addCleanup(patch.stop)
-        for name in ("GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"):
+        for name in pr.TRUST_NEEDS:
             os.environ.pop(name, None)  # the patch puts them back
 
     def settings(self, *pairs):
@@ -467,11 +574,44 @@ class RealGitTests(Base):
         with mock.patch.dict(os.environ, {"GIT_SSL_NO_VERIFY": "1"}), self.assertRaises(pr.NoTrust):
             pr.check_git_trust("a/b")
 
-    def test_a_setting_that_is_no_full_path_or_known_name_is_left_out(self):
+    def test_a_setting_that_is_no_trusted_path_or_known_name_is_left_out(self):
         self.settings(("http.sslCAInfo", "ca.crt"), ("http.sslCAPath", "../certs"), ("http.sslBackend", "x\ny"))
         self.assertEqual(pr.trust_settings(self.root), [])
-        self.settings(("http.sslCAInfo", "/etc/ca.crt"), ("http.sslBackend", "GnuTLS"))
-        self.assertEqual(pr.trust_settings(self.root), ["http.sslCAInfo=/etc/ca.crt", "http.sslBackend=GnuTLS"])
+        self.settings(("http.sslCAInfo", self.config), ("http.sslBackend", "GnuTLS"))
+        self.assertEqual(pr.trust_settings(self.root), ["http.sslCAInfo=" + self.config, "http.sslBackend=GnuTLS"])
+
+    def test_only_a_list_that_nobody_else_can_change_is_trusted(self):
+        good, repo = os.path.join(self.root, "ca.crt"), os.path.join(self.root, "repo")
+        os.makedirs(os.path.join(repo, ".git"))
+        os.mkdir(os.path.join(repo, "certs"))
+        inside, link = os.path.join(repo, "certs", "ca.crt"), os.path.join(self.root, "link")
+        for path in (good, inside):
+            with open(path, "w", encoding="utf-8"):
+                pass
+            os.chmod(path, 0o644)
+        os.symlink(inside, link)
+        self.assertTrue(pr.trusted_path(good))
+        self.assertTrue(pr.trusted_path(os.path.dirname(good)))
+        for path in ("", "ca.crt", good + ".gone", good + "\0", inside, os.path.dirname(inside), link):
+            with self.subTest(path):
+                self.assertFalse(pr.trusted_path(path))
+        for owner, trusted in ((0, True), (500, True), (501, False)):
+            with self.subTest(owner=owner), mock.patch.object(os, "geteuid", lambda: 500), mock.patch.object(
+                    os, "stat", lambda _: mock.Mock(st_uid=owner, st_mode=0o100644)):
+                self.assertEqual(pr.trusted_path(good), trusted)
+        for mode in (0o664, 0o646):
+            os.chmod(good, mode)
+            self.assertFalse(pr.trusted_path(good))
+
+    def test_settings_of_a_user_or_the_environment_choose_nobody_to_trust(self):
+        cert, own = os.path.join(self.root, "ca.crt"), os.path.join(self.root, ".gitconfig")
+        shutil.copy(__file__, cert)
+        subprocess.run(["git", "config", "--file", own, "http.sslCAInfo", cert], check=True)
+        repo = os.path.join(self.root, "own.git")
+        subprocess.run(["git", "init", "--quiet", "--bare", repo], check=True)
+        subprocess.run(["git", "config", "--file", os.path.join(repo, "config"), "http.sslCAInfo", cert], check=True)
+        with mock.patch.dict(os.environ, {"HOME": self.root, "XDG_CONFIG_HOME": self.root, "GIT_CONFIG_GLOBAL": own}):
+            self.assertEqual(pr.trust_settings(repo), [])
 
     def test_the_certificates_this_computer_chose_are_used(self):
         address = self.untrusted_server()
@@ -487,24 +627,24 @@ class RealGitTests(Base):
                     pr.check_git_trust("a/b")
 
     def test_no_login_and_no_setting_from_the_environment_reaches_git(self):
-        seen = os.path.join(self.root, "seen")
-        fake_git = os.path.join(self.root, "bin", "git")
-        os.mkdir(os.path.dirname(fake_git))
-        with open(fake_git, "w", encoding="utf-8") as fh:
-            fh.write('#!/bin/sh\n{ echo "RUN $*"; env; } >> "%s"\ncase "$*" in *ls-remote*) printf "%s\\trefs/heads/main\\n";; '
-                     '*) exec "%s" "$@";; esac\n' % (seen, "d" * 40, shutil.which("git")))
-        os.chmod(fake_git, 0o755)
+        self.put(HISTORY_URL=os.path.join(self.root, "%s.git"))
         self.settings(("http.extraHeader", "Authorization: Basic hunter2"), ("credential.helper", "!echo hunter2"))
         secret = {name: "hunter2" for name in ("GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "CHECKS_READ_TOKEN")}
-        secret.update(PATH=os.path.dirname(fake_git) + os.pathsep + os.environ["PATH"], GIT_CONFIG_COUNT="1",
-                      GIT_CONFIG_KEY_0="http.sslCAInfo", GIT_CONFIG_VALUE_0="/hunter2", GIT_SSL_CAINFO="hunter2.crt",
-                      GIT_CONFIG_PARAMETERS="'http.sslcapath'='/hunter2'", GIT_DIR="/hunter2")
-        with mock.patch.dict(os.environ, secret):
-            pr.check_git_trust("a/b")
-        with open(seen, encoding="utf-8") as fh:
-            found = fh.read()
-        self.assertEqual(found.count("RUN "), len(pr.TRUST_SETTINGS) + 1)  # each run of git was looked at
-        self.assertNotIn("hunter2", found)
+        secret.update({name: "http://me:hunter2@proxy.test:1" for name in pr.FETCH_NEEDS})
+        secret.update(https_proxy="http://proxy.test:1", GIT_CONFIG_GLOBAL="/hunter2", GIT_CONFIG_SYSTEM="/hunter2",
+                      GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.sslCAInfo", GIT_CONFIG_VALUE_0="/hunter2",
+                      GIT_SSL_CAINFO="hunter2.crt", GIT_CONFIG_PARAMETERS="'http.sslcapath'='/hunter2'", GIT_DIR="/hunter2")
+        for look, error, others, downloads in ((lambda: pr.check_git_trust("a/b"), pr.Unfinished, 0, 1),
+                                               (lambda: pr.History("a/b", t.HEAD), pr.NoHistory, 1, pr.FETCH_TRIES)):
+            os.remove(self.seen)
+            with self.subTest(error.__name__), mock.patch.dict(os.environ, secret), self.assertRaises(error) as caught:
+                look()
+            self.assertNotIn(self.root, str(caught.exception))  # git names the folder, so this shows it isn't quoted
+            with open(self.seen, encoding="utf-8") as fh:
+                found = fh.read()
+            self.assertEqual(found.count("RUN "), others + downloads * (len(pr.TRUST_SETTINGS) + 1))  # each run was looked at
+            self.assertEqual(found.count("https_proxy=http://proxy.test:1"), downloads)
+            self.assertNotIn("hunter2", found)
 
 
 class ApiTests(Base):
@@ -584,6 +724,15 @@ class NetworkTests(Base):
         self.git_works()
         self.assertEqual(self.run_tool(fake, *self.WITH_PR)[0], 0)
         self.assertEqual(len(fake.posted), 2)
+
+    def test_a_dry_run_writes_nothing(self):
+        fake = GitHub(comments=[ask(1)])
+        fake.answer = mock.Mock(side_effect=AssertionError("a claim"))
+        self.git_answers(BAD)
+        code, out, err = self.run_tool(fake, *self.WITH_PR, "--dry-run")
+        self.assertEqual((code, fake.posted), (1, []))
+        self.assertIn("Nothing was posted", out)
+        self.assertIn("show your seat as out", err)
 
     def test_with_a_pr_it_needs_to_know_who_asks(self):
         for gone in ("--sha", "--seat", "--provider"):

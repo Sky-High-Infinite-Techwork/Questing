@@ -133,6 +133,13 @@ def asked_for(body):
     return re.split(r", | and ", found.group(1)) if found else []
 
 
+def posted_at(comment):
+    """(time, number) of a comment, to tell which came first, or None without a time. GitHub's times are whole seconds, so
+    in one second the number decides."""
+    at = pr.parse_time(comment.get("created_at"))
+    return at and (at, comment.get("id") or 0)
+
+
 class Asks:
     """This tool's asks to the seat on this head that led to no lease or result. at: the newest, None if there is none.
     count: how many. declined: the seat only answered the newest with a comment. waiting: too soon to ask again.
@@ -146,35 +153,36 @@ class Asks:
     def __init__(self, comments, seat, sha, pull, work=None, role=None):
         last = work.last if work else None
         answered_at = work.last_for.get(role) if work and role else last
-        found = [(pr.parse_time(c.get("created_at")), c) for c in tool_asks(comments, seat, sha, pull.get("number"))
+        found = [(posted_at(c), c) for c in tool_asks(comments, seat, sha, pull.get("number"))
                  if role is None or role in asked_for(c["body"])]
         found = [(at, c) for at, c in found if at and not (answered_at and at <= answered_at)]
         self.at, self.count, self.declined, self.waiting, self.unlabelled = None, len(found), False, False, None
         if not found:
             return
-        self.at, newest = max(found, key=lambda each: each[0])
+        asked_at, newest = max(found, key=lambda each: each[0])
+        self.at = asked_at[0]
         tag = re.compile(r"\[%s(-\d+)?\]" % re.escape(seat), re.I)
         # A line about a broken connection says which ask it answers. Any other comment answers the newest one before it.
-        replies = [pr.parse_time(c.get("created_at")) for c in comments if tag.match(c.get("body") or "")
+        replies = [posted_at(c) for c in comments if tag.match(c.get("body") or "")
                    and ("<!-- questing-no-connection " not in c["body"] or pr.answers_ask(c, seat, sha, newest.get("id")))]
-        replies = [t for t in replies if t and t > self.at]
+        replies = [t for t in replies if t and t > asked_at]
         self.declined = bool(replies)
         if SEATS[seat]["wake"] == "label" and not self.declined and not label_is_on(pull, seat) and not (
-                last and last > self.at):  # it did something since, so the ask started it and the label came off after
+                last and last > asked_at):  # it did something since, so the ask started it and the label came off after
             self.unlabelled = newest
             return
         # Another run of the seat can still take the lease a minute after one run declined.
         self.waiting = minutes_since(self.at) < LOST_MINUTES and not (
-            replies and minutes_since(max(replies)) >= START_MINUTES)
+            replies and minutes_since(max(replies)[0]) >= START_MINUTES)
 
 
 class Work:
     """What a seat did on this head. taken: each role it has, with what shows it, a live lease or a result.
-    last: its newest lease or result, dead or not. last_for: the same for each role. going: it is still
-    working, so nobody should wake it again."""
+    last: when its newest lease or result was posted, dead or not, as posted_at gives it. last_for: the same for each role.
+    going: it is still working, so nobody should wake it again."""
 
     def __init__(self, comments, seat, sha):
-        posted = {c["id"]: pr.parse_time(c.get("created_at")) for c in comments}
+        posted = {c["id"]: posted_at(c) for c in comments}
         self.taken, self.going, self.last_for = {}, False, {}
 
         def mine(items):
@@ -191,7 +199,7 @@ class Work:
                 self.last_for[role] = max(times)
         self.last = max(self.last_for.values(), default=None)
         # Just after a lease or a result it may be about to take its next role.
-        self.going = self.going or bool(self.last and minutes_since(self.last) < START_MINUTES)
+        self.going = self.going or bool(self.last and minutes_since(self.last[0]) < START_MINUTES)
 
 
 def minutes_since(at):

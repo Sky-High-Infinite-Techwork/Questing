@@ -46,17 +46,16 @@ GIT_SECONDS, FETCH_TRIES, FETCH_WAIT = 60, 2, 3
 # only broke off, or a check that could not be finished, says something else.
 UNTRUSTED = re.compile(r"certificate problem|certificate verif|server verification failed|certificate file"
                        r"|certificate subject name|peer certificate|CA cert|SEC_E_UNTRUSTED_ROOT|SEC_E_WRONG_PRINCIPAL|SEC_E_CERT_|CERT_TRUST_IS_(?!OFFLINE)", re.I)
-# Where git's own settings say who to trust, and the only values that are passed on: a full path, or one of these.
+# Where the computer's own git settings say who to trust, and the only values that are passed on: a trusted path, or one
+# of these.
 TRUST_SETTINGS = ("http.sslCAInfo", "http.sslCAPath", "http.sslBackend")
 TLS_BACKENDS = ("openssl", "gnutls", "schannel", "secure-transport", "mbedtls", "wolfssl", "rustls")
 # All that git gets from this computer: where programs are, and how to reach the internet. Never a login. A name that
 # isn't here stays out, so a new kind of login can't slip through.
 GIT_NEEDS = ("PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")
 FETCH_NEEDS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
-# Who to trust, also for a download. Only a full path counts, so it can't name a file in the folder that is checked out.
+# Who to trust, also for a download. See trusted_path for which paths count.
 TRUST_NEEDS = ("GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE")
-CONFIG_NEEDS = ("HOME", "XDG_CONFIG_HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "PROGRAMDATA",
-                "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")  # where git's settings files are
 ROLES = ("orchestrator", "builder", "critic", "shield", "probe", "compliance",
          "plan-check", "phone-check", "fix-round", "incident-note", "feature-video")
 PROVIDERS = ("claude", "gpt", "grok", "human", "openrouter")
@@ -1045,17 +1044,58 @@ class NoHistory(Exception):
     """The history or a diff could not be read in full. The message says why."""
 
 
-def plain_git(folder, *args, fetching=False, settings=()):
+def trusted_path(path):
+    """Whether this can be the computer's own list of who to trust: a full path to something that is really there, that only
+    the computer or this user can change, and that did not come along with a repo."""
+    if not os.path.isabs(path):
+        return False
+    try:
+        path = os.path.realpath(path)
+        about = os.stat(path)
+    except (OSError, ValueError):
+        return False
+    if hasattr(os, "geteuid") and (about.st_uid not in (0, os.geteuid()) or about.st_mode & 0o022):
+        return False
+    while os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+        if os.path.lexists(os.path.join(path, ".git")):
+            return False
+    return True
+
+
+def trust_settings(folder):
+    """Who this computer's git trusts, from the settings its owner made for everybody on it. Settings of a user, a repo or
+    the environment don't count, and nothing else in the file is used: not a login, not another address for GitHub, and
+    not a certificate check that is turned off."""
+    env = {name: os.environ[name] for name in GIT_NEEDS + ("PROGRAMDATA",) if name in os.environ}
+    env["HOME"] = folder
+    found = []
+    for name in TRUST_SETTINGS:
+        is_path = name != "http.sslBackend"
+        ran = subprocess.run(["git", "--git-dir", folder, "config", "--system"] + ["--type=path"] * is_path
+                             + ["--get-urlmatch", name, "https://github.com"],
+                             cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_SECONDS)
+        value = os.fsdecode(ran.stdout).rstrip("\n")
+        if ran.returncode == 0 and (trusted_path(value) if is_path else value.lower() in TLS_BACKENDS):
+            found.append("%s=%s" % (name, value))
+    return found
+
+
+def plain_git(folder, *args, fetching=False):
     """Run git with this throwaway folder as its copy and its home, and with no login and no settings of this computer."""
     # The history is public, so git needs no login. Its home is the throwaway folder, which holds no saved login.
     # Leaving HOME out isn't enough: git's download part then looks up the real home itself and reads its .netrc.
     needs = GIT_NEEDS + (FETCH_NEEDS if fetching else ())
     env = {name: os.environ[name] for name in needs if name in os.environ}
-    env.update((name, os.environ[name]) for name in TRUST_NEEDS if fetching and os.path.isabs(os.environ.get(name, "")))
+    for name in FETCH_NEEDS:
+        if "@" in env.get(name, ""):  # a proxy address with a login in it
+            del env[name]
+    env.update((name, os.environ[name]) for name in TRUST_NEEDS if fetching and trusted_path(os.environ.get(name, "")))
     # Settings on this computer must not change a merge, a diff or where the history comes from.
     env.update(HOME=folder, GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
                GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
-    chosen = [part for setting in ("core.attributesFile=" + os.devnull,) + tuple(settings) for part in ("-c", setting)]
+    settings = ["core.attributesFile=" + os.devnull] + (trust_settings(folder) if fetching else [])
+    chosen = [part for setting in settings for part in ("-c", setting)]
     return subprocess.run(["git"] + chosen + ["--git-dir", folder] + list(args), env=env, stdin=subprocess.DEVNULL,
                           capture_output=True, timeout=GIT_SECONDS)
 
@@ -1096,8 +1136,8 @@ class History:
         except (OSError, subprocess.SubprocessError) as err:
             raise NoHistory("git could not run (%s)" % type(err).__name__) from err
         if ran.returncode not in answers:
-            said = (ran.stderr.decode("utf-8", "replace").strip().splitlines() or ["no reason given"])[0]
-            raise NoHistory("git %s failed: %s" % (args[0], said[:160]))
+            # What git said is not passed on, because it can hold a login.
+            raise NoHistory("git %s failed with code %d" % (args[0], ran.returncode))
         return ran.stdout if answers == (0,) else (ran.returncode, ran.stdout)
 
     def fetch(self, url):
@@ -1272,7 +1312,11 @@ def build_result(role, sha, seat, provider, verdict, notes, pr, model=None, fina
 
 def post_comment(repo, pr, token, body):
     created = api("POST", "/repos/%s/issues/%d/comments" % (repo, pr), token, {"body": body})
-    return created["id"]
+    number = created.get("id") if isinstance(created, dict) else None
+    if type(number) is not int or number < 1:
+        raise Refused("GitHub's answer to the comment could not be read. The post may have gone through. "
+                      "Check the PR before you retry.")
+    return number
 
 
 def slots(a, risky):
@@ -1446,21 +1490,16 @@ def review_slots(a, comments, builders, risky, posting=False):
     return active, 1
 
 
-def trust_settings(folder):
-    """Who this computer's git trusts, from its own settings files. Nothing else in them is used: not a login, not another
-    address for GitHub, and not a certificate check that is turned off. Git runs from the empty folder and with a short
-    list of the environment, so a repo's own settings and settings in the environment don't count."""
-    env = {name: os.environ[name] for name in GIT_NEEDS + CONFIG_NEEDS if name in os.environ}
-    found = []
-    for name in TRUST_SETTINGS:
-        is_path = name != "http.sslBackend"
-        ran = subprocess.run(["git", "--git-dir", folder, "config"] + ["--type=path"] * is_path
-                             + ["--get-urlmatch", name, "https://github.com"],
-                             cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_SECONDS)
-        value = os.fsdecode(ran.stdout).rstrip("\n")
-        if ran.returncode == 0 and (os.path.isabs(value) if is_path else value.lower() in TLS_BACKENDS):
-            found.append("%s=%s" % (name, value))
-    return found
+def places_for(a, comments, builders, risky, into_main):
+    """review_slots, for a seat that wants a lease. Where one result fills the only place, it does so after its lease is
+    over too. Bringing main in ends every lease."""
+    one_place = into_main and a.role in CHECK_ROLES and not (risky and a.role in GATE_ROLES)
+    return review_slots(a, comments, builders, risky, posting=one_place)
+
+
+# What `git ls-remote <repo> refs/heads/main` prints. A branch whose name ends the same way gets a line of its own.
+MAIN_IS = re.compile(rb"(?:%(line)s\S+/refs/heads/main\n)*%(line)srefs/heads/main\n(?:%(line)s\S+/refs/heads/main\n)*"
+                     % {b"line": rb"(?:[0-9a-f]{40}|[0-9a-f]{64})\t"})
 
 
 def check_git_trust(repo):
@@ -1470,11 +1509,10 @@ def check_git_trust(repo):
     for left in reversed(range(FETCH_TRIES)):
         try:
             with tempfile.TemporaryDirectory() as folder:
-                ran = plain_git(folder, "ls-remote", HISTORY_URL % repo, "refs/heads/main", fetching=True,
-                                settings=trust_settings(folder))
+                ran = plain_git(folder, "ls-remote", HISTORY_URL % repo, "refs/heads/main", fetching=True)
         except (OSError, subprocess.SubprocessError) as err:
             raise Unfinished("git could not run (%s)" % type(err).__name__)
-        if ran.returncode == 0 and re.search(rb"^[0-9a-f]{40,64}\trefs/heads/main$", ran.stdout, re.M):
+        if ran.returncode == 0 and MAIN_IS.fullmatch(ran.stdout):
             return
         # Only git's own last word counts, without the address in it, which can hold any word.
         said = re.search(r"^fatal: unable to access '[^']*': (.*)", ran.stderr.decode("utf-8", "replace"), re.M | re.S)
@@ -1527,7 +1565,7 @@ def claim_answer(a, ask_id, token):
     path = "/repos/%s/issues/comments/%d/reactions" % (a.repo, ask_id)
     for again in (False, True):
         status, held, now = api_answer("POST", path, token, {"content": "confused"})
-        if not isinstance(held, dict) or not held.get("id"):
+        if not isinstance(held, dict) or type(held.get("id")) is not int:
             raise Refused("GitHub's answer to the claim on the ask could not be read. Nothing was posted.")
         if status == 201:
             return held["id"]
@@ -1546,20 +1584,36 @@ def hand_on(a, roles, token):
     """Say on the PR that this seat can't check it. wake.py reads that line as a no to the ask it names, and names the next
     seat right away. All sessions of a seat give one line to each ask, whatever roles it names. Without an ask there is
     nobody to tell. True when every ask for these roles has its line or needs none."""
-    seat, done = base_seat(a.seat), True
+    seat, done, known = base_seat(a.seat), True, {}
+
+    def newest_ask(role, comments):
+        return max((c["id"] for c in comments if role in asked_roles(c, seat, a.sha, a.pr)), default=None)
 
     def open_ask(role):
-        """The newest ask for this role, when it still needs an answer."""
-        comments = list_comments(a.repo, a.pr, token)
-        asks = [c["id"] for c in comments if role in asked_roles(c, seat, a.sha, a.pr)]
+        """The newest ask for this role, when this seat may say no to it and it still waits for somebody. Only reads."""
+        mine = argparse.Namespace(**dict(vars(a), role=role))
+        check_pause_all(a.repo, token)
+        check_not_builder(mine, token)
+        builders = builder_info(a.repo, a.pr, token, fail_closed=True)
+        into_main = base_ref(a.repo, a.pr, token) == "main"
+        risky = bool(builders[3]) and into_main
+        comments = (read_comments(a.repo, a.pr, a.sha, token, known)[0] if into_main
+                    else list_comments(a.repo, a.pr, token))
+        ask_id = newest_ask(role, comments)
         working = live_leases(comments, role, a.sha) + results_for(comments, role, a.sha)
-        if (not asks or any(base_seat(each["seat"]) == seat for each in working)
-                or any(answers_ask(c, seat, a.sha, max(asks)) for c in comments)):
+        if (not ask_id or any(base_seat(each["seat"]) == seat for each in working)
+                or any(answers_ask(c, seat, a.sha, ask_id) for c in comments)):
             return None
-        return max(asks)
+        try:
+            held, places = places_for(mine, comments, builders, risky, into_main)
+        except Refused:  # others did this check, or a fail already blocks this head
+            return None
+        check_head(a.repo, a.pr, a.sha, token)
+        return ask_id if len(held) < places else None
 
+    asked = list_comments(a.repo, a.pr, token)
     for role in roles:
-        ask_id = open_ask(role)
+        ask_id = newest_ask(role, asked) and open_ask(role)
         if not ask_id:
             continue
         claim, started = claim_answer(a, ask_id, token), time.monotonic()
@@ -1569,10 +1623,7 @@ def hand_on(a, roles, token):
         keep = False
         try:
             # Everything is read again, because from here on nobody else can post the line.
-            check_pause_all(a.repo, token)
-            check_not_builder(argparse.Namespace(**dict(vars(a), role=role)), token)
             still_open = open_ask(role) == ask_id
-            check_head(a.repo, a.pr, a.sha, token)
             if time.monotonic() - started > CLAIM_MINUTES * 60 / 2:  # soon another session may give this claim up
                 raise Refused("GitHub was too slow. Nothing was posted.")
             if still_open:
@@ -1599,7 +1650,7 @@ def tell_the_pr(a, roles, token):
     try:
         if not hand_on(a, roles, token):
             print("Another session of this seat is posting the line about this on the PR.", file=sys.stderr)
-    except (Refused, OSError, http.client.HTTPException) as err:  # a new head, a pause or no answer
+    except Exception as err:  # a new head, a pause, or any answer that can't be read
         print("The line about this could not be posted on the PR: %s" % err, file=sys.stderr)
 
 
@@ -1609,7 +1660,9 @@ def do_network(a, token):
     try:
         check_git_trust(a.repo)
     except NoTrust:
-        if a.pr is not None:
+        if a.pr is not None and a.dry_run:
+            print("Dry run. Nothing was posted on the PR.")
+        elif a.pr is not None:
             tell_the_pr(a, CHECK_ROLES, token)
         raise
     try:
@@ -1647,9 +1700,7 @@ def do_lease(a, token):
             check_top_model(a)
     known = {}
     comments, _ = read_comments(a.repo, a.pr, a.sha, token, known) if into_main else (list_comments(a.repo, a.pr, token), ())
-    # Where one result fills the only place, it does so after its lease is over too. Bringing main in ends every lease.
-    one_place = into_main and a.role in CHECK_ROLES and not (risky and a.role in GATE_ROLES)
-    existing, limit = review_slots(a, comments, builders, risky, posting=one_place)
+    existing, limit = places_for(a, comments, builders, risky, into_main)
     if any(l["seat"] == a.seat for l in existing[:limit]):
         if broken:
             raise broken
