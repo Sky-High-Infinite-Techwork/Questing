@@ -1,6 +1,6 @@
 // Opens the part of the app a person belongs in: the welcome, onboarding, or the app itself.
 import { StatusBar } from "expo-status-bar";
-import { useEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 
 import { askForLocation, askForNotifications } from "../permissions/ask-phone";
@@ -10,21 +10,21 @@ import { SignUp } from "../screens/accounts/signup/sign-up";
 import { useSignIn } from "../session/use-sign-in";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
-import { Shell } from "./shell";
 
 const askPhone = { location: askForLocation, notifications: askForNotifications };
 
-export function FrontDoor() {
+/** `home` is the app itself, for someone who is all the way in. */
+export function FrontDoor({ home }: { home: ReactNode }) {
   const { colorMode } = useTheme();
   return (
     <>
       <StatusBar style={colorMode === "dark" ? "light" : "dark"} />
-      <Opened />
+      <Opened home={home} />
     </>
   );
 }
 
-function Opened() {
+function Opened({ home }: { home: ReactNode }) {
   const { place, send, open, tryAgain, start, forget, onboarded, goHome } = useSignIn();
 
   useEffect(() => {
@@ -64,7 +64,7 @@ function Opened() {
         />
       );
     case "home":
-      return <Shell />;
+      return home;
   }
 }
 

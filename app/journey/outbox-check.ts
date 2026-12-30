@@ -10,6 +10,7 @@ import { type Files, openFiles } from "../files/open-files";
 import { addPhoto } from "../files/phone-files";
 import { onGoodMoment } from "../outbox/good-moments";
 import { openOutbox, type Outbox } from "../outbox/outbox";
+import { countUnsent } from "../outbox/things";
 import { setUpWakeUps, wakeWhileWaiting } from "../outbox/while-closed";
 import type { Store } from "../store/people-store";
 import { createPeopleStore } from "../store/people-store";
@@ -39,7 +40,8 @@ interface Ask {
 
 /** Tells the run which opening of the app is speaking, so it can ignore one it closed. */
 const launch = String(Date.now());
-const people = createPeopleStore(() => Promise.resolve(0));
+/** The app uses this one too. Two would write over each other's changes to the phone's list of keys. */
+export const people = createPeopleStore(countUnsent);
 /** The last ask it did. The run repeats an ask until it hears this, because an answer can get lost. */
 let done = 0;
 let person = "nobody";
