@@ -331,11 +331,12 @@ class PullRequest(github.FakeGitHub):
     """A risky section PR into main, built by one company, already passed by a second seat of that company."""
 
     def __init__(self, provider, native_pass=True):
-        body = "Fixes #12\nBuilder seat: builder-1\nBuilder provider: %s\nBuilder model: %s\nRisky: yes" % (
-            provider, github.BUILT_ON[provider])
-        passes = [github.result_comment(i, role, HEAD, "checker-2", provider, "pass") for i, role in enumerate(ROLES)]
+        seat = tool.board.AI_SEATS[provider][0]
+        body = "Fixes #12\nBuilder seat: %s\nBuilder provider: %s\nBuilder model: %s\nRisky: yes" % (
+            seat, provider, github.BUILT_ON[provider])
+        passes = [github.result_comment(i, role, HEAD, seat + "-2", provider, "pass") for i, role in enumerate(ROLES)]
         # What the gate also wants on a section PR. It is always here, so these tests turn on the reviews alone.
-        plan = github.result_comment(20, "plan-check", HEAD, "checker-2", provider, "pass", final=False, notes=github.PLAN)
+        plan = github.result_comment(20, "plan-check", HEAD, seat + "-2", provider, "pass", final=False, notes=github.PLAN)
         super().__init__(body=body, comments=[plan] + (passes if native_pass else []), checks=github.PHONES, issues={12: {"title": "Job", "labels": []}},
                          issue_comments={12: [{"id": 1, "body": body, "author_association": "OWNER"}]})
         self.source, self.private = tool.board.DEFAULT_REPO, False
@@ -493,7 +494,7 @@ class WholeRunTests(unittest.TestCase):
                 issue_comments={13: [{"id": 2, "body": "Branch or PR: PR #99", "author_association": "OWNER"}]}),
             "only a mention": dict(links=[], body="See #13", issues={13: {"title": "Look", "labels": []}}),
             "only another repo's job": dict(links=[], body="See docs/example#12"),
-            "the description": dict(body="Fixes #12\nBuilder seat: builder-1\nAlso changes how people sign in."),
+            "the description": dict(body="Fixes #12\nBuilder seat: duet\nAlso changes how people sign in."),
             "the job's text": dict(issues={12: {"title": "Job", "body": "Release the card hold.", "labels": []}}),
             "a file nobody listed": dict(files=["server/src/new-thing/a.ts"]),
             "files GitHub left out": dict(unlisted=1),
