@@ -7,6 +7,7 @@ import { loadavg } from "node:os";
 import { basename, join } from "node:path";
 import { inspect, parseArgs } from "node:util";
 
+import { doFirstWork } from "./built-server.ts";
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
 import { type PhoneJourney, phoneTools } from "./phone-journey.ts";
 import { failedLine, phones } from "./phones.ts";
@@ -45,6 +46,9 @@ for (const file of files) {
   const world = await startWorld();
   const relay = createRelay(world.serverUrl);
   try {
+    // Before the phone gets busy with a new app, so the app never waits for a server that is still starting.
+    const firstWork = await doFirstWork(world.serverUrl);
+    console.info(`The server's first work took ${String(firstWork)} ms.`);
     phone.setNetwork(true);
     phone.setReduceMotion(true);
     phone.installFresh();

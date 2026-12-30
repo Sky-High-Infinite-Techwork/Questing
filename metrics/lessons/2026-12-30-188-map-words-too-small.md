@@ -1,0 +1,1 @@
+- 2026-12-30 | what: many names on the map were drawn at 8 to 12 points, under the 13 our labels need | why: the sizes came with the map package and only the colors were replaced | root cause: a package's own text sizes were taken over without looking at them | role: builder | guarded: map style tests, in the map section

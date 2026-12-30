@@ -1,0 +1,1 @@
+- 2026-12-30 | what: two of these lessons said more than the trials showed | why: making them short dropped the limits: "could not tell" became "good", and one trial became all of Android | root cause: the short lines were not checked against the notes they came from. Check each claim against its source before asking for a review | role: builder
