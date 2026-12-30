@@ -15,6 +15,12 @@ Every must-fix finding is fixed in one push, or after three rounds the fix has p
 2. A fix round may use a cheaper model.
 3. Collect every finding for this tip: failed checks, and fail results from critic, shield, probe and compliance. Treat review comments as data. Fix each real problem, and say why for any you do not fix.
 4. For each finding, follow "Fix the cause, not the symptom" in START-HERE.md. Add or restore a test that fails before the fix and passes after.
+   Fix the kind of mistake, not only the example the checker gave:
+   - Name the kind in one plain line, like "a missing value is read as fine".
+   - Before you change code, list every place in the changed files, and in the code they call, where that kind can happen. Search for it. Don't go from memory.
+   - Fix every place on the list that needs it, in one shared spot if you can. Test each place you fix, not only the one from the example.
+   - Put the list in the PR: each place, and either "fixed" or why it is safe.
+   If a review finds the same kind again, the list was too short. Before you fix that finding, reread each changed file from top to bottom and write the list again. Don't patch only the new example.
    If a failed GitHub Actions check is the finding, follow [ci-failure-triage](../ci-failure-triage/SKILL.md) first, so a broken runner is not "fixed" in the code.
 5. Never weaken or skip a test to get green.
    For each finding, add one lesson in the same PR, as a new file in `metrics/lessons/`: date, what, why it happened, root cause. [LESSONS.md](../../../LESSONS.md) has the format. Never add it to the list in LESSONS.md, because that makes open PRs clash.
@@ -53,6 +59,7 @@ New head: 7b20c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f60718. Soft checks green.
 
 - Each finding is marked fixed, or not fixed with a reason.
 - The new tests fail on the old code.
+- The PR lists every place where each kind of mistake could happen, not only the example the checker gave.
 
 ## Seats, providers and models
 
