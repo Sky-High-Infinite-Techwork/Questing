@@ -1,6 +1,7 @@
 // Starts an empty Postgres 16 of our own in a temporary folder, and removes it at the end.
 import { type ChildProcessByStdio, execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chownSync,
   cpSync,
   existsSync,
@@ -60,7 +61,7 @@ export async function startPostgres(
     for (let tries = 0; tries < 5; tries++) {
       const port = String(await pickPort());
       // Only this machine can connect. "-k" with nothing means no Unix socket, which some machines refuse.
-      const settings = ["-h", "127.0.0.1", "-p", port, "-k", "", "-c", "fsync=off"];
+      const settings = ["-h", "127.0.0.1", "-p", port, "-k", "", "-c", "fsync=off", "-c", "log_connections=on", "-c", "log_line_prefix=%m [%p] "];
       const started = spawn(join(programs, "postgres"), ["-D", data, ...settings], {
         ...user,
         cwd: folder,
@@ -81,7 +82,10 @@ export async function startPostgres(
 /** Waits until Postgres is ready. No means its port was taken. Stopping for any other reason is an error. */
 async function gotItsPort(server: ChildProcessByStdio<null, null, Readable>): Promise<boolean> {
   const printed = { text: "", isAll: false };
-  server.stderr.on("data", (text: Buffer) => (printed.text += text.toString()));
+  server.stderr.on("data", (text: Buffer) => {
+    printed.text += text.toString();
+    if (process.env.PG_SAID) appendFileSync(process.env.PG_SAID, text);
+  });
   // "close" comes once it stopped and the last of what it printed is in, so the reason is always there.
   server.once("close", () => (printed.isAll = true));
   await waitUntil(

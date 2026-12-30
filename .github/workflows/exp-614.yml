@@ -1,0 +1,158 @@
+# Temporary: finds out why the first log in gets no answer (issue 614). Never merged.
+name: Experiment 614
+on:
+  push:
+    branches: [claude/project-thread-fwf20a]
+permissions:
+  contents: read
+concurrency:
+  group: experiment-614
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  APP_ID: com.skyhighinfinitetechwork.questing.test
+  QUESTING_APP: test
+  QUESTING_COMMIT: ${{ github.sha }}
+  # Built into the app, so the phone always calls this machine.
+  QUESTING_SERVER_URL: http://localhost:4310
+  # Puts the probe in the app, which tells the run what the app can reach.
+  EXPO_PUBLIC_QUESTING_JOURNEY: '1'
+  EXPO_NO_TELEMETRY: '1'
+  MAESTRO_VERSION: 2.14.0
+  MAESTRO_SHA256: 8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500
+  MAESTRO_CLI_NO_ANALYTICS: '1'
+  MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: 'true'
+  MAESTRO_DRIVER_STARTUP_TIMEOUT: '240000'
+  NODE_VERSION: 22.23.5
+
+jobs:
+  earlier:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in 18228752083 18245090407; do
+            mkdir "$id"; gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > a.zip; unzip -q a.zip -d "$id"
+            find "$id" -name relay.json | sort | while read -r file; do
+              echo "== $file"; jq -r '.seen[] | "\(.cameAt) \(.method) \(.path) \(.ended)"' "$file"
+            done
+          done
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ["now warm now warm", "warm now warm now"]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      PHONE_MODEL: iPhone 17
+      PHONE_SYSTEM: com.apple.CoreSimulator.SimRuntime.iOS-26-5
+    steps:
+      - name: Check the pinned tools are on this machine
+        run: |
+          [ -d "$DEVELOPER_DIR" ] || { echo '::error::Xcode 26.6 is not on this machine any more. Pick a new version in this file.'; exit 1; }
+          xcodebuild -version
+          xcrun simctl list runtimes | grep -F "$PHONE_SYSTEM" || { echo '::error::The iOS 26.5 simulator is not on this machine any more. Pick a new version in this file.'; exit 1; }
+          echo "JAVA_HOME=$JAVA_HOME_17_arm64" >> "$GITHUB_ENV"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install packages
+        run: npm ci --no-audit --no-fund
+      # Everything the app's native parts are made from. The commit and the run number are left out, because
+      # they are put in fresh each time.
+      - name: Install Postgres 16
+        run: brew install --quiet postgresql@16
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      - name: Build the server, and check it on its own
+        run: npm run test:full
+      - name: Save the CocoaPods downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: phone-pods-${{ hashFiles('package-lock.json') }}
+          restore-keys: phone-pods-
+      # No step before the journeys has a condition of its own, so none can be skipped unseen. These say so in the log.
+      - name: Make the iPhone project
+        working-directory: app
+        run: |
+          if [ -n "${REUSED:-}" ]; then echo 'Not needed: this run reuses the native parts.'; exit 0; fi
+          npx expo prebuild --platform ios --no-install
+          cd ios && pod install
+      - name: Build the iPhone app
+        id: made
+        working-directory: app
+        # Signed for this Mac only, which needs no account. The phone's secure store refuses an unsigned app.
+        run: |
+          if [ -n "${REUSED:-}" ]; then echo 'Not needed: this run reuses the native parts.'; exit 0; fi
+          cd ios
+          workspace=$(ls -d ./*.xcworkspace)
+          xcodebuild -workspace "$workspace" -scheme "$(basename "$workspace" .xcworkspace)" \
+            -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO \
+            build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { grep -E 'error:|\*\* BUILD' "$RUNNER_TEMP/xcodebuild.log" | head -50; tail -60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+          mkdir "$RUNNER_TEMP/phone-app"
+          cp -R "$RUNNER_TEMP"/build/Build/Products/Release-iphonesimulator/*.app Pods/hermes-engine/destroot/bin/hermesc "$RUNNER_TEMP/phone-app"
+          tar -czf "$RUNNER_TEMP/phone-app.tar.gz" -C "$RUNNER_TEMP" phone-app
+          echo "parts=$(shasum -a 256 "$RUNNER_TEMP/phone-app.tar.gz" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      # If an update ever changes how the app is built, this fails before anything is saved.
+      - name: Put this commit into the app
+        run: |
+          if [ -n "${REUSED:-}" ]; then tests/journeys/refresh-iphone-app.sh "$RUNNER_TEMP/phone-app"; else echo 'Not needed: the full build has it.'; fi
+          echo "APP_FILE=$(ls -d "$RUNNER_TEMP"/phone-app/*.app)" >> "$GITHUB_ENV"
+      - name: Install Maestro
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
+          echo "$MAESTRO_SHA256  $RUNNER_TEMP/maestro.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+      - name: Trials
+        run: |
+          set +e
+          sudo mdutil -a -i off
+          calm() { for _ in {1..30}; do [ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt 12 ] && break; sleep 10; done; echo "EXP calm $(date -u +%T) $(sysctl -n vm.loadavg)"; }
+          sysctl hw.memsize hw.ncpu
+          (
+            while :; do
+              echo "EXP mac $(date -u +%T) load $(sysctl -n vm.loadavg) $(sysctl -n vm.swapusage | tr -s ' ') pressure $(sysctl -n kern.memorystatus_vm_pressure_level) $(vm_stat | awk -F: '/Pages free|Pageins|Pageouts|Swapins|Swapouts|Decompressions|occupied by compressor/{gsub(/[ .]/,"",$2); gsub(/ /,"",$1); printf "%s=%s ",$1,$2}') top: $(ps -A -r -o pcpu=,rss=,comm= | head -6 | awk '{n=split($0,a,"/"); printf "%s/%sM/%s; ",$1,int($2/1024),a[n]}') own: $(ps -A -o pcpu=,rss=,state=,command= | awk '/next-server|bin\/postgres|run-phone-journeys/ && !/awk/{printf "%s/%sM/%s/%s; ",$1,int($2/1024),$3,substr($4,length($4)-10)}')"
+              sleep 5
+            done
+          ) & watcher=$!
+          t=0
+          for kind in ${{ matrix.order }}; do
+            t=$((t+1))
+            echo "EXP ===== trial $t $kind $(date -u +%T)"
+            id=$(xcrun simctl create "Trial$t" "$PHONE_MODEL" "$PHONE_SYSTEM")
+            xcrun simctl boot "$id"; xcrun simctl bootstatus "$id" > /dev/null
+            echo "EXP booted $(date -u +%T)"
+            xcrun simctl spawn "$id" launchctl disable user/foreground/com.apple.apsd
+            xcrun simctl spawn "$id" launchctl bootout user/foreground/com.apple.apsd
+            calm
+            helper=0
+            if [ "$kind" = warm ]; then
+              maestro --device "$id" test .maestro/exp/warm.yaml; helper=1
+              echo "EXP warmed $(date -u +%T) $(sysctl -n vm.loadavg)"
+              calm
+            fi
+            PG_SAID="$RUNNER_TEMP/pg$t.log" HAS_HELPER=$helper ONLY='exp/*.phone.ts' npm run journeys:phone --workspace tests -- iphone "$id" "$APP_FILE" "$RUNNER_TEMP/proof$t" > "$RUNNER_TEMP/said$t.log" 2>&1
+            echo "EXP trial $t $kind ended with $?"
+            grep -vE '^.{400,}|SpringBoard|^ {4}' "$RUNNER_TEMP/said$t.log" | tail -400
+            echo "EXP database"; grep -n 'EXP relay.*requestLogInCode' "$RUNNER_TEMP/said$t.log"
+            grep -vE 'migrat|CREATE|ALTER|INSERT INTO "(Quest|Profile)' "$RUNNER_TEMP/pg$t.log" | tail -80 | cut -c1-220
+            xcrun simctl shutdown "$id"; xcrun simctl delete "$id"
+          done
+          kill $watcher
+          exit 0
