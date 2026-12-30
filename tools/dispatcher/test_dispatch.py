@@ -1547,6 +1547,83 @@ class MainTests(unittest.TestCase):
                     wrote, said = self.run_with(change)
                 self.assertEqual(wrote, {28, 29} if (key, value) in fine else {29}, said)
 
+    def linked_over_rest(self, section=False):
+        """GraphQL is refused, so links are read the other way. 28 has another job, #13, that Claude's seat did: it mentions 28,
+        or it is a finished part of the section that 28 brings into main. 29 has no such job."""
+        self.two_asks()
+        repo, real = dispatch.pr.DEFAULT_REPO, self.fake.answer
+        if section:
+            self.fake.pulls[0]["head"]["ref"] = "section/x"
+            self.fake.pushes["section/x"] = self.fake.pushes["work"]
+        else:
+            self.fake.history = dict(self.fake.history)
+            self.fake.history[28] = self.fake.history[28] + [{"event": "cross-referenced", "created_at": ago(600), "source": {
+                "type": "issue", "issue": {"number": 13, "body": None, "repository": {"full_name": repo}}}}]
+        self.fake.comments[13] = [dict(self.fake.comments[389][0], body="Builder seat: duet\nBuilder provider: claude\nBuilder model: %s"
+                                       % dispatch.pr.FINAL_MODELS["claude"][0])]
+        done = {"number": 13, "state": "closed", "state_reason": "completed", "labels": [], "body": None}
+
+        def answer(method, path, body):
+            if path == "/graphql":
+                raise dispatch.pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
+            if "/sub_issues?" in path:
+                return [dict(done, repository_url="https://api.github.com/repos/" + repo)] if "/389/" in path else []
+            return done if path.endswith("/issues/13") else real(method, path, body)
+        self.fake.answer = answer
+
+    def who_is_asked(self, change, step):
+        """What was written, and the seats that 28's ask names. The change is in the gate's read, the send's, or both."""
+        real_send, sending, seats = dispatch.wake.do_send, [], []
+
+        def send(args, token):
+            sending.append(args.pr)
+            if args.pr == 28:
+                seats.append(args.to)
+            return real_send(args, token)
+
+        def edit(path, answer):
+            return change(path, answer) if step in ("both", "send" if sending[-1:] == [28] else "gate") else answer
+        with mock.patch.object(dispatch.wake, "do_send", send):
+            wrote, said = self.run_with(edit)
+        return wrote, seats, said
+
+    def test_an_odd_mark_never_hides_the_job_that_mentions_the_pull_request(self):
+        self.linked_over_rest()
+        mark = {"url": "https://api.github.com/repos/%s/pulls/13" % dispatch.pr.DEFAULT_REPO}
+        gone = object()
+        for step in ("both", "gate", "send"):
+            for value, wanted in [(gone, {28, 29}), (mark, {28, 29})] + [(odd, {29}) for odd in (
+                    None, False, True, 0, "", "words", [], {}, {"url": "words"}, {"url": mark["url"] + "?"}, {"url": mark["url"] + "4"})]:
+                if 28 in wanted and step != "both":
+                    continue
+                with self.subTest(step=step, value="missing" if value is gone else value):
+                    def change(path, answer):
+                        if "/issues/28/timeline?" in path and value is not gone:
+                            answer[-1]["source"]["issue"]["pull_request"] = value
+                        return answer
+                    wrote, seats, said = self.who_is_asked(change, step)
+                    self.assertEqual(wrote, wanted, said)
+                    if 28 in wanted:  # Claude's seat did #13, so it is asked only when that is another pull request
+                        self.assertEqual(seats, ["dot"] if value is gone else ["duet"])
+
+    def test_an_odd_address_never_hides_a_finished_part_of_the_section(self):
+        self.linked_over_rest(section=True)
+        ours = "https://api.github.com/repos/" + dispatch.pr.DEFAULT_REPO
+        for step in ("both", "gate", "send"):
+            for url, wanted in [(ours, {28, 29}), ("https://api.github.com/repos/someone/else", {28, 29})] + [
+                    (ours + more, {29}) for more in ("?", "#", " ", "/", "?a=b", "%20")]:
+                if 28 in wanted and step != "both":
+                    continue
+                with self.subTest(step=step, url=url):
+                    def change(path, answer):
+                        for sub in answer if "/sub_issues?" in path else []:
+                            sub["repository_url"] = url
+                        return answer
+                    wrote, seats, said = self.who_is_asked(change, step)
+                    self.assertEqual(wrote, wanted, said)
+                    if 28 in wanted:
+                        self.assertEqual(seats, ["dot"] if url == ours else ["duet"])
+
     def test_a_label_of_the_job_counts_in_either_form(self):
         self.two_asks()
         self.fake.pulls[0]["body"] = self.fake.pulls[0]["body"].replace("Risky: yes", "Risky: no")
@@ -1571,7 +1648,7 @@ class MainTests(unittest.TestCase):
         moved = {"filename": "docs/a.md", "status": "renamed", "previous_filename": "docs/b.md"}
         cases = [(fine, True), (moved, True)]
         cases += [(dict(fine, filename=bad), False) for bad in (None, "", " ", 0, ["supabase/a.sql"])]
-        cases += [(dict(fine, status=bad), False) for bad in (None, 0, "renamed ", "")]
+        cases += [(dict(fine, status=bad), False) for bad in (None, 0, "renamed ", "", "rename", "move", "renamed", "copied")]
         cases += [(dict(moved, previous_filename=bad), False) for bad in (None, "", 0)]
         cases += [({k: v for k, v in moved.items() if k != key}, False) for key in moved]
         for item, good in cases:
@@ -1582,6 +1659,14 @@ class MainTests(unittest.TestCase):
                     return [item] if "/files" in path else real(method, path, body)
                 with mock.patch.object(self.fake, "answer", answer):
                     self.assertEqual(dispatch.gate_answer(dispatch.pr.DEFAULT_REPO, 28, "t")[3], not good)
+        real = self.fake.answer
+        for total, risky in ((1, False), (-1, True), (0, True), (2, True), (None, True), (True, True), ("1", True)):
+            with self.subTest(total=total):
+                def counted(method, path, body):
+                    answer = real(method, path, body)
+                    return dict(answer, changed_files=total) if path.endswith("/pulls/28") else answer
+                with mock.patch.object(self.fake, "answer", counted):
+                    self.assertEqual(dispatch.gate_answer(dispatch.pr.DEFAULT_REPO, 28, "t")[3], risky)
 
     def test_a_number_that_cannot_be_used_never_reaches_the_log(self):
         """In the list of pull requests, and in the list of claimed jobs. The next one is handled as always."""

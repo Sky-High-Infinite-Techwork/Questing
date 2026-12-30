@@ -144,7 +144,7 @@ def check_pull(pull):
 
 def check_job(job):
     """Refuse a job with a piece missing or odd. A label that can't be read may be the one that holds it."""
-    if answers.problem(job, answers.ISSUE) or not isinstance(job.get("pull_request", {}), dict):
+    if answers.problem(job, answers.ISSUE) or answers.mark_problem(job):
         raise pr.Refused("a job was unreadable")
 
 

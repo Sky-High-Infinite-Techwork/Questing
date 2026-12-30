@@ -79,9 +79,22 @@ def other_pr(opened, closed=None, head=None, number=20):
             "closed_at": closed and "2026-12-27T%sZ" % closed}
 
 
-def whole_pull(number):
+def pull_mark(number, repo=pr.DEFAULT_REPO):
+    """What GitHub adds to an issue that is really a pull request."""
+    return {"url": "https://api.github.com/repos/%s/pulls/%d" % (repo, number)}
+
+
+def mention(number, body="", repo=pr.DEFAULT_REPO, pull=False):
+    """One event of a timeline that GitHub gives over REST: another issue or pull request mentions this one."""
+    marked = {"pull_request": pull_mark(number, repo)} if pull else {}
+    return {"event": "cross-referenced", "source": {"type": "issue", "issue": {
+        "number": number, "body": body, "repository": {"full_name": repo}, **marked}}}
+
+
+def whole_pull(number, merged=True):
     """The pieces GitHub always sends with one pull request, for a test that writes only the ones it is about."""
-    return {"number": number, "state": "closed", "draft": False, "merged": True, "merged_at": "2026-12-26T10:00:00Z", "title": "A change",
+    return {"number": number, "state": "closed", "draft": False, "merged": merged,
+            "merged_at": "2026-12-26T10:00:00Z" if merged else None, "title": "A change",
             "body": "", "labels": [], "head": {"ref": "work", "sha": "a" * 40}, "base": {"ref": "main"}}
 
 
@@ -159,13 +172,13 @@ class FakeGitHub:
         if method == "GET" and "/issues/24/timeline?" in path:
             return self.page(self.timeline, path)
         if method == "GET" and re.search(r"/issues/(?!24/)\d+/timeline\?", path):
-            return self.page([{"event": "labeled"}] + [{"event": "cross-referenced", "source": {"issue": {
-                "number": n, "body": other["body"], "pull_request": {}, "repository": {"full_name": other["home"]}}}}
-                for n, other in self.merged_prs.items()], path)
+            return self.page([{"event": "labeled"}] + [mention(n, other["body"], other["home"], pull=True)
+                                                       for n, other in self.merged_prs.items()], path)
         if method == "GET" and path.rsplit("/pulls/", 1)[-1] in map(str, self.merged_prs):
             number = int(path.rsplit("/", 1)[1])
-            unsaid = {k: v for k, v in whole_pull(number).items() if k != "merged_at"}
-            return dict(unsaid, **self.merged_prs[number])
+            other = self.merged_prs[number]
+            unsaid = {k: v for k, v in whole_pull(number, bool(other.get("merged_at"))).items() if k != "merged_at"}
+            return dict(unsaid, **other)
         if method == "GET" and "/pulls/24/commits?" in path:
             return self.page([{"commit": {"message": m}} for m in getattr(self, "messages", ["Do it"])], path)
         if method == "GET" and "/pulls/" in path:
@@ -1071,7 +1084,7 @@ class Tests(unittest.TestCase):
 
     def test_linked_pull_request_is_not_a_job_issue(self):
         fake = FakeGitHub(body="Follows #9\nFixes #12",
-                          issues={9: {"labels": [], "body": "Builder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7", "pull_request": {}},
+                          issues={9: {"labels": [], "body": "Builder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7", "pull_request": pull_mark(9)},
                                   12: {"labels": [], "body": ""}},
                           issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                 "author_association": "OWNER"}]})
@@ -1210,20 +1223,75 @@ class Tests(unittest.TestCase):
                     fake = ExplicitGraphQL(answer if graphql else None, body=BODY, issues={12: {"labels": []}})
                     if not graphql:
                         fake.links = pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
-                        fake.timeline = [{"event": "cross-referenced", "source": {"issue": {
-                            "number": item["number"], "repository": {"full_name": item["repository"]["nameWithOwner"]}}}}]
+                        fake.timeline = [mention(12)]
+                        fake.timeline[0]["source"]["issue"].update(
+                            number=item["number"], repository={"full_name": item["repository"]["nameWithOwner"]})
                     with mock.patch.object(pr, "api", fake):
                         if item is good:
                             self.assertIn([12], pr.linked_job_issues(pr.DEFAULT_REPO, 24, "t"))
                         else:
                             self.assertRaises(pr.Refused, pr.linked_job_issues, pr.DEFAULT_REPO, 24, "t")
 
+    ODD_MARKS = (None, False, True, 0, "", "yes", [], {}, {"url": None}, {"url": "https://github.com/a/b/pull/13"},
+                 {"url": "https://api.github.com/repos/%s/pulls/13?" % pr.DEFAULT_REPO}, pull_mark(14), pull_mark(13, "a/b"))
+
+    def test_an_odd_pull_request_mark_never_hides_the_job_of_a_builder(self):
+        """GitHub sends the mark only with a pull request. One that can't be read is no reason to pass a job over."""
+        def seen(change):
+            fake = FakeGitHub(body=BODY, issues={12: {"labels": []}})
+            fake.links = pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
+            fake.timeline = [mention(13)]
+            change(fake.timeline[0]["source"]["issue"])
+            with mock.patch.object(pr, "api", fake):
+                return pr.linked_job_issues(pr.DEFAULT_REPO, 24, "t")[1]
+        self.assertEqual(seen(lambda item: None), [13])
+        self.assertEqual(seen(lambda item: item.update(body=None)), [13])
+        self.assertEqual(seen(lambda item: item.update(pull_request=pull_mark(13))), [])
+        self.assertEqual(seen(lambda item: item.update(repository={"full_name": "a/b"})), [])
+        self.assertEqual(seen(lambda item: item.update(repository={"full_name": "a/b"}, pull_request=pull_mark(13, "a/b"))), [])
+        for odd in self.ODD_MARKS:
+            with self.subTest(mark=odd):
+                self.assertRaises(pr.Refused, seen, lambda item: item.update(pull_request=odd))
+        for repo in (pr.DEFAULT_REPO + "?", "?" + pr.DEFAULT_REPO, pr.DEFAULT_REPO + "/", pr.DEFAULT_REPO + "\n"):
+            with self.subTest(repo=repo):
+                self.assertRaises(pr.Refused, seen, lambda item: item.update(repository={"full_name": repo}))
+
+    def test_a_pull_request_whose_answers_about_its_merge_disagree_refuses(self):
+        merged = {"merged": True, "merged_at": "2026-12-26T10:00:00Z", "state": "closed"}
+        for change, good in (({}, True), ({"merged": False, "merged_at": None}, True), ({"merged": False, "merged_at": None, "state": "open"}, True),
+                             ({"merged": False}, False), ({"merged_at": None}, False), ({"state": "open"}, False)):
+            with self.subTest(change=change), mock.patch.object(pr, "api", lambda *_: {**whole_pull(20), **merged, **change}):
+                if good:
+                    self.assertEqual(pr.get_pull(pr.DEFAULT_REPO, 20, "t")["number"], 20)
+                else:
+                    self.assertRaises(pr.Refused, pr.get_pull, pr.DEFAULT_REPO, 20, "t")
+
+    def test_a_list_of_changed_files_that_is_not_whole_or_odd_refuses(self):
+        one = {"filename": "docs/a.md", "status": "modified"}
+        two = {"filename": "docs/b.md", "status": "renamed", "previous_filename": "supabase/b.sql"}
+        def read(files, total):
+            with mock.patch.object(pr, "api", lambda *_: files):
+                return pr.changed_files(pr.DEFAULT_REPO, {"changed_files": total}, 24, "t")
+        self.assertEqual(read([], 0), [])
+        self.assertEqual(read([one, two], 2), ["docs/a.md", "docs/b.md", "supabase/b.sql"])
+        for status in ("added", "removed", "changed", "unchanged"):
+            self.assertEqual(read([dict(one, status=status)], 1), ["docs/a.md"])
+        self.assertIn("supabase/b.sql", read([dict(two, status="copied")], 1))
+        bad = [([one], total) for total in (-1, 0, 2, None, True, 1.0, "1")] + [([], -1), ([], 1), ([one, one], 2)]
+        bad += [([dict(one, status=status)], 1) for status in ("rename", "move", "Renamed", "copied", "renamed")]
+        for files, total in bad:
+            with self.subTest(files=files, total=total):
+                self.assertRaises(pr.Refused, read, files, total)
+
     def test_an_odd_sub_issue_refuses(self):
         good = {"number": 13, "state": "closed", "state_reason": "completed",
                 "repository_url": "https://api.github.com/repos/" + pr.DEFAULT_REPO}
         self.assertEqual(pr.sub_issue_repo(good), pr.DEFAULT_REPO.lower())
+        self.assertEqual(pr.sub_issue_repo(dict(good, repository_url="https://api.github.com/repos/Some-One/other.repo_2")), "some-one/other.repo_2")
         bad = [{k: v for k, v in good.items() if k != key} for key in good] + [None, dict(good, number=True)]
-        bad += [dict(good, repository_url=good["repository_url"] + " "), dict(good, state="Closed"), dict(good, state_reason="reopened ")]
+        bad += [dict(good, repository_url=good["repository_url"] + more) for more in (" ", "?", "#", "/", "%20", "?a=b", "\n", "/issues/13")]
+        bad += [dict(good, repository_url=url) for url in ("words", "", None, "/repos/a/b", good["repository_url"].replace("/repos/", "/repos//"))]
+        bad += [dict(good, state="Closed"), dict(good, state_reason="reopened ")]
         for item in bad:
             with self.subTest(item=item):
                 self.assertRaises(pr.Refused, pr.sub_issue_repo, item)
@@ -1588,8 +1656,7 @@ class Tests(unittest.TestCase):
                 if not graphql:
                     fake.response = None
                     fake.links = pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
-                    fake.timeline = [{"event": "cross-referenced", "source": {"issue": {
-                        "number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}]
+                    fake.timeline = [mention(13)]
                 if text:
                     self.check_never_checks(fake, text)
                 else:  # a PR that names no other job, so the note clears it
@@ -2094,22 +2161,18 @@ class Tests(unittest.TestCase):
         return fake, api
 
     def test_without_graphql_the_builders_are_still_excluded(self):
-        mention = {"event": "cross-referenced",
-                   "source": {"issue": {"number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}
         for seat, company in (("claude-2", "claude"), ("dot", "gpt")):  # the claim on the Fixes line, and the claim on an issue that mentions the PR
-            fake, api = self.rest_only([{"event": "labeled"}, mention])
+            fake, api = self.rest_only([{"event": "labeled"}, mention(13)])
             code, _, err = run(api, *L("critic", seat, company))
             self.assertEqual(code, 1)
             self.assertIn("never reviews", err)
-        fake, api = self.rest_only([mention])
+        fake, api = self.rest_only([mention(13)])
         self.assertEqual(run(api, *L("critic", "grok", "grok"))[0], 0)
 
     def test_without_graphql_a_part_of_a_named_job_still_counts(self):
         """Job #13 is a part of #12, which the PR closes in a list line. Its note names another PR."""
-        mention = {"event": "cross-referenced",
-                   "source": {"issue": {"number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}
         for parent, ref, refused in ((12, "#12", 1), (12, "GH-12", 1), (99, "#12", 0)):
-            fake, api = self.rest_only([mention], BODY + "\n- Fixes %s\n\nFixes #20" % ref)
+            fake, api = self.rest_only([mention(13)], BODY + "\n- Fixes %s\n\nFixes #20" % ref)
             fake.issues[20] = {"labels": []}
             fake.issue_comments[20] = [{"id": 3, "body": "Builder seat: claude-2", "author_association": "OWNER"}]
             fake.issue_comments[13].append({"id": 4, "body": "Branch or PR: PR #25.", "author_association": "OWNER"})
@@ -3293,6 +3356,27 @@ class WhoBuiltIt(unittest.TestCase):
             self.assertTrue(counts(other), other)
         self.assertFalse(counts(*wrong, right))
         self.assertFalse(counts(*[wrong[0]] * 100, right))
+        # What the mention says isn't enough. The other PR itself must say that it finished the job, and that it is merged.
+        for change, unclear in (({"body": "See #30"}, False), ({"body": None}, False), ({"merged": False, "merged_at": None}, False),
+                                ({"merged": False}, True), ({"merged_at": None}, True), ({"state": "open"}, True)):
+            fake = self.talks_about("See #30.")
+            def fresh(method, path, token, body=None):
+                answer = fake(method, path, token, body)
+                return dict(answer, **change) if path.endswith("/pulls/20") else answer
+            code, _, err = run(fresh, *L("critic", "duet", "claude"))
+            self.assertEqual((code, fake.posted), (1, []), change)
+            self.assertIn("Could not read which PR finished issue #30" if unclear else "built PR #24", err, change)
+        # An odd mark on the mention refuses for every seat, so the reader can't pass it over.
+        for odd in Tests.ODD_MARKS:
+            fake = self.talks_about("See #30.")
+            def marked(method, path, token, body=None):
+                answer = fake(method, path, token, body)
+                if "/issues/30/timeline?" in path:
+                    answer[1]["source"]["issue"]["pull_request"] = odd
+                return answer
+            code, _, err = run(marked, *L("critic", "grok", "grok"))
+            self.assertEqual((code, fake.posted), (1, []), odd)
+            self.assertIn("Could not read which PR finished issue #30", err, odd)
         # This PR goes into the same section branch as the PR that finished the job.
         self.assertFalse(counts(self.merged_pr(into="section/x"), base="section/x"))
 
@@ -3359,9 +3443,7 @@ class WhoBuiltIt(unittest.TestCase):
                               issues={12: {"labels": []}, 30: {"labels": [], "state": "open", **(issue or {})}},
                               issue_comments={12: claim("dot", "gpt"), 30: claim("duet", "claude") + note})
             fake.links = pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
-            mention = {"event": "cross-referenced",
-                       "source": {"issue": {"number": 30, "repository": {"full_name": pr.DEFAULT_REPO}}}}
-            return lambda method, path, *rest: [mention] if "/issues/24/timeline" in path else fake(method, path, *rest)
+            return lambda method, path, *rest: [mention(30)] if "/issues/24/timeline" in path else fake(method, path, *rest)
 
         def note(line, who="OWNER"):
             return [{"id": 9, "body": "Handoff note\nBranch or PR: " + line, "author_association": who}]
@@ -3432,6 +3514,8 @@ class WhoBuiltIt(unittest.TestCase):
             fake.body += "\nParts: #41"
             with mock.patch.object(pr, "linked_job_issues", lambda *_: ([12], [44])):
                 self.assertEqual(self.builders(fake)[0], expected, parent)
+        # Only a parent in this repo makes #44 a part. The same number in another one is another issue.
+        self.assertFalse(pr.is_part_of(pr.DEFAULT_REPO, {"parent_issue_url": "https://api.github.com/repos/a/b/issues/41"}, {41}))
         # Its claim is still no proof of the job this PR did.
         fake = named()
         fake.links, fake.body = [], "Parts: #41\nRisky: yes"

@@ -251,7 +251,7 @@ def list_comments(repo, pr, token):
 def get_pull(repo, pr, token):
     """This pull request as it is now. Refused when any piece is missing or odd, or when it is another one's answer."""
     pull = api("GET", "/repos/%s/pulls/%d" % (repo, pr), token)
-    odd = answers.problem(pull, answers.PULL) or ("" if pull["number"] == pr else "number")
+    odd = answers.pull_problem(pull) or ("" if pull["number"] == pr else "number")
     if odd:
         raise Refused("GitHub sent an answer for PR #%d that could not be read (%s). Nothing was posted." % (pr, odd))
     return pull
@@ -288,7 +288,7 @@ def check_events(events):
 
 def check_job(issue, num):
     """The same issue. An odd label may be the very one that says that the job is risky, or who built it."""
-    odd = answers.problem(issue, answers.JOB) or answers.problem_if_there(issue, answers.JOB_MAY_HAVE)
+    odd = answers.job_problem(issue)
     if odd or issue["number"] != num:
         raise Refused("issue #%d had an answer that could not be read: %s" % (num, odd or "number"))
     return issue
@@ -416,7 +416,7 @@ def builder_info(repo, pr, token, fail_closed=True):
                 continue
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
-        if num not in ours and not is_part_of(issue, roots | tree):
+        if num not in ours and not is_part_of(repo, issue, roots | tree):
             # Another job that only talks about this PR, or that this PR only talks about, did not build it. "No PR yet"
             # clears only the first kind. Work can get into a PR without one of its own, and then this PR's text says so.
             # A reopened job was finished once, so its work may already be here.
@@ -486,10 +486,10 @@ def builder_info(repo, pr, token, fail_closed=True):
     return builders
 
 
-def is_part_of(issue, jobs):
+def is_part_of(repo, issue, jobs):
     """True when the issue is a sub-issue of one of these jobs, like a part of the section a PR brings into main."""
-    parent = re.search(r"/issues/(\d+)$", issue.get("parent_issue_url") or "")
-    return bool(parent) and int(parent.group(1)) in jobs
+    parent = issue.get("parent_issue_url")
+    return bool(parent) and answers.repo_of(parent) == repo.lower() and int(parent.rsplit("/", 1)[1]) in jobs
 
 
 def other_prs_in_notes(comments, pull, pr):
@@ -548,11 +548,15 @@ def done_by_other_pr(repo, num, pull, noted, token):
             if event["event"] != "cross-referenced":
                 continue
             other = event["source"]["issue"]
+            if answers.mention_problem(other):
+                raise ValueError("a mention that could not be read")
             if ("pull_request" not in other or num not in strict_body_refs(repo, other["body"])
                     or other["repository"]["full_name"].lower() != repo.lower()):
                 continue
             found = get_pull(repo, other["number"], token)
-            if found["merged_at"] and (found["base"]["ref"] in ("main", pull["base"]["ref"]) or found["number"] in noted):
+            # The PR itself has to say so too. The mention may be older than its text.
+            if (found["merged"] and num in strict_body_refs(repo, found["body"])
+                    and (found["base"]["ref"] in ("main", pull["base"]["ref"]) or found["number"] in noted)):
                 return True
         except (KeyError, TypeError, ValueError, AttributeError):
             raise Refused("GitHub sent an answer that could not be read")
@@ -561,10 +565,6 @@ def done_by_other_pr(repo, num, pull, noted, token):
 
 def goes_into_main_as_section(pull):
     return pull["base"]["ref"] == "main" and pull["head"]["ref"].startswith("section/")
-
-
-def is_branch(name):
-    return isinstance(name, str) and bool(re.fullmatch(r"\S+", name))
 
 
 def brings_parts(repo, pull, token):
@@ -647,14 +647,7 @@ def section_parts(repo, branch, jobs, token):
 
 def check_part_pull(pull):
     """Refuse a part PR that GitHub gave without what section_parts decides on."""
-    head = pull.get("head") if isinstance(pull, dict) else None
-    ok = (isinstance(head, dict) and is_branch(head.get("ref")) and type(pull.get("number")) is int
-          and "body" in pull and isinstance(pull["body"], (str, type(None))) and "merged_at" in pull
-          and (pull["merged_at"] is None or isinstance(pull["merged_at"], str) and parse_time(pull["merged_at"])))
-    if ok:  # GitHub gives null for a fork that was deleted
-        ok = "repo" in head and (head["repo"] is None or isinstance(head["repo"], dict)
-                                 and re.fullmatch(r"[^/\s]+/[^/\s]+", str(head["repo"].get("full_name"))))
-    if not ok:
+    if answers.problem(pull, answers.PART_PULL):
         raise Refused("GitHub sent a part PR that could not be read")
 
 
@@ -662,7 +655,7 @@ def sub_issue_repo(sub):
     """The repo a sub-issue is in, as owner/name. Refuses one that GitHub gave without what section_parts decides on."""
     if answers.problem(sub, answers.SUB_ISSUE):
         raise Refused("GitHub sent a sub-issue that could not be read")
-    return "/".join(sub["repository_url"].split("/")[-2:]).lower()
+    return answers.repo_of(sub["repository_url"])
 
 
 def check_parts_known(pr, parts):
@@ -1682,7 +1675,7 @@ def linked_job_issues_rest(repo, pr, token):
                 if event["event"] != "cross-referenced":
                     continue
                 issue = event["source"]["issue"]
-                if answers.problem(issue, {"number": answers.number, "repository": answers.has(answers.REPO)}):
+                if answers.mention_problem(issue):
                     raise ValueError("linked item without a readable number or repository")
                 if "pull_request" not in issue and issue["repository"]["full_name"].lower() == repo.lower():
                     loose.add(issue["number"])
@@ -1917,7 +1910,7 @@ def whole_list(path, key, token):
 
 def odd_file(item):
     """A moved file without its old place may have come from a risky one."""
-    moved = isinstance(item, dict) and item.get("status") == "renamed"
+    moved = isinstance(item, dict) and item.get("status") in ("renamed", "copied")
     return bool(answers.problem(item, answers.CHANGED_FILE)
                 or (answers.problem if moved else answers.problem_if_there)(item, answers.MOVED_FILE))
 
@@ -1934,8 +1927,8 @@ def changed_files(repo, pull, number, token):
             break
         page += 1
     total = pull.get("changed_files")
-    if type(total) is not int or len(files) < min(total, MOST_FILES):
-        raise Refused("GitHub gave only %d of %s changed files. Try again." % (len(files), total))
+    if not answers.count(total) or len({f["filename"] for f in files}) != len(files) or len(files) != min(total, MOST_FILES):
+        raise Refused("GitHub gave %d changed files, and says there are %s. Try again." % (len(files), total))
     return [f["filename"] for f in files] + [f["previous_filename"] for f in files if f.get("previous_filename")]
 
 

@@ -53,8 +53,26 @@ def reason(value):
     return isinstance(value, str) and bool(re.fullmatch(r"[a-z]+(?:_[a-z]+)*", value))
 
 
+# How GitHub writes a repository. Anything else after it, like a stray "?", would make our own look like another one.
+OWNER_AND_NAME = r"[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9._-]+"
+REPO_URL = r"https://[A-Za-z0-9.:-]+(?:/api/v3)?/repos/(%s)" % OWNER_AND_NAME
+
+
+def repo_url(value):
+    return isinstance(value, str) and bool(re.fullmatch(REPO_URL, value))
+
+
 def issue_url(value):
-    return isinstance(value, str) and bool(re.fullmatch(r"\S+/issues/[1-9]\d*", value))
+    return isinstance(value, str) and bool(re.fullmatch(REPO_URL + r"/issues/[1-9]\d*", value))
+
+
+def pull_url(value):
+    return isinstance(value, str) and bool(re.fullmatch(REPO_URL + r"/pulls/[1-9]\d*", value))
+
+
+def repo_of(url):
+    """The repository in an address that one of the checks above let through, in lower case."""
+    return re.match(REPO_URL, url).group(1).lower()
 
 
 def base64_text(value):
@@ -96,7 +114,16 @@ def commit(value):
 
 
 def full_name(value):
-    return isinstance(value, str) and bool(re.fullmatch(r"[^/\s]+/[^/\s]+", value))
+    return isinstance(value, str) and bool(re.fullmatch(OWNER_AND_NAME, value))
+
+
+def file_status(value):
+    """Every status GitHub documents for a changed file. A new one is refused, because it may move a file too."""
+    return value in ("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")
+
+
+def count(value):
+    return type(value) is int and value >= 0
 
 
 def or_null(check):
@@ -133,17 +160,24 @@ CHECK_RUN = {"name": words, "status": words, "conclusion": or_null(text)}
 JOB = {"number": number, "state": state, "state_reason": or_null(reason), "body": or_null(text),
        "labels": lambda value: isinstance(value, list) and all(label_item(item) for item in value)}
 # GitHub leaves both of these out of most issues: the first unless it is a pull request, the second unless it is a part.
-JOB_MAY_HAVE = {"pull_request": lambda value: isinstance(value, dict), "parent_issue_url": or_null(issue_url)}
+# An issue is passed over when it is a pull request, so a mark that only looks like one is refused.
+PULL_MARK = {"pull_request": has({"url": pull_url})}
+JOB_MAY_HAVE = {"parent_issue_url": or_null(issue_url)}
 SUB_ISSUE = {"number": number, "state": state, "state_reason": or_null(reason),
-             "repository_url": lambda value: isinstance(value, str) and bool(re.fullmatch(r"\S+/repos/[^/\s]+/[^/\s]+", value))}
+             "repository_url": repo_url}
 LINKED = {"number": number, "repository": has({"nameWithOwner": full_name})}
-CHANGED_FILE = {"filename": words, "status": reason}
+# An issue or a pull request that mentions another one.
+MENTION = {"number": number, "body": or_null(text), "repository": has(REPO)}
+CHANGED_FILE = {"filename": words, "status": file_status}
 MOVED_FILE = {"previous_filename": words}
 ISSUE = {"number": number, "state": state, "labels": LABELS, "created_at": time, "updated_at": time}
 # One pull request, read alone.
 PULL = {"number": number, "state": state, "draft": yes_or_no, "merged": yes_or_no, "merged_at": or_null(time),
         "title": text, "body": or_null(text), "labels": LABELS, "head": has({"ref": name, "sha": commit}),
         "base": has({"ref": name})}
+# One pull request that was merged into the branch of another one, in a list.
+PART_PULL = {"number": number, "body": or_null(text), "merged_at": or_null(time),
+             "head": has({"ref": name, "repo": or_null(has(REPO))})}
 # One pull request in a list. GitHub gives null for a fork that was deleted.
 LISTED_PULL = {"number": number, "state": state, "draft": yes_or_no, "title": text, "body": or_null(text),
                "author_association": association, "created_at": time, "updated_at": time, "closed_at": or_null(time),
@@ -154,3 +188,30 @@ EVENT = {"event": event_name}
 EVENTS = {"commented": dict(CLAIM, created_at=time, updated_at=time),
           "reviewed": {"author_association": association, "submitted_at": time},
           "line-commented": {"comments": list_of({"author_association": association, "created_at": time}, least=1)}}
+
+
+def pull_problem(pull):
+    """The same as problem(), for one pull request read alone. Its three ways to say that it is merged must agree."""
+    odd = problem(pull, PULL)
+    if not odd and (pull["merged"] != (pull["merged_at"] is not None) or pull["merged"] and pull["state"] != "closed"):
+        odd = "merged"
+    return odd
+
+
+def mark_problem(item):
+    """The mark that an issue is really a pull request, when it has one. It must be about that same number."""
+    odd = problem_if_there(item, PULL_MARK)
+    if not odd and "pull_request" in item and int(item["pull_request"]["url"].rsplit("/", 1)[1]) != item["number"]:
+        odd = "pull_request"
+    return odd
+
+
+def job_problem(item):
+    return problem(item, JOB) or problem_if_there(item, JOB_MAY_HAVE) or mark_problem(item)
+
+
+def mention_problem(item):
+    odd = problem(item, MENTION) or mark_problem(item)
+    if not odd and "pull_request" in item and repo_of(item["pull_request"]["url"]) != item["repository"]["full_name"].lower():
+        odd = "pull_request"
+    return odd

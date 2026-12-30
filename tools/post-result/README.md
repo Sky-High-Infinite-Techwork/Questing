@@ -332,7 +332,9 @@ It only gives advice. The gate still decides which results count. The dispatcher
 
 ## What GitHub's answers must hold
 
-`answers.py` lists every field these tools and the dispatcher make a decision on, for each kind of answer. An answer is checked once, where it is read. A field that is missing or odd is refused, never taken as "no". When a tool starts to use a new field, add it there. This goes for the job behind a pull request too: one odd label, state or link there and nothing is posted, because it may be the one that says who built it or that it is risky. Changed files that can't be read count as risky.
+`answers.py` lists every field these tools and the dispatcher make a decision on, for each kind of answer. An answer is checked once, where it is read. A field that is missing or odd is refused, never taken as "no". When a tool starts to use a new field, add it there. This goes for the job behind a pull request too: one odd label, state or link there and nothing is posted, because it may be the one that says who built it or that it is risky. Changed files that can't be read count as risky. So does a list of them that doesn't fit GitHub's own count, has a status GitHub doesn't document, or leaves out where a moved file came from.
+
+A piece that lets a tool pass something over gets the strictest check. An issue is passed over as a pull request only when GitHub's mark names that same number, and a job is another repo's only when the whole address can be read. Another PR finished a job only when that PR itself says so, and all its answers agree that it is merged.
 
 Right before `wake.py send` writes anything, it reads the pause switch and then the pull request once more. That one answer must still say open, ready, into `main` and on the same commit. If its title, text, branch or labels changed meanwhile (wake labels aside), nothing is posted: run the command again.
 
