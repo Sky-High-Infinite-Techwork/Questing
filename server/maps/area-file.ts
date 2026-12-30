@@ -1,23 +1,12 @@
-import type { Source } from "pmtiles";
-import { open, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
+import { basename, dirname } from "node:path";
 import { PMTiles } from "pmtiles";
+
+import { folderFiles, mapSource } from "./map-files.ts";
 
 /** Opens a map file on this computer, for the `pmtiles` package to read. */
 export function openArea(path: string): PMTiles {
-  const source: Source = {
-    getKey: () => path,
-    async getBytes(offset, length) {
-      const file = await open(path);
-      try {
-        const bytes = new Uint8Array(length);
-        const { bytesRead } = await file.read(bytes, 0, length, offset);
-        return { data: bytes.buffer.slice(0, bytesRead) };
-      } finally {
-        await file.close();
-      }
-    },
-  };
-  return new PMTiles(source);
+  return new PMTiles(mapSource(folderFiles(dirname(path)), basename(path)));
 }
 
 /** The file's length in bytes. */

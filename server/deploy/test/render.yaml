@@ -32,6 +32,9 @@ services:
       # Change this number to start the made-up data over on the next deploy.
       - key: TEST_DATA_ROUND
         value: "1"
+      # The map of the middle of Afton. The server starts in its own folder.
+      - key: QUESTING_MAP_SOURCE
+        value: maps/tiny
       # Neon's connection string, with connection pooling off.
       - key: DATABASE_URL
         sync: false

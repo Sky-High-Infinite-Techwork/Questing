@@ -100,6 +100,7 @@ export async function startWorld(
         // File links lead back through the relay, so losing the signal stops them too.
         QUESTING_PUBLIC_URL: `http://localhost:${String(relayPort)}`,
         QUESTING_TEXTS_FILE: textsFile,
+        QUESTING_MAP_SOURCE: join(server, "maps/tiny"),
         ...settings,
       }),
     });
