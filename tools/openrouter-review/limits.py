@@ -57,6 +57,10 @@ ORDINARY = re.compile(
 
 # A lesson can be about any part of the app, whatever its file is called, so its words are read too.
 LESSON = re.compile(r"LESSONS\.md|metrics/lessons/.+")
+# This is a filter, not a guarantee. It catches the usual shapes of private text, not everything:
+# a name, or a private thing said in other words, gets through.
+# The repo is public, so a lesson is public once it is pushed: whoever writes one keeps private things out of it, and
+# this only stops a slip from going one step further.
 # What looks private in a lesson: an address, a link in any form, a phone number, a set value, a long code, or a character
 # that can hide a word. A dotted name counts as a link unless it ends like one of our files. The name of another lesson file is long too, but fine.
 OUR_FILES = r"(?:md|py|tsx?|jsx?|mjs|cjs|json|ya?ml|sh|css|html|sql|prisma|png|jpe?g|svg|txt|toml)"
@@ -65,7 +69,17 @@ PRIVATE = re.compile(
     r"\d+\.\d+\.\d+\.\d+|(?i:(?<![\w.-])(?![\w.-]*\." + OUR_FILES + r"(?![\w/-]|[.?#]\w))[\w.-]*[\w-]\.[a-z][\w-]+)|"
     r"\+?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}(?!\d)|\d{6}|(?i:key|secret|token|passw(or)?d|pwd|credentials?)[\"'`]?\s*[:=]|"
     r"(?<![\w+/=-])(?!\d{4}-\d\d-\d\d-\d+-[a-z-]+(?![\w+/=-]))(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])[\w+/=-]{20,}|[^\t -~]|"
-    r"(?i:\d+ [\w. ]{1,30}\b(street|st|road|rd|lane|ln|avenue|ave|drive|dr|highway|hwy|way|court|ct)\b)")
+    r"(?i:\d+ [\w. ]{1,30}\b(street|st|road|rd|lane|ln|avenue|ave|drive|dr|highway|hwy|way|court|ct)\b)|"
+    # An address of a machine, a site name with its dots hidden, a word spelled out with gaps, and a key told in words.
+    r"::|(?i:(?<![\w:])([0-9a-f]{1,4}:){3,}[0-9a-f])|(?i:[\[({] ?(\.|dot) ?[\])}]|(?<!\w)www(?!\w))|"
+    r"(?<!\w)([A-Za-z][ .-]){4,}[A-Za-z](?!\w)|(?i:(key|secret|credentials?)[\"'`]? (is|was) (?=\S*\d)\S)|"
+    # More street words. Some are everyday words too, so those count only when written like a name.
+    r"(?i:\d+ [\w. ]{1,30}\b(blvd|boulevard|terrace|parkway|pkwy)\b)|"
+    r"\d+ ([A-Z][\w.]* ){1,4}(Place|Pl|Circle|Cir|Square|Sq|Close|Loop|Trail)\b")
+# Seven or more digits, however they are grouped, once the dates are out: a phone, card or ID number from any country.
+DATE = re.compile(r"(?<!\d)20\d\d-[01]\d-[0-3]\d(?!\d)")
+LONG_NUMBER = re.compile(r"\d([-. ()/]{0,3}\d){6}")
+NO_LAST_LINE_END = "\\ No newline at end of file"  # Git writes this under a line. Lines of the file start with +, - or a space.
 
 
 def area_of(text, areas=AREAS):
@@ -97,11 +111,13 @@ def lesson_refusal(diffs):
         if not cut or re.search(r"(?m)^(new|old|deleted)( file)? mode (?!100644$)|^index \S+ (?!100644$)", head):
             return "%s is not a plain text file. %s. %s" % (path, RULE, WHO)
         for line in ("@@ " + body).split("\n"):
+            if line == NO_LAST_LINE_END:  # Git's words, not the lesson's. sandbox.py reads the whole file for this fault.
+                continue
             line = re.sub(r"^@@ -\d+(,\d+)? \+\d+(,\d+)? @@", "", line)  # git may repeat an older line after this
             area = area_of(line, AREAS + CODE)
             if area:
                 return "this pull request touches %s (a line in the change to %s). %s. %s" % (area, path, RULE, WHO)
-            if PRIVATE.search(line):  # the line itself is not repeated here
+            if PRIVATE.search(line) or LONG_NUMBER.search(DATE.sub("date", line)):  # the line itself is not repeated here
                 return "a line in the change to %s may hold something private, so read it before anyone else does. %s" % (path, WHO)
     return None
 
