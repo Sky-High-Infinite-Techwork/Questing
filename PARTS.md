@@ -176,7 +176,7 @@ Branch: section/chat-and-notifications. Risky: no. Blocked by: hiring, accounts.
 Finished result: each quest has its own chat. Alerts open the right quest.
 
 - C1. Server: chat messages and the keep rules. Messages and photos use D5's check, through its pretend version until D5 is in. Chat is not in a release without the real one. Owns: server/src/chat/.
-- C2. Screens: quest chats and quest chat. Owns: app/screens/chat/.
+- C2. Screens: quest chats and quest chat. Shows what D5's check says about a message or photo, through its pretend version until D5 is in. Chat is not in a release without the real one. Owns: app/screens/chat/.
 - C3. Notifications and push, with the notifications sheet. Owns: server/src/notifications/, app/screens/notifications/.
 
 ### settings-help
@@ -206,7 +206,7 @@ Branch: section/live-work. Risky: yes (database). Blocked by: hiring, shared-bas
 Finished result: a hired worker can send an ETA, clock in, add proof, and mark done.
 
 - L1. Server: ETA, clock in, pause, resume, end shift. Owns: server/src/live/shifts/.
-- L2. Server: proof and materials, with photo storage. Owns: server/src/live/proof/.
+- L2. Server: proof and materials, with photo storage. Proof photos use D5's check, through its pretend version until D5 is in. They are not in a release without the real one. Owns: server/src/live/proof/.
 - L3. Server: mark done, ask for a fix, send a fix photo, refuse a fix. Owns: server/src/live/done/.
 - L4. Live quest screen and its sheets, and the worker's last steps up to "sent". K3 owns them from "confirmed". Owns: app/screens/live/.
 - L5. Cancel, with the free-cancel window. Owns: server/src/live/cancel/.
@@ -253,7 +253,7 @@ Finished result: a refused fix or a report can open a dispute. An admin decides 
 - D2. Server: admin decide, ask for evidence, strikes. Also pausing and closing an account with a reason, and deciding its one appeal, by a different admin. Also takes the case H7 opens when the first worker's work arrives after a hand-off was approved. Owns: server/src/admin/.
 - D3. Screens: report, dispute, appeal. Owns: app/screens/disputes/.
 - D4. Screens: admin cases and admin case. Also pausing and closing an account, reading the person's side, and deciding the appeal. Owns: app/screens/admin/.
-- D5 (#564). Server: the one check on words and photos before anyone else sees them, with its reasons, and a pretend version for the parts that call it. Starts early, with a small plan of its own that covers only this part and says how it gets to main ahead of the section. Posting, chat and photos are not in a release without it. Held: Dec 27 design fixes. Blocked by: shared-base on main, and that small plan. Owns: server/src/content-check/.
+- D5 (#564). Server: the one check on words and photos before anyone else sees them, with its reasons, and a pretend version for the parts that call it. Posts, edits, extra work, chat (C1, C2), proof photos (L2), post photos (P12) and profile photos (R4) all go through it. The posting plan's update says which posting parts join it to posts, edits and extra work. Starts early, with a small plan of its own that covers only this part and says how it gets to main ahead of the section. Posting, chat and photos are not in a release without it. Held: Dec 27 design fixes. Blocked by: shared-base on main, and that small plan. Owns: server/src/content-check/.
 
 ## Wave 5
 
