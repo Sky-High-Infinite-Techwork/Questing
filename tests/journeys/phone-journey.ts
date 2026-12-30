@@ -118,7 +118,7 @@ function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): 
   print("on the screen", wordsOnScreen(folder));
   print(
     "what the app asked during these taps",
-    asked.map(({ method, path }) => `${method} ${path}`),
+    asked.map(({ method, path, cameAt, ended }) => `${method} ${path} at ${cameAt}, ${ended}`),
   );
   // A picture shows what the words can't, like a step that is there but can't be seen.
   const picture = globSync("**/*.png", { cwd: folder }).sort().at(-1);
