@@ -34,16 +34,10 @@ function busiest(): string {
   return `This machine's load: ${load.join(" ")}. Busiest: ${names.join(", ") || "nothing"}`;
 }
 
-const files = globSync(process.env.ONLY ?? "*/*.phone.ts", { cwd: import.meta.dirname }).sort();
+const files = globSync("*/*.phone.ts", { cwd: import.meta.dirname }).sort();
 if (files.length === 0) throw new Error("No phone journeys were found, so nothing was proven.");
 console.info(`Phone journeys on ${kind}:\n${files.map((file) => `- ${file}`).join("\n")}`);
 
-let last = Date.now();
-setInterval(() => {
-  const now = Date.now();
-  if (now - last > 600) console.info(`EXP runner ${new Date().toISOString()} held up ${String(now - last - 100)} ms`);
-  last = now;
-}, 100).unref();
 for (const file of files) {
   console.info(`\n=== ${file}\n${busiest()}`);
   // Each journey gets its own world and a clean app, so their order never matters.
@@ -79,7 +73,6 @@ for (const file of files) {
     // The server logs no names, numbers or messages. This says why the app got "Something went wrong".
     console.error(hide(`What the server printed:\n${world.serverLog()}`));
   } finally {
-    console.info(`EXP server log\n${world.serverLog()}`);
     // Stopping the world takes its texts away.
     const codes = codesIn(world.textsFile);
     writeFileSync(join(folder, "server.log"), world.serverLog());

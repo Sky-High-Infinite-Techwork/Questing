@@ -89,8 +89,6 @@ export async function startWorld(
     const db = connectDatabase(postgres.url);
     try {
       await seedWorld(db);
-      await db.$executeRawUnsafe("ALTER DATABASE postgres SET log_statement = 'all'");
-      await db.$executeRawUnsafe("ALTER DATABASE postgres SET log_duration = on");
     } finally {
       await db.$disconnect();
     }
@@ -99,7 +97,6 @@ export async function startWorld(
       cwd: server,
       env: cleanEnv({
         PORT: anyPort,
-        NODE_OPTIONS: `--require ${fileURLToPath(new URL("./exp/server-watch.cjs", import.meta.url))}`,
         DATABASE_URL: postgres.url,
         QUESTING_COMMIT: commit,
         QUESTING_JOBS_KEY: jobsKey,
