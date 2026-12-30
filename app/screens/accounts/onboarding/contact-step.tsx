@@ -1,6 +1,7 @@
 // Who to alert if a person ever presses SOS. It can wait.
 import { usPhone } from "@questing/shared/fields";
 import { requireNativeModule } from "expo";
+import { Directory, Paths } from "expo-file-system";
 import { useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, type TextInputInstance, View } from "react-native";
 import Svg, { Circle, Path } from "react-native-svg";
@@ -52,6 +53,19 @@ interface Picked {
 
 interface Picker {
   presentContactPickerAsync(): Promise<Picked | null>;
+}
+
+/**
+ * The picker saves the person's photo in the app's cache, and nothing else ever takes it away. Never
+ * throws, because the name and number still count. What is left goes after the next pick.
+ */
+function deletePickedPhoto() {
+  try {
+    const folder = new Directory(Paths.cache, "Contacts");
+    if (folder.exists) folder.delete();
+  } catch {
+    // There is nothing for the person to do about it.
+  }
 }
 
 function pickedName(person: Picked) {
@@ -109,6 +123,7 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
         isProblem: true,
       });
     } finally {
+      deletePickedPhoto();
       setPicking(false);
     }
   }
