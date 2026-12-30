@@ -848,7 +848,7 @@ class RealGitTests(Base):
     def test_a_shared_folder_is_fine_on_the_way_but_is_no_list_itself(self):
         path = self.certificates("shared", "mine")
         shared = os.path.join(self.root, "shared")
-        os.chmod(shared, 0o1777)
+        os.chmod(shared, 0o1720)  # others may write, and only the owner of a thing in it can swap that thing, like /tmp
         self.assertTrue(os.lstat(shared).st_mode & stat.S_ISVTX)
         self.assert_reaches_git(path, path)
         self.assert_reaches_git(shared, None)
@@ -866,9 +866,9 @@ class RealGitTests(Base):
         with self.owned_by_somebody_else(first):
             self.assert_reaches_git(first, None)
             self.assert_reaches_git(second, None)
-        os.chmod(os.path.dirname(unsafe), 0o777)
+        os.chmod(os.path.dirname(unsafe), 0o720)
         self.assert_reaches_git(unsafe, None)
-        os.chmod(os.path.dirname(first), 0o777)
+        os.chmod(os.path.dirname(first), 0o720)
         self.assert_reaches_git(second, None)  # the link in the middle can be swapped
         os.symlink("round", os.path.join(self.root, "round"))
         self.assert_reaches_git(os.path.join(self.root, "round"), None)
@@ -884,7 +884,7 @@ class RealGitTests(Base):
         os.symlink(good, os.path.join(self.root, "link"))
         with mock.patch.object(os, "geteuid"):
             del os.geteuid  # Windows doesn't have it
-            os.chmod(good, 0o666)  # and has no modes that mean something here
+            os.chmod(good, 0o620)  # and has no modes that mean something here
             self.assertEqual(pr.trusted_path(good), good)
             self.assertEqual(pr.trusted_path(os.path.join(self.root, "link")), good)
             for path in (inside, os.path.dirname(inside), good + ".gone"):
