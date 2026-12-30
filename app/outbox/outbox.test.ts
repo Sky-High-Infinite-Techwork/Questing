@@ -75,10 +75,11 @@ async function pass(ms: number) {
   await settle();
 }
 
-/** The phone sleeps, so the clock jumps, and then the next try comes. `pass` would make every try. */
+/** Like `pass`, but the phone sleeps: the clock jumps, and tries happen only in the last 5 minutes. */
 async function sleep(ms: number) {
-  jest.setSystemTime(Date.now() + ms);
-  await pass(5 * 60 * SECOND);
+  const awake = Math.min(ms, 300 * SECOND);
+  jest.setSystemTime(Date.now() + ms - awake);
+  await pass(awake);
 }
 
 async function save(questId: string, name = "your save") {

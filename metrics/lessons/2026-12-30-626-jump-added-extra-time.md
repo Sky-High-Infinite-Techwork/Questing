@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a faster test checked a time limit 5 minutes late after each jump, so a limit that was a little too long passed | why: the new helper added its waiting time on top of the time it was asked for | root cause: the broken rules tried against the new test were days off, and none was just past the moment the old test checked | role: builder
