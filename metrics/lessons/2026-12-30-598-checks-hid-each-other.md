@@ -1,0 +1,1 @@
+- 2026-12-30 | what: three checks in a rule could each be removed with every test still green | why: the test cases left a line out, so another check caught them | root cause: no test changed only one thing at a time | role: builder
