@@ -33,6 +33,9 @@ function entriesIn(log: string): Entry[] {
   return entries;
 }
 
+const gaveUp = "iOS LOST ITS LINK to the app's keyboard";
+const tookIt = "iOS TOOK THE KEYBOARD AWAY. The app didn't ask for that";
+
 function whatHappened({ from, words }: Entry): string | undefined {
   if (from === "SpringBoard") {
     if (!words.includes(appId)) return undefined;
@@ -43,8 +46,8 @@ function whatHappened({ from, words }: Entry): string | undefined {
       : undefined;
   }
   if (from !== appName) return undefined;
-  if (words.includes("handleKeyboardChange: resignFirstResponder"))
-    return "iOS TOOK THE KEYBOARD AWAY. The app didn't ask for that";
+  if (words.endsWith("[com.apple.KeyboardArbiter:Client] failedConnection")) return gaveUp;
+  if (words.includes("handleKeyboardChange: resignFirstResponder")) return tookIt;
   const [, before, after] = focusChange.exec(words) ?? [];
   if (before === undefined || before === after) return undefined;
   if (after === "(nil)") return "a box lost focus";
@@ -67,4 +70,11 @@ export function keyboardStory(log: string): string[] {
     }
   }
   return story;
+}
+
+/** Whether iOS itself closed the keyboard, because it had lost its link to an app that was too busy. */
+export function iosTookTheKeyboard(story: readonly string[]): boolean {
+  return story.some(
+    (line, at) => line.endsWith(tookIt) && story[at - 1]?.endsWith(gaveUp) === true,
+  );
 }

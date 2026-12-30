@@ -160,6 +160,35 @@ await test("taps that fail on the iPhone say what its keyboard did", async () =>
   assert.match(printed, /what the keyboard did\n01:08:36\.510 iOS TOOK THE KEYBOARD AWAY/);
 });
 
+/** A Maestro whose taps all work, but the number's box lost its keyboard first. */
+const boxLeft = (...log: string[]) => `
+  const { dirname, join } = require("node:path");
+  const out = dirname(process.argv[process.argv.indexOf("--output") + 1]);
+  const lines = ${JSON.stringify(log)}.map(
+    (words) => "2026-12-30 01:08:36.510000+0000  localhost QuestingTest[81512]: (UIKitCore) " + words,
+  );
+  if (lines.length > 0) require("node:fs").writeFileSync(join(out, "device-simulator.log"), lines.join("\\n"));
+  console.log("The box was left before the taps left it... COMPLETED");`;
+
+await test("a box that loses its keyboard passes only when the phone's log says iOS took it", async () => {
+  const client = "[com.apple.KeyboardArbiter:Client]";
+  const resigned = `${client} handleKeyboardChange: resignFirstResponder`;
+  const printed = await printedBy(() =>
+    tapsWith(() => boxLeft(`${client} failedConnection`, resigned)),
+  );
+  assert.match(printed, /::warning::iOS took the keyboard away/);
+  const fault = /was left before the taps left it.* fault in the app/;
+  await assert.rejects(
+    tapsWith(() => boxLeft(resigned)),
+    fault,
+  );
+  // Android has no such log.
+  await assert.rejects(
+    tapsWith(() => boxLeft()),
+    fault,
+  );
+});
+
 await test("a Maestro that can't start stops the journey, with no timer left behind", async () => {
   const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
   const before = timers();

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { globSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { keyboardStory } from "./keyboard-log.ts";
+import { iosTookTheKeyboard, keyboardStory } from "./keyboard-log.ts";
 
 const line = (time: string, from: string, words: string) =>
   `2026-12-30 ${time}+0000  localhost ${from}: ${words}`;
@@ -28,6 +30,7 @@ await test("the log of a box that lost its keyboard says who took it, and when (
     ),
     ")}; level 5.000000; active YES>] timed out with 1 assertions remaining, disconnecting",
     line("01:08:36.440000", app, inserts),
+    line("01:08:36.509000", app, "(UIKitCore) [com.apple.KeyboardArbiter:Client] failedConnection"),
     line(
       "01:08:36.510000",
       app,
@@ -35,11 +38,17 @@ await test("the log of a box that lost its keyboard says who took it, and when (
     ),
     line("01:08:36.520000", app, focus(phoneBox, "(nil)")),
   ].join("\n");
-  assert.deepEqual(keyboardStory(log), [
+  const story = keyboardStory(log);
+  assert.ok(iosTookTheKeyboard(story));
+  // A box the app itself closed only has the last line.
+  assert.ok(!iosTookTheKeyboard(story.slice(-1)));
+  assert.ok(!iosTookTheKeyboard(story.filter((words) => !words.includes("LOST ITS LINK"))));
+  assert.deepEqual(story, [
     "01:08:30.100 a box got focus",
     "01:08:31.120 the keyboard starts to change",
     "01:08:36.373 iOS STOPPED WAITING for the app, which was too busy to finish its keyboard change",
     "01:08:36.440 a letter went in after 5.280 s",
+    "01:08:36.509 iOS LOST ITS LINK to the app's keyboard",
     "01:08:36.510 iOS TOOK THE KEYBOARD AWAY. The app didn't ask for that",
     "01:08:36.520 a box lost focus",
   ]);
@@ -59,4 +68,13 @@ await test("other apps, other lines and the same box again say nothing", () => {
     "01:08:32.000 focus went from one box to another",
     "01:08:33.000 the keyboard is done changing",
   ]);
+});
+
+await test("every file of taps types a phone number through type-phone-number.yaml", () => {
+  const folder = join(import.meta.dirname, "../../.maestro");
+  for (const file of globSync("**/*.yaml", { cwd: folder })) {
+    if (file === "type-phone-number.yaml") continue;
+    const typesOne = /inputText: *["']?\$\{(?:PHONE|NOT_MADE_UP|NUMBER)\}/;
+    assert.doesNotMatch(readFileSync(join(folder, file), "utf8"), typesOne, file);
+  }
 });
