@@ -7,6 +7,7 @@ import type { MapFiles } from "./map-files.ts";
 import type { MapPlace } from "./map-setting.ts";
 import { describeSafely } from "../src/actions/describe-safely.ts";
 import { mapSource, openMapFiles } from "./map-files.ts";
+import { mapStyle } from "./style/map-style.ts";
 
 const minutes = 60;
 const day = 24 * 60 * minutes;
@@ -23,6 +24,7 @@ const protobuf = "application/x-protobuf";
 // The only names that are looked up, so no address can lead out of the map's folder.
 const fontPath = /^fonts\/[A-Za-z]+(?: [A-Za-z]+)*\/\d{1,5}-\d{1,5}\.pbf$/;
 const iconPath = /^sprites\/(?:light|dark)(?:@2x)?\.(json|png)$/;
+const stylePath = /^styles\/(light|dark)\.json$/;
 
 interface MapAnswer {
   readonly bytes: Uint8Array<ArrayBuffer>;
@@ -63,6 +65,9 @@ async function find(files: MapFiles, map: PMTiles, path: string, server: string)
   const tile = tilePath.exec(path);
   if (tile) return findTile(map, Number(tile[1]), Number(tile[2]), Number(tile[3]));
 
+  const look = stylePath.exec(path)?.[1];
+  if (look === "light" || look === "dark") return asJson(mapStyle(look, server));
+
   const type = fontPath.test(path) ? protobuf : iconType(path);
   const bytes = type && (await files.read(path));
   return bytes ? { bytes, type, keepFor: day } : undefined;
@@ -84,7 +89,11 @@ async function describeArea(map: PMTiles, server: string): Promise<MapAnswer> {
     tiles: [new URL("/map/", server).href + "{z}/{x}/{y}.mvt"],
     attribution: credit,
   };
-  const bytes = new TextEncoder().encode(JSON.stringify(area));
+  return asJson(area);
+}
+
+function asJson(value: object): MapAnswer {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
   return { bytes, type: "application/json", keepFor: 5 * minutes };
 }
 

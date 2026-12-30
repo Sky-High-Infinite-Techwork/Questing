@@ -100,6 +100,8 @@ test("unknown names, bad numbers and ways out of the folder are not found", asyn
     "sprites/../sprites/light.json",
     "sprites/sage.json",
     "sprites/LICENSE.md",
+    "styles/sage.json",
+    "styles/light",
   ];
   for (const path of paths) assert.equal((await ask(path)).status, 404, path);
   assert.deepEqual(logged, []);
