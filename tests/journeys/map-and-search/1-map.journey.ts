@@ -20,6 +20,12 @@ await serverJourney("the map comes from our own server", async ({ serverUrl, ser
   const area = (await (await fetch(`${serverUrl}/map/area.json`)).json()) as { tiles: string[] };
   assert.match(area.tiles[0] ?? "", /^http:\/\/localhost:\d+\/map\/\{z\}\/\{x\}\/\{y\}\.mvt$/);
 
+  for (const look of ["light", "dark"]) {
+    const style = await fetch(`${serverUrl}/map/styles/${look}.json`);
+    assert.equal(style.status, 200);
+    assert.match(await style.text(), /"http:\/\/localhost:\d+\/map\/area\.json"/);
+  }
+
   const { x, y } = tileAt(-110.931, 42.725, 15);
   const tile = await fetch(`${serverUrl}/map/15/${String(x)}/${String(y)}.mvt`);
   assert.equal(tile.status, 200);
