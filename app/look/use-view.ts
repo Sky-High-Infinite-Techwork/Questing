@@ -20,15 +20,14 @@ export interface ValleyView {
 }
 
 export function useView(weather: Weather, isPaused: boolean): ValleyView {
-  const { appearance, colorMode } = useTheme();
-  const { palette } = appearance;
+  const { colorMode } = useTheme();
   const now = useNow(isPaused);
   const fixedLook = use(FixedLookContext);
   return useMemo(() => {
     const season = seasonOf(fixedLook ?? lookAt(now));
     const sky = skyAt(now);
-    return { season, sky, scene: paint({ season, sky, weather, palette, colorMode }) };
-  }, [colorMode, fixedLook, now, palette, weather]);
+    return { season, sky, scene: paint({ season, sky, weather, colorMode }) };
+  }, [colorMode, fixedLook, now, weather]);
 }
 
 /** The time, kept right while the screen is in sight. */
