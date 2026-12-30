@@ -106,34 +106,49 @@ def builder_seats(body):
     return sorted(pr.builder_names(body or "")[0])
 
 
-def is_risky(body):
+def is_risky(body, gate=None):
+    """The review gate's answer when it was read. Without one, only the "Risky:" line in the pull request."""
+    if gate is not None:
+        return gate
     found = pr.RISKY_LINE.search(body or "")
     return bool(found and found.group(1).lower() == "yes")
+
+
+def gate_says_risky(repo, number, token):
+    """The review gate's own answer. It also counts the changed files and the labels on the job, not only the line.
+
+    When it can't be read, the pull request counts as risky, so nobody is asked who may not check a risky one.
+    """
+    try:
+        return bool(pr.builder_info(repo, number, token)[3])
+    except pr.Refused as err:
+        print("PR #%s counts as risky for now, because the gate's answer could not be read: %s" % (number, err))
+        return True
 
 
 def is_builder_seat(seat, body):
     return any(wake.is_seat(name, seat) or wake.is_seat(seat, name) for name in builder_seats(body))
 
 
-def eligible(seat, body, status_text):
+def eligible(seat, body, status_text, gate=None):
     """A seat may take this job. The builder seat never reviews its own PR."""
     if seat not in SEAT_PROVIDER:
         return False
     if is_builder_seat(seat, body):
         return False
-    if is_risky(body) and SEAT_PROVIDER[seat] in set(builder_providers(body)):
+    if is_risky(body, gate) and SEAT_PROVIDER[seat] in set(builder_providers(body)):
         return False
     if seat_capped(seat, status_text):
         return False
     return True
 
 
-def next_seat(body, status_text, skip=()):
+def next_seat(body, status_text, skip=(), gate=None):
     """Next eligible seat. Different company from the builder first. Same company only if no other can."""
     builders = set(builder_providers(body))
     ranked = []
     for seat in ORDER:
-        if seat in skip or not eligible(seat, body, status_text):
+        if seat in skip or not eligible(seat, body, status_text, gate):
             continue
         same = SEAT_PROVIDER[seat] in builders
         ranked.append((1 if same else 0, ORDER.index(seat), seat))
@@ -190,13 +205,13 @@ def stands_in(body):
     return any(line.startswith((CLAIM_WHY, FULL_TEST_WHY)) for line in body.splitlines())
 
 
-def role_takers(comments, sha, role, body):
+def role_takers(comments, sha, role, body, gate=None):
     """Two things: {seat: provider} for each seat that has this role on this head, and True when a check failed it.
 
     A live lease or a result counts. A result the gate ignores does not, and neither does that seat's lease.
     """
     seats, providers, models = pr.builder_names(body)
-    risky = is_risky(body)
+    risky = is_risky(body, gate)
     results = pr.results_for(comments, role, sha)
     counted = [r for r in results if not pr.why_not_counted(role, r, (seats, providers, "", risky, models), risky)]
     spent = {r["seat"] for r in results} - {r["seat"] for r in counted}
@@ -205,15 +220,15 @@ def role_takers(comments, sha, role, body):
             any(r["verdict"] == "fail" for r in counted))
 
 
-def open_role(comments, sha, role, body, now):
+def open_role(comments, sha, role, body, now, gate=None):
     """True when somebody still has to be asked for this role on this head.
 
     Each first ask is for one place. The place is open when the asked seat has not taken the role in time and nobody
     stands in for it. A stand-in is a seat this script asked, while its own 5 minutes run, or a seat that took the role
     without being asked. On a risky PR a seat from the builder's company can't stand in for one from another company.
     """
-    takers, failed = role_takers(comments, sha, role, body)
-    if failed or (takers and not is_risky(body)):
+    takers, failed = role_takers(comments, sha, role, body, gate)
+    if failed or (takers and not is_risky(body, gate)):
         return False
     builders = set(builder_providers(body))
     asks = role_asks(comments, sha, role)
@@ -237,11 +252,11 @@ def any_ask(comments, sha):
     return any(wake.tool_asks(comments, seat, sha) for seat in ORDER)
 
 
-def ask_details(body, seat, why):
+def ask_details(body, seat, why, gate=None):
     lines = [why]
     if SEAT_PROVIDER.get(seat) in set(builder_providers(body)):
         lines.append("Use a fresh session and the top model. This seat did not build the PR.")
-    if is_risky(body):
+    if is_risky(body, gate):
         lines.append("This PR is risky. A checker from another company, or a person, is still needed.")
     return " ".join(lines)
 
@@ -252,6 +267,7 @@ def decide(pr_state, now, status_text):
     body = pr_state.get("body") or ""
     sha = pr_state.get("sha") or ""
     comments = pr_state.get("comments") or []
+    gate = pr_state.get("risky")
     if pr_state.get("draft") or pr_state.get("base") != "main" or pr_state.get("state") != "open":
         return actions
     if not pr_state.get("checks_green"):
@@ -271,13 +287,13 @@ def decide(pr_state, now, status_text):
     # open role, and later asks carry only the roles that somebody was asked for and that are still open.
     for role in FULL_ROLES:
         asks = role_asks(comments, sha, role)
-        if not (first or asks) or not open_role(comments, sha, role, body, now):
+        if not (first or asks) or not open_role(comments, sha, role, body, now, gate):
             continue
-        takers = role_takers(comments, sha, role, body)[0]
+        takers = role_takers(comments, sha, role, body, gate)[0]
         skip = tuple(seat for seat in ORDER if seat in asks or any(wake.is_seat(name, seat) for name in takers))
-        seat, why = next_seat(body, status_text, skip=skip), "final test" if first else CLAIM_WHY
+        seat, why = next_seat(body, status_text, skip=skip, gate=gate), "final test" if first else CLAIM_WHY
         if (role == "probe" and "dot" in asks and minutes_since(asks["dot"][0], now) >= FULL_TEST_MINUTES
-                and "grok" not in skip and eligible("grok", body, status_text)):
+                and "grok" not in skip and eligible("grok", body, status_text, gate)):
             seat, why = "grok", FULL_TEST_WHY
         if not seat:
             continue
@@ -289,7 +305,7 @@ def decide(pr_state, now, status_text):
         else:
             actions.append({"kind": "ask", "to": seat, "roles": [role], "round": rnd, "why": why, "skip": skip})
     for action in actions:
-        action["details"] = ask_details(body, action["to"], action["why"])
+        action["details"] = ask_details(body, action["to"], action["why"], gate)
     return actions
 
 
@@ -565,14 +581,16 @@ def calls_are_low(token):
 
 
 class Waits:
-    """Refused asks that wait before the next try. Kept in the file DISPATCHER_STATE, which the workflow caches.
+    """Refused asks, and gate answers that left nothing to ask, that wait before the next try.
 
+    They are kept in the file DISPATCHER_STATE, which the workflow caches.
     Without that file every run tries again, which only costs reads. A wait ends early when the pull request's commit,
     text or checks change, because that may be the fix. It never lasts longer than LONGEST_WAIT_MINUTES.
     """
 
     def __init__(self, now):
         self.path, self.now, self.items = os.environ.get("DISPATCHER_STATE", ""), now, {}
+        self.told = False  # the workflow needs to hear once that the file changed
         try:
             with open(self.path, encoding="utf-8") as source:
                 stored = json.load(source)
@@ -605,9 +623,14 @@ class Waits:
             return
         with open(self.path, "w", encoding="utf-8") as target:
             json.dump(self.items, target)
-        if os.environ.get("GITHUB_OUTPUT"):
+        if os.environ.get("GITHUB_OUTPUT") and not self.told:
+            self.told = True
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as target:
                 target.write("changed=true\n")
+
+
+def ask_key(number, action):
+    return "%s %s" % (number, "+".join(action["roles"]))
 
 
 def ask_mark(state, checks):
@@ -638,7 +661,7 @@ def send_ask(repo, number, state, action, status, token):
     while seat and seat not in tried:
         tried.add(seat)
         args = argparse.Namespace(pr=number, sha=state["sha"], to=seat, sender=SENDER, round=action["round"],
-                                  roles=action["roles"], details=ask_details(state["body"], seat, action["why"]),
+                                  roles=action["roles"], details=ask_details(state["body"], seat, action["why"], state["risky"]),
                                   repo=repo, dry_run=False, wait=False)
         try:
             wake.do_send(args, token)
@@ -648,7 +671,7 @@ def send_ask(repo, number, state, action, status, token):
         if ask_is_there(repo, number, state["sha"], seat, before, token):
             print("The ask to %s on PR #%s may be out, so no other seat is asked now." % (seat, number))
             return True
-        seat = next_seat(state["body"], status, skip=tuple(tried))
+        seat = next_seat(state["body"], status, skip=tuple(tried), gate=state["risky"])
     return False
 
 
@@ -693,7 +716,9 @@ def run(token):
                      "state": pull.get("state"), "checks_green": True,
                      "author_association": pull.get("author_association"),
                      "head": pull.get("head")}
-            if not decide(state, now, status):
+            # The gate can call it risky when its own text doesn't. That takes many reads, so it is looked up last.
+            guesses = (True,) if is_risky(state["body"]) else (True, False)
+            if not any(decide(dict(state, risky=guess), now, status) for guess in guesses):
                 continue  # nothing to ask even with green checks, so they are not read
             checks = pr.api("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), token) or {}
             if not checks_green(checks):
@@ -706,15 +731,34 @@ def run(token):
         if unsure:
             print("Left PR #%s for later: %s" % (number, "; ".join(why for why, _ in unsure)))
             continue
-        for action in decide(state, now, status):
-            key, mark = "%s %s" % (number, "+".join(action["roles"])), ask_mark(state, checks)
-            if waits.active(key, mark):
-                print("PR #%s: the last ask was refused, so the next try waits." % number)
-            elif send_ask(repo, number, state, action, status, token):
+        mark = ask_mark(state, checks)
+
+        def to_do(risky):
+            """What to ask for if this is the gate's answer, without the asks that still wait after a refusal."""
+            return [action for action in decide(dict(state, risky=risky), now, status)
+                    if not waits.active(ask_key(number, action), mark)]
+
+        if not any(to_do(guess) for guess in guesses):
+            print("PR #%s: nothing to ask right now, or the last ask was refused and the next try waits." % number)
+            continue
+        look = "%s gate says risky=%s"
+        if any(waits.active(look % (number, guess), mark) and not to_do(guess) for guess in guesses):
+            print("PR #%s: nothing to ask with the review gate's last answer, so it isn't read again yet." % number)
+            continue
+        state["risky"] = guesses[0] if len(guesses) == 1 else gate_says_risky(repo, number, token)
+        asked = posted
+        for action in to_do(state["risky"]):
+            if send_ask(repo, number, state, action, status, token):
                 posted += 1
-                waits.sent(key)
+                waits.sent(ask_key(number, action))
             else:
-                waits.refused(key, mark)
+                waits.refused(ask_key(number, action), mark)
+        if len(guesses) > 1:
+            waits.sent(look % (number, not state["risky"]))
+            if posted > asked:
+                waits.sent(look % (number, state["risky"]))
+            else:
+                waits.refused(look % (number, state["risky"]), mark)
     # A quiet job only needs a look now and then, so the runs that comments and checks start leave it out.
     timed = os.environ.get("GITHUB_EVENT_NAME", "schedule") == "schedule"
     reported = report_stuck(repo, token) if timed else 0

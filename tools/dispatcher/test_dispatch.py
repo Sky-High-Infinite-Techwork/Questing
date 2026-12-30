@@ -259,6 +259,8 @@ class FakeGitHub:
         self.issues = []
         self.comments = {}
         self.events = {}
+        self.files = []  # what every pull request here changes. None is a list that can't be read
+        self.job_labels = ["claimed", "orch:grok"]
         self.checks = {"total_count": 2, "check_runs": [
             {"name": "soft-checks", "status": "completed", "conclusion": "success"},
             {"name": "full-checks", "status": "completed", "conclusion": "success"}]}
@@ -319,17 +321,19 @@ class FakeGitHub:
             return self.history.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if "/events?" in path:
             return self.events.get(int(path.split("/issues/")[1].split("/")[0]), [])
-        if path.endswith("/pulls/28"):
-            pull = self.pulls[0] if self.pulls else {}
+        if "/files?" in path:
+            return [{"filename": name} for name in self.files] if self.files is not None else {}
+        if "/pulls/" in path and path.rsplit("/", 1)[-1].isdigit():
+            pull = next((p for p in self.pulls if p["number"] == int(path.rsplit("/", 1)[-1])), {})
             head = dict(pull.get("head") or {"sha": HEAD})
             head.setdefault("ref", "work")
             head.setdefault("repo", {"full_name": dispatch.pr.DEFAULT_REPO, "id": 1})
-            return dict(pull, labels=pull.get("labels") or [], changed_files=0, head=head,
+            return dict(pull, labels=pull.get("labels") or [], changed_files=len(self.files or []), head=head,
                         base=pull.get("base") or {"ref": "main"}, merged_at=None)
-        if "/issues/389/comments" in path:
-            return self.comments.get(389, [])
+        if path.split("?")[0].endswith("/comments") and "/issues/" in path:
+            return self.comments.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if path.endswith("/issues/389"):
-            return {"number": 389, "body": "", "labels": [{"name": "claimed"}, {"name": "orch:grok"}],
+            return {"number": 389, "body": "", "labels": [{"name": n} for n in self.job_labels],
                     "state": "open"}
         if "/issues/" in path and path.rsplit("/", 1)[-1].isdigit():
             number = int(path.rsplit("/", 1)[-1])
@@ -914,6 +918,84 @@ class MainTests(unittest.TestCase):
                 self.assertEqual(start(real).items, {})
             finally:
                 dispatch.Waits = start
+
+    def built_by_claude(self, line="Risky: no", files=("web/app.css",), labels=("claimed", "orch:duet")):
+        """Claude's pull request for job 389. GPT was asked and didn't start, and another Claude session took each role."""
+        who = "Builder seat: duet\nBuilder provider: claude\nBuilder model: %s" % dispatch.pr.FINAL_MODELS["claude"][0]
+        body = "%s\n%s\nFixes #389" % (who, line)
+        self.fake.pulls = [self.pull(body=body)]
+        self.fake.files, self.fake.job_labels = files, list(labels)
+        self.fake.comments[28] = [ask("dot", 20, "critic, shield and probe")] + [
+            dict(lease("duet", role), body=lease("duet", role)["body"].replace("Seat: duet", "Seat: duet-9"))
+            for role in dispatch.FULL_ROLES]
+        self.fake.comments[389] = [{"id": 9, "author_association": "MEMBER", "created_at": ago(600),
+                                    "body": "[duet] Claimed\n" + who}]
+        old = dispatch.read_status
+        self.addCleanup(setattr, dispatch, "read_status", old)
+        dispatch.read_status = lambda token: UNDER
+
+    def gate_reads(self):
+        return len([r for r in self.fake.reads if "/files?" in r])
+
+    def test_a_pull_request_the_gate_calls_risky_gets_the_risky_rules(self):
+        """The builder's own company can't fill the place, whatever the text says or leaves out. Issue 600."""
+        safe, risky = ("web/app.css",), ("web/app.css", "server/src/accounts/session.ts")
+        for line in ("Risky: no", ""):
+            for files, extra in ((risky, ()), (safe, ("risky",)), (None, ())):
+                self.sent.clear()
+                self.built_by_claude(line, files, ("claimed", "orch:duet") + extra)
+                self.assertEqual(dispatch.main([]), 0)
+                self.assertEqual([a.to for a in self.sent], ["grok"], (line, files, extra))
+                self.assertIn("This PR is risky", self.sent[0].details)
+
+        # The gate can't say who built it, so it can't answer. That counts as risky too.
+        self.sent.clear()
+        self.built_by_claude()
+        self.fake.comments[389] = []
+        dispatch.main([])
+        self.assertEqual([a.to for a in self.sent], ["grok"])
+
+    def test_an_ordinary_pull_request_does_not_get_the_risky_rules(self):
+        for line in ("Risky: no", ""):
+            self.built_by_claude(line)
+            dispatch.main([])
+            self.assertEqual(self.sent, [])
+        self.fake.comments[28] = []
+        dispatch.main([])
+        self.assertEqual([a.to for a in self.sent], ["dot"])
+        self.assertNotIn("This PR is risky", self.sent[0].details)
+
+    def test_the_gate_is_not_read_when_the_text_says_risky_or_nothing_could_be_asked(self):
+        self.built_by_claude("Risky: yes")
+        dispatch.main([])
+        self.assertEqual([a.to for a in self.sent], ["grok"])
+        self.assertEqual(self.gate_reads(), 0)
+        self.sent.clear()
+        self.built_by_claude()
+        self.fake.comments[28].append(lease("grok", "critic"))
+        self.fake.comments[28] += [lease("grok", "shield"), lease("grok", "probe")]
+        dispatch.main([])
+        self.assertEqual((self.sent, self.gate_reads()), ([], 0))
+
+    def test_the_gates_answer_is_kept_for_a_while_and_never_holds_an_ask_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["DISPATCHER_STATE"] = os.path.join(folder, "state.json")
+            self.built_by_claude()
+            for _ in range(3):
+                dispatch.main([])
+            self.assertEqual((self.sent, self.gate_reads()), ([], 1))
+            # A change to the pull request gets a new look.
+            self.fake.files = ("server/src/accounts/session.ts",)
+            self.fake.pulls[0]["body"] += "\nMore words"
+            dispatch.main([])
+            self.assertEqual([a.to for a in self.sent], ["grok"])
+            # With an ordinary answer kept, a place that is really open is still asked for.
+            self.sent.clear()
+            self.built_by_claude()
+            dispatch.main([])
+            self.fake.comments[28] = self.fake.comments[28][:1]
+            dispatch.main([])
+            self.assertEqual([a.to for a in self.sent], ["grok"])
 
     def test_a_broken_or_missing_wait_file_never_stops_an_ask(self):
         with tempfile.TemporaryDirectory() as folder:
