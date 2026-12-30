@@ -1,6 +1,7 @@
 // Asking the hired worker for extra work. It never changes the job they agreed to.
 import type { ActionResult, CheckedInput } from "@questing/shared/action";
 import type * as contracts from "@questing/shared/actions/posting";
+import { extraWorkLimits, isWholeDollarsWithin } from "@questing/shared/posting-limits";
 
 import type { Prisma } from "../../prisma/generated/client.ts";
 import { notify } from "../notify/notify.ts";
@@ -29,6 +30,9 @@ export async function addExtraWork(
   if (!quest) return refusals.questGone;
   if (!quest.hiredWorker || !live.includes(quest.status)) return refusals.jobNotLive;
   if (quest.kind === "help" && addedPayCents > 0) return refusals.helpHasNoPay;
+  if (quest.kind === "paid" && !isWholeDollarsWithin(addedPayCents, extraWorkLimits)) {
+    return refusals.extraPayOutsideLimits;
+  }
 
   const workerId = quest.hiredWorker.id;
   const waiting = await tx.extraWork.findFirst({

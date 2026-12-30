@@ -40,9 +40,10 @@ await postingTest("a paid job is saved open, with everything the poster decided"
     where: { id: questId },
     include: { tools: { orderBy: { name: "asc" }, select: { name: true, source: true } } },
   });
-  const { id, postKey, createdAt, tools, ...columns } = saved;
+  const { id, postKey, createdAt, headStartFrom, tools, ...columns } = saved;
   assert.ok(id && postKey);
   assert.deepEqual(createdAt, new Date("2027-01-04T19:00:00Z"));
+  assert.deepEqual(headStartFrom, createdAt);
   assert.deepEqual(tools, paid.tools);
   assert.deepEqual(columns, {
     posterId: world.pat,

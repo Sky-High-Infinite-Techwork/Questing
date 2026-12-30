@@ -48,6 +48,31 @@ await postingTest(
   },
 );
 
+await postingTest(
+  "extra work on a paid job adds $5 to $99,999, in whole dollars",
+  async (world) => {
+    const questId = await bookedJob(world);
+    for (const addedPayCents of [0, 400, 499, 550, 9_999_950, 10_000_000]) {
+      const { code, message } = await world.send("addExtraWork", {
+        questId,
+        ...latch,
+        addedPayCents,
+      });
+      assert.deepEqual(
+        [code, message],
+        ["bad_input", "Extra work starts at $5 and goes up to $99,999."],
+        String(addedPayCents),
+      );
+    }
+    assert.equal(await world.db.extraWork.count(), 0);
+    assert.equal(await world.db.notification.count(), 0);
+    for (const addedPayCents of [500, 9_999_900]) {
+      assert.equal(await ask(world, questId, { ...latch, addedPayCents }), "ok");
+      await world.db.extraWork.updateMany({ data: { status: "denied" } });
+    }
+  },
+);
+
 await postingTest("the hired worker is told about each ask once", async (world) => {
   const { db, sam } = world;
   const questId = await bookedJob(world);

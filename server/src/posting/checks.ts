@@ -4,17 +4,38 @@ import type { QuestDetails } from "@questing/shared/actions/posting";
 import { isFeatureEnabled } from "@questing/shared/flags/index";
 import type { FlagName } from "@questing/shared/flags/names";
 import { alwaysNeedsBackgroundCheck, isJobType } from "@questing/shared/job-types";
+import {
+  claimRanges,
+  isWholeDollarsWithin,
+  jobHours,
+  jobMonthsAhead,
+  jobTimeZone,
+  payLimits,
+} from "@questing/shared/posting-limits";
 import { isInServiceArea, isServiceTown } from "@questing/shared/service-area";
 
 import type { Prisma } from "../../prisma/generated/client.ts";
 import { refusals } from "./refusals.ts";
 
 const minute = 60_000;
+const hour = 60 * minute;
 /** A post can take a while to arrive on a weak signal. */
 const slowSend = 10 * minute;
 const longestHeadStartHours = 7 * 24;
 
-export const allParts = ["place", "startsAt", "jobType", "headStart", "video", "people"] as const;
+/** In the order they are checked, so the first problem found is always the same one. */
+export const allParts = [
+  "place",
+  "startsAt",
+  "jobType",
+  "hours",
+  "daysAhead",
+  "claimRange",
+  "pay",
+  "headStart",
+  "video",
+  "people",
+] as const;
 export type QuestPart = (typeof allParts)[number];
 
 /** Which unfinished features this server has switched on. */
@@ -24,6 +45,10 @@ type Problem = (typeof refusals)[
   | "outsideArea"
   | "startsInPast"
   | "unknownJobType"
+  | "outsideHours"
+  | "tooFarAhead"
+  | "claimRangeOff"
+  | "payOutsideLimits"
   | "headStartTooLong"
   | "videoOff"
   | "workerUnavailable"];
@@ -43,6 +68,10 @@ export async function findProblem(
     return refusals.startsInPast;
   }
   if (parts.includes("jobType") && !isJobType(jobType)) return refusals.unknownJobType;
+  if (parts.includes("hours") && !isInsideJobHours(quest)) return refusals.outsideHours;
+  if (parts.includes("daysAhead") && isTooFarAhead(startsAt, now)) return refusals.tooFarAhead;
+  if (parts.includes("claimRange") && !hasOpenClaimRange(quest)) return refusals.claimRangeOff;
+  if (parts.includes("pay") && !hasAllowedPay(quest)) return refusals.payOutsideLimits;
   if (
     parts.includes("headStart") &&
     audience.kind === "favorites_first" &&
@@ -81,6 +110,59 @@ export function regularIds({ audience }: QuestDetails): string[] {
 
 function isOpenAt(place: QuestDetails["place"]): boolean {
   return isServiceTown(place.town) && place.state === "WY" && isInServiceArea(place);
+}
+
+const jobClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: jobTimeZone,
+  hourCycle: "h23",
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "numeric",
+  second: "numeric",
+});
+
+/** What a calendar and a clock at the job would show, whatever time zone this server is in. */
+function atTheJob(time: Date) {
+  const shown = new Map(jobClock.formatToParts(time).map(({ type, value }) => [type, value]));
+  const read = (part: Intl.DateTimeFormatPartTypes) => Number(shown.get(part));
+  return {
+    /** Counts up by one each month, across years. */
+    month: read("year") * 12 + read("month"),
+    day: read("day"),
+    sinceMidnight:
+      read("hour") * hour +
+      read("minute") * minute +
+      read("second") * 1000 +
+      time.getUTCMilliseconds(),
+  };
+}
+
+function isInsideJobHours({ startsAt, endsAt }: QuestDetails): boolean {
+  const start = atTheJob(new Date(startsAt));
+  const end = atTheJob(new Date(endsAt));
+  return (
+    start.month === end.month &&
+    start.day === end.day &&
+    start.sinceMidnight >= jobHours.earliestStart * hour &&
+    end.sinceMidnight <= jobHours.latestEnd * hour &&
+    Date.parse(endsAt) - Date.parse(startsAt) >= jobHours.leastMinutes * minute
+  );
+}
+
+function isTooFarAhead(startsAt: string, now: Date): boolean {
+  return atTheJob(new Date(startsAt)).month > atTheJob(now).month + jobMonthsAhead;
+}
+
+/** Null means nobody can claim the job on the way, so there is no range to check. */
+function hasOpenClaimRange({ hiring }: QuestDetails): boolean {
+  if (hiring.mode !== "first_come" || hiring.claimRangeMinutes === null) return true;
+  return (claimRanges as readonly number[]).includes(hiring.claimRangeMinutes);
+}
+
+function hasAllowedPay(quest: QuestDetails): boolean {
+  return quest.kind === "help" || isWholeDollarsWithin(quest.payCents, payLimits[quest.payUnit]);
 }
 
 async function canAskPeople(

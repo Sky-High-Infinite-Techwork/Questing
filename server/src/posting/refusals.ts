@@ -12,6 +12,17 @@ export const refusals = {
   ),
   startsInPast: refusal("starts_in_past", "The start time passed. Pick a new time."),
   unknownJobType: refusal("bad_input", "Pick a job type from the list."),
+  outsideHours: refusal(
+    "bad_input",
+    "A job runs between 5:00 AM and 11:00 PM on one day, for at least 30 minutes.",
+  ),
+  tooFarAhead: refusal("bad_input", "Pick a day this month or next month."),
+  claimRangeOff: refusal("bad_input", "Pick 5 to 30 minutes."),
+  payOutsideLimits: refusal(
+    "bad_input",
+    "Pay starts at $10 for a job, or $8 an hour, and goes up to $99,999.",
+  ),
+  extraPayOutsideLimits: refusal("bad_input", "Extra work starts at $5 and goes up to $99,999."),
   headStartTooLong: refusal("bad_input", "Favorites can go first for up to 1 week."),
   videoOff: refusal(
     "bad_input",
@@ -30,6 +41,10 @@ export const refusals = {
   kindCannotChange: refusal(
     "kind_cannot_change",
     "A paid job and a help request can’t trade places. Post a new quest instead.",
+  ),
+  firstComeStays: refusal(
+    "first_come_stays",
+    "This stays first come, first served. To change it, cancel this quest and post a new one.",
   ),
   offersWaiting: refusal(
     "offers_waiting",
