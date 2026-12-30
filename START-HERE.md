@@ -172,7 +172,7 @@ In this public repo:
 - [COMPANY-GOAL.md](COMPANY-GOAL.md) is the goal every build follows.
 - [QUALITY.md](QUALITY.md) is the code quality guide: build steps, self-review and definition of done.
 - [FIX-THE-CAUSE.md](FIX-THE-CAUSE.md) is the playbook for serious, recurring or unclear failures. The short rule is under "Fix the cause, not the symptom" below.
-- [LESSONS.md](LESSONS.md) lists what checks and reviews found, and the guards made from them.
+- [LESSONS.md](LESSONS.md) says how to write down what checks and reviews found, and how lessons become guards. Each new lesson is its own file in [metrics/lessons/](metrics/lessons).
 - [PRE-BUILD.md](PRE-BUILD.md) has the safeguards in place before the first real build part: safe claiming, contract changes, test keys, usage limits and more.
 - [.agents/skills/README.md](.agents/skills/README.md) says where our own skills and downloaded skills live. The weekly [skills check](.agents/skills/skills-check/SKILL.md) keeps them short and current.
 - The Issues tab is the job board. Each issue is one whole section of the app, and keeps that job's handoff note.
@@ -197,7 +197,7 @@ This repo is public. Anyone can read its files, issues, handoff notes, PR commen
 For a new seat, like another Claude subscription, or a person, like Skyy's brother.
 
 1. Get access. Ask Skyy to add you to this repo on GitHub. See "Getting access (for people)" below.
-2. Pick a seat name. One name per agent or person, lowercase, with dashes if needed. Examples: grok, duet, claude-2, claude-3, gpt, brother. Check "Who is who" and recent claims so the name is not taken.
+2. Pick a seat name. One name per agent or person, lowercase, with dashes if needed. Examples: grok, duet, claude-2, claude-3, gpt, brother. Check "Who is who" and recent claims so the name is not taken. An AI uses its company's seat name, and a second session adds a number from 2 up, like `duet-2`. A new AI seat goes in `AI_SEATS` in `tools/post-result/post_result.py` before its first job. A person's name can't be an AI's, also not with a number or more words behind it.
 3. Know your provider: claude, gpt, grok or human.
 4. Read this file to the end. Then read `.agents/skills/README.md`, and the skill for the job you take.
 5. Set up your terminal. You need Python 3, git, and the GitHub CLI logged in with `gh auth login`. No bot account is needed.
@@ -243,7 +243,7 @@ Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 - No self-checks. A seat never reviews, QAs, security-checks or compliance-checks a PR it built. The checker is a different seat.
 - Normal PRs. Any different seat that uses a different model is enough.
 - One provider is enough. If only Claude or only GPT is working, it keeps building, and Grok does the reviews that need another company. OpenRouter is the backup, for small reviews that aren't risky. See `.agents/skills/openrouter-review/`. Checks on sign-in, payments, the ID check, safety features and secrets never go to OpenRouter. They go to GPT, Grok or Claude, whichever is from another company than the builder, or a human. If none of them can take it, the work goes to evaluation. If Claude and GPT are both out, everything pauses (Skyy, Dec 26 and Dec 29, 2026).
-- Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way.
+- Risky sections. Risky means the section touches login, permissions, safety, payments, the database, the shared contract, workflows, the tools, or the rule and skill files, or its job has the `risky` label. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way.
 - PRs into a section branch. These need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026).
 - Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.
 - Leases. Before a check, the seat takes a lease on the PR, role and head SHA with the post-result script. If another seat holds it, skip. A risky final pass has two lease slots per role. A lease dies when the head changes or after 30 minutes with no update.
@@ -301,7 +301,7 @@ Most bots post through the owner's GitHub account, so comments can look the same
 - needs-skyy: Skyy needs to answer or decide.
 - blocked: waiting on something else. Say what in a comment. The "blocked by" links show the same thing.
 - evaluation: a section branch ran past 2 days, a fix failed with two seats, or no seat may take the review. It waits for a fix-or-finish plan, then goes back to ready.
-- risky: touches login, payments, the database, shared contract, or workflows.
+- risky: touches login, permissions, safety, payments, the database, the shared contract, workflows, the tools, or the rule and skill files. On a PR into main, the gate reads this label and the changed files too, so "Risky: no" in the PR can't undo them.
 - pause-all: kill switch. While on any open issue or PR, no seat claims, pushes, or merges (enforced by post_result.py). Only Skyy removes it.
 - speed-fix: automatic speedup item opened by tools/stage-metrics/stage_metrics.py when a build stage breaches budget.
 - review: a PR is open and needs checking.

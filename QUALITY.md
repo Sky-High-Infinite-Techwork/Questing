@@ -155,7 +155,7 @@ If you can, review again with fresh eyes: start from the plan and the diff only,
 
 When you think the work is done, do this quick check before you call the PR ready. It catches the problems the merge checks and the merge queue would find, while they are still cheap to fix.
 
-1. Rerun the checks. Run the same checks the merge will run, on your own machine, on the exact commit you will push. For a part PR, that is the soft checks. For a section PR into main, that is the medium and full checks. If your branch is behind its target branch, bring in the latest target branch first, so you test what the merge will really see.
+1. Rerun the checks. Run the same checks the merge will run, on your own machine, on the exact commit you will push. For a part PR, that is the soft checks. For a section PR into main, that is the medium and full checks. For any other PR into main, that is the soft and full checks. Run all of them, the app's too, also when you changed only a tool. Only a change to nothing but Markdown files skips the heavy ones, as the merge does. If your branch is behind its target branch, bring in the latest target branch first, so you test what the merge will really see.
 2. Confirm it is done. Reread your own diff against the part's finished result and its acceptance list. Check every item is really built, and nothing extra was added.
 3. Hunt for bugs. Look again at the edge cases, the error paths, and the "Common AI mistakes to catch" list above.
 4. Fix what you find, then run the pre-flight check again from step 1.
@@ -271,7 +271,7 @@ Hooks:
 
 ## Lessons loop
 
-When a check or review does find something, we learn from it once, so it does not happen again. See [LESSONS.md](LESSONS.md).
+When a check or review does find something, we learn from it once, so it does not happen again. Each lesson is its own small file in `metrics/lessons/`. [LESSONS.md](LESSONS.md) says how to add one and how to read them all.
 
 A lesson becomes a guard in this order:
 

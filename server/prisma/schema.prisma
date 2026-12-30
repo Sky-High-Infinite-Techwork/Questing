@@ -19,11 +19,6 @@ datasource db {
 
 // ---------- People ----------
 
-enum Palette {
-  harbor
-  sage
-}
-
 /// Auto follows the phone.
 enum ColorMode {
   light
@@ -127,7 +122,6 @@ model Profile {
   emergencyName            String?
   emergencyPhone           String?
   emergencyRelationship    String?
-  palette                  Palette   @default(harbor)
   colorMode                ColorMode @default(auto)
   largerText               Boolean   @default(false)
   notifyNearby             Boolean   @default(true)
@@ -350,6 +344,8 @@ model Quest {
   claimRangeMinutes       Int?
   audience                Audience      @default(everyone)
   favoritesHeadStartHours Int?
+  /// When the favorites' head start began: the post, or the last edit that changed who sees it first.
+  headStartFrom           DateTime      @default(now()) @db.Timestamptz(3)
   regularResponseHours    Int?
   /// Set by Hire again, when the quest is aimed at one worker.
   directedToId            String?       @db.Uuid

@@ -78,7 +78,7 @@ afterEach(() => {
 
 test("starts as Harbor and follows the phone's light or dark setting", async () => {
   await show();
-  expect(textStyle().color).toBe(themeColors.harbor.light.ink);
+  expect(textStyle().color).toBe(themeColors.light.ink);
 
   setPhone({ mode: "dark" });
   await screen.rerender(
@@ -86,16 +86,16 @@ test("starts as Harbor and follows the phone's light or dark setting", async () 
       <Sample />
     </ThemeProvider>,
   );
-  expect(textStyle().color).toBe(themeColors.harbor.dark.ink);
+  expect(textStyle().color).toBe(themeColors.dark.ink);
 });
 
-test("a picked theme wins over the phone, and the phone's own controls match it", async () => {
-  await show({ palette: "sage", colorMode: "dark" });
+test("a picked mode wins over the phone, and the phone's own controls match it", async () => {
+  await show({ colorMode: "dark" });
   expect(PhoneAppearance.setColorScheme).toHaveBeenLastCalledWith("unspecified");
 
   await fireEvent.press(screen.getByText("Mow the lawn"));
 
-  expect(textStyle().color).toBe(themeColors.sage.dark.ink);
+  expect(textStyle().color).toBe(themeColors.dark.ink);
   expect(PhoneAppearance.setColorScheme).toHaveBeenLastCalledWith("dark");
 });
 
@@ -103,7 +103,7 @@ test("going back to Auto follows the phone again", async () => {
   setPhone({ mode: "dark" });
   await show({ colorMode: "light" });
   await fireEvent.press(screen.getByText("Mow the lawn"));
-  expect(textStyle().color).toBe(themeColors.harbor.light.ink);
+  expect(textStyle().color).toBe(themeColors.light.ink);
 
   await screen.rerender(
     <ThemeProvider>
@@ -111,14 +111,14 @@ test("going back to Auto follows the phone again", async () => {
     </ThemeProvider>,
   );
   await fireEvent.press(screen.getByText("Mow the lawn"));
-  expect(textStyle().color).toBe(themeColors.harbor.dark.ink);
+  expect(textStyle().color).toBe(themeColors.dark.ink);
   expect(PhoneAppearance.setColorScheme).toHaveBeenLastCalledWith("unspecified");
 });
 
 test("changing one choice keeps the others", async () => {
   await show({ largerText: true });
   await fireEvent.press(screen.getByText("Mow the lawn"));
-  expect(textStyle()).toMatchObject({ color: themeColors.harbor.light.ink, fontSize: 14 * 1.24 });
+  expect(textStyle()).toMatchObject({ color: themeColors.light.ink, fontSize: 14 * 1.24 });
 });
 
 test("larger text never makes text smaller, or doubles up on a phone set to big text", async () => {

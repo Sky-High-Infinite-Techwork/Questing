@@ -134,7 +134,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 function Looks() {
   const { appearance, changeAppearance, colorMode } = useTheme();
-  const { palette, largerText } = appearance;
+  const { largerText } = appearance;
   return (
     <View style={styles.row}>
       <Button
@@ -143,14 +143,6 @@ function Looks() {
         size="small"
         onPress={() => {
           changeAppearance({ colorMode: colorMode === "dark" ? "light" : "dark" });
-        }}
-      />
-      <Button
-        label={palette === "sage" ? "Go Harbor" : "Go Sage"}
-        kind="second"
-        size="small"
-        onPress={() => {
-          changeAppearance({ palette: palette === "sage" ? "harbor" : "sage" });
         }}
       />
       <Button

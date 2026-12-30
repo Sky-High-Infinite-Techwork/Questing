@@ -53,8 +53,8 @@ export function JobScreen({
   refresh,
 }: Props) {
   const { top, bottom } = useSafeAreaInsets();
-  const { appearance, colorMode, colors } = useTheme();
-  const { sk1 } = jobColors[appearance.palette][colorMode];
+  const { colorMode, colors } = useTheme();
+  const { sk1 } = jobColors[colorMode];
   const scrolled = useAnimatedValue(0);
   const [buttonsHeight, setButtonsHeight] = useState(0);
 
@@ -127,8 +127,8 @@ interface PictureProps {
 
 function Picture({ jobType, scrolled, isPaused }: PictureProps) {
   const { width } = useWindowDimensions();
-  const { appearance, colorMode } = useTheme();
-  const { sk1, sk2, sk3 } = jobColors[appearance.palette][colorMode];
+  const { colorMode } = useTheme();
+  const { sk1, sk2, sk3 } = jobColors[colorMode];
   const reduceMotion = useReduceMotion();
   const drift = scrolled.interpolate({
     inputRange: [0, 1],
