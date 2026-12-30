@@ -408,6 +408,19 @@ class WhatStillCounts(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("Push the fix as its own commit", err)
 
+    def test_bringing_main_in_cannot_clear_a_result_nobody_can_read(self):
+        unclear = t.result_comment(50, "critic", self.repo.reviewed, "grok", "grok", "fail")
+        unclear["body"] = unclear["body"].replace("Verdict: fail", "Verdict: blocked")
+        self.repo.on_main(app=self.repo.line(20, "main's own", LINES))
+        self.repo.by_hand(app=self.repo.line(20, "changed", LINES))
+        code, out = self.gate([unclear] + passes(self.repo.head()))
+        self.assertEqual(code, 1)
+        self.assertIn("- critic: the result by grok can't be read", out)
+        with mock.patch.object(pr.History, "fetch", side_effect=pr.NoHistory("no contact")):
+            code, out = self.gate([unclear] + passes(self.repo.head()))
+        self.assertEqual(code, 1)
+        self.assertIn("- could not tell whether the reviews of", out)
+
     def test_a_fail_nobody_can_place_holds_the_gate(self):
         self.repo.moved()
         fail = t.result_comment(50, "shield", self.repo.reviewed, "grok", "grok", "fail")

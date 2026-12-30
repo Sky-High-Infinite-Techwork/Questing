@@ -19,11 +19,6 @@ datasource db {
 
 // ---------- People ----------
 
-enum Palette {
-  harbor
-  sage
-}
-
 /// Auto follows the phone.
 enum ColorMode {
   light
@@ -127,7 +122,6 @@ model Profile {
   emergencyName            String?
   emergencyPhone           String?
   emergencyRelationship    String?
-  palette                  Palette   @default(harbor)
   colorMode                ColorMode @default(auto)
   largerText               Boolean   @default(false)
   notifyNearby             Boolean   @default(true)
