@@ -1820,6 +1820,82 @@ class Tests(unittest.TestCase):
             self.assertEqual(code, 1, fpath)
             self.assertIn("needs 2 pass", out)
 
+    ONE_PASS_EACH = [("critic", 1), ("shield", 2), ("probe", 3)]
+
+    def one_pass_gate(self, **fake):
+        """The gate on a PR into main that says "Risky: no" and has one good pass per role."""
+        cs = [result_comment(n, role, HEAD, "claude-3", "claude", "pass") for role, n in self.ONE_PASS_EACH]
+        return run(FakeGitHubMain(comments=cs, body=fake.pop("body", BODY), **fake), "gate", "--pr", "24")
+
+    def test_risky_files(self):
+        for path in ("app/screens/accounts/sign-in.tsx", "app/screens/SignIn.tsx", "app/log_in.ts", "app/login.ts",
+                     "server/src/authz/check.ts", "server/src/actions/id-check.ts", "server/src/accounts/codes.ts",
+                     "app/permissions/ask-phone.ts", "server/src/policies/jobs.ts", "server/policy.ts", "firestore.rules",
+                     "app/screens/sos.tsx", "app/store/safety-place.tsx", "server/refunds.ts", "server/session.ts",
+                     "server/apiToken.ts", "server/src/payments/pay.ts", "server/db/x.sql", "shared/actions.ts",
+                     "START-HERE.md", "QUALITY.md", "CLAUDE.md", "app/AGENTS.md", ".agents/skills/security/SKILL.md",
+                     ".claude/skills/qa", ".mcp.json", ".github/workflows/x.yml", "tools/dispatcher/dispatch.py"):
+            self.assertTrue(pr.risky_file(path), path)
+        for path in ("app/screens/home.tsx", "app/author.ts", "app/monkey.tsx", "app/display.ts", "app/keyboard.ts",
+                     "app/design.ts", "docs/START-HERE.md", "README.md", "app/screens/posting/designIn.tsx", "app/toolset.ts"):
+            self.assertFalse(pr.risky_file(path), path)
+
+    def test_gate_risky_no_with_a_sensitive_file(self):
+        code, out, _ = self.one_pass_gate(files=["app/home.tsx"])
+        self.assertNotIn("needs 2 pass", out)
+        self.assertIn("Risky: no", out)
+        code, out, _ = self.one_pass_gate(files=["app/home.tsx", "START-HERE.md"])
+        self.assertEqual(code, 1)
+        self.assertIn("needs 2 pass", out)
+        self.assertIn("Risky: yes (it changes START-HERE.md)", out)
+        code, out, _ = self.one_pass_gate(files=[("app/home.tsx", "app/permissions/ask.ts")])
+        self.assertIn("needs 2 pass", out, "a file moved away from a sensitive place counts")
+
+    def test_gate_too_many_files_is_risky(self):
+        with mock.patch.object(pr, "MOST_FILES", 2):
+            self.assertIn("needs 2 pass", self.one_pass_gate(files=["app/a.tsx", "app/b.tsx"])[1])
+
+    def test_unreadable_files_are_risky(self):
+        with mock.patch.object(pr, "changed_files", side_effect=pr.Refused("no list")):
+            why = pr.why_risky("r", {}, 24, set(), "t")
+        self.assertEqual(why, "the changed files could not be read")
+
+    def test_gate_reads_the_risky_label_of_the_job(self):
+        def gate(label):
+            return self.one_pass_gate(files=["app/home.tsx"], issues={12: {"labels": [{"name": label}], "body": ""}},
+                                      issue_comments={12: [{"id": 1, "body": built_by("claude-2", "claude"), "author_association": "OWNER"}]})
+        code, out, _ = gate("Risky")
+        self.assertEqual(code, 1)
+        self.assertIn("needs 2 pass", out)
+        self.assertIn("Risky: yes (job #12 is labelled risky)", out)
+        out = gate("not-risky")[1]
+        self.assertIn("Risky: no", out)
+        self.assertNotIn("needs 2 pass", out)
+
+    def test_read_verdict(self):
+        for text, said in (("Verdict: pass", "pass"), ("Verdict: fail", "fail"), ("**Verdict:** Fail", "fail"),
+                           ("- verdict: FAILED, see below", "fail"), ("Verdict: **fail**", "fail"), ("### Verdict: \u274c fail", "fail"),
+                           ("Verdict: passed", "unclear"), ("**Verdict:** pass", "unclear"), ("Verdict: blocked", "unclear"),
+                           ("Verdict:", "unclear"), ("Verdict: pass/fail", "unclear"), ("no line", None),
+                           ("Verdict: pass\nNotes: the old one said\nVerdict: fail", "pass"),
+                           ("**Verdict:** pass\nVerdict: fail", "unclear")):
+            self.assertEqual(pr.read_verdict(text), said, text)
+
+    def test_gate_unclear_verdict_blocks(self):
+        def gate(line, sha=HEAD, base="main"):
+            extra = result_comment(9, "critic", sha, "gpt", "gpt", "fail")
+            extra["body"] = extra["body"].replace("Verdict: fail", line)
+            cs = [result_comment(n, role, HEAD, "claude-3", "claude", "pass") for role, n in self.ONE_PASS_EACH]
+            return run(FakeGitHub(comments=cs + [extra], body=BODY, base=base, checks=self.OK_CHECKS), "gate", "--pr", "24")
+        for base in ("main", "section/posting"):
+            self.assertIn("fail by gpt", gate("**Verdict:** Failed", base=base)[1])
+            code, out, _ = gate("Verdict: blocked", base=base)
+            self.assertEqual(code, 1)
+            self.assertIn("critic: the result by gpt can't be read", out)
+            self.assertNotIn("the pass by gpt", out, "it is not called a pass")
+            self.assertNotIn("can't be read", gate("Verdict: pass", base=base)[1])
+        self.assertEqual(gate("Verdict: pass", base="section/posting")[0], 0)
+
     def test_gate_risky_requires_cross_company_per_role(self):
         body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: sonnet\nRisky: yes"
         cs = [
@@ -2483,7 +2559,7 @@ class SectionIntoMain(unittest.TestCase):
         for role in pr.SINGLE_ROLES:
             for where in ({"branch": "work"}, {"branch": "section/x-part", "base": "section/x", "checks": [
                     {"name": "soft-checks", "status": "completed", "conclusion": "success"}]}):
-                kw = dict({"files": ["tools/x.py"]}, **where)
+                kw = dict({"files": ["docs/x.txt"]}, **where)
                 self.ready(plan=None, **kw)
                 self.blocked("- %s: fail by dot" % role, plan_kw={"role": role, "verdict": "fail"}, **kw)
 

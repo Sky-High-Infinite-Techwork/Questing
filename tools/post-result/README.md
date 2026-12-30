@@ -37,7 +37,14 @@ For a check role (critic, shield, probe, compliance, plan-check, phone-check), a
 
 A PR into main that brings in other PRs also counts everyone who built one of those parts, whatever its own text says. That is a section, or any other PR whose branch had PRs merged into it. The script reads every PR that was merged into the branch, and the claims on their jobs: the issues GitHub links to them, and the ones their text puts after a closing word or "Part of". If work went into the branch without a part PR of its own, name its job in the text of the PR into main, for example `Parts: #41, #42`. That includes a job that isn't finished yet and a job listed under an issue in another repo. It also reads the claims on the finished sub-issues of that PR's job, of every issue its text names and of those jobs, and on their finished sub-issues in turn, at every level. An open sub-issue in between doesn't hide the finished ones below it. A sub-issue that was opened again counts as finished, because the work it was closed for is still there. A branch that was merged into this one brings along the PRs that were merged into it. When any were, or when it is a section branch, every issue that its PR's text names is read the same way. Every part PR must say itself who built it, with `Builder seat:`, `Builder provider:` and `Builder model:` in its description. A claim on its job, or the `who:human` label there, doesn't stand in for them. If one is missing, the script refuses and names that PR: add the lines to its description, also after it was merged. For a part built by a person, the provider and model are `human`. When a person built any of it, with or without a part PR, no person may check the PR. If GitHub's answer about a part misses something the script needs, it refuses.
 
-On a PR into main, the script also looks at the changed files. If they touch workflows, login, payments or the database, the PR is treated as risky even if the body says `Risky: no`. If the file list cannot be read, the PR is treated as risky.
+On a PR into main, the script doesn't rely on that line alone. The PR is treated as risky, even if the body says `Risky: no`, when:
+
+- a job it finishes or brings in has the `risky` label, or
+- it changes, moves or deletes a file about login, permissions, policies, safety, payments, the database or the shared contract, or
+- it changes `.github`, anything in `tools`, a skill, or a rule file such as `START-HERE.md`, because those decide how work is checked, or
+- the list of changed files can't be read, or is too long for GitHub to show whole.
+
+The gate prints which one it was. The exact list is `RISKY_PATHS` in `post_result.py`.
 
 ## Seat names
 
@@ -188,7 +195,7 @@ Add `--dry-run` to check and print without posting.
 ## The gate check
 
 - The gate shows each result as seat, provider, model and verdict, and the GitHub account it was posted from. It can't see whether two seats are two sessions, so whoever merges looks at that.
-- On a PR into main, critic, shield and probe each need a pass that counts on the current head, from a seat other than the builder. A pass from an older commit counts only when nothing but main came in since. See "When main comes in" below. Only a pass marked `Final: yes` counts, on a risky PR too, where both must be. It must also name a top model. The gate names each pass it left out, and why. A final probe pass also needs its four lines filled in, as above.
+- On a PR into main, critic, shield and probe each need a pass that counts on the current head, from a seat other than the builder. A pass from an older commit counts only when nothing but main came in since. See "When main comes in" below. Only a pass marked `Final: yes` counts, on a risky PR too, where both must be. It must also name a top model. The gate names each pass it left out, and why. A result whose `Verdict:` line says neither pass nor fail blocks until it is edited to say one of them. A final probe pass also needs its four lines filled in, as above.
 - A risky PR into main needs two final passes per role, from two different seats. A seat that passes twice counts once. At least one passing reviewer must be from a different company than the builder, or a human. When several companies built parts of a PR, which is usual for a section, the reviewers together must cover every part that way: a fresh GPT seat covers what Claude built, and a fresh Claude seat covers what GPT built. Two reviewers from one company never cover that company's own part. The gate names what is not covered yet.
 - A PR into a section branch needs no role results. The gate reads its checks instead: every check on the head must be finished and passing, and `soft-checks` or `full-checks` must be one of them. A fail result on the head still blocks.
 - A compliance fail blocks. A missing compliance result does not.
