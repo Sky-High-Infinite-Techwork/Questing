@@ -230,14 +230,19 @@ class AuditTests(unittest.TestCase):
         """A problem in "x" once passed at a link called x that leads to our own app (round 1 on PR 637)."""
         plain, link = {"version": "1.0.0", "license": "MIT"}, {"link": True, "resolved": "app"}
 
-        def state(named, **extra):
+        def state(named, node="@questing/app", **extra):
             packages = {"": {"workspaces": ["app"]}, "app": {"name": "@questing/app"}, "node_modules/good": plain,
-                        "node_modules/x": dict(link, **extra), "lib": dict(plain, name="real-lib"), "other": link}
-            answer = json.loads(audit(low=1, named={named: "low"}, node="x", packages=len(packages) - 1))
+                        "node_modules/" + node: dict(link, **extra), "lib": dict(plain, name="real-lib")}
+            if extra.get("resolved") == "other":
+                packages["other"] = link
+            answer = json.loads(audit(low=1, named={named: "low"}, node=node, packages=len(packages) - 1))
             return self.ask(control(), json.dumps(answer), ours=json.dumps({"packages": packages}))[0][0]
 
         self.assertEqual(state("@questing/app"), mh.OK)
         self.assertEqual(state("@questing/app", name="@questing/app"), mh.OK)
+        for name in ("x", "@questing/app"):
+            self.assertEqual(state(name, node="x"), mh.NOT_RUN)
+            self.assertEqual(state(name, node="x", name="@questing/app"), mh.NOT_RUN)
         self.assertEqual(state("real-lib", resolved="lib"), mh.NOT_RUN)  # npm 11 never asks about "lib" then.
         self.assertEqual(state("x"), mh.NOT_RUN)
         for name in ("x", "@questing/app"):  # The link's own name can't differ from the package it leads to.
@@ -571,8 +576,10 @@ class LicenseTests(unittest.TestCase):
 
         self.assertEqual(result({}), (mh.OK, "1 packages checked. Every license is allowed."))
         address = "https://registry.npmjs.org/x/-/x-1.0.0.tgz"
-        for path, item in (("vendor/x", {"license": "GPL-3.0"}),
-                           ("node_modules/x", {"license": "GPL-3.0", "link": True}),
+        state, line = result({"vendor/x": {"license": "GPL-3.0"}})
+        self.assertEqual(state, mh.RED)
+        self.assertIn("(GPL-3.0)", line)
+        for path, item in (("node_modules/x", {"license": "GPL-3.0", "link": True}),
                            ("node_modules/x", {"license": "GPL-3.0", "link": True, "resolved": address}),
                            ("node_modules/x", {"license": "GPL-3.0", "link": True, "resolved": "vendor/x"}),
                            ("node_modules/x", {"license": "GPL-3.0", "link": "yes", "resolved": "app"}),
@@ -585,12 +592,47 @@ class LicenseTests(unittest.TestCase):
                            ("node_modules/x", {"license": "MIT", "link": True, "resolved": "app/"}),
                            ("", {"workspaces": ["app", "node_modules/x"]})):
             extra = {path: item} if path else {path: item, "node_modules/x": {"license": "GPL-3.0"}}
-            state, line = result(extra)
-            self.assertEqual(state, mh.RED, (path, item))
-            self.assertIn("(%s)" % item.get("license", "GPL-3.0"), line)
+            self.assertEqual(result(extra)[0], mh.NOT_RUN, (path, item))
+            text = json.dumps({"packages": dict(json.loads(lock(good="MIT"))["packages"], **extra)})
+            (state, _), asked = AuditTests.ask(self, control(), audit(), ours=text)
+            self.assertEqual((state, len(asked)), (mh.NOT_RUN, 0), (path, item))
         link = {"license": "GPL-3.0", "link": True, "resolved": "gone"}
         gone = {"": {"workspaces": ["gone"]}, "node_modules/gone": link}
-        self.assertEqual(mh.license_result(json.dumps({"packages": gone}))[0], mh.RED)
+        self.assertEqual(mh.license_result(json.dumps({"packages": gone}))[0], mh.NOT_RUN)
+
+    def test_workspace_ownership_before_either_exemption(self):
+        def check(listed, *, vendor="vendor", change=None, valid=False):
+            packages = json.loads(lock(good="MIT"))["packages"]
+            packages[""]["workspaces"] = listed
+            packages["app"].update(license="GPL-3.0")
+            packages["lib/vendor"] = {"name": vendor, "version": "1.0.0", "license": "MIT"}
+            if change:
+                path, item = change
+                packages[path] = item
+            text = json.dumps({"packages": packages})
+            (state, _), asked = AuditTests.ask(self, control(), audit(packages=len(packages) - 1), ours=text)
+            with self.subTest(listed=listed, vendor=vendor, change=change):
+                self.assertEqual((mh.license_result(text)[0], state, len(asked)),
+                                 (mh.OK, mh.OK, 2) if valid else (mh.NOT_RUN, mh.NOT_RUN, 0))
+
+        for pair in (["app", "lib/vendor"], ["lib/vendor", "app"]):
+            check(pair, valid=True)
+            for name in ("@questing/app", "@questing/App"):
+                check(pair, vendor=name)
+            check(pair, change=("node_modules/@questing/app", {"link": True, "resolved": "lib/vendor"}))
+            check(pair, change=("lib/vendor", {"version": "1.0.0", "license": "MIT"}))
+        for odd in ("!app", "!a*", "a*", "**", "{app,x}", "ap?", "[a]pp", "@(app)", "#app", "./app",
+                    "app/", "/app", "app/.", "a//b", "../app", "\\app", "app ", "app\n", "node_modules/x", "APP"):
+            for listed in (["app", odd], [odd, "app"]):
+                check(listed, change=(odd, {"name": "odd", "version": "1.0.0", "license": "MIT"}))
+        for odd in ("!app", "!a*"):
+            check(["app", odd])
+            check([odd, "app"])
+        check(["app"], change=("node_modules/@questing/app", {"link": True, "resolved": "app", "name": "other"}))
+        for listed in (["app", "app"], ["app", "gone"], ["gone", "app"]):
+            check(listed)
+        for alias in ("app/", "./app", "APP", "/app", "lib\\app"):
+            check(["app"], change=(alias, {"name": "alias", "version": "1.0.0", "license": "MIT"}))
 
     def test_red_names_each_package_and_its_license(self):
         state, line = mh.license_result(lock(good="MIT", bad="GPL-3.0", none=None))

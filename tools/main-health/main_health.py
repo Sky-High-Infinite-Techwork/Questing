@@ -75,6 +75,7 @@ KNOWN_BAD_LOCK = {"name": "known-bad", "version": "1.0.0", "lockfileVersion": 3,
     "app/node_modules/minimist": {"version": "0.0.8", "dev": True,
                                   "resolved": REGISTRY + "minimist/-/minimist-0.0.8.tgz"}}}
 LEVELS = ("critical", "high", "moderate", "low", "info")  # How bad npm can say a problem is.
+PLAIN_FOLDER = re.compile(r"[0-9A-Za-z_-]+(/[0-9A-Za-z_-]+)*")
 # A name npm can have in its registry. Only after a scope may it start with "_" or "-", and two names are never a package.
 NAME = re.compile(r"(@[0-9A-Za-z_~-][0-9A-Za-z._~-]*/[0-9A-Za-z_~-]|[0-9A-Za-z~])[0-9A-Za-z._~-]*")
 NOT_NAMES = ("node_modules", "favicon.ico")
@@ -155,12 +156,9 @@ def package_name(packages, path):
 def check_npm_can_look_up(packages):
     """An error when npm would skip a package without a word, or look up another one. It needs a name and a whole version,
     and npm 11 also skips a package that a link leads to, so a link may only lead to one of our own workspaces."""
-    ours = own_folders(packages)
-    for path in filter(None, packages):  # Not the root.
+    for path in not_ours(packages):
         package_name(packages, path)
-        item = packages[path]
-        asked = item["resolved"] in ours if "link" in item else path in ours or whole_version(item.get("version"))
-        if not asked:
+        if not whole_version(packages[path].get("version")):
             raise ValueError("npm would skip it")
 
 
@@ -251,30 +249,45 @@ def reviewed(name, item):
     return item.get("resolved") == "%s%s/-/%s-%s.tgz" % (REGISTRY, name, name.rpartition("/")[2], version)
 
 
-def own_folders(packages):
-    """The folders of our own workspaces. An error when one of them has no clear name."""
-    ours = [folder for folder in packages[""].get("workspaces", [])
-            if "node_modules" not in folder and folder in packages
-            and "resolved" not in packages[folder] and "link" not in packages[folder]]
-    for folder in ours:
-        package_name(packages, folder)
-    return ours
-
-
 def not_ours(packages):
-    """Every entry but our own: the root, its workspace folders, and the links that really lead to one of them."""
-    ours = own_folders(packages)
-    return [path for path, item in packages.items()
-            if not (path == "" or path in ours
-                    or item.get("link") is True and item.get("resolved") in ours
-                    and package_name(packages, path) == folder_name(path))]
+    """Validate all workspace identities and links before either check skips a single entry."""
+    links = {}
+    ours = set()
+    identities = set()
+    for folder in packages[""].get("workspaces", []):
+        if not PLAIN_FOLDER.fullmatch(folder) or "node_modules" in folder.lower().split("/"):
+            raise ValueError("unsupported workspace path")
+        item = packages[folder]
+        if "link" in item or "resolved" in item or "name" not in item:
+            raise ValueError("not a named local workspace")
+        name = package_name(packages, folder)
+        if name.lower() in identities:
+            raise ValueError("duplicate workspace name")
+        identities.add(name.lower())
+        ours.add(folder)
+        links["node_modules/" + name] = folder
+
+    # npm normalizes paths. Even an unlisted key like "app/" can shadow a literal workspace.
+    seen = set()
+    for path, item in packages.items():
+        if path and any(part in ("", ".", "..") for part in path.split("/")):
+            raise ValueError("noncanonical package path")
+        if "\\" in path or path.lower() in seen:
+            raise ValueError("ambiguous package path")
+        seen.add(path.lower())
+        if "link" in item:
+            if path not in links or item["resolved"] != links[path]:
+                raise ValueError("not a matching workspace link")
+            package_name(packages, path)  # Also checks the link flag and any explicit name.
+            ours.add(path)
+    return [path for path in packages if path and path not in ours]
 
 
 def license_result(text):
     """The state and one public line, from the text of package-lock.json."""
     try:
         packages = lock_packages(text)
-        others = [(folder_name(path) if "link" in packages[path] else package_name(packages, path), packages[path])
+        others = [(package_name(packages, path), packages[path])
                   for path in not_ours(packages)]
     except (ValueError, KeyError, TypeError, AttributeError):
         return NOT_RUN, "package-lock.json could not be read."
@@ -282,7 +295,7 @@ def license_result(text):
         return NOT_RUN, "package-lock.json lists no packages."
     bad = sorted({"%s %s (%s)" % (name, item.get("version"), item.get("license") or "no license")
                   for name, item in others
-                  if "link" in item or not license_ok(item.get("license")) and not reviewed(name, item)})
+                  if not license_ok(item.get("license")) and not reviewed(name, item)})
     if bad:
         return RED, "Licenses that need a decision: %s." % ", ".join(bad)
     return OK, "%d packages checked. Every license is allowed." % len(others)
