@@ -145,7 +145,7 @@ def claim(a, token):
                                 "Content-Type": "application/json", "User-Agent": "questing-start-grok"})
     try:
         with urllib.request.urlopen(request, timeout=SEND_SECONDS) as answer:
-            status, rocket = answer.status, json.load(answer)["id"]
+            status, rocket = answer.status, int(json.load(answer)["id"])
     except urllib.error.HTTPError as err:
         raise pr.Refused("GitHub answered %d when the ask was marked as sent." % err.code) from None
     except (ValueError, KeyError, TypeError) + wake.LOST:

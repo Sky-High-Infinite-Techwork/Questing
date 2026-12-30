@@ -81,7 +81,7 @@ class StartGrok(unittest.TestCase):
                     case.while_marking()
                 self.send_response(status)
                 self.end_headers()
-                self.wfile.write(b'{"id": 5}')
+                self.wfile.write(json.dumps({"id": case.rocket_id}).encode())
 
             def do_GET(self):
                 case.received.append((self.path, self.headers["Authorization"], None))
@@ -98,7 +98,7 @@ class StartGrok(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.local = "http://127.0.0.1:%d" % server.server_port
         self.marked = 0
-        self.rocket_answer, self.while_marking = None, lambda: None
+        self.rocket_answer, self.rocket_id, self.while_marking = None, 5, lambda: None
         self.comment = fake.comment(ask_text())
         self.issue = {"number": 28, "pull_request": {"url": "x"}}
         self.new_board()
@@ -363,6 +363,11 @@ class StartGrok(unittest.TestCase):
         self.assertEqual(0, self.run_it()[0])
         self.assertEqual(["shield", "probe"], self.received[0][2]["roles"])
 
+    def test_a_mark_without_an_id_sends_nothing(self):
+        # Without its id the mark can't be taken off again.
+        self.rocket_id = None
+        self.assert_failed("GitHub gave no clear answer when the ask was marked as sent. Grok was not started.", sent=0)
+
     def test_the_key_goes_to_no_other_address(self):
         good = PLACE + PATH + ROUTINE
         start_grok.check_address(good)
@@ -424,7 +429,8 @@ class Workflow(unittest.TestCase):
         self.assertIn("ref: main\n", text)
         self.assertIn("persist-credentials: false\n", text)
         # The ask is a pull request's comment. Tried on GitHub: `issues: write` gets a 403 for a rocket there.
-        self.assertEqual(["  pull-requests: write"], [line for line in text.splitlines() if "write" in line and "#" not in line])
+        self.assertIn("\npermissions:\n  contents: read\n  pull-requests: write\n  issues: read\n  checks: read\n\n", text)
+        self.assertEqual(1, text.count("permissions:"))
         # Only a new comment starts it, and only one from the team on a pull request.
         self.assertIn("on:\n  issue_comment:\n    types: [created]\n\n", text)
         condition = " ".join(text.split("    if: >-\n")[1].split("    runs-on:")[0].split())
