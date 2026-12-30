@@ -17,32 +17,27 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18200363623/zip" > a.zip
           mkdir a && unzip -q a.zip -d a && cd a
           find . -type f -printf '%s %p\n' | sort -k2 | head -150
-      - name: App, whole
+      - name: ARB_RAW
         run: |
           cd a/proof
           f=$(find accounts-5* -path '*9-accounts-log-in*' -name device-simulator.log)
-          grep -nE '01:08:(31\.1[5-9]|31\.[2-9]|3[2-5]\.|36\.[0-5])' "$f" | grep -E 'QuestingTest\[' | sed -E 's/2026-12-30 01:08://; s/\+0000  localhost QuestingTest\[81512\]://' | cut -c1-300 | head -260
-      - name: Arbiter
+          sed -n '9890,9925p' "$f" | cut -c1-420
+      - name: KBD_ALL
         run: |
           cd a/proof
           f=$(find accounts-5* -path '*9-accounts-log-in*' -name device-simulator.log)
-          grep -nE '01:08:36\.3[0-9]|01:08:36\.[45]' "$f" | grep -E 'SpringBoard.*Arbiter' | cut -c1-1600 | head -8
-      - name: Every other time in this run that a service dropped the app
+          sed -n '9170,10190p' "$f" | grep -vE 'pkd\[|axassetsd|MacinTalk|MauiAUSP|installd|mobileasset|nsurlsessiond|chronod' | sed -E 's/2026-12-30 01:08://; s/\+0000  localhost//' | cut -c1-230 | head -420
+      - name: COUNT
         run: |
           cd a/proof
-          for f in $(find . -name device-simulator.log | sort); do echo "$(grep -cE 'KeyboardArbiter:Client\] (failedConnection|XPC connection interrupted)' "$f") $(grep -c 'handleKeyboardChange: resignFirst' "$f") $f"; done
-          echo SLOW SNAPSHOTS
-          for f in $(find . -name device-xctest.log | sort); do python3 - "$f" <<'P'
-          import re,sys,datetime as d
-          s=None
-          for l in open(sys.argv[1],errors='replace'):
-              m=re.match(r'(\S+ \d\d:\d\d:\d\d\.\d{6})',l)
-              if not m: continue
-              t=d.datetime.fromisoformat(m[1])
-              if '[Start] View' in l: s=t
-              elif '[Done] View' in l and s:
-                  x=(t-s).total_seconds()
-                  if x>1.5: print(round(x,2),m[1],sys.argv[1][:75])
-                  s=None
-          P
-          done
+          f=$(find accounts-5* -path '*9-accounts-log-in*' -name device-simulator.log)
+          sed -n '9170,10190p' "$f" | awk '{split($4,a,"[");split($2,b,".");print b[1],a[1]}' | sort | uniq -c | sort -k2,2 -k1,1nr | awk '$1>5' | head -80
+      - name: PASS_APP
+        run: |
+          cd a/proof
+          f=$(find smoke-0* -path '*3-accounts-log-in*' -name device-simulator.log)
+          grep -nE 'QuestingTest\[|SpringBoard\[.*(rbiter)|kbd\[' "$f" | grep -E 'adds a string|inserts text|keyEvent type|signalKeyboard|control actions|KeyboardArbiter' | sed -E 's/\+0000  localhost//' | cut -c1-210 | head -150
+      - name: PASS_TIMES
+        run: |
+          cd a/proof
+          for f in $(find . -name device-simulator.log | sort); do grep -E 'QuestingTest\[' "$f" | grep -E 'adds a string|inserts text' | awk -v f="${f:2:60}" '{split($2,t,/[:+]/); s=t[1]*3600+t[2]*60+t[3]; if(/adds a string/){if(!a)a=s} else if(a){printf "%.3f %s %s\n", s-a,$2,f; a=0}}'; done | sort -rn | head -40
