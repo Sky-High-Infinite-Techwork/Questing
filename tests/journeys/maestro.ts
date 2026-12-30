@@ -30,8 +30,13 @@ export interface Maestro {
   readonly logsOfFirstStart: () => string | undefined;
   /** Saves what Maestro logged since the last time this was called. */
   readonly saveLogs: (folder: string) => void;
-  /** Never prints the codes this gives. It remembers them, because Maestro can still say one after its journey. */
+  /** Where the sign-in codes of the journey that starts now are read. */
   readonly hideCodesFrom: (codes: () => readonly string[]) => void;
+  /**
+   * Every sign-in code of this run so far. Maestro stays open, so it can still say or log a code after its
+   * journey. Ask before the world of a journey stops, because that takes its texts away.
+   */
+  readonly codes: () => readonly string[];
   /** Closes Maestro and takes its helper off the phone. The next taps start a new one. */
   readonly close: () => Promise<void>;
 }
@@ -56,6 +61,11 @@ function parse(words: string): unknown {
   }
 }
 
+/** JSON can leave a part out or call it null. Both say there is none. */
+function isThere(part: unknown): boolean {
+  return part !== undefined && part !== null;
+}
+
 /** The words in Maestro's answer, and whether it calls them an error. */
 function wordsIn(result: unknown): { words: string; isError: boolean } {
   const { content, isError } = isObject(result) ? result : {};
@@ -63,7 +73,7 @@ function wordsIn(result: unknown): { words: string; isError: boolean } {
   const words = parts
     .map((part) => (isObject(part) && typeof part.text === "string" ? part.text : ""))
     .join("\n");
-  return { words, isError: isError !== undefined && isError !== null && isError !== false };
+  return { words, isError: isThere(isError) && isError !== false };
 }
 
 /** Taps count as good only when Maestro says so everywhere. Any other answer is a failure. */
@@ -76,11 +86,13 @@ function endingOf(file: string, result: unknown): Ending {
     !isError &&
     isObject(said) &&
     said.success === true &&
+    !isThere(said.error) &&
     results.length === 1 &&
     isObject(only) &&
     only.success === true &&
-    typeof only.file === "string" &&
-    basename(only.file) === basename(file);
+    !isThere(only.error) &&
+    // Maestro gives back the whole path it was given.
+    only.file === file;
   const error = isObject(only) && typeof only.error === "string" ? only.error : undefined;
   return {
     isGood,
@@ -104,12 +116,15 @@ export function createMaestro(
   let logs: string | undefined;
   let hasUsedPhone = false;
   const saved = new Map<string, number>();
-  const codes = new Set<string>();
+  const known = new Set<string>();
   let newCodes: () => readonly string[] = () => [];
+  const codes = () => {
+    for (const code of newCodes()) known.add(code);
+    return [...known];
+  };
   const print = (to: NodeJS.WriteStream, line: string) => {
     // Asked for each line, because a code can be texted while the taps run.
-    for (const code of newCodes()) codes.add(code);
-    to.write(`${hideCodes(line, [...codes])}\n`);
+    to.write(`${hideCodes(line, codes())}\n`);
   };
 
   const logFolder = () => (logs ??= mkdtempSync(join(tmpdir(), "maestro-")));
@@ -159,7 +174,8 @@ export function createMaestro(
         return;
       }
       waiting.delete(question);
-      if ("result" in answer) asker.resolve(answer.result);
+      // An answer that holds both isn't a good one.
+      if ("result" in answer && !isThere(answer.error)) asker.resolve(answer.result);
       else {
         // Its words can hold a code, so they are printed and never put in the error.
         print(process.stderr, line);
@@ -263,13 +279,18 @@ export function createMaestro(
       for (const file of globSync("**/*.log", { cwd: logs })) {
         const all = readFileSync(join(logs, file));
         const from = saved.get(file) ?? 0;
-        saved.set(file, all.length);
-        if (all.length > from) writeFileSync(join(folder, basename(file)), all.subarray(from));
+        // Whole lines only, or half a code could be saved now and the other half with the next taps.
+        const to = all.lastIndexOf("\n") + 1;
+        saved.set(file, to);
+        if (to > from) writeFileSync(join(folder, basename(file)), all.subarray(from, to));
       }
     },
     hideCodesFrom: (source) => {
+      // The last ones of the journey before, if its texts are still there.
+      codes();
       newCodes = source;
     },
+    codes,
     close,
   };
 }

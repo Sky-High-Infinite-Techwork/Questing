@@ -12,7 +12,6 @@ import { createMaestro } from "./maestro.ts";
 import { type PhoneJourney, phoneTools } from "./phone-journey.ts";
 import { failedLine, phones } from "./phones.ts";
 import { createRelay } from "./relay.ts";
-import { codesIn } from "./texts.ts";
 import { startWorld } from "./world.ts";
 
 const [kind, device, app, proof] = parseArgs({ allowPositionals: true }).positionals;
@@ -59,7 +58,7 @@ for (const file of files) {
     // The other journeys still run, so one red run shows everything that is broken.
     process.exitCode = 1;
     console.error(busiest());
-    const hide = (words: string) => hideCodes(words, codesIn(world.textsFile));
+    const hide = (words: string) => hideCodes(words, maestro.codes());
     console.error(hide(failedLine(phone, kind, file, error)));
     console.error(hide(inspect(error)));
     try {
@@ -74,7 +73,7 @@ for (const file of files) {
     await maestro.close();
   } finally {
     // Stopping the world takes its texts away.
-    const codes = codesIn(world.textsFile);
+    const codes = maestro.codes();
     writeFileSync(join(folder, "server.log"), world.serverLog());
     writeFileSync(
       join(folder, "relay.json"),

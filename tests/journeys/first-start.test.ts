@@ -268,7 +268,7 @@ for (const [how, recorder] of Object.entries(recorders))
     await test(`a recorder ${how} changes nothing about ${name}, and codes stay hidden`, async () => {
       let saved = "";
       const watch = (out: string, logs: string) => {
-        writeFileSync(join(logs, "maestro.log"), `typed ${code}`);
+        writeFileSync(join(logs, "maestro.log"), `typed ${code}\n`);
         return recorder(out, logs);
       };
       const printed = await tapsWith(maestro, watch, async (taps, folder) => {

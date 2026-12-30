@@ -123,18 +123,18 @@ function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): 
 
 export function phoneTools({ maestro, phone, world, relay, proof }: Setup): PhoneTools {
   let count = 0;
+  maestro.hideCodesFrom(() => codesIn(world.textsFile));
   const taps: PhoneTools["taps"] = async (file, values = {}) => {
     count += 1;
     const out = join(proof, `${String(count)}-${file.replaceAll("/", "-")}`);
     mkdirSync(out, { recursive: true });
     const askedBefore = relay.seen.length;
-    const codes = () => codesIn(world.textsFile);
+    const { codes } = maestro;
     const hide = (words: string) => hideCodes(words, codes());
     const wasGivenCode = () => Object.values(values).some((value) => codes().includes(value));
     const save = (name: string, words: string) => {
       writeFileSync(join(out, name), hide(words));
     };
-    maestro.hideCodesFrom(codes);
     const saveLogs = () => {
       maestro.saveLogs(out);
       hideCodesIn(out, codes());
