@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import { withTestDatabase } from "../../../tests/database.ts";
@@ -31,7 +33,7 @@ await test("there is an inbox only on a test site with a password", async () => 
       assert.equal(inboxPassword({ ...settings, ...changes }), undefined);
       assert.equal(deliverToInbox({ ...settings, ...changes }, db), undefined);
     }
-    const toFile = { ...settings, QUESTING_TEXTS_FILE: "texts.jsonl" };
+    const toFile = { ...settings, QUESTING_TEXTS_FILE: join(tmpdir(), "texts.jsonl") };
     assert.equal(deliverToInbox(toFile, db), undefined, "a journey's file comes first");
     return Promise.resolve();
   });

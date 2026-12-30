@@ -197,6 +197,32 @@ for (const [what, answer] of [
   });
 }
 
+await test("an Android phone says why Maestro's helper stopped, however much the app said after it", () => {
+  const folder = mkdtempSync(join(tmpdir(), "adb-"));
+  const path = process.env.PATH ?? "";
+  const start = "12-30 00:25:02.388 13254 13267 E TestRunner: ";
+  const log = [
+    `${start}failed: grpcServer(dev.mobile.maestro.MaestroDriverService)`,
+    `${start}java.io.IOException: Failed to bind to address /127.0.0.1:40229`,
+    `${start}\tat io.grpc.netty.NettyServer.start(NettyServer.java:328)`,
+    `${start}Caused by: java.net.BindException: Address already in use`,
+    ...Array.from({ length: 300 }, () => "12-30 00:25:03.000 1 1 I ReactNativeJS: hello"),
+  ];
+  try {
+    const adb = `#!${process.execPath}
+      if (process.argv.includes("logcat")) console.log(${JSON.stringify(log.join("\n"))});`;
+    writeFileSync(join(folder, "adb"), adb, { mode: 0o755 });
+    process.env.PATH = `${folder}${delimiter}${path}`;
+    const said = phones.android("none", "none").whyAppStopped();
+    assert.match(said, /Failed to bind to address \/127\.0\.0\.1:40229/);
+    assert.match(said, /Caused by: java\.net\.BindException: Address already in use/);
+    assert.doesNotMatch(said, /NettyServer\.java/);
+  } finally {
+    process.env.PATH = path;
+    rmSync(folder, { recursive: true });
+  }
+});
+
 await test("taps that fail say what the screen showed and what the app asked for, without the code", async () => {
   const code = "482913";
   const printed = await printedBy(() =>

@@ -154,7 +154,11 @@ export const phones = {
         const tags = /\b(AndroidRuntime|DEBUG|ReactNativeJS|WM-\w+|lowmemorykiller|lmkd)\b/;
         const lines = adb("logcat", "-d").toString().split("\n");
         const about = lines.filter((line) => tags.test(line) || line.includes(appId));
-        return `${stops}\n${about.slice(-200).join("\n")}`;
+        // Maestro only says that its helper didn't answer. The helper itself says why.
+        const helper = lines.filter((line) =>
+          /\bTestRunner: (failed: |Caused by: |\S+(Exception|Error)\b)/.test(line),
+        );
+        return [stops, ...about.slice(-200), "Maestro's helper:", ...helper.slice(-20)].join("\n");
       },
     };
   },

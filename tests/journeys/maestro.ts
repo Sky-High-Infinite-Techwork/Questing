@@ -120,6 +120,9 @@ export function createMaestro(
   };
 
   function start(): Open {
+    // Kept open like this, Maestro always gives its helper on Android port 7001 (read in 2.14.0's code), and
+    // Android gives its own connections ports from 32768 up. `maestro test` takes any port that is free on
+    // this machine, and something on the phone can already hold that one.
     // The relay is in this program, so nothing here may stop it from answering the app.
     const program = spawn("maestro", ["mcp", "--no-viewer"], {
       env: { ...process.env, XDG_STATE_HOME: logFolder() },
