@@ -2071,6 +2071,8 @@ class Tests(unittest.TestCase):
 
     def test_without_graphql_an_unclear_link_is_refused(self):
         for timeline, body in (([{"event": "connected"}], BODY + "\nFixes #12"), ([{"event": "cross-referenced"}], BODY),
+                               ([{"event": "connected "}], BODY + "\nFixes #12"),  # an odd name may hide a link
+                               ([{"event": "Cross-Referenced"}], BODY + "\nFixes #12"),
                                (None, BODY), ([], BODY)):
             fake, api = self.rest_only(timeline, body)
             self.assertEqual(run(api, *L("critic", "grok", "grok"))[0], 1)

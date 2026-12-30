@@ -1,5 +1,6 @@
 """Offline tests for wake.py. Run: python3 tools/post-result/test_wake.py"""
 import argparse
+import copy
 import contextlib
 import http.client
 import io
@@ -143,7 +144,81 @@ def send(board, to="dot", sender="duet", **more):
     return run(board, "send", *args)
 
 
+class LastRead(Live):
+    """A board where something changes right before one read of the pull request, or of the pause switch."""
+
+    def __init__(self, change, nth, read="/pulls/28", **more):
+        super().__init__(paused=[], **more)
+        self.change, self.nth, self.read, self.reads = change, nth, read, 0
+
+    def __call__(self, method, path, token, body=None):
+        if method == "GET" and self.read in path and "/files" not in path:
+            self.reads += 1
+            if self.reads == self.nth:
+                self.change(self)
+        return copy.deepcopy(super().__call__(method, path, token, body))
+
+
 class SendTests(unittest.TestCase):
+    def test_a_change_at_any_read_of_the_pull_request_stops_every_write(self):
+        """The last read decides. It must check all that the first one did, on the same answer that the writes rely on."""
+        def set_to(key, value):
+            return lambda board: board.pull.update({key: value})
+
+        changes = {
+            "draft": set_to("draft", True), "draft missing": lambda board: board.pull.pop("draft"),
+            "base": set_to("base", {"ref": "section/x"}), "base odd": set_to("base", {}),
+            "closed": set_to("state", "closed"), "merged": set_to("merged", True), "another": set_to("number", 29),
+            "pushed": set_to("head", {"sha": "d" * 40, "ref": "work"}), "branch": set_to("head", {"sha": HEAD, "ref": "section/x"}),
+            "paused": lambda board: board.paused.append(3),
+            "text": lambda board: board.pull.update(body=board.pull["body"] + "\nRisky: yes"),
+            "title": set_to("title", "Another change"),
+            "risky label": lambda board: board.pull["labels"].append({"name": "risky"}),
+            "labels odd": set_to("labels", None)}
+        half = Live(**DOT_BUILT)
+        half.fail = (1, wake.pr.Refused("no answer"), False)  # the ask got posted and its label didn't
+        send(half, to="duet", sender="dot")
+        self.assertEqual(len(half.comments), 1)
+        ways = [("dot", "a new ask", {}, 2), ("dot", "the label is on", {"labels": ["wake:dot"]}, 1),
+                ("grok", "a new ask", {}, 1), ("duet", "a new ask", {}, 2), ("duet", "an old label", {"labels": ["wake:duet"]}, 3),
+                ("duet", "only the label", {"comments": half.comments}, 1)]
+        for to, way, more, writes in ways:
+            sender = "duet" if to == "dot" else "dot"
+            if to != "dot":
+                more = dict(more, **DOT_BUILT)
+            reads = {}
+            for read in ("/pulls/28", "labels=pause-all"):
+                plain = LastRead(None, 0, read, **copy.deepcopy(more))
+                code, out = send(plain, to=to, sender=sender)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(len(plain.changes), writes)
+                reads[read] = plain.reads
+            for name, change in changes.items():
+                read = "labels=pause-all" if name == "paused" else "/pulls/28"
+                for nth in range(1, reads[read] + 1):
+                    if nth < reads[read] and name in ("branch", "text", "title", "risky label"):
+                        continue  # changed early on, this is only a new fact that every later step already uses
+                    with self.subTest(to=to, way=way, change=name, read=nth, of=reads[read]):
+                        board = LastRead(change, nth, read, **copy.deepcopy(more))
+                        code, out = send(board, to=to, sender=sender)
+                        self.assertNotEqual(code, 0, out)
+                        self.assertEqual(board.changes, [])
+
+    def test_the_last_read_says_whether_the_old_label_is_on(self):
+        """Another tool may add or take off a wake label meanwhile. That stops nothing, but an old label must come off."""
+        def label(*names):
+            return lambda board: board.pull.update(labels=[{"name": n} for n in names])
+
+        plain = LastRead(None, 0, **DOT_BUILT)
+        self.assertEqual(send(plain, to="duet", sender="grok")[0], 0)
+        for before, after, says in (((), ("wake:duet",), ["DELETE", "POST", "POST"]), (("wake:duet",), (), ["POST", "POST"]),
+                                    ((), ("wake:dot",), ["POST", "POST"])):
+            with self.subTest(before=before, after=after):
+                board = LastRead(label(*after), plain.reads, labels=before, **DOT_BUILT)
+                code, out = send(board, to="duet", sender="grok")
+                self.assertEqual(code, 0, out)
+                self.assertEqual([c[0] for c in board.changes], says)
+
     def refused(self, board, says, **more):
         code, out = send(board, **more)
         self.assertNotEqual(code, 0, out)
@@ -1052,17 +1127,18 @@ class WaitTests(unittest.TestCase):
 
     def test_timeout_during_final_head_read_stops_before_writing(self):
         self.board.checks = GREEN
-        check = wake.pr.check_head
+        read = wake.reviewable_pull
         reads = 0
 
-        def slow_head(*args):
+        def slow_read(*args):
             nonlocal reads
-            check(*args)
+            pull = read(*args)
             reads += 1
             if reads == 3:  # poll, eligibility, then the last read before posting
                 self.elapsed = 3600
+            return pull
 
-        with mock.patch.object(wake.pr, "check_head", slow_head):
+        with mock.patch.object(wake, "reviewable_pull", slow_read):
             self.stops("Timed out")
 
     def test_timeout_stops_without_writes(self):

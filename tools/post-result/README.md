@@ -334,6 +334,8 @@ It only gives advice. The gate still decides which results count. The dispatcher
 
 `answers.py` lists every field these tools and the dispatcher make a decision on, for each kind of answer. An answer is checked once, where it is read. A field that is missing or odd is refused, never taken as "no". When a tool starts to use a new field, add it there.
 
+Right before `wake.py send` writes anything, it reads the pause switch and then the pull request once more. That one answer must still say open, ready, into `main` and on the same commit. If its title, text, branch or labels changed meanwhile (wake labels aside), nothing is posted: run the command again.
+
 ## Tests
 
 ```

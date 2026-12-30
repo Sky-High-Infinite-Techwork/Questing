@@ -265,19 +265,25 @@ def check_runs(answer):
     return runs
 
 
-def head_sha(repo, pr, token):
-    pull = get_pull(repo, pr, token)
-    return pull["head"]["sha"].lower(), pull.get("state"), pull.get("merged")
-
+def check_is_head(pull, sha):
+    """Refuse when this answer from get_pull says that the PR is closed, or has another head. Reads nothing."""
+    head = pull["head"]["sha"].lower()
+    if pull["merged"] or pull["state"] != "open":
+        raise Refused("PR #%d is not open. Nothing was posted." % pull["number"])
+    if head != sha:
+        raise Refused("SHA %s is not the head of PR #%d any more (head is %s). Nothing was posted. "
+                      "Review the new head instead." % (sha, pull["number"], head))
 
 
 def check_head(repo, pr, sha, token):
-    head, state, merged = head_sha(repo, pr, token)
-    if merged or state != "open":
-        raise Refused("PR #%d is not open. Nothing was posted." % pr)
-    if head != sha:
-        raise Refused("SHA %s is not the head of PR #%d any more (head is %s). Nothing was posted. "
-                      "Review the new head instead." % (sha, pr, head))
+    check_is_head(get_pull(repo, pr, token), sha)
+
+
+def check_events(events):
+    """The same events. One with an odd name may be the very one that is looked for, so it is refused."""
+    if not isinstance(events, list) or any(answers.problem(event, answers.EVENT) for event in events):
+        raise Refused("GitHub sent events that could not be read. Nothing was posted. Retry later.")
+    return events
 
 
 def base_ref(repo, pr, token):
@@ -536,7 +542,7 @@ def done_by_other_pr(repo, num, pull, noted, token):
     merged into any other branch counts only when the job's own handoff note names it (noted), because this PR may be
     what carries that branch's work along.
     """
-    for event in plain_list("/repos/%s/issues/%d/timeline?" % (repo, num), "what happened to this issue", token):
+    for event in check_events(plain_list("/repos/%s/issues/%d/timeline?" % (repo, num), "what happened to this issue", token)):
         try:
             if event["event"] != "cross-referenced":
                 continue
@@ -1675,7 +1681,7 @@ def linked_job_issues_rest(repo, pr, token):
     while True:
         batch = api("GET", "/repos/%s/issues/%d/timeline?per_page=100&page=%d" % (repo, pr, page), token)
         try:
-            for event in batch:
+            for event in check_events(batch):
                 sidebar += {"connected": 1, "disconnected": -1}.get(event["event"], 0)
                 if event["event"] != "cross-referenced":
                     continue
@@ -1968,8 +1974,8 @@ def runs_for_this_pr(repo, pull, number, runs, token):
         return moment
 
     since = when(pull.get("created_at"))
-    for event in plain_list("/repos/%s/issues/%d/events?" % (repo, number), "the PR's events", token):
-        if event.get("event") in ("base_ref_changed", "automatic_base_change_succeeded"):
+    for event in check_events(plain_list("/repos/%s/issues/%d/events?" % (repo, number), "the PR's events", token)):
+        if event["event"] in ("base_ref_changed", "automatic_base_change_succeeded"):
             since = max(since, when(event.get("created_at")) + RUN_STARTS_WITHIN)
     pulls = plain_list("/repos/%s/pulls?state=all&head=%s&" % (repo, urllib.parse.quote(head["label"], safe="")),
                        "PRs from this branch", token)

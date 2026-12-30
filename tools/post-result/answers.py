@@ -4,6 +4,7 @@ Every field that a decision is made on is listed here, and is checked once, wher
 missing or odd is never taken as "no": that hid asks, drafts and the team's own work before. When a tool starts to use
 a new field, add it here.
 """
+import base64
 import re
 from datetime import datetime, timezone
 
@@ -34,6 +35,29 @@ def name(value):
 
 def words(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def label(value):
+    """GitHub trims a label's name, so one with a space around it is odd, and would not be found by its name."""
+    return words(value) and value == value.strip()
+
+
+def base64_text(value):
+    """Text that GitHub packed as base64, in lines."""
+    try:
+        return isinstance(value, str) and bool(unpack(value))
+    except ValueError:  # a broken packing, or bytes that are no text
+        return False
+
+
+def unpack(value):
+    return base64.b64decode("".join(value.split()), validate=True).decode("utf-8")
+
+
+def event_name(value):
+    """The name of a kind of event. GitHub adds kinds, so an unknown one is fine, but one with a stray space or capital
+    letter is not: it would look unknown, and skip the checks for the kind that it is."""
+    return isinstance(value, str) and bool(re.fullmatch(r"[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*", value))
 
 
 def yes_or_no(value):
@@ -79,10 +103,11 @@ def problem(item, fields):
     return next((key for key, check in fields.items() if key not in item or not check(item[key])), "")
 
 
-LABELS = list_of({"name": words})
+LABELS = list_of({"name": label})
 REPO = {"full_name": full_name}
 CLAIM = {"author_association": association, "body": text}
 COMMENT = dict(CLAIM, id=number, created_at=time)
+FILE = {"content": base64_text}
 CHECK_RUN = {"name": words, "status": words, "conclusion": or_null(text)}
 ISSUE = {"number": number, "state": state, "labels": LABELS, "created_at": time, "updated_at": time}
 # One pull request, read alone.
@@ -94,6 +119,7 @@ LISTED_PULL = {"number": number, "state": state, "draft": yes_or_no, "title": te
                "author_association": association, "created_at": time, "updated_at": time, "closed_at": or_null(time),
                "head": has({"ref": name, "sha": commit, "repo": or_null(has(REPO))}),
                "base": has({"ref": name, "repo": has(REPO)})}
+EVENT = {"event": event_name}
 # What happened on a job or a pull request, by the kind of event. Any other kind needs only its name.
 EVENTS = {"commented": dict(CLAIM, created_at=time, updated_at=time),
           "reviewed": {"author_association": association, "submitted_at": time},

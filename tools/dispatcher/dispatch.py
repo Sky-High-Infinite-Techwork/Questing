@@ -11,7 +11,6 @@ A stuck job is only reported. This script never changes a label, an owner or a c
 the job up follows "Taking over a stale job" in START-HERE.md.
 """
 import argparse
-import base64
 import hashlib
 import json
 import os
@@ -517,12 +516,7 @@ def read_status(token):
         data = pr.api("GET", "/repos/SkyyPlayz/Questing-Ops/contents/STATUS.md", token)
     except pr.Refused:
         return ""
-    if not isinstance(data, dict) or not data.get("content"):
-        return ""
-    try:
-        return base64.b64decode(data["content"]).decode("utf-8")
-    except (ValueError, UnicodeError):
-        return ""
+    return "" if answers.problem(data, answers.FILE) else answers.unpack(data["content"])
 
 
 def pages(path, token):
@@ -578,7 +572,7 @@ def events_of(repo, number, kind, token):
     """The events or the timeline of a job or pull request. One that can't be read could be the work that was done."""
     events = pages("/repos/%s/issues/%d/%s?per_page=100" % (repo, number, kind), token)
     for event in events:
-        odd = answers.problem(event, {"event": answers.words})
+        odd = answers.problem(event, answers.EVENT)
         needs = {} if odd else answers.EVENTS.get(event["event"], {"created_at": answers.time} if event["event"] in WORK_EVENTS else {})
         if odd or answers.problem(event, needs):
             raise pr.Refused("the %s was unreadable" % kind)

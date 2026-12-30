@@ -1,4 +1,5 @@
 """Offline tests for the job dispatcher. Run: python3 tools/dispatcher/test_dispatch.py"""
+import base64
 import contextlib
 import copy
 import http.client
@@ -1449,8 +1450,8 @@ class MainTests(unittest.TestCase):
         self.real_ask()
         self.fake.pulls.append(dict(copy.deepcopy(self.fake.pulls[0]), number=29))
         self.fake.comments[29], self.fake.history[29] = [], self.fake.history[28]
-        old = dispatch.read_status
-        self.addCleanup(setattr, dispatch, "read_status", old)
+        self.old_read_status = dispatch.read_status
+        self.addCleanup(setattr, dispatch, "read_status", self.old_read_status)
         dispatch.read_status = lambda token: UNDER
 
     def run_with(self, change):
@@ -1476,7 +1477,7 @@ class MainTests(unittest.TestCase):
         both = [("draft", odd) for odd in (gone, None, 0, 1, "", "false", [])] + [("body", gone), ("body", 0), ("body", ["Risky: yes"])]
         listed = both + [(key, odd) for key in ("head", "base", "state", "author_association") for odd in (gone, None, "words", 0, {})
                          if not (key in ("state", "author_association") and odd == "words")]
-        fresh = both + [("labels", odd) for odd in (gone, None, {}, "words", ["words"], [{}])] + [
+        fresh = both + [("labels", odd) for odd in (gone, None, {}, "words", ["words"], [{}], [{"name": "risky "}])] + [
             ("merged", odd) for odd in (gone, None, 0, "")]
         cases = [("list", None, *case) for case in listed] + [("fresh", nth, *case) for case in fresh for nth in (None, 1)]
         cases += [("fresh", nth, "draft", gone) for nth in (2, 3)]
@@ -1761,6 +1762,84 @@ class MainTests(unittest.TestCase):
             self.fake.checks["check_runs"][index]["conclusion"] = "success"
         dispatch.main([])
         self.assertEqual(len(self.sent), 1)
+
+    def test_a_change_at_the_last_read_before_an_ask_stops_only_that_pull_request(self):
+        """The last read of 28 says it is a draft now, or goes into a section. It gets no comment and no label. 29 gets both."""
+        self.two_asks()
+        reads = []
+
+        def count(path, answer):
+            reads.append(path) if path.endswith("/pulls/28") else None
+            return answer
+
+        self.assertEqual(self.run_with(count)[0], {28, 29})
+        last = len(reads)
+        for key, value in (("draft", True), ("base", {"ref": "section/x"})):
+            for nth in range(1, last + 1):
+                with self.subTest(key=key, read=nth, of=last):
+                    seen = []
+
+                    def change(path, answer):
+                        if path.endswith("/pulls/28"):
+                            seen.append(path)
+                            if len(seen) >= nth:
+                                answer[key] = value
+                        return answer
+
+                    wrote, said = self.run_with(change)
+                    self.assertEqual(wrote, {29}, said)
+
+    def test_an_odd_usage_board_keeps_grok_off_and_the_run_goes_on(self):
+        """Through the real reader. Anything but readable text counts as no board, and none of it reaches the log."""
+        self.two_asks()
+        dispatch.read_status = self.old_read_status
+        good = base64.encodebytes(UNDER.encode("utf-8")).decode("ascii")  # with line breaks, the way GitHub sends it
+
+        def board(data):
+            return lambda path, answer: data if path.endswith("/contents/STATUS.md") else answer
+
+        self.assertEqual(self.read_board(board({"content": good})), UNDER)
+        odds = [{"content": odd} for odd in ([], ["sentinel-7f3a"], {}, {"sentinel-7f3a": 1}, None, 0, 7, True, "", " ", "sentinel-7f3a",
+                                             "sentinel", "\u00e9", good[:-3], "!" + good, base64.b64encode(b"\xff\xfe").decode("ascii"))]
+        for odd in odds + [{}, [], None, "words", 0]:
+            with self.subTest(odd=odd):
+                self.assertEqual(self.read_board(board(odd)), "")
+                wrote, said = self.run_with(board(odd))
+                self.assertEqual(wrote, {28, 29}, said)
+                self.assertNotIn("sentinel", said)
+
+    def read_board(self, change):
+        real = self.fake.api
+        with mock.patch.object(dispatch.pr, "api", lambda method, path, *rest: change(path, real(method, path, *rest))):
+            return dispatch.read_status("t")
+
+    def test_an_event_with_an_odd_name_holds_only_that_notice(self):
+        """An odd name may be the team's work, spelled in a way that the check on its time doesn't know."""
+        self.stuck()
+        self.fake.issues.append(dict(self.fake.issues[0], number=13))
+        self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(180))]
+        known = ["commented", "reviewed", "line-commented", "labeled", "merged"]
+        odds = [None, 0, True, [], {}, "", " ", "sentinel-7f3a!", "Two words"]
+        odds += [odd for kind in known for odd in (kind + " ", " " + kind, kind + "\n", kind + "\t", kind.upper(), kind + "_", kind + "\u200b")]
+        for where in ("events", "timeline"):
+            feed, number = (self.fake.events, 12) if where == "events" else (self.fake.history, 28)
+            for odd in odds:
+                for event in ({"event": odd}, {"event": odd, "created_at": ago(300)}):
+                    with self.subTest(where=where, event=event):
+                        feed[number] = [event]
+                        wrote, said = self.run_with(lambda path, answer: answer)
+                        self.assertEqual(wrote, {13}, said)
+                        self.assertIn("Left issue #12 unreported", said)
+                        self.assertNotIn("sentinel", said)
+            for kind in known:  # the right name, but without its time
+                with self.subTest(where=where, kind=kind):
+                    feed[number] = [{"event": kind}]
+                    self.assertEqual(self.run_with(lambda path, answer: answer)[0], {13})
+            for new in ("added_to_project_v2", "project_v2_item_status_changed", "a-new-kind", "copilot_work_started", "x"):
+                with self.subTest(where=where, new=new):  # GitHub adds kinds. One nobody knows yet is no reason to stop
+                    feed[number] = [{"event": new}]
+                    self.assertEqual(self.run_with(lambda path, answer: answer)[0], {12, 13})
+            feed[number] = [{"event": "committed"}]
 
     def test_grok_stays_off_when_the_usage_board_cannot_be_read(self):
         self.fake.pulls = [self.pull()]

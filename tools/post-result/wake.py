@@ -302,15 +302,28 @@ def same_ask(old, body, details):
             and (not details or details.replace("<!--", "&lt;!--") in old["body"]))
 
 
-def reviewable_pull(a, token):
+def reviewable_pull(a, token, seen=None):
+    """The pull request as it is now, once it may be reviewed. One answer decides all of it, and it is the last read.
+
+    seen is the answer that everything so far was worked out from. When a piece of it that says who may review has
+    changed since, that work is out of date and this refuses.
+    """
+    pr.check_pause_all(a.repo, token)
     pull = pr.get_pull(a.repo, a.pr, token)
-    pr.check_head(a.repo, a.pr, a.sha, token)
+    pr.check_is_head(pull, a.sha)
     if pull["draft"]:
         raise pr.Refused("PR #%d is a draft. Mark it ready first." % a.pr)
     if ((pull.get("base") or {}).get("ref") or "") != "main":
         raise pr.Refused("PR #%d does not go into main. A part PR needs no review, so it wakes nobody." % a.pr)
-    pr.check_pause_all(a.repo, token)
+    if seen is not None and who_may_review(pull) != who_may_review(seen):
+        raise pr.Refused("PR #%d changed while it was being checked. Nothing was posted. Run the same command again." % a.pr)
     return pull
+
+
+def who_may_review(pull):
+    """The pieces of a pull request that say who built it and how risky it is. Wake labels say neither."""
+    wakes = [seat["label"] for seat in SEATS.values()]
+    return pull["title"], pull["body"], pull["head"]["ref"], sorted(l["name"] for l in pull["labels"] if l["name"] not in wakes)
 
 
 def time_left(deadline):
@@ -428,7 +441,7 @@ def do_send(a, token):
                           "answers with only a comment, or %d minutes after the ask."
                           % (a.to, START_MINUTES, START_MINUTES, LOST_MINUTES))
     waits = next_step(a, builders, section, comments, a.sha, pull, (a.to,))
-    label, on = SEATS[a.to]["label"], label_is_on(pull, a.to)
+    label = SEATS[a.to]["label"]
     body = build_ask(a, phones, again_after=asks.at, sign_as=seat.seat)
     # A fresh ask that only misses its label is finished, not posted a second time. An older one looks lost to everybody
     # who reads its time, so that one is asked again.
@@ -462,7 +475,8 @@ def do_send(a, token):
         else:
             print("Dry run. Would add the label %s and post:\n\n%s" % (label or "(none)", body))
         return 0
-    pr.check_head(a.repo, a.pr, a.sha, token)  # again, because a push during the checks above makes the ask stale
+    # Again, right before the first write, because anything may have changed during the checks above.
+    on = label_is_on(reviewable_pull(a, token, pull), a.to)
     if deadline is not None:
         time_left(deadline)
     labels = "/repos/%s/issues/%d/labels" % (a.repo, a.pr)
