@@ -75,6 +75,13 @@ async function pass(ms: number) {
   await settle();
 }
 
+/** Like `pass`, but the phone sleeps: the clock jumps, and tries happen only in the last 5 minutes. */
+async function sleep(ms: number) {
+  const awake = Math.min(ms, 300 * SECOND);
+  jest.setSystemTime(Date.now() + ms - awake);
+  await pass(awake);
+}
+
 async function save(questId: string, name = "your save") {
   const result = await outbox.enqueue(
     "saveQuest",
@@ -337,9 +344,10 @@ test("anything asks first after 30 days, whatever its limit", async () => {
   server.hasSignal = false;
   await eta(fence, 1);
   await apply(9999);
-  await pass(29 * 24 * HOUR);
+  await settle();
+  await sleep(29 * 24 * HOUR);
   expect(states()).toEqual(["waiting", "held"]);
-  await pass(2 * 24 * HOUR);
+  await sleep(2 * 24 * HOUR);
   expect(states()[0]).toBe("asking");
 });
 
