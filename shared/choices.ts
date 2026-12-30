@@ -1,9 +1,6 @@
 // Every fixed list of choices. Each one matches the database enum of the same name, and a test checks it.
 import { z } from "zod";
 
-export const palette = z.enum(["harbor", "sage"]);
-export type Palette = z.infer<typeof palette>;
-
 /** Auto follows the phone. */
 export const colorMode = z.enum(["light", "dark", "auto"]);
 export type ColorMode = z.infer<typeof colorMode>;

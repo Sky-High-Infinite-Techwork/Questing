@@ -94,7 +94,7 @@ export function appConfig(env: Env): ExpoConfig {
   const serverUrl = readServerUrl(env.QUESTING_SERVER_URL);
   const buildNumber = readBuildNumber(env);
   const { name, id, art } = apps[site];
-  const { light, dark } = themeColors.harbor;
+  const { light, dark } = themeColors;
 
   const config: ExpoConfig = {
     name,

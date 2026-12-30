@@ -243,7 +243,7 @@ Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 - No self-checks. A seat never reviews, QAs, security-checks or compliance-checks a PR it built. The checker is a different seat.
 - Normal PRs. Any different seat that uses a different model is enough.
 - One provider is enough. If only Claude or only GPT is working, it keeps building, and Grok does the reviews that need another company. OpenRouter is the backup, for small reviews that aren't risky. See `.agents/skills/openrouter-review/`. Checks on sign-in, payments, the ID check, safety features and secrets never go to OpenRouter. They go to GPT, Grok or Claude, whichever is from another company than the builder, or a human. If none of them can take it, the work goes to evaluation. If Claude and GPT are both out, everything pauses (Skyy, Dec 26 and Dec 29, 2026).
-- Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way.
+- Risky sections. Risky means the section touches login, permissions, safety, payments, the database, the shared contract, workflows, the tools, or the rule and skill files, or its job has the `risky` label. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way.
 - PRs into a section branch. These need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026).
 - Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.
 - Leases. Before a check, the seat takes a lease on the PR, role and head SHA with the post-result script. If another seat holds it, skip. A risky final pass has two lease slots per role. A lease dies when the head changes or after 30 minutes with no update.
@@ -301,7 +301,7 @@ Most bots post through the owner's GitHub account, so comments can look the same
 - needs-skyy: Skyy needs to answer or decide.
 - blocked: waiting on something else. Say what in a comment. The "blocked by" links show the same thing.
 - evaluation: a section branch ran past 2 days, a fix failed with two seats, or no seat may take the review. It waits for a fix-or-finish plan, then goes back to ready.
-- risky: touches login, payments, the database, shared contract, or workflows.
+- risky: touches login, permissions, safety, payments, the database, the shared contract, workflows, the tools, or the rule and skill files. On a PR into main, the gate reads this label and the changed files too, so "Risky: no" in the PR can't undo them.
 - pause-all: kill switch. While on any open issue or PR, no seat claims, pushes, or merges (enforced by post_result.py). Only Skyy removes it.
 - speed-fix: automatic speedup item opened by tools/stage-metrics/stage_metrics.py when a build stage breaches budget.
 - review: a PR is open and needs checking.

@@ -23,7 +23,7 @@ Read the files. Do not install or run anything from the PR: a package can run it
    ```
 
    If a package has no license field there, read what the registry says: `npm view <name>@<version> license`.
-5. Allowed: MIT, ISC, BSD, Apache-2.0, 0BSD, CC0, Unlicense, BlueOak-1.0.0. MPL-2.0 is fine for a package we do not change. Needs a decision: GPL, AGPL, LGPL, SSPL, BUSL, CC-BY-NC, or no license. Unknown licenses fail until someone decides.
+5. Allowed: MIT, ISC, BSD, Apache-2.0, 0BSD, CC0, Unlicense, BlueOak-1.0.0. MPL-2.0 is fine for a package we do not change. Needs a decision: GPL, AGPL, LGPL, SSPL, BUSL, CC-BY-NC, or no license. Unknown licenses fail until someone decides. Packages already decided on are in the `REVIEWED` list in `tools/main-health/main_health.py`, and `python3 tools/main-health/main_health.py licenses` checks the whole lockfile.
 6. A fix is an upgrade in its own small PR, never a downgrade of a feature and never `npm audit fix --force` without reading what it changes.
 
 If a question can only be answered by installing, do it in a throwaway container with no GitHub login, keys or other secrets in it, and with `npm ci --ignore-scripts`.

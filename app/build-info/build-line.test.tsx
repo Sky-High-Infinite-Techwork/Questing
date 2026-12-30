@@ -237,7 +237,7 @@ describe.each(["light", "dark"] as const)("on a phone set to %s", (mode) => {
 
     const line = screen.getByText(words);
     expect(StyleSheet.flatten(line.props.style as object)).toMatchObject({
-      color: themeColors.harbor[mode].muted,
+      color: themeColors[mode].muted,
     });
     // With large text the words wrap, so nothing may cut them off or hold the line at one height.
     expect(line.props).not.toHaveProperty("numberOfLines");

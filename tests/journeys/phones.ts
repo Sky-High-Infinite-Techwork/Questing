@@ -35,7 +35,7 @@ export interface Phone {
   readonly statusBar: number;
   /** A picture made small enough to print in the run's log. Undefined where the machine can't. */
   readonly smallPicture: (file: string) => Buffer | undefined;
-  /** False when the simulated phone itself stopped, which is never the app's fault. */
+  /** False when the phone isn't listed as ready to use. It may be off or offline, and this can't say which, or why. */
   readonly isOn: () => boolean;
   /** What the phone itself logged. Empty where Maestro already saves it. */
   readonly log: () => string;
@@ -43,6 +43,13 @@ export interface Phone {
   readonly whyAppStopped: () => string;
   /** Writes down what the phone does while Maestro starts on it for the first time. Only the iPhone needs it. */
   readonly watchFirstStart?: (folder: string, logs: string) => FirstStart;
+}
+
+/** The first line about a journey that failed. It says only what was seen, never a guess at the cause. */
+export function failedLine(phone: Pick<Phone, "isOn">, kind: string, file: string, error: unknown) {
+  return phone.isOn()
+    ? `::error::${file} failed on ${kind}. ${error instanceof Error ? error.message : ""}`
+    : `::error::The simulated ${kind} wasn't listed as available when ${file} failed. That doesn't say why. See "Fix the cause, not the symptom" in START-HERE.md.`;
 }
 
 /** Runs one command. The first word is the program. */
