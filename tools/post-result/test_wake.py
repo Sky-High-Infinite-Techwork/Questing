@@ -69,7 +69,8 @@ class Board:
         self.parts = parts or []
         self.claims = [comment("[claim]\n" + claim)] if claim else []
         self.comments, self.checks, self.paused, self.changes = list(comments), checks, paused, []
-        self.pull = {"head": {"sha": HEAD, "ref": branch or ("section/x" if parts else "work")}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft, "changed_files": 0,
+        self.pull = {"number": 28, "title": "A change", "merged_at": None,
+                     "head": {"sha": HEAD, "ref": branch or ("section/x" if parts else "work")}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft, "changed_files": 0,
                      "body": body + ("\nRisky: yes" if risky else "") + "\n\nFixes #5",
                      "labels": [{"name": n} for n in labels]}
 
@@ -645,6 +646,7 @@ class SendTests(unittest.TestCase):
         gone = object()
         cases = [("draft", odd) for odd in (gone, None, 0, 1, "", "false")]
         cases += [("labels", odd) for odd in (gone, None, {}, "wake:dot", [None], ["wake:dot"], [{}], [{"name": None}])]
+        cases += [("number", odd) for odd in (gone, None, 0, -28, True, "28", 28.0)]
         cases += [("merged", odd) for odd in (gone, None, 0)] + [("body", odd) for odd in (gone, 0, ["Risky: yes"])]
         for key, odd in cases:
             with self.subTest(key=key, odd="missing" if odd is gone else odd):
@@ -653,7 +655,10 @@ class SendTests(unittest.TestCase):
                     del board.pull[key]
                 else:
                     board.pull[key] = odd
-                self.refused(board, "not open" if key == "merged" else "could not be read")
+                self.refused(board, "could not be read (%s)" % key)
+        board = Board()
+        board.pull["number"] = 29  # a real answer, but about another pull request
+        self.refused(board, "PR #28 that could not be read (number)")
         self.assertEqual(send(Board())[0], 0)
 
     def section(self, *built, **more):
@@ -752,10 +757,10 @@ class SendTests(unittest.TestCase):
         class Empty(Board):
             def __call__(self, method, path, token, body=None):
                 return None if path.endswith("/pulls/28") else super().__call__(method, path, token, body)
-        self.refused(Empty(), "empty answer")
+        self.refused(Empty(), "could not be read")
         code, out = run(Empty(), "status", "--pr", "28", "--to", "dot")
         self.assertEqual(code, 1)
-        self.assertIn("empty answer", out)
+        self.assertIn("could not be read", out)
 
     def test_a_failed_head_is_not_reviewed_again(self):
         failed = result("duet-5")
@@ -960,7 +965,7 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(self.board.changes, [])
 
     def test_waits_for_both_checks_then_sends_one_marked_ask(self):
-        checks = iter([GREEN[1:], GREEN[:1], GREEN + [{"name": "other", "status": "queued"}], GREEN])
+        checks = iter([GREEN[1:], GREEN[:1], GREEN + [{"name": "other", "status": "queued", "conclusion": None}], GREEN])
         code, out = self.wait(lambda: setattr(self.board, "checks", next(checks)))
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.sleeps), 4)
@@ -970,12 +975,12 @@ class WaitTests(unittest.TestCase):
         self.assertTrue(body.endswith(wake.ask_marker("dot", HEAD)))
 
     def test_failure_stops_even_while_another_check_runs(self):
-        self.board.checks = [{"status": "in_progress"}, dict(GREEN[1], conclusion="failure")]
+        self.board.checks = [{"name": "other", "status": "in_progress", "conclusion": None}, dict(GREEN[1], conclusion="failure")]
         self.stops("full-checks")
         self.assertFalse(self.sleeps)
 
     def test_the_review_gate_job_is_not_waited_for(self):
-        for job in ({"status": "in_progress"}, {"status": "completed", "conclusion": "failure"}):
+        for job in ({"status": "in_progress", "conclusion": None}, {"status": "completed", "conclusion": "failure"}):
             with self.subTest(job):
                 self.board.checks, self.board.changes = GREEN + [dict(job, name="review-gate-run")], []
                 self.board.comments = []

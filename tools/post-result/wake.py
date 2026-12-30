@@ -199,21 +199,8 @@ def minutes_since(at):
 def passed(a, name, token):
     """Whether this check ran and passed on this head."""
     path = "/repos/%s/commits/%s/check-runs?check_name=%s&per_page=100" % (a.repo, a.sha, name)
-    runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
+    runs = pr.check_runs(pr.api("GET", path, token))
     return any(r.get("name") == name and r.get("conclusion") == "success" for r in runs)
-
-
-def read_pull(a, token):
-    """The PR as it is now. Refused when GitHub didn't say outright if it is a draft and which labels it has. A missing
-    answer is no yes or no."""
-    pull = pr.get_pull(a.repo, a.pr, token)
-    if not pull:
-        raise pr.Refused("GitHub sent an empty answer for PR #%d. Nothing was posted." % a.pr)
-    labels = pull.get("labels")
-    if not isinstance(pull.get("draft"), bool) or not isinstance(labels, list) or not all(
-            isinstance(l, dict) and isinstance(l.get("name"), str) for l in labels):
-        raise pr.Refused("GitHub sent an answer for PR #%d that could not be read. Nothing was posted." % a.pr)
-    return pull
 
 
 def label_is_on(pull, seat):
@@ -316,7 +303,7 @@ def same_ask(old, body, details):
 
 
 def reviewable_pull(a, token):
-    pull = read_pull(a, token)
+    pull = pr.get_pull(a.repo, a.pr, token)
     pr.check_head(a.repo, a.pr, a.sha, token)
     if pull["draft"]:
         raise pr.Refused("PR #%d is a draft. Mark it ready first." % a.pr)
@@ -345,7 +332,7 @@ def unfinished_checks(a, token, deadline=None):
         if deadline is not None:
             time_left(deadline)
         path = "/repos/%s/commits/%s/check-runs?per_page=100&page=%d" % (a.repo, a.sha, page)
-        runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
+        runs = pr.check_runs(pr.api("GET", path, token))
         for run in runs:
             name, result = run.get("name"), run.get("conclusion")
             if name == pr.GATE_JOB:  # it waits for the reviews this ask starts
@@ -501,7 +488,7 @@ def do_send(a, token):
 
 def do_status(a, token):
     """Exit 0 when the seat took the job or may still be starting. Exit 1 when nobody should wait for it."""
-    pull = read_pull(a, token)
+    pull = pr.get_pull(a.repo, a.pr, token)
     sha = pull["head"]["sha"].lower()
     comments, _ = pr.read_comments(a.repo, a.pr, sha, token)
     work = Work(comments, a.to, sha)

@@ -33,6 +33,10 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import answers  # noqa: E402
+from answers import parse_time  # noqa: E402
+
 DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
 HISTORY_URL = "https://github.com/%s.git"  # where the history comes from, to tell whether an older result still counts
@@ -205,7 +209,7 @@ def api_call(method, path, token, body=None):
 def claim_history(repo, num, token):
     """Comments on a linked job issue, trusted or not.
 
-    Every named seat is excluded, even when the author association is missing or unknown.
+    Every named seat is excluded, whoever wrote it.
     Over-excluding is safe. Untrusted comments still grant nothing else.
     """
     comments, page = [], 1
@@ -213,8 +217,10 @@ def claim_history(repo, num, token):
         batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, num, page), token)
         if not isinstance(batch, list) or not all(isinstance(c, dict) for c in batch):
             raise Refused("GitHub sent a comment list that could not be read on issue #%d. Nothing was posted." % num)
-        if any(not isinstance(c.get("body"), str) for c in batch):
-            raise Refused("a comment on issue #%d has a body that could not be read" % num)
+        # Without its author, a claim of the team would name a seat but not count for its company.
+        odd = next(filter(None, (answers.problem(c, answers.CLAIM) for c in batch)), "")
+        if odd:
+            raise Refused("a comment on issue #%d has a piece that could not be read (%s)" % (num, odd))
         comments.extend(batch)
         if len(batch) < 100:
             return comments
@@ -233,8 +239,9 @@ def list_comments(repo, pr, token):
         if not isinstance(batch, list) or not all(isinstance(c, dict) for c in batch):
             raise Refused("GitHub sent a comment list that could not be read on issue or PR #%d." % pr)
         # Without these a comment from the team would silently not count, and it may be an ask, a lease or a result.
-        if any(not isinstance(c.get(key), str) for c in batch for key in ("author_association", "body", "created_at")):
-            raise Refused("GitHub sent a comment that could not be read on issue or PR #%d." % pr)
+        odd = next(filter(None, (answers.problem(c, answers.COMMENT) for c in batch)), "")
+        if odd:
+            raise Refused("GitHub sent a comment that could not be read on issue or PR #%d (%s)." % (pr, odd))
         comments.extend(c for c in batch if trusted(c))
         if not batch or len(batch) < 100:
             return comments
@@ -242,7 +249,20 @@ def list_comments(repo, pr, token):
 
 
 def get_pull(repo, pr, token):
-    return api("GET", "/repos/%s/pulls/%d" % (repo, pr), token)
+    """This pull request as it is now. Refused when any piece is missing or odd, or when it is another one's answer."""
+    pull = api("GET", "/repos/%s/pulls/%d" % (repo, pr), token)
+    odd = answers.problem(pull, answers.PULL) or ("" if pull["number"] == pr else "number")
+    if odd:
+        raise Refused("GitHub sent an answer for PR #%d that could not be read (%s). Nothing was posted." % (pr, odd))
+    return pull
+
+
+def check_runs(answer):
+    """The check runs in one of GitHub's answers. One that can't be read is no proof that a check passed."""
+    runs = answer.get("check_runs") if isinstance(answer, dict) else None
+    if not isinstance(runs, list) or any(answers.problem(run, answers.CHECK_RUN) for run in runs):
+        raise Refused("GitHub sent check results that could not be read. Nothing was posted.")
+    return runs
 
 
 def head_sha(repo, pr, token):
@@ -253,7 +273,7 @@ def head_sha(repo, pr, token):
 
 def check_head(repo, pr, sha, token):
     head, state, merged = head_sha(repo, pr, token)
-    if merged is not False or state != "open":
+    if merged or state != "open":
         raise Refused("PR #%d is not open. Nothing was posted." % pr)
     if head != sha:
         raise Refused("SHA %s is not the head of PR #%d any more (head is %s). Nothing was posted. "
@@ -312,9 +332,6 @@ def builder_info(repo, pr, token, fail_closed=True):
     something else in it. Either way no person may check it. Only the first explains a missing seat or model.
     """
     pull = get_pull(repo, pr, token)
-    if fail_closed and (not isinstance(pull, dict) or not isinstance(pull.get("body", 0), (str, type(None)))):
-        # Without its text, a PR that says it is risky would look like one that doesn't.
-        raise Refused("The text of PR #%d could not be read. Cannot prove who built it. Nothing was posted." % pr)
     body = pull.get("body") or ""
     seats, provs, models = builder_names(body)
     risky = None
@@ -536,11 +553,7 @@ def done_by_other_pr(repo, num, pull, noted, token):
 
 
 def goes_into_main_as_section(pull):
-    """Refuses a PR that GitHub gave without its branches, because a section taken for another PR hides its builders."""
-    base, head = (pull[end].get("ref") if isinstance(pull.get(end), dict) else None for end in ("base", "head"))
-    if not is_branch(base) or not is_branch(head):
-        raise Refused("GitHub sent this PR without a branch name that could be read. Nothing was posted.")
-    return base == "main" and head.startswith("section/")
+    return pull["base"]["ref"] == "main" and pull["head"]["ref"].startswith("section/")
 
 
 def is_branch(name):
@@ -890,15 +903,6 @@ def live_leases(comments, role, sha):
     now = datetime.now(timezone.utc)
     updated = [(lease, last_update(lease, comments)) for lease in leases_for(comments, role, sha)]
     return [lease for lease, last in updated if last is None or now - last <= LEASE_LIFE]
-
-
-def parse_time(value):
-    if not value:
-        return None
-    try:
-        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
 
 
 def outside_model(seat, model):
@@ -1898,7 +1902,7 @@ def whole_list(path, key, token):
         batch, total = data.get(key), data.get("total_count")
         if not isinstance(batch, list) or not isinstance(total, int):
             raise Refused("GitHub did not give the list of %s. Try again." % key.replace("_", " "))
-        items.extend(batch)
+        items.extend(check_runs(data) if key == "check_runs" else batch)
         if len(batch) < 100:
             break
         page += 1

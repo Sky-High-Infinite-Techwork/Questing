@@ -330,6 +330,10 @@ python3 tools/post-result/seats.py fix --failed duet,dot --plan-by grok
 
 It only gives advice. The gate still decides which results count. The dispatcher and the gate don't read this list yet.
 
+## What GitHub's answers must hold
+
+`answers.py` lists every field these tools and the dispatcher make a decision on, for each kind of answer. An answer is checked once, where it is read. A field that is missing or odd is refused, never taken as "no". When a tool starts to use a new field, add it there.
+
 ## Tests
 
 ```

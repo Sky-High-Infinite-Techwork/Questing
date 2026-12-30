@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "post-result"))
+import answers  # noqa: E402
 import post_result as pr  # noqa: E402
 import wake  # noqa: E402
 
@@ -126,8 +127,7 @@ def why_refused(err):
 
 def number_of(item):
     """The number of this job or pull request, or None when GitHub's answer has no usable one."""
-    number = item.get("number") if isinstance(item, dict) else None
-    return number if type(number) is int and number > 0 else None  # True is an int too, but it is no number
+    return None if answers.problem(item, {"number": answers.number}) else item["number"]
 
 
 def name_of(item):
@@ -135,28 +135,17 @@ def name_of(item):
     return "#%d" % number_of(item) if number_of(item) else "with an unreadable number"
 
 
-def is_text(item, key):
-    return isinstance(item.get(key), str)
-
-
 def check_pull(pull):
     """Refuse a listed pull request with a piece missing or odd. A missing answer is no answer: a draft that is only not
     marked as one must not be asked for, and work that can't be read must not make a job look quiet."""
-    if not number_of(pull):
-        raise pr.Refused("a pull request was unreadable")
-    head, base = pull.get("head"), pull.get("base")
-    if not (isinstance(pull.get("draft"), bool) and is_text(pull, "state") and is_text(pull, "author_association")
-            and "body" in pull and isinstance(pull["body"], (str, type(None)))
-            and isinstance(head, dict) and is_text(head, "ref") and re.fullmatch(r"[0-9a-fA-F]{40}", str(head.get("sha")))
-            and isinstance(base, dict) and is_text(base, "ref")):
+    odd = answers.problem(pull, answers.LISTED_PULL)
+    if odd or (pull["state"] == "closed" and not pull["closed_at"]):
         raise pr.Refused("PR %s was unreadable" % name_of(pull))
 
 
 def check_job(job):
-    """Refuse a job without a number, a state or a list of labels. A label that can't be read may be the one that holds it."""
-    labels = job.get("labels") if number_of(job) else None
-    if not (isinstance(labels, list) and all(isinstance(l, dict) and is_text(l, "name") for l in labels)
-            and is_text(job, "state") and isinstance(job.get("pull_request", {}), dict)):
+    """Refuse a job with a piece missing or odd. A label that can't be read may be the one that holds it."""
+    if answers.problem(job, answers.ISSUE) or not isinstance(job.get("pull_request", {}), dict):
         raise pr.Refused("a job was unreadable")
 
 
@@ -551,10 +540,10 @@ def pages(path, token):
 
 
 def checks_green(checks):
-    if not isinstance(checks, dict) or not isinstance(checks.get("check_runs"), list):
+    try:
+        names = {r["name"] for r in pr.check_runs(checks) if r["conclusion"] == "success"}
+    except pr.Refused:
         return False
-    names = {r.get("name") for r in checks["check_runs"]
-             if isinstance(r, dict) and r.get("conclusion") == "success"}
     return {"soft-checks", "full-checks"} <= names
 
 
@@ -582,16 +571,17 @@ def job_pulls(repo, token):
     pulls = pages("/repos/%s/pulls?state=open&per_page=100" % repo, token) + closed
     for pull in pulls:
         check_pull(pull)
-        if not pr.parse_time(pull.get("updated_at")):
-            raise pr.Refused("PR %s was unreadable" % name_of(pull))
     return pulls
 
 
 def events_of(repo, number, kind, token):
     """The events or the timeline of a job or pull request. One that can't be read could be the work that was done."""
     events = pages("/repos/%s/issues/%d/%s?per_page=100" % (repo, number, kind), token)
-    if not all(isinstance(event, dict) and is_text(event, "event") for event in events):
-        raise pr.Refused("the %s was unreadable" % kind)
+    for event in events:
+        odd = answers.problem(event, {"event": answers.words})
+        needs = {} if odd else answers.EVENTS.get(event["event"], {"created_at": answers.time} if event["event"] in WORK_EVENTS else {})
+        if odd or answers.problem(event, needs):
+            raise pr.Refused("the %s was unreadable" % kind)
     return events
 
 

@@ -329,7 +329,7 @@ class FakeGitHub:
             head = dict(pull.get("head") or {"sha": HEAD})
             head.setdefault("ref", "work")
             head.setdefault("repo", {"full_name": dispatch.pr.DEFAULT_REPO, "id": 1})
-            return dict({"body": None, "draft": False, "merged": False}, **pull) | dict(labels=pull.get("labels") or [], changed_files=len(self.files or []), head=head,
+            return dict({"body": None, "draft": False, "merged": False, "title": "A change"}, **pull) | dict(labels=pull.get("labels") or [], changed_files=len(self.files or []), head=head,
                         base=pull.get("base") or {"ref": "main"}, merged_at=None)
         if path.split("?")[0].endswith("/comments") and "/issues/" in path:
             return self.comments.get(int(path.split("/issues/")[1].split("/")[0]), [])
@@ -417,7 +417,8 @@ class MainTests(unittest.TestCase):
                                         seat, seat, provider, dispatch.pr.FINAL_MODELS[provider][0])}]
 
     def pull(self, **extra):
-        item = {"number": 28, "body": GPT_BUILT, "draft": False, "state": "open",
+        item = {"number": 28, "body": GPT_BUILT, "draft": False, "state": "open", "title": "A change",
+                "created_at": ago(700), "closed_at": None,
                 "author_association": "MEMBER", "updated_at": ago(600),
                 "head": {"sha": HEAD, "ref": "work", "repo": {"full_name": dispatch.pr.DEFAULT_REPO}},
                 "base": {"ref": "main", "repo": {"full_name": dispatch.pr.DEFAULT_REPO}}}
@@ -766,12 +767,12 @@ class MainTests(unittest.TestCase):
 
     def test_only_verified_work_on_a_pull_request_counts(self):
         at = ago(5)
-        work = [{"event": "commented", "author_association": "MEMBER", "created_at": at, "body": "Fixed"},
-                {"event": "commented", "author_association": "MEMBER", "created_at": ago(300), "updated_at": at},
+        work = [{"event": "commented", "author_association": "MEMBER", "created_at": at, "updated_at": at, "body": "Fixed"},
+                {"event": "commented", "author_association": "MEMBER", "created_at": ago(300), "updated_at": at, "body": "Fixed"},
                 {"event": "reviewed", "author_association": "COLLABORATOR", "submitted_at": at},
                 {"event": "line-commented", "comments": [{"author_association": "MEMBER", "created_at": at}]}]
         work += [{"event": name, "created_at": at} for name in dispatch.WORK_EVENTS]
-        other = [{"event": "commented", "author_association": "NONE", "created_at": at, "updated_at": at},
+        other = [{"event": "commented", "author_association": "NONE", "created_at": at, "updated_at": at, "body": "Hi"},
                  {"event": "reviewed", "author_association": "NONE", "submitted_at": at},
                  {"event": "line-commented", "comments": [{"author_association": "NONE", "created_at": at}]},
                  {"event": "committed", "committer": {"date": at}},
@@ -912,7 +913,8 @@ class MainTests(unittest.TestCase):
                     self.assertEqual(output.read(), "changed=true\n" * len(tried))
                 changes = (lambda: self.fake.pulls[0].update(body=GPT_BUILT + "\nFixes #389"),
                            lambda: self.fake.pulls[0]["head"].update(sha="b" * 40),
-                           lambda: self.fake.checks["check_runs"].append({"name": "phone", "conclusion": "failure"}))
+                           lambda: self.fake.checks["check_runs"].append(
+                               {"name": "phone", "status": "completed", "conclusion": "failure"}))
                 for change in changes:
                     self.sent.clear()
                     dispatch.main([])
@@ -1445,7 +1447,7 @@ class MainTests(unittest.TestCase):
     def two_asks(self):
         """Pull requests 28 and 29 are both due an ask, with the real wake tool."""
         self.real_ask()
-        self.fake.pulls.append(dict(self.fake.pulls[0], number=29))
+        self.fake.pulls.append(dict(copy.deepcopy(self.fake.pulls[0]), number=29))
         self.fake.comments[29], self.fake.history[29] = [], self.fake.history[28]
         old = dispatch.read_status
         self.addCleanup(setattr, dispatch, "read_status", old)
@@ -1571,6 +1573,111 @@ class MainTests(unittest.TestCase):
         for where in (jobs, pulls, "/issues/12/events"):
             with self.subTest(where=where, answer="nothing"):
                 self.assertEqual(self.run_with(lambda path, answer: None if where in path else answer)[0], set())
+
+    # Every kind of odd value. A field takes the ones that are odd for it: gone means the field is missing.
+    GONE = object()
+    ODD_NUMBERS = (GONE, None, 0, -1, True, "28", 28.0, [28])
+    ODD_TIMES = (GONE, None, "", 0, [], "sentinel-7f3a", "2026-12-30", "2026-13-45T99:00:00Z")
+    ODD_NAMES = (GONE, None, "", 0, [], {}, " ")
+    ODD_ASSOCIATIONS = (GONE, None, "", 0, [], {}, "sentinel-7f3a")
+
+    def broken(self, item, path, odd):
+        """Change one field of an answer. The path names it, such as head.repo.full_name or comments.0.created_at."""
+        *way, last = [int(step) if step.isdigit() else step for step in path.split(".")]
+        for step in way:
+            item = item[step]
+        if odd is self.GONE:
+            del item[last]
+        else:
+            item[last] = odd
+
+    def test_every_field_an_ask_depends_on_is_checked_one_at_a_time(self):
+        """Pull request 28 gets no comment and no label while one field can't be read. 29 is healthy and gets both."""
+        self.two_asks()
+        note = ask("grok", 1, "critic")
+        listed = {"created_at": self.ODD_TIMES, "updated_at": self.ODD_TIMES, "author_association": self.ODD_ASSOCIATIONS,
+                  "title": (self.GONE, None, 0, []), "head.sha": self.ODD_NAMES + ("abc",), "head.ref": self.ODD_NAMES,
+                  "head.repo": (self.GONE, 0, "words", {}), "head.repo.full_name": self.ODD_NAMES, "base.ref": self.ODD_NAMES,
+                  "base.repo": (self.GONE, None, {}), "base.repo.full_name": self.ODD_NAMES, "closed_at": (self.GONE, "", 0)}
+        fresh = {"number": self.ODD_NUMBERS + (29,), "title": (self.GONE, None, 0), "head.sha": self.ODD_NAMES + ("abc",),
+                 "head.ref": self.ODD_NAMES, "base.ref": self.ODD_NAMES, "state": (self.GONE, None, "", 0, "words"),
+                 "merged_at": (self.GONE, "", 0, "words")}
+        comment = {"id": self.ODD_NUMBERS[:-3], "created_at": self.ODD_TIMES, "author_association": self.ODD_ASSOCIATIONS,
+                   "body": (self.GONE, None, 0, [])}
+        for where, fields in (("list", listed), ("/pulls/28", fresh), ("/issues/28/comments", comment)):
+            for key, odds in fields.items():
+                for odd in odds:
+                    with self.subTest(where=where, key=key, odd="missing" if odd is self.GONE else odd):
+                        self.fake.comments[28] = [dict(note)] if "comments" in where else []
+
+                        def change(path, answer):
+                            if where == "list" and "/pulls?state=open&base=main" in path:
+                                self.broken(next(p for p in answer if p["number"] == 28), key, odd)
+                            elif path.split("?")[0].endswith(where):
+                                self.broken(answer[0] if isinstance(answer, list) else answer, key, odd)
+                            return answer
+
+                        wrote, said = self.run_with(change)
+                        self.assertEqual(wrote, {29}, said)
+                        self.assertEqual({w[0] for w in self.fake.writes}, {"COMMENT", "POST"})  # 29 got its comment and its label
+                        self.assertNotIn("sentinel-7f3a", said)
+
+    def test_a_persons_first_ask_with_an_odd_time_never_opens_the_roles_they_kept(self):
+        """A person asked for the shield only. Its odd time must not make the dispatcher's own later ask look like the first."""
+        self.two_asks()
+        done = result("dot", "shield")
+        old = lease("dot")
+        old["created_at"] = stamp(9000)
+        mine = ask("dot", 100, "critic")
+        mine["body"] += "\nAsked by seat dispatcher."
+        for odd in self.ODD_TIMES:
+            with self.subTest(odd="missing" if odd is self.GONE else odd):
+                manual = dict(ask("duet", 200, "shield"), id=901)
+                self.fake.comments[28] = [manual, dict(old, id=902), dict(done, id=903), dict(mine, id=904)]
+
+                def change(path, answer):
+                    if "/issues/28/comments" in path:
+                        self.broken(answer[0], "created_at", odd)
+                    return answer
+
+                for tick in (1, 2):
+                    wrote, said = self.run_with(change)
+                    self.assertEqual(wrote, {29}, (tick, said))
+                    self.fake.age(6)
+
+    def test_every_field_a_notice_depends_on_is_checked_one_at_a_time(self):
+        """Job 12 gets no notice while one field can't be read, because it may be the work. Job 13 is as quiet and gets one."""
+        self.stuck()
+        self.fake.issues.append(dict(self.fake.issues[0], number=13))
+        self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(180))]
+        old = ago(300)
+        done = {"commented": {"event": "commented", "author_association": "MEMBER", "created_at": old, "updated_at": old, "body": "Fixed"},
+                "reviewed": {"event": "reviewed", "author_association": "MEMBER", "submitted_at": old},
+                "line-commented": {"event": "line-commented", "comments": [{"author_association": "MEMBER", "created_at": old}]}}
+        done.update({kind: {"event": kind, "created_at": old} for kind in dispatch.WORK_EVENTS})
+        fields = {"commented": {"author_association": self.ODD_ASSOCIATIONS, "created_at": self.ODD_TIMES, "updated_at": self.ODD_TIMES,
+                                "body": (self.GONE, None, 0)},
+                  "reviewed": {"author_association": self.ODD_ASSOCIATIONS, "submitted_at": self.ODD_TIMES},
+                  "line-commented": {"comments": (self.GONE, None, [], {}, "words", [None]),
+                                     "comments.0.author_association": self.ODD_ASSOCIATIONS, "comments.0.created_at": self.ODD_TIMES}}
+        fields.update({kind: {"created_at": self.ODD_TIMES} for kind in dispatch.WORK_EVENTS})
+        cases = [("/issues/28/timeline", kind, key, odd) for kind in fields for key, odds in fields[kind].items() for odd in odds]
+        cases += [(where, "a job", key, odd) for where in ("/issues", "/issues/12")
+                  for key in ("created_at", "updated_at") for odd in self.ODD_TIMES]
+        for where, kind, key, odd in cases:
+            with self.subTest(where=where, kind=kind, key=key, odd="missing" if odd is self.GONE else odd):
+                self.fake.history[28] = [done.get(kind, done["reviewed"])]
+
+                def change(path, answer):
+                    if path.split("?")[0].endswith("Questing" + where):
+                        self.broken(answer[0] if isinstance(answer, list) else answer, key, odd)
+                    return answer
+
+                self.assertEqual(self.run_with(lambda path, answer: answer)[0], {12, 13})
+                wrote, said = self.run_with(change)
+                self.assertEqual(wrote, {13}, said)
+                self.assertIn("Left issue #12 unreported", said)
+                self.assertNotIn("sentinel-7f3a", said)
 
     def test_a_comment_that_cannot_be_read_holds_the_ask(self):
         """Without its author it would silently not count, and it may be the ask that is already out."""
