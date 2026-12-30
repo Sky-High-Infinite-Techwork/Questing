@@ -35,6 +35,7 @@ function entriesIn(log: string): Entry[] {
 
 const gaveUp = "iOS LOST ITS LINK to the app's keyboard";
 const tookIt = "iOS TOOK THE KEYBOARD AWAY. The app didn't ask for that";
+const lostFocus = "a box lost focus";
 
 function whatHappened({ from, words }: Entry): string | undefined {
   if (from === "SpringBoard") {
@@ -50,31 +51,75 @@ function whatHappened({ from, words }: Entry): string | undefined {
   if (words.includes("handleKeyboardChange: resignFirstResponder")) return tookIt;
   const [, before, after] = focusChange.exec(words) ?? [];
   if (before === undefined || before === after) return undefined;
-  if (after === "(nil)") return "a box lost focus";
+  if (after === "(nil)") return lostFocus;
   return before === "(nil)" ? "a box got focus" : "focus went from one box to another";
 }
 
-/** When each box got and lost focus, how long each letter took to go in, and what the keyboard did. */
-export function keyboardStory(log: string): string[] {
-  const story: string[] = [];
+interface Moment {
+  readonly at: number;
+  readonly clock: string;
+  readonly what: string;
+}
+
+function momentsIn(log: string): Moment[] {
+  const moments: Moment[] = [];
   let letterCame: number | undefined;
   for (const entry of entriesIn(log)) {
     const { at, clock, from, words } = entry;
     if (from === appName && words.endsWith("Keyboard adds a string")) letterCame = at;
     else if (from === appName && words.endsWith("Keyboard inserts text") && letterCame) {
-      story.push(`${clock} a letter went in after ${(at - letterCame).toFixed(3)} s`);
+      moments.push({ at, clock, what: `a letter went in after ${(at - letterCame).toFixed(3)} s` });
       letterCame = undefined;
     } else {
-      const happened = whatHappened(entry);
-      if (happened !== undefined) story.push(`${clock} ${happened}`);
+      const what = whatHappened(entry);
+      if (what !== undefined) moments.push({ at, clock, what });
     }
   }
-  return story;
+  return moments;
 }
 
-/** Whether iOS itself closed the keyboard, because it had lost its link to an app that was too busy. */
-export function iosTookTheKeyboard(story: readonly string[]): boolean {
-  return story.some(
-    (line, at) => line.endsWith(tookIt) && story[at - 1]?.endsWith(gaveUp) === true,
+/** When each box got and lost focus, how long each letter took to go in, and what the keyboard did. */
+export const keyboardStory = (log: string): string[] =>
+  momentsIn(log).map(({ clock, what }) => `${clock} ${what}`);
+
+/**
+ * When the taps found a number's box already left, in seconds since midnight. These are the times Maestro came
+ * by the label in type-phone-number.yaml. Only its saved log says so. What it prints leaves out the steps of a
+ * file inside a file. A line with no time gives NaN, which matches nothing.
+ */
+export function boxesLeftAt(maestroLog: string): number[] {
+  return maestroLog
+    .split("\n")
+    .filter((line) => line.includes("The box was left before the taps left it RUNNING"))
+    .map((line) => {
+      const [, hours, minutes, seconds] = /^(\d\d):(\d\d):(\d\d\.\d+) /.exec(line) ?? [];
+      return Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
+    });
+}
+
+const day = 24 * 3600;
+/** From one time to a later one, also over midnight. */
+const secondsBetween = (from: number, to: number) => (to - from + day) % day;
+
+/**
+ * Whether iOS itself closed the keyboard each time the taps found a box left, because it had lost its link to an
+ * app that was too busy. Each time needs its own proof: the last thing that box did was lose focus, right after
+ * iOS wrote that it took the keyboard. What iOS did to an earlier box says nothing about this one.
+ */
+export function iosTookEveryBox(log: string, leftAt: readonly number[]): boolean {
+  const moments = momentsIn(log).filter(
+    ({ what }) => what === gaveUp || what === tookIt || what.includes("focus"),
   );
+  const losses = leftAt.map((left) => {
+    // The log and Maestro's own have the same clock. Later things can't have closed this box.
+    const before = moments.filter(({ at }) => secondsBetween(at, left) < day / 2);
+    const [gave, took, lost] = before.slice(-3);
+    const isIos =
+      gave?.what === gaveUp &&
+      took?.what === tookIt &&
+      lost?.what === lostFocus &&
+      secondsBetween(gave.at, lost.at) < 1;
+    return isIos ? lost : undefined;
+  });
+  return !losses.includes(undefined) && new Set(losses).size === losses.length;
 }

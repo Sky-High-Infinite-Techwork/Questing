@@ -168,20 +168,21 @@ const boxLeft = (...log: string[]) => `
     (words) => "2026-12-30 01:08:36.510000+0000  localhost QuestingTest[81512]: (UIKitCore) " + words,
   );
   if (lines.length > 0) require("node:fs").writeFileSync(join(out, "device-simulator.log"), lines.join("\\n"));
-  const listener = "01:08:38.026 [ INFO] maestro.cli.runner.CliConsoleListener.onCommandFinished: ";
-  const said = listener + "The box was left before the taps left it COMPLETED\\n";
+  const listener = "01:08:38.026 [ INFO] maestro.cli.runner.CliConsoleListener.onCommandStart: ";
+  const said = listener + "The box was left before the taps left it RUNNING\\n";
   require("node:fs").writeFileSync(join(out, "maestro.log"), said);`;
 
 await test("a box that loses its keyboard passes only when the phone's log says iOS took it", async () => {
   const client = "[com.apple.KeyboardArbiter:Client]";
   const resigned = `${client} handleKeyboardChange: resignFirstResponder`;
+  const lost = "-_teardownExistingDelegate:<RCTUITextField: 0x10a> forSetDelegate:(nil) force:NO";
   const printed = await printedBy(() =>
-    tapsWith(() => boxLeft(`${client} failedConnection`, resigned)),
+    tapsWith(() => boxLeft(`${client} failedConnection`, resigned, lost)),
   );
   assert.match(printed, /::warning::iOS took the keyboard away/);
   const fault = /was left before the taps left it.* fault in the app/;
   await assert.rejects(
-    tapsWith(() => boxLeft(resigned)),
+    tapsWith(() => boxLeft(lost)),
     fault,
   );
   // Android has no such log.

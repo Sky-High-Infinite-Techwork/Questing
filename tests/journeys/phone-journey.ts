@@ -9,7 +9,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
-import { iosTookTheKeyboard, keyboardStory } from "./keyboard-log.ts";
+import { boxesLeftAt, iosTookEveryBox, keyboardStory } from "./keyboard-log.ts";
 import { appId, type Phone } from "./phones.ts";
 import { differsBelow, type Pixels, readPng } from "./pixels.ts";
 import type { Relay } from "./relay.ts";
@@ -72,24 +72,10 @@ function reasonIn(report: string, said: string): string {
   return reason ?? "Maestro gave no reason.";
 }
 
-const phoneLogs = (folder: string) => globSync("**/device-simulator.log", { cwd: folder });
-
-function keyboardStoryIn(folder: string): string[] {
-  return phoneLogs(folder).flatMap((file) =>
-    keyboardStory(readFileSync(join(folder, file), "utf8")),
-  );
-}
-
-/**
- * Whether Maestro came by the label in type-phone-number.yaml, which it only does when the box was left too
- * early. Only its saved log says so. What it prints leaves out the steps of a file inside a file.
- */
-const boxWasLeft = (folder: string) =>
-  globSync("**/maestro.log", { cwd: folder }).some((file) =>
-    /The box was left before the taps left it COMPLETED/.test(
-      readFileSync(join(folder, file), "utf8"),
-    ),
-  );
+const savedIn = (folder: string, name: string) =>
+  globSync(`**/${name}`, { cwd: folder }).map((file) => readFileSync(join(folder, file), "utf8"));
+/** Only the simulated iPhone has this log. */
+const phoneLogs = (folder: string) => savedIn(folder, "device-simulator.log");
 
 /** Puts the end of Maestro's logs in the run's log, so nobody has to download anything to see them. */
 function printLogs(folder: string): void {
@@ -138,7 +124,8 @@ function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): 
   );
   // A picture shows what the words can't, like a step that is there but can't be seen.
   // Only the simulated iPhone's log says what its keyboard did.
-  if (phoneLogs(folder).length > 0) print("what the keyboard did", keyboardStoryIn(folder));
+  const logs = phoneLogs(folder);
+  if (logs.length > 0) print("what the keyboard did", logs.flatMap(keyboardStory));
   const picture = globSync("**/*.png", { cwd: folder }).sort().at(-1);
   if (picture === undefined) return;
   try {
@@ -229,16 +216,17 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
       printWhatHappened(out, relay.seen.slice(askedBefore), phone);
       throw new Error(`The taps in .maestro/${file} failed. ${reasonIn(report, said)}`);
     }
-    if (boxWasLeft(out)) {
-      const story = keyboardStoryIn(out);
-      if (!iosTookTheKeyboard(story)) {
+    const leftAt = savedIn(out, "maestro.log").flatMap(boxesLeftAt);
+    if (leftAt.length > 0) {
+      const log = phoneLogs(out).join("\n");
+      if (!iosTookEveryBox(log, leftAt)) {
         printWhatHappened(out, relay.seen.slice(askedBefore), phone);
         throw new Error(
           `A box in .maestro/${file} was left before the taps left it, and the phone's log doesn't say iOS did it. So look for a fault in the app.`,
         );
       }
       console.error(
-        `::warning::iOS took the keyboard away, because the app was busy for too long (issue 573). Every number was kept.\n${story.join("\n")}`,
+        `::warning::iOS took the keyboard away, because the app was busy for too long (issue 573). Every number was kept.\n${keyboardStory(log).join("\n")}`,
       );
     }
   };
