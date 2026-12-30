@@ -66,6 +66,13 @@ KNOWN_BAD_LOCK = {"name": "known-bad", "version": "1.0.0", "lockfileVersion": 3,
                                              "resolved": REGISTRY + "minimist/-/minimist-0.0.8.tgz"}}}
 
 
+def count(number):
+    """A count from npm. Anything but a whole number from 0 up is an answer we can't read."""
+    if type(number) is not int or number < 0:
+        raise ValueError("not a count")
+    return number
+
+
 def audit_result(text):
     """The state and one public line, from what `npm audit --json` printed."""
     try:
@@ -73,8 +80,8 @@ def audit_result(text):
         if "error" in answer:
             return NOT_RUN, "npm audit answered with an error (%s)." % answer["error"].get("code")
         meta = answer["metadata"]
-        counts = {level: int(meta["vulnerabilities"][level]) for level in ("critical", "high", "moderate", "low")}
-        checked = int(meta["dependencies"]["total"])
+        counts = {level: count(meta["vulnerabilities"][level]) for level in ("critical", "high", "moderate", "low")}
+        checked = count(meta["dependencies"]["total"])
     except (ValueError, KeyError, TypeError, AttributeError):
         return NOT_RUN, "npm audit gave no readable answer."
     if checked == 0:
@@ -84,24 +91,37 @@ def audit_result(text):
     return (RED if counts["critical"] or counts["high"] else OK), line
 
 
+def found_known_bad(text):
+    """True when npm named exactly the known problem, as critical, in the one package it was given."""
+    try:
+        answer = json.loads(text)
+        meta = answer["metadata"]
+        return ({name: item["severity"] for name, item in answer["vulnerabilities"].items()} == {"minimist": "critical"}
+                and audit_result(text)[0] == RED and count(meta["vulnerabilities"]["critical"]) == 1
+                and count(meta["dependencies"]["total"]) == 1)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def ask_npm(package, lock):
-    """Audit these two files in an empty folder, so a settings file in the repo has no say."""
+    """What npm audit prints for these two files, from an empty folder, so a settings file in the repo has no say."""
     with tempfile.TemporaryDirectory() as folder:
         for name, text in (("package.json", package), ("package-lock.json", lock)):
             with open(os.path.join(folder, name), "w", encoding="utf-8") as file:
                 file.write(text)
         done = subprocess.run(AUDIT, cwd=folder, capture_output=True, text=True, timeout=120)
-    return audit_result(done.stdout)
+    return done.stdout
 
 
 def run_audit():
     try:
         with open("package.json", encoding="utf-8") as package, open("package-lock.json", encoding="utf-8") as lock:
             ours = package.read(), lock.read()
-        state, line = ask_npm(json.dumps(KNOWN_BAD), json.dumps(KNOWN_BAD_LOCK))
-        if state == OK:
-            return NOT_RUN, "npm audit missed a known problem, so its answer cannot be trusted."
-        return ask_npm(*ours) if state == RED else (state, line)
+        control = ask_npm(json.dumps(KNOWN_BAD), json.dumps(KNOWN_BAD_LOCK))
+        if found_known_bad(control):
+            return audit_result(ask_npm(*ours))
+        state, line = audit_result(control)
+        return NOT_RUN, line if state == NOT_RUN else "npm audit missed a known problem, so it cannot be trusted."
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return NOT_RUN, "npm audit did not start or did not finish."
 

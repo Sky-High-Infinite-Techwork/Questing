@@ -24,6 +24,12 @@ def audit(critical=0, high=0, moderate=0, low=0, total=9):
         "dependencies": {"total": total}}})
 
 
+def control(severity="critical", name="minimist", **counts):
+    """npm's answer about the package with the known problem."""
+    answer = json.loads(audit(**dict({"critical": 1, "total": 1}, **counts)))
+    return json.dumps(dict(answer, vulnerabilities={name: {"severity": severity}}))
+
+
 def lock(**licenses):
     packages = {"": {"workspaces": ["app"]}, "app": {"version": "0.0.0"},
                 "node_modules/@questing/app": {"resolved": "app", "link": True}}
@@ -78,6 +84,13 @@ class AuditTests(unittest.TestCase):
                      audit(total=0)):
             self.assertEqual(mh.audit_result(text)[0], mh.NOT_RUN, text)
 
+    def test_a_count_that_is_not_a_whole_number_from_zero_up_is_never_ok(self):
+        for odd in (-1, 0.5, 9.0, True, False, "9", None, [], float("nan")):
+            for field in ("critical", "high", "moderate", "low", "total"):
+                text = audit(**{field: odd})
+                self.assertEqual(mh.audit_result(text)[0], mh.NOT_RUN, text)
+                self.assertEqual(self.ask(control(), text)[0][0], mh.NOT_RUN, text)
+
     def test_npm_missing_or_stuck_could_not_run(self):
         for trouble in (FileNotFoundError(), subprocess.TimeoutExpired("npm", 300)):
             with mock.patch.object(mh.subprocess, "run", side_effect=trouble):
@@ -106,16 +119,18 @@ class AuditTests(unittest.TestCase):
                 os.chdir(home)
 
     def test_npm_must_find_a_known_problem_before_a_clean_answer_counts(self):
-        (state, _), asked = self.ask(audit(critical=1), audit())
+        (state, _), asked = self.ask(control(), audit())
         self.assertEqual(state, mh.OK)
         self.assertEqual([a[2] for a in asked], [mh.KNOWN_BAD_LOCK, json.loads(lock(good="MIT"))])
-        self.assertEqual(self.ask(audit(critical=1), audit(high=1))[0][0], mh.RED)
-        for first in (audit(), audit(moderate=1), "null", "[]", "{}", '{"error": {"code": "ENOTFOUND"}}'):
+        self.assertEqual(self.ask(control(), audit(high=1))[0][0], mh.RED)
+        for first in (audit(), audit(high=1), audit(critical=1), control(name="other"), control(severity="high"),
+                      control(critical=0, high=1), control(critical=2), control(critical=True), control(total=2),
+                      control(high=-1), control(low=0.5), "null", "[]", "{}", '{"error": {"code": "ENOTFOUND"}}'):
             self.assertEqual(self.ask(first, audit())[0][0], mh.NOT_RUN, first)
-        self.assertEqual(self.ask(audit(critical=1), "{}")[0][0], mh.NOT_RUN)
+        self.assertEqual(self.ask(control(), "{}")[0][0], mh.NOT_RUN)
 
     def test_every_npm_setting_the_answer_depends_on_is_set_here(self):
-        for command, files, _ in self.ask(audit(critical=1), audit())[1]:
+        for command, files, _ in self.ask(control(), audit())[1]:
             self.assertLessEqual({"--offline=false", "--audit=true", "--registry=https://registry.npmjs.org/",
                                   "--include=dev", "--include=optional", "--include=peer"}, set(command))
             self.assertEqual(sorted(files), ["package-lock.json", "package.json"])  # No .npmrc from the repo.
