@@ -86,6 +86,22 @@ def web_answer(raw, status=200, date=None):
     return answer
 
 
+def safe_above(test, root):
+    """For this test, every folder above root belongs to root, only root can change it, and it is in no repo. So a test about
+    who to trust says the same on every computer. root: a real path, with no links in it."""
+    above, real, there = [os.path.dirname(root)], os.lstat, os.path.lexists
+    while os.path.dirname(above[-1]) != above[-1]:
+        above.append(os.path.dirname(above[-1]))
+    repos = [os.path.join(folder, ".git") for folder in above]
+
+    def lstat(path, **kw):
+        return os.stat_result((0o40755, 1, 1, 2, 0, 0, 0, 0, 0, 0)) if path in above else real(path, **kw)
+    for part, stand_in in ((os, ("lstat", lstat)), (os.path, ("lexists", lambda path: path not in repos and there(path)))):
+        patch = mock.patch.object(part, *stand_in)
+        patch.start()
+        test.addCleanup(patch.stop)
+
+
 class FakeGitHub:
     def __init__(self, head=HEAD, state="open", merged=False, comments=None, race=None,
                  body=BODY, issues=None, issue_comments=None,

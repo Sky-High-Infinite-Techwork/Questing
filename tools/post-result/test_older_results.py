@@ -344,7 +344,8 @@ class WhatStillCounts(unittest.TestCase):
             "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "XDG_CONFIG_HOME")}
         home = os.path.join(self.repo.root, "home")
         os.makedirs(home)
-        trusted = os.path.join(self.repo.root, "ca.crt")
+        t.safe_above(self, os.path.realpath(self.repo.root))
+        trusted = os.path.join(os.path.realpath(self.repo.root), "ca.crt")
         with open(trusted, "w", encoding="utf-8") as f:
             f.write("made up")
         os.chmod(trusted, 0o644)
@@ -567,6 +568,27 @@ class TheAsk(unittest.TestCase):
         self.assertIn("already has this head (critic result by dot", out)
         for answer in ("none", "fails", "unknown"):
             self.assertEqual(self.ask(answer)[0], 0, answer)
+
+    def test_what_changes_during_the_long_look_stops_the_ask(self):
+        def new_head(board):
+            board.pull["head"]["sha"] = "c" * 40
+
+        def paused(board):
+            board.paused = [7]
+
+        def leased(board):
+            board.comments.append(w.lease("dot"))
+        for change in (new_head, paused, leased):
+            with self.subTest(change.__name__):
+                old = w.result("dot", role="critic")
+                board = w.Board(comments=[dict(old, body=old["body"].replace(w.HEAD, "b" * 40))])
+
+                def judge(repo, head, older, token):
+                    change(board)
+                    return {o: ("none", "why") for o in older}
+                with mock.patch.object(w.wake.pr, "judge_older", judge):
+                    self.assertEqual(w.send(board)[0], 1)
+                self.assertEqual(board.changes, [])
 
     def test_status_shows_the_passes_that_still_count(self):
         code, out, _ = self.ask("all", "status")

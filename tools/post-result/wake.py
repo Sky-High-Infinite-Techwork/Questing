@@ -424,7 +424,12 @@ def do_send(a, token):
             problems = []
     if problems:
         raise pr.Refused("%s. Send the ask once the checks are green." % "; ".join(problems))
-    comments, _ = pr.read_comments(a.repo, a.pr, a.sha, token)
+    known = {}
+    comments, _ = pr.read_comments(a.repo, a.pr, a.sha, token, known)
+    if known:  # it looked up older reviews, which can take minutes, so what was read before that may have changed
+        pull, builders = reviewable_pull(a, token), pr.builder_info(a.repo, a.pr, token)
+        pr.check_not_builder(seat, token)
+        comments, _ = pr.settled(lambda: pr.read_comments(a.repo, a.pr, a.sha, token, known), known)
     work = Work(comments, a.to, a.sha)
     again = [work.taken[role] for role in a.roles if role in work.taken]
     if again:
@@ -474,7 +479,7 @@ def do_send(a, token):
         else:
             print("Dry run. Would add the label %s and post:\n\n%s" % (label or "(none)", body))
         return 0
-    pr.check_head(a.repo, a.pr, a.sha, token)  # again, because a push during the checks above makes the ask stale
+    reviewable_pull(a, token)  # again, because a push or a pause during the checks above makes the ask stale
     if deadline is not None:
         time_left(deadline)
     labels = "/repos/%s/issues/%d/labels" % (a.repo, a.pr)

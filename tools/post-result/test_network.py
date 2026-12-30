@@ -9,6 +9,7 @@ import re
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -36,7 +37,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = folder.name
+        self.root = os.path.realpath(folder.name)
+        t.safe_above(self, self.root)
         self.put(FETCH_WAIT=0, get_token=lambda: "test-token", check_git_trust=t.REAL_GIT_TRUST)
 
     def put(self, **parts):
@@ -477,6 +479,172 @@ class LeaseTests(Base):
         self.assertEqual((fake.posted, git.call_count), ([], 0))
 
 
+OLDER = "b" * 40
+
+
+def new_head(fake):
+    fake.head = "c" * 40
+
+
+def paused(fake):
+    fake.paused_issues = [7]
+
+
+def built_it(fake):
+    fake.body = fake.body.replace("Builder seat: claude-2", "Builder seat: dot").replace(
+        "Builder provider: claude", "Builder provider: gpt")
+
+
+def taken(fake):
+    fake.comments.append(t.lease_comment(900, "critic", t.HEAD, "grok", "grok"))
+
+
+def failed(fake):
+    fake.comments.append(t.result_comment(900, "critic", t.HEAD, "grok", "grok", "fail"))
+
+
+class SlowHistoryTests(Base):
+    """Looking up older reviews takes minutes. What changes on the PR in that time must stop every write."""
+
+    def github(self, change, *comments, at=1):
+        """A PR with a review of an older commit. The change happens during look number at into the history."""
+        fake, looks = GitHub(comments=[t.result_comment(3, "critic", OLDER, "grok", "grok", "pass"), *comments]), []
+        fake.answer = mock.Mock(side_effect=fake.answer)
+
+        def judge(repo, head, older, token):
+            looks.append(older)
+            if change and len(looks) == at:
+                change(fake)
+            return {old: ("none", "it is another change") for old in older}
+        self.put(judge_older=judge)
+        self.looks = looks
+        return fake
+
+    def assert_nothing_written(self, fake):
+        self.assertEqual((fake.posted, fake.answer.call_count, fake.claims), ([], 0, {}))
+
+    def test_a_lease(self):
+        for change in (new_head, paused, built_it, taken, failed):
+            for git in (self.git_works, lambda: self.git_answers(BAD)):
+                with self.subTest(change.__name__, git=git):
+                    git()
+                    fake = self.github(change, ask(1))
+                    self.assertEqual(self.lease(fake)[0], 1)
+                    self.assertEqual(len(self.looks), 1)
+                    self.assert_nothing_written(fake)
+
+    def test_the_line_of_the_network_check(self):
+        for change in (new_head, paused, built_it, taken, failed):
+            with self.subTest(change.__name__):
+                self.git_answers(BAD)
+                fake = self.github(change, ask(1))
+                code, _, err = self.run_tool(fake, *NetworkTests.WITH_PR)
+                self.assertEqual((code, len(self.looks)), (1, 1))
+                self.assertIn("show your seat as out", err)
+                self.assert_nothing_written(fake)
+
+    def test_a_result(self):
+        for change in (new_head, paused, built_it, failed):
+            with self.subTest(change.__name__):
+                fake = self.github(change, t.lease_comment(4, "critic", t.HEAD, "dot", "gpt"))
+                code = self.run_tool(fake, *t.R("critic", "dot", "gpt", "pass"))[0]
+                self.assertEqual((code, len(fake.posted)), (0, 1) if change is paused else (1, 0))  # a pause lets work end
+
+    def test_a_review_that_is_new_in_the_second_read_is_looked_up_too(self):
+        def another_review(fake):
+            fake.comments.append(t.result_comment(5, "shield", "d" * 40, "grok", "grok", "pass"))
+        for git, posted in ((self.git_works, "questing-lease"), (lambda: self.git_answers(BAD), "questing-no-connection")):
+            git()
+            fake = self.github(another_review, ask(1))
+            self.lease(fake)
+            self.assertEqual(self.looks, [[OLDER], ["d" * 40]])  # each only once, by the lease and the line together
+            self.assertEqual(len(fake.posted), 1)
+            self.assertIn(posted, fake.posted[0]["body"])
+
+    def test_a_change_right_after_the_last_look_stops_the_lease(self):
+        real = pr.settled
+        for change in (new_head, paused):
+            with self.subTest(change.__name__):
+                self.git_works()
+                fake = self.github(None)
+
+                def late(look, known):
+                    found = real(look, known)
+                    change(fake)
+                    return found
+                with mock.patch.object(pr, "settled", late):
+                    self.assertEqual(self.lease(fake)[0], 1)
+                self.assert_nothing_written(fake)
+
+    def test_with_no_change_the_lease_goes_out(self):
+        self.git_works()
+        fake = self.github(None)
+        code, out, err = self.lease(fake)
+        self.assertEqual((code, len(fake.posted)), (0, 1), err)
+        self.assertIn("Lease won", out)
+
+
+class LostAnswerTests(Base):
+    """GitHub took the comment, and the answer never came back."""
+    LOST = ((lambda: pr.Uncertain("GitHub answered 502", 502)), (lambda: pr.Uncertain("The connection broke")))
+
+    def loses(self, error):
+        fake = GitHub(comments=[ask(1)])
+
+        def api(method, path, token, body=None):
+            said = fake(method, path, token, body)
+            if path.endswith("/issues/24/comments") and method == "POST":
+                raise error()
+            return said
+        api.answer = fake.answer
+        return fake, api
+
+    def test_the_line_is_never_said_to_be_missing_and_goes_out_once(self):
+        for error in self.LOST:
+            fake, api = self.loses(error)
+            self.git_answers(BAD)
+            code, _, err = self.lease(api)
+            self.assertEqual((code, len(fake.posted), list(fake.claims)), (1, 1, [1]))
+            for words in ("may be on the PR or not", "Check the PR before you retry", "show your seat as out"):
+                self.assertIn(words, err)
+            for words in ("Nothing was posted", "could not be posted"):
+                self.assertNotIn(words, err)
+            fake.now += timedelta(minutes=pr.CLAIM_MINUTES)
+            self.lease(api)
+            self.assertEqual(len(fake.posted), 1)
+
+    def test_a_lease_and_a_result(self):
+        for error in self.LOST:
+            self.git_works()
+            for command in (t.L("critic", "dot", "gpt") + ["--no-settle"], t.R("critic", "dot", "gpt", "fail")):
+                fake, api = self.loses(error)
+                if command[0] == "result":
+                    fake.comments.append(t.lease_comment(4, "critic", t.HEAD, "dot", "gpt"))
+                code, _, err = self.run_tool(api, *command)
+                self.assertEqual((code, len(fake.posted)), (1, 1))
+                self.assertIn("Check the PR before you retry", err)
+                self.assertNotIn("Nothing was posted", err)
+
+    def test_a_lease_that_can_not_be_confirmed_is_said_to_be_there(self):
+        for error in (pr.Refused("GitHub answered 502. Nothing was posted.", 502), http.client.RemoteDisconnected("gone"), new_head):
+            with self.subTest(error):
+                self.git_works()
+                fake = GitHub()
+
+                def api(method, path, token, body=None):
+                    if fake.posted and error is not new_head:
+                        raise error
+                    said = fake(method, path, token, body)
+                    if fake.posted:
+                        new_head(fake)
+                    return said
+                code, out, err = self.lease(api)
+                self.assertEqual((code, len(fake.posted)), (1, 1))
+                self.assertIn("lease comment (id %d) is on the PR" % fake.posted[0]["id"], err)
+                self.assertNotIn("Nothing was posted", err)
+                self.assertNotIn("Lease won", out)
+
+
 class GitTests(Base):
     def test_every_way_git_says_it_counts(self):
         for said in ("server certificate verification failed. CAfile: none CRLfile: none",
@@ -590,18 +758,97 @@ class RealGitTests(Base):
                 pass
             os.chmod(path, 0o644)
         os.symlink(inside, link)
-        self.assertTrue(pr.trusted_path(good))
-        self.assertTrue(pr.trusted_path(os.path.dirname(good)))
+        for path in (good, os.path.dirname(good)):
+            self.assertEqual(pr.trusted_path(path), path)
         for path in ("", "ca.crt", good + ".gone", good + "\0", inside, os.path.dirname(inside), link):
             with self.subTest(path):
-                self.assertFalse(pr.trusted_path(path))
-        for owner, trusted in ((0, True), (500, True), (501, False)):
-            with self.subTest(owner=owner), mock.patch.object(os, "geteuid", lambda: 500), mock.patch.object(
-                    os, "stat", lambda _: mock.Mock(st_uid=owner, st_mode=0o100644)):
-                self.assertEqual(pr.trusted_path(good), trusted)
+                self.assertIsNone(pr.trusted_path(path))
         for mode in (0o664, 0o646):
             os.chmod(good, mode)
-            self.assertFalse(pr.trusted_path(good))
+            self.assertIsNone(pr.trusted_path(good))
+
+    def certificates(self, *folders):
+        """A list of who to trust, in these folders inside each other. Only its owner can change it."""
+        path = self.root
+        for name in folders:
+            path = os.path.join(path, name)
+            os.mkdir(path, 0o755)
+        path = os.path.join(path, "ca.crt")
+        shutil.copy(__file__, path)
+        os.chmod(path, 0o644)
+        return path
+
+    def owned_by_somebody_else(self, place):
+        real = os.lstat
+
+        def lstat(path, **kw):
+            found = real(path, **kw)
+            return os.stat_result(found[:4] + (os.geteuid() + 1,) + found[5:10]) if path == place else found
+        return mock.patch.object(os, "lstat", lstat)
+
+    def assert_reaches_git(self, path, wanted):
+        """Both ways in: the settings for the whole computer, and the environment."""
+        self.settings(("http.sslCAInfo", path))
+        self.assertEqual(pr.trust_settings(self.root), ["http.sslCAInfo=" + wanted] if wanted else [])
+        with mock.patch.dict(os.environ, {"GIT_SSL_CAINFO": path}), mock.patch.object(pr.subprocess, "run") as ran:
+            pr.plain_git(self.root, "version", fetching=True)
+        self.assertEqual(ran.call_args.kwargs["env"].get("GIT_SSL_CAINFO"), wanted)
+
+    def test_every_folder_on_the_way_counts(self):
+        path = self.certificates("a", "b")
+        self.assert_reaches_git(path, path)
+        for step in (path, os.path.dirname(path), os.path.join(self.root, "a"), self.root, os.path.dirname(self.root), os.sep):
+            with self.subTest(step), self.owned_by_somebody_else(step):
+                self.assert_reaches_git(path, None)
+        for mode in (0o775, 0o757, 0o777):
+            with self.subTest(oct(mode)):
+                os.chmod(os.path.join(self.root, "a"), mode)
+                self.assert_reaches_git(path, None)
+
+    def test_a_shared_folder_is_fine_on_the_way_but_is_no_list_itself(self):
+        path = self.certificates("shared", "mine")
+        shared = os.path.join(self.root, "shared")
+        os.chmod(shared, 0o1777)
+        self.assertTrue(os.lstat(shared).st_mode & stat.S_ISVTX)
+        self.assert_reaches_git(path, path)
+        self.assert_reaches_git(shared, None)
+        with self.owned_by_somebody_else(os.path.dirname(path)):
+            self.assert_reaches_git(path, None)
+
+    def test_a_link_counts_with_the_folder_it_is_in(self):
+        path = self.certificates("real")
+        for folder, target in (("links", path), ("more", os.path.join(os.pardir, "links", "ca")), ("open", path)):
+            os.mkdir(os.path.join(self.root, folder), 0o755)
+            os.symlink(target, os.path.join(self.root, folder, "ca"))
+        first, second, unsafe = (os.path.join(self.root, folder, "ca") for folder in ("links", "more", "open"))
+        self.assert_reaches_git(first, path)  # git gets the real place, so changing the link later does nothing
+        self.assert_reaches_git(second, path)
+        with self.owned_by_somebody_else(first):
+            self.assert_reaches_git(first, None)
+            self.assert_reaches_git(second, None)
+        os.chmod(os.path.dirname(unsafe), 0o777)
+        self.assert_reaches_git(unsafe, None)
+        os.chmod(os.path.dirname(first), 0o777)
+        self.assert_reaches_git(second, None)  # the link in the middle can be swapped
+        os.symlink("round", os.path.join(self.root, "round"))
+        self.assert_reaches_git(os.path.join(self.root, "round"), None)
+
+    def test_a_link_to_a_folder_and_a_way_back_up(self):
+        path = self.certificates("real", "certs")
+        os.symlink(os.path.join("real", "certs"), os.path.join(self.root, "link"))
+        self.assert_reaches_git(os.path.join(self.root, "link", os.pardir, "certs", "", os.curdir, "ca.crt"), path)
+
+    def test_on_windows_a_repo_still_does_not_count(self):
+        good, inside = self.certificates("real"), self.certificates("repo", "certs")
+        os.mkdir(os.path.join(self.root, "repo", ".git"))
+        os.symlink(good, os.path.join(self.root, "link"))
+        with mock.patch.object(os, "geteuid"):
+            del os.geteuid  # Windows doesn't have it
+            os.chmod(good, 0o666)  # and has no modes that mean something here
+            self.assertEqual(pr.trusted_path(good), good)
+            self.assertEqual(pr.trusted_path(os.path.join(self.root, "link")), good)
+            for path in (inside, os.path.dirname(inside), good + ".gone"):
+                self.assertIsNone(pr.trusted_path(path))
 
     def test_settings_of_a_user_or_the_environment_choose_nobody_to_trust(self):
         cert, own = os.path.join(self.root, "ca.crt"), os.path.join(self.root, ".gitconfig")
@@ -659,6 +906,38 @@ class ApiTests(Base):
                     t.REAL_API("GET", "/repos/a/b", "test-token")
                 self.assertEqual(isinstance(caught.exception, pr.NoTrust), out)
 
+    def test_a_change_with_no_clear_answer_may_have_gone_through(self):
+        def http_error(code):
+            return urllib.error.HTTPError("https://api.github.com/x", code, "no", {}, io.BytesIO(b"{}"))
+
+        class Breaks(io.BytesIO):
+            status, headers = 201, {}
+
+            def read(self, *_):
+                raise http.client.IncompleteRead(b"{")
+        lost = "It may have gone through. Check the PR before you retry."
+        for answer, sure, status in (
+                (http_error(403), True, 403), (http_error(422), True, 422), (http_error(500), False, 500),
+                (http_error(502), False, 502), (urllib.error.URLError(socket.gaierror(-2, "no such host")), True, None),
+                (urllib.error.URLError(ConnectionRefusedError(111, "refused")), True, None),
+                (urllib.error.URLError(ConnectionResetError(104, "reset")), False, None),
+                (urllib.error.URLError(TimeoutError("slow")), False, None),
+                (http.client.RemoteDisconnected("gone"), False, None), (TimeoutError("slow"), False, None),
+                (ssl.SSLEOFError(8, "EOF"), False, None), (Breaks, False, None),
+                (lambda: t.web_answer(b"<html>", 201), False, None),
+                (lambda: t.web_answer(b"\xff", 201), False, None)):
+            for method in ("POST", "DELETE", "GET"):
+                with self.subTest(answer=answer, method=method), mock.patch.object(
+                        pr.urllib.request, "urlopen", side_effect=answer if isinstance(answer, Exception) else lambda *_, **__: answer()):
+                    with self.assertRaises((pr.Refused,) + wake.LOST) as caught:
+                        t.REAL_API(method, "/x", "test-token", {} if method == "POST" else None)
+                    error = caught.exception
+                    if method != "GET":
+                        self.assertEqual((isinstance(error, pr.Uncertain), error.status), (not sure, status))
+                        self.assertIn("Nothing was posted." if sure else lost, str(error))
+                        self.assertNotIn(lost if sure else "Nothing was posted", str(error))
+                    else:
+                        self.assertNotIsInstance(error, pr.Uncertain)
 
     def test_the_answer_comes_with_its_status_and_githubs_time(self):
         now = datetime(2026, 12, 30, 5, 0, tzinfo=timezone.utc)
