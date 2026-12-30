@@ -59,12 +59,14 @@ export async function assertNothingLeaked(
     JSON.stringify([await db.loginCode.findMany(), await db.session.findMany()]),
   );
   const log = world.serverLog();
-  for (const { phone, code } of texts) {
-    // On its own, not as six digits inside a longer number.
-    const alone = new RegExp(`(?<!\\d)${code}(?!\\d)`);
-    assert.ok(!alone.test(log), "The server printed a code.");
-    assert.ok(!saved.includes(`"${code}"`), "The database holds a code as it was texted.");
-    assert.ok(!log.includes(phone.slice(-10)), "The server printed a phone number.");
+  for (const text of texts) {
+    if ("code" in text) {
+      // On its own, not as six digits inside a longer number.
+      const alone = new RegExp(`(?<!\\d)${text.code}(?!\\d)`);
+      assert.ok(!alone.test(log), "The server printed a code.");
+      assert.ok(!saved.includes(`"${text.code}"`), "The database holds a code as it was texted.");
+    }
+    assert.ok(!log.includes(text.phone.slice(-10)), "The server printed a phone number.");
   }
   for (const token of tokens) {
     assert.ok(!log.includes(token), "The server printed a session token.");

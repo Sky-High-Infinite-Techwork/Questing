@@ -2,11 +2,21 @@
 import { z } from "zod";
 
 import { defineAction } from "../action.ts";
-import { emergencyContact, endKey, id, moment, travelRadius, usPhone, words } from "../fields.ts";
+import {
+  emergencyContact,
+  endKey,
+  id,
+  moment,
+  texted,
+  travelRadius,
+  usPhone,
+  words,
+} from "../fields.ts";
+import { accountStanding } from "../standing.ts";
 
 const newPerson = z.object({ firstName: words(50), lastName: words(50), phone: usPhone });
-const code = z.string().regex(/^\d{6}$/);
-const codeSent = z.object({ expiresAt: moment });
+/** Like "iPhone 12", for the list of signed-in phones. One we can't use never stops a sign-in. */
+const phoneModel = words(60).optional().catch(undefined);
 const signedIn = z.object({
   accountId: id,
   /** The device's proof of being signed in. Only the phone's secure store keeps it. */
@@ -21,24 +31,32 @@ const signedIn = z.object({
 /** Texts a code to a new number. No account exists until the code matches. */
 export const requestSignUpCode = defineAction({
   input: newPerson,
-  output: codeSent,
+  output: texted.codeSent,
   failures: ["number_taken", "text_not_sent"],
 });
 
 export const signUp = defineAction({
-  input: newPerson.extend({ code }),
+  input: newPerson.extend({ code: texted.code, phoneModel }),
   output: signedIn,
-  failures: ["wrong_code", "code_expired"],
+  failures: [
+    "wrong_code",
+    "code_expired",
+    /**
+     * An admin closed the account that had this number, and it was deleted since. Only answered
+     * after the right code, so nobody can ask about someone else's number.
+     */
+    "number_closed",
+  ],
 });
 
 export const requestLogInCode = defineAction({
   input: z.object({ phone: usPhone }),
-  output: codeSent,
+  output: texted.codeSent,
   failures: ["unknown_number", "text_not_sent"],
 });
 
 export const logIn = defineAction({
-  input: z.object({ phone: usPhone, code }),
+  input: z.object({ phone: usPhone, code: texted.code, phoneModel }),
   output: signedIn,
   failures: ["wrong_code", "code_expired", "unknown_number"],
 });
@@ -91,6 +109,8 @@ export const loadMyAccount = defineAction({
     findsWork: z.boolean(),
     postsQuests: z.boolean(),
     isIdVerified: z.boolean(),
+    /** For the row on Home, and to stop a paused person at the first tap. Missing only from an older server. */
+    standing: accountStanding.optional(),
   }),
   failures: [],
 });

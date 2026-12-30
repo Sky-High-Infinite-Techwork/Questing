@@ -51,7 +51,6 @@ const quest: QuestDetails = {
   repeats: null,
   tools: [],
   proof: { photos: true, video: false, note: false },
-  idVerifiedOnly: false,
   needsCheck: false,
   materials: "none",
   workerMaterialsAllowed: false,

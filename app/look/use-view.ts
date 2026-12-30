@@ -1,6 +1,6 @@
 // What the valley looks like right now. It is worked out again each minute, and when the app comes
 // back to the front.
-import { useEffect, useMemo, useState } from "react";
+import { createContext, use, useEffect, useMemo, useState } from "react";
 import { AppState } from "react-native";
 
 import { useTheme } from "../theme/theme";
@@ -9,6 +9,9 @@ import { lookAt, type Season, seasonOf } from "./seasons";
 import { type Sky, skyAt } from "./sun";
 
 const MINUTE = 60_000;
+
+/** One look all year, in place of the date's own. Only the phone run sets it, so its check of the movement never depends on the day. */
+export const FixedLookContext = createContext<number | null>(null);
 
 export interface ValleyView {
   season: Season;
@@ -20,11 +23,12 @@ export function useView(weather: Weather, isPaused: boolean): ValleyView {
   const { appearance, colorMode } = useTheme();
   const { palette } = appearance;
   const now = useNow(isPaused);
+  const fixedLook = use(FixedLookContext);
   return useMemo(() => {
-    const season = seasonOf(lookAt(now));
+    const season = seasonOf(fixedLook ?? lookAt(now));
     const sky = skyAt(now);
     return { season, sky, scene: paint({ season, sky, weather, palette, colorMode }) };
-  }, [colorMode, now, palette, weather]);
+  }, [colorMode, fixedLook, now, palette, weather]);
 }
 
 /** The time, kept right while the screen is in sight. */

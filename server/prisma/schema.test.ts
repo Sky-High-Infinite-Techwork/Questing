@@ -87,6 +87,38 @@ test("many sessions can have no end key, and no two can share one", async () => 
   await assert.rejects(signIn({ endKeyHash: "hash" }), { code: "P2002" });
 });
 
+test("a code for a new number belongs to its account, and goes with it", async () => {
+  const { id: accountId } = await db.account.create({ data: {} });
+  const phone = randomUUID();
+  const code = { phone, codeHash: "hash", expiresAt: two };
+  await db.loginCode.create({ data: { ...code, accountId } });
+  await db.loginCode.create({ data: code });
+  await db.account.delete({ where: { id: accountId } });
+  // The code for logging in stays. The other one never turns into one.
+  assert.equal(await db.loginCode.count({ where: { phone } }), 1);
+});
+
+test("one email waits at a time, next to any that were confirmed or replaced", async () => {
+  const accountId = await addPerson();
+  const link = (changes: Partial<Prisma.EmailLinkUncheckedCreateInput> = {}) =>
+    db.emailLink.create({
+      data: {
+        accountId,
+        address: "rowan@example.com",
+        tokenHash: randomUUID(),
+        expiresAt: two,
+        ...changes,
+      },
+    });
+  await link({ confirmedAt: noon });
+  await link({ endedAt: noon });
+  const waiting = await link();
+  await assert.rejects(link(), { code: "P2002" });
+  await db.emailLink.update({ where: { id: waiting.id }, data: { endedAt: noon } });
+  await link();
+  await link({ accountId: await addPerson() });
+});
+
 test("a help request has no pay", async () => {
   const { id } = await addQuest({ kind: "help", payCents: null, payUnit: null });
   assert.ok(id);
@@ -375,6 +407,92 @@ test("a file can't be used before the server has checked it", async () => {
   await file({ arrivedAt: noon });
   await file({ arrivedAt: noon, usedAt: two });
   await assert.rejects(file({ usedAt: two }), /StoredFile_used_was_checked/);
+});
+
+const crime = "Someone reported a theft.";
+
+async function standingCase() {
+  const [accountId, admin, otherAdmin] = [await addPerson(), await addPerson(), await addPerson()];
+  const pause = {
+    pausedAt: noon,
+    pausedById: admin,
+    pauseReason: "crime",
+    pauseWhy: crime,
+  } as const;
+  const close = {
+    closedAt: two,
+    closedById: admin,
+    closeReason: "crime",
+    closeWhy: crime,
+  } as const;
+  const appeal = { appeal: "It wasn't me.", appealedAt: two };
+  const add = (data: Partial<Prisma.StandingUncheckedCreateInput>) =>
+    db.standing.create({ data: { accountId, ...data } });
+  return { accountId, admin, otherAdmin, pause, close, appeal, add };
+}
+
+test("an account can be paused, closed, appealed and opened again, and then paused once more", async () => {
+  const { otherAdmin, pause, close, appeal, add } = await standingCase();
+  const { id } = await add({ ...pause, side: "I was away.", sideSentAt: noon });
+  await assert.rejects(add(pause), { code: "P2002" });
+  const change = (data: Prisma.StandingUncheckedUpdateInput) =>
+    db.standing.update({ where: { id }, data });
+  await change({ ...close, numberMark: randomUUID() });
+  await assert.rejects(add(pause), { code: "P2002" });
+  await change({ ...appeal, appealAdminId: otherAdmin, appealDecidedAt: two });
+  const end = { endedAt: two, endedById: otherAdmin };
+  // A number is let go when its account opens again.
+  await assert.rejects(change(end), /Standing_mark_means_closed/);
+  await change({ ...end, numberMark: null });
+  await add(pause);
+});
+
+test("a pause, a closing and an end each say who, when and why", async () => {
+  const { admin, pause, close, add } = await standingCase();
+  await assert.rejects(add({}), /Standing_is_paused_or_closed/);
+  for (const missing of Object.keys(pause)) {
+    await assert.rejects(add({ ...close, ...pause, [missing]: null }), /Standing_pause_is_whole/);
+  }
+  for (const missing of Object.keys(close)) {
+    await assert.rejects(add({ ...pause, ...close, [missing]: null }), /Standing_closing_is_whole/);
+  }
+  await assert.rejects(add({ ...pause, endedAt: two }), /Standing_end_is_whole/);
+  await assert.rejects(add({ ...pause, endedById: admin }), /Standing_end_is_whole/);
+});
+
+test("a side answers a pause, an appeal answers a closing, and a decision answers an appeal", async () => {
+  const { otherAdmin, pause, close, appeal, add } = await standingCase();
+  const side = { side: "I was away.", sideSentAt: noon };
+  const decision = { appealAdminId: otherAdmin, appealDecidedAt: two };
+  await assert.rejects(add({ ...close, ...side }), /Standing_side_answers_a_pause/);
+  await assert.rejects(add({ ...pause, side: side.side }), /Standing_side_answers_a_pause/);
+  await assert.rejects(add({ ...pause, ...appeal }), /Standing_appeal_answers_a_closing/);
+  const noDate = { appeal: appeal.appeal };
+  await assert.rejects(add({ ...close, ...noDate }), /Standing_appeal_answers_a_closing/);
+  await assert.rejects(add({ ...close, ...decision }), /Standing_decision_answers_an_appeal/);
+  const noAdmin = { ...appeal, appealDecidedAt: two };
+  await assert.rejects(add({ ...close, ...noAdmin }), /Standing_decision_answers_an_appeal/);
+});
+
+test("a different admin decides an appeal, and nobody decides about their own account", async () => {
+  const { accountId, admin, pause, close, appeal, add } = await standingCase();
+  const sameAdmin = add({ ...close, ...appeal, appealAdminId: admin, appealDecidedAt: two });
+  await assert.rejects(sameAdmin, /Standing_appeal_has_new_admin/);
+  const own = /Standing_nobody_decides_their_own/;
+  await assert.rejects(add({ ...pause, pausedById: accountId }), own);
+  await assert.rejects(add({ ...close, closedById: accountId }), own);
+  const ownAppeal = { ...appeal, appealAdminId: accountId, appealDecidedAt: two };
+  await assert.rejects(add({ ...close, ...ownAppeal }), own);
+  await assert.rejects(add({ ...pause, endedAt: two, endedById: accountId }), own);
+});
+
+test("only a closed account keeps a mark of its number, and it stays after a delete", async () => {
+  const { accountId, pause, close, add } = await standingCase();
+  const numberMark = randomUUID();
+  await assert.rejects(add({ ...pause, numberMark }), /Standing_mark_means_closed/);
+  await add({ ...close, numberMark });
+  await db.profile.delete({ where: { accountId } });
+  assert.ok(await db.standing.findUnique({ where: { numberMark } }));
 });
 
 test("deleting a profile keeps the job record", async () => {

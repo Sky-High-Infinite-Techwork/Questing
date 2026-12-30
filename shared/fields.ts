@@ -9,6 +9,15 @@ export const moment = z.iso.datetime().refine((written) => !written.startsWith("
 /** Ends the one session it was made with. The server makes it, and stores only its hash. */
 export const endKey = z.string().min(1).max(200);
 
+/** Proves that someone opened the link in an email. The server makes it, and stores only its hash. */
+export const linkToken = z.string().min(1).max(200);
+
+/** What a person types from a text, and when that code stops working. */
+export const texted = {
+  code: z.string().regex(/^\d{6}$/),
+  codeSent: z.object({ expiresAt: moment }),
+};
+
 /** Money is whole cents. The cap is what the database column holds. */
 export const cents = z.int32().min(0);
 
@@ -27,6 +36,9 @@ export const usPhone = z
   .transform((typed) => typed.replace(/\D/g, "").replace(/^1/, ""))
   .pipe(z.string().regex(/^[2-9]\d{2}[2-9]\d{6}$/))
   .transform((digits) => `+1${digits}`);
+
+/** One plain email address, however it was typed. It comes out in small letters, so it always compares. */
+export const emailAddress = z.string().trim().toLowerCase().pipe(z.email().max(254));
 
 /** A point on the map. */
 export const position = z.object({

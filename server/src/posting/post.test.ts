@@ -72,7 +72,6 @@ await postingTest("a paid job is saved open, with everything the poster decided"
     asksVideo: false,
     asksNote: true,
     counterOffersAllowed: false,
-    idVerifiedOnly: true,
     backgroundCheckRequired: false,
     materials: "none",
     workerMaterialsAllowed: false,

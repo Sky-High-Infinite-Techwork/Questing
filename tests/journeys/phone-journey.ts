@@ -61,9 +61,12 @@ interface Setup {
   readonly proof: string;
 }
 
+/** What Maestro says, before its first tap, when it doesn't find the phone. */
+const notConnected = /^.*was requested, but it is not connected.*$/m;
+
 /** Maestro's own words for what went wrong, like: App crashed (SIGABRT). */
-function reasonIn(report: string): string {
-  if (!existsSync(report)) return "Maestro gave no reason.";
+function reasonIn(report: string, said: string): string {
+  if (!existsSync(report)) return notConnected.exec(said)?.[0].trim() ?? "Maestro gave no reason.";
   const [, reason] = /<failure[^>]*>([^<]*)</.exec(readFileSync(report, "utf8")) ?? [];
   return reason ?? "Maestro gave no reason.";
 }
@@ -190,8 +193,8 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
       return ending;
     };
     let { status, said } = await start();
-    // Maestro says this before its first tap, so starting again can't hide a tap that failed.
-    if (status !== 0 && said.includes("was requested, but it is not connected") && phone.isOn()) {
+    // A report means the taps had started. They never run twice, because that could hide a tap that failed.
+    if (status !== 0 && !existsSync(report) && notConnected.test(said) && phone.isOn()) {
       console.error(
         "::warning::Maestro didn't find the phone, which is on. Starting it once more.",
       );
@@ -202,7 +205,7 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     if (status !== 0) {
       printLogs(out);
       printWhatHappened(out, relay.seen.slice(askedBefore), phone);
-      throw new Error(`The taps in .maestro/${file} failed. ${reasonIn(report)}`);
+      throw new Error(`The taps in .maestro/${file} failed. ${reasonIn(report, said)}`);
     }
   };
   return {

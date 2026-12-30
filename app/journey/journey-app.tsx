@@ -1,5 +1,5 @@
-// The app the simulated phone run opens, and never any other build. It is the usual app, until the run
-// asks to see someone's account. No screen in the app uses saved answers yet, so this one stands in.
+// The app the simulated phone run opens, and never any other build. It is the usual app, always in early
+// January, until the run asks to see someone's account. No screen in the app uses saved answers yet, so this one stands in.
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { useSyncExternalStore } from "react";
@@ -8,6 +8,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-cont
 
 import App from "../App";
 import { ReadsContext, useRead } from "../data/use-read";
+import { FixedLookContext } from "../look/use-view";
 import { Text } from "../theme/text";
 import { ThemeProvider, useTheme } from "../theme/theme";
 import { SkeletonRows } from "../ui/skeleton";
@@ -16,11 +17,19 @@ import { StatusLine } from "../ui/status-line";
 import { lookAtShownReads, watchShownReads } from "./outbox-check";
 import "./probe";
 
+/** Snow falls in full, day and night. In some looks only the grass sways, too little to always show in pictures. */
+const EARLY_JANUARY = 0;
+
 const Stack = createNativeStackNavigator<Record<"Account", undefined>>();
 
 export default function JourneyApp() {
   const reads = useSyncExternalStore(watchShownReads, lookAtShownReads);
-  if (!reads) return <App />;
+  if (!reads)
+    return (
+      <FixedLookContext value={EARLY_JANUARY}>
+        <App />
+      </FixedLookContext>
+    );
   return (
     <ThemeProvider>
       <SafeAreaProvider>

@@ -53,7 +53,6 @@ await postingTest("a poster can change everything but the kind before a hire", a
     place: { ...paidJob.place, address: "2 Test Street", town: "Thayne", latitude: 42.92 },
     hiring: { mode: "first_come", claimRangeMinutes: 5 },
     proof: { photos: false, video: false, note: false },
-    idVerifiedOnly: false,
     needsCheck: true,
     materials: "worker_buys",
     workerMaterialsAllowed: true,

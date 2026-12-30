@@ -16,7 +16,8 @@ await serverJourney(
 
     assert.equal(existsSync(textsFile), false);
     assert.equal(await withDatabase(databaseUrl, (db) => db.loginCode.count()), 0);
-    assert.doesNotMatch(serverLog(), /(?<!\d)\d{6}(?!\d)/, "no code is printed");
+    // A run's log is public, so a failure here may not carry the server's log.
+    assert.ok(!/(?<!\d)\d{6}(?!\d)/.test(serverLog()), "The server printed a code.");
     for (const each of [robin.phone, phone]) assert.ok(!serverLog().includes(each.slice(-10)));
   },
   { QUESTING_TEXTS_FILE: "" },

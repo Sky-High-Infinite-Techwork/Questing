@@ -54,7 +54,6 @@ const questFields = z.object({
   /** Null for a one-time job. */
   repeats: repeatRule.nullable(),
   proof: z.object({ photos: z.boolean(), video: z.boolean(), note: z.boolean() }),
-  idVerifiedOnly: z.boolean(),
   /**
    * The job is inside a home or cares for a person, so the worker needs a background check.
    * An app from before this field sends nothing, which means no.
@@ -113,6 +112,7 @@ export const postQuest = defineAction({
   output: z.object({ questId: id, status: questStatus }),
   failures: [
     "id_not_verified",
+    "account_paused",
     "outside_area",
     "starts_in_past",
     "worker_unavailable",

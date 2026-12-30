@@ -13,15 +13,23 @@ One compliance result for the exact head SHA, from a seat other than the builder
 
 1. Check the PR body for the builder seat. If it is your seat, pick another PR.
 2. Take the lease for role compliance.
-3. Licenses: list any new or changed dependency. Check its license is allowed for a commercial app. Flag copyleft licenses that would force sharing our code.
+3. Licenses: list any new or changed dependency. Check its license is allowed for a commercial app. Flag copyleft licenses that would force sharing our code. Follow [dependency-check](../dependency-check/SKILL.md).
 4. Privacy: check that new data collection is needed, stored safely, and matches the privacy notes in Questing-Ops. Point to the private file, do not copy it.
 5. Wording, for any user-facing or site text:
    - No fee numbers or tiers.
    - No tax or legal claims about barter.
-   - No chat retention period.
+   - No chat retention period on the website or in ads. The in-app delete screen uses its signed-off line.
    - A disclaimer on any global claim.
+   - The app and site say "businesses" or "posters", never "employers".
+   - Nothing says Questing handles taxes. The signed-off line on the earnings page is the only tax line allowed.
+   - No promise of a support reply time.
+   - The exact signed-off words and the decisions behind these rules are in `01-goals/DECISIONS.md` in Questing-Ops. If this list and that file differ, that file wins. If you can't open it, say so in the result.
 6. Legal questions go to Skyy through the needs-skyy label. Do not decide them.
 7. Post the result with role compliance.
+
+## When it runs
+
+The gate does not require a compliance result. A compliance fail blocks, but a missing result does not. So the critic, shield and probe each check the wording rules above when user-facing text changed, and the shield runs the dependency check when packages changed. Ask for a compliance result when a PR adds a dependency, collects new data, or changes website or legal text.
 
 ## Example of good work
 
@@ -107,10 +115,10 @@ python3 tools/post-result/post_result.py result --pr <pr> --role compliance --sh
 
 Add `--final` when this is the big final pass on the section-to-main PR.
 The result always names the model used, so anyone can check it.
-The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head.
+The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head. If only main came in, a posted result still counts, and the script says so.
 It refuses a check from the seat that built the PR. On a normal PR, it refuses a check that used the builder's model.
 Use `--dry-run` to check without posting.
-A result counts only for the SHA it names. A new push needs a new result.
+A result counts for the SHA it names. It still counts on a new head when only main came in and the gate says so. Any other push needs a new result.
 
 Before a merge, anyone can run `python3 tools/post-result/post_result.py gate --pr <pr>`. It reads the results on the current head and says if they are ready.
 

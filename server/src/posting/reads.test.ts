@@ -27,7 +27,7 @@ await postingTest("a loaded post is exactly what was sent", async (world) => {
     { ...paidJob, repeats: "monthly", needsCheck: true, dontShowcase: true, tools: [] },
     { ...helpRequest, hiring: { mode: "first_come", claimRangeMinutes: 15 } },
     { ...paidJob, hiring: { mode: "first_come", claimRangeMinutes: null } },
-    { ...paidJob, materials: "worker_buys", workerMaterialsAllowed: true, idVerifiedOnly: false },
+    { ...paidJob, materials: "worker_buys", workerMaterialsAllowed: true },
     favoritesFirst(null),
     favoritesFirst(world.sam),
     regularsOf(lee, world.sam),
