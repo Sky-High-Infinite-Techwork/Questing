@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a check for a missing last line end passed when the changed line was far from the end of the file | why: it read only the lines that git shows around a change | root cause: a rule about a whole file was checked on a part of it | role: builder | guarded: the check reads the whole file, with tests where the fault is far from the change
