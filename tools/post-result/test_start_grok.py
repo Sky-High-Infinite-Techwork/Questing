@@ -367,7 +367,7 @@ class Workflow(unittest.TestCase):
             text = file.read()
         self.assertIn("ref: main\n", text)
         self.assertIn("persist-credentials: false\n", text)
-        self.assertEqual(["  pull-requests: write"], [line for line in text.splitlines() if line.endswith("write")])
+        self.assertEqual(["  issues: write"], [line for line in text.splitlines() if line.endswith("write")])
         # A comment's words may only be compared, never put into a command.
         self.assertEqual([], re.findall(r"\$\{\{(?! secrets\.GROK_WAKE_(?:URL|KEY) | github\.token | github\.event\.comment\.id ).*", text))
 
