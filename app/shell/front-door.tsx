@@ -25,7 +25,7 @@ export function FrontDoor() {
 }
 
 function Opened() {
-  const { place, send, open, start, forget, onboarded, goHome } = useSignIn();
+  const { place, send, open, tryAgain, start, forget, onboarded, goHome } = useSignIn();
 
   useEffect(() => {
     void open();
@@ -35,7 +35,7 @@ function Opened() {
     case "opening":
       return <Opening isLoading={place.isLoading} />;
     case "stuck":
-      return <Stuck why={place.why} onRetry={() => void open()} onLogIn={forget} />;
+      return <Stuck why={place.why} onRetry={() => void tryAgain()} onLogIn={forget} />;
     case "welcome":
       return (
         <SignUp
@@ -92,6 +92,14 @@ const problems = {
   failed: {
     title: "We couldn’t load your account",
     about: "You’re still signed in. Try again in a moment.",
+  },
+  "not saved": {
+    title: "We couldn’t save your sign-in",
+    about: "Your phone didn’t let us keep it. Try again in a moment.",
+  },
+  "not closed": {
+    title: "We couldn’t close the last sign-in",
+    about: "Your phone didn’t let us. Try again before anyone logs in.",
   },
 };
 

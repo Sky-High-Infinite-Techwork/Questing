@@ -7,10 +7,12 @@ export type Place =
   | { at: "opening"; isLoading: boolean }
   /** Signed in or not, we cannot tell yet, so nothing else may open. */
   | { at: "stuck"; why: "store shut" | "no signal" | "failed" }
+  /** The phone didn't save the new sign-in, or didn't delete the last one. Nobody gets in until it does. */
+  | { at: "stuck"; why: "not saved" | "not closed" }
   | { at: "welcome"; hasEnded: boolean }
   | { at: "onboarding"; firstName: string }
-  /** The account is null until its first load. */
-  | { at: "home"; account: Account | null };
+  /** The account is null until its first load. The session is the same object for as long as this sign-in lasts. */
+  | { at: "home"; session: Session; account: Account | null };
 
 export interface SignIn {
   /** Sends as whoever is signed in. */
@@ -18,12 +20,16 @@ export interface SignIn {
   readonly getPlace: () => Place;
   /** Calls back after each change. Gives back how to stop. */
   readonly subscribe: (onChange: () => void) => () => void;
-  /** Opens the sign-in this phone kept. Also the way to try again. It never rejects. */
+  /** Opens the sign-in this phone kept. It never rejects. */
   readonly open: () => Promise<void>;
-  /** Keeps a new sign-in and moves on. Only someone new has a new name. It never rejects. */
+  /** Does what didn't work once more. For a person who is stuck. It never rejects. */
+  readonly tryAgain: () => Promise<void>;
+  /** Keeps a new sign-in, and moves on once the phone has it. Only someone new has a new name. It never rejects. */
   readonly start: (session: Session, newName: string | null) => Promise<void>;
-  /** Forgets whoever is signed in. */
+  /** Forgets whoever is signed in. The welcome opens once the phone has too. */
   readonly forget: () => void;
+  /** The server ended this sign-in. Nothing happens when it isn't the one in use any more. */
+  readonly end: (ended: Session) => void;
   /** The server saved the onboarding answers. */
   readonly onboarded: () => void;
   /** All set is done, so Home opens. */
@@ -32,11 +38,20 @@ export interface SignIn {
   readonly keepAccount: (account: Account) => void;
 }
 
-export function createSignIn(serverUrl: string): SignIn {
+interface SignInSetup {
+  readonly serverUrl: string;
+  /** Called once, as soon as the phone says who is signed in, or that no one is. */
+  readonly onKnown: (accountId: string | null) => void;
+}
+
+export function createSignIn({ serverUrl, onKnown }: SignInSetup): SignIn {
   let place: Place = { at: "opening", isLoading: false };
   let session: Session | null = null;
   let account: Account | null = null;
-  let lastWrite = Promise.resolve();
+  let lastWrite = Promise.resolve(true);
+  let isKnown = false;
+  /** What `tryAgain` does. Null while it is being done, so two taps are one. */
+  let again: (() => Promise<void>) | null = null;
   const listeners = new Set<() => void>();
 
   function show(next: Place) {
@@ -44,21 +59,60 @@ export function createSignIn(serverUrl: string): SignIn {
     for (const tell of listeners) tell();
   }
 
-  /** One at a time and in order, so a late save cannot bring back someone who was forgotten. */
-  function write(saved: Saved | null): Promise<void> {
+  function stick(why: Extract<Place, { at: "stuck" }>["why"], retry: () => Promise<void>) {
+    again = retry;
+    show({ at: "stuck", why });
+  }
+
+  function know(accountId: string | null) {
+    if (isKnown) return;
+    isKnown = true;
+    onKnown(accountId);
+  }
+
+  /**
+   * One at a time and in order, so a late save cannot bring back someone who was forgotten. Gives
+   * whether the phone did it.
+   */
+  function write(saved: Saved | null): Promise<boolean> {
     lastWrite = lastWrite
       .then(() => writeSaved(saved))
-      .catch(() => {
-        // The app still works until it closes. After that the person logs in again.
-      });
+      .then(
+        () => true,
+        () => false,
+      );
     return lastWrite;
   }
 
+  /** Whoever is signed in is out at once. The welcome waits until the phone has forgotten them. */
   function leave(hasEnded: boolean) {
     session = null;
     account = null;
-    void write(null);
-    show({ at: "welcome", hasEnded });
+    again = null; // A late tap on Try again must not bring them back.
+    show({ at: "opening", isLoading: false });
+    void forgetSaved(hasEnded);
+  }
+
+  async function forgetSaved(hasEnded: boolean) {
+    if (await write(null)) {
+      know(null);
+      show({ at: "welcome", hasEnded });
+    } else stick("not closed", () => forgetSaved(hasEnded));
+  }
+
+  async function start(started: Session, newName: string | null) {
+    if (!(await write({ session: started, account: null }))) {
+      stick("not saved", () => start(started, newName));
+      return;
+    }
+    session = started;
+    account = null;
+    if (newName !== null) {
+      show({ at: "onboarding", firstName: newName });
+      return;
+    }
+    if (place.at === "stuck") show({ at: "opening", isLoading: true });
+    await load();
   }
 
   const send: Send = async (name, input, tap) => {
@@ -76,25 +130,52 @@ export function createSignIn(serverUrl: string): SignIn {
   };
 
   function keepAccount(fresh: Account) {
-    if (fresh.accountId !== session?.accountId) return;
+    if (session === null || fresh.accountId !== session.accountId) return;
     account = fresh;
-    void write({ session, account });
-    if (place.at === "home") show({ at: "home", account });
+    void write({ session, account }); // If it fails, the phone still has the same person.
+    if (place.at === "home") show({ at: "home", session, account });
   }
 
   /** Only the server's answer that no town is saved opens onboarding. A failed load never does. */
   async function load() {
     const sender = session;
     const answer = await send("loadMyAccount", {});
-    if (sender !== session) return;
+    if (sender === null || sender !== session) return;
     if (!answer.ok) {
-      show({ at: "stuck", why: answer.code === "no_signal" ? "no signal" : "failed" });
+      stick(answer.code === "no_signal" ? "no signal" : "failed", open);
     } else if (answer.data.town === null) {
       show({ at: "onboarding", firstName: answer.data.firstName });
     } else {
       keepAccount(answer.data);
-      show({ at: "home", account });
+      show({ at: "home", session, account });
     }
+  }
+
+  async function open() {
+    const reading: Place = { at: "opening", isLoading: false };
+    show(reading);
+    if (session === null) {
+      let saved: Saved | null;
+      try {
+        saved = await readSaved();
+      } catch {
+        if (place === reading) stick("store shut", open);
+        return;
+      }
+      if (place !== reading) return; // They chose to log in again meanwhile.
+      know(saved?.session.accountId ?? null);
+      if (saved === null) {
+        show({ at: "welcome", hasEnded: false });
+        return;
+      }
+      ({ session, account } = saved);
+    }
+    if (account !== null) {
+      show({ at: "home", session, account });
+      return;
+    }
+    show({ at: "opening", isLoading: true });
+    await load();
   }
 
   return {
@@ -104,38 +185,18 @@ export function createSignIn(serverUrl: string): SignIn {
       listeners.add(onChange);
       return () => listeners.delete(onChange);
     },
-    open: async () => {
-      show({ at: "opening", isLoading: false });
-      if (session === null) {
-        let saved: Saved | null;
-        try {
-          saved = await readSaved();
-        } catch {
-          show({ at: "stuck", why: "store shut" });
-          return;
-        }
-        if (saved === null) {
-          show({ at: "welcome", hasEnded: false });
-          return;
-        }
-        ({ session, account } = saved);
-      }
-      if (account !== null) {
-        show({ at: "home", account });
-        return;
-      }
-      show({ at: "opening", isLoading: true });
-      await load();
+    open,
+    tryAgain: async () => {
+      const retry = again;
+      again = null;
+      await retry?.();
     },
-    start: async (started, newName) => {
-      session = started;
-      account = null;
-      await write({ session, account });
-      if (newName !== null) show({ at: "onboarding", firstName: newName });
-      else await load();
-    },
+    start,
     forget: () => {
       leave(false);
+    },
+    end: (ended) => {
+      if (ended === session) leave(true);
     },
     onboarded: () => {
       // Ready before All set closes. If it fails, Home loads the account itself.
@@ -144,7 +205,7 @@ export function createSignIn(serverUrl: string): SignIn {
       });
     },
     goHome: () => {
-      show({ at: "home", account });
+      if (session !== null) show({ at: "home", session, account });
     },
     keepAccount,
   };

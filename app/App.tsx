@@ -14,7 +14,7 @@ const address: unknown = Constants.expoConfig?.extra?.serverUrl;
 const serverUrl = typeof address === "string" ? address : "http://localhost:3000";
 
 export default function App() {
-  const [signIn] = useState(() => createSignIn(serverUrl));
+  const [signIn] = useState(() => createSignIn({ serverUrl, onKnown: () => undefined }));
   return (
     <ThemeProvider>
       <BuildInfoProvider>
