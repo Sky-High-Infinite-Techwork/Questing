@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,10 +28,11 @@ MARK = "<!-- questing-main-health -->"
 BOT = "github-actions[bot]"
 
 ALLOWED = {"MIT", "ISC", "BSD", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "0BSD", "CC0-1.0", "Unlicense",
-           "BlueOak-1.0.0", "MPL-2.0"}
+           "BlueOak-1.0.0", "MPL-2.0", "MIT-0", "Python-2.0"}
 # Packages whose license is not on the list above, but was looked at and accepted for how we use it.
 # The review is in Questing-Ops, 08-legal/drafts/OSS-LICENSE-VERDICT.md. Each line is one exact package with the exact
 # license text that was reviewed. No patterns: a new name or a new license text is red until someone reviews it.
+# No versions either: a newer version with the same license text passes without a new look.
 LIBVIPS = "@img/sharp-libvips-"  # Image library. Server only, never in the phone app.
 REVIEWED = {
     LIBVIPS + "darwin-arm64": "LGPL-3.0-or-later",
@@ -51,9 +53,17 @@ REVIEWED = {
     "@expo-google-fonts/national-park": "MIT AND OFL-1.1",  # The app's font.
     "caniuse-lite": "CC-BY-4.0",  # Build tool data.
     "elkjs": "EPL-2.0",  # Part of a developer tool.
-    "argparse": "Python-2.0",  # Build tool.
-    "@csstools/color-helpers": "MIT-0",  # Test tool.
 }
+REGISTRY = "https://registry.npmjs.org/"
+# npm can be told to stay offline, skip the audit, leave packages out or ask another registry, and it then still
+# prints a clean report. So every setting the answer depends on is set here. These win over any other npm setting.
+AUDIT = ["npm", "audit", "--package-lock-only", "--json", "--offline=false", "--audit=true", "--registry=" + REGISTRY,
+         "--include=dev", "--include=optional", "--include=peer"]
+# A package with a known critical problem, as a development package. npm must find it before we trust a clean answer.
+KNOWN_BAD = {"name": "known-bad", "version": "1.0.0", "devDependencies": {"minimist": "0.0.8"}}
+KNOWN_BAD_LOCK = {"name": "known-bad", "version": "1.0.0", "lockfileVersion": 3, "requires": True, "packages": {
+    "": KNOWN_BAD, "node_modules/minimist": {"version": "0.0.8", "dev": True,
+                                             "resolved": REGISTRY + "minimist/-/minimist-0.0.8.tgz"}}}
 
 
 def audit_result(text):
@@ -74,13 +84,26 @@ def audit_result(text):
     return (RED if counts["critical"] or counts["high"] else OK), line
 
 
+def ask_npm(package, lock):
+    """Audit these two files in an empty folder, so a settings file in the repo has no say."""
+    with tempfile.TemporaryDirectory() as folder:
+        for name, text in (("package.json", package), ("package-lock.json", lock)):
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as file:
+                file.write(text)
+        done = subprocess.run(AUDIT, cwd=folder, capture_output=True, text=True, timeout=120)
+    return audit_result(done.stdout)
+
+
 def run_audit():
     try:
-        done = subprocess.run(["npm", "audit", "--package-lock-only", "--json"],
-                              capture_output=True, text=True, timeout=300)
-    except (OSError, subprocess.TimeoutExpired):
+        with open("package.json", encoding="utf-8") as package, open("package-lock.json", encoding="utf-8") as lock:
+            ours = package.read(), lock.read()
+        state, line = ask_npm(json.dumps(KNOWN_BAD), json.dumps(KNOWN_BAD_LOCK))
+        if state == OK:
+            return NOT_RUN, "npm audit missed a known problem, so its answer cannot be trusted."
+        return ask_npm(*ours) if state == RED else (state, line)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return NOT_RUN, "npm audit did not start or did not finish."
-    return audit_result(done.stdout)
 
 
 def license_ok(text):
@@ -103,18 +126,27 @@ def package_name(path, item):
 
 
 def reviewed(name, item):
-    """True for a package on the REVIEWED list that is really that package: its download address must say so too."""
-    return (isinstance(name, str) and name in REVIEWED and item.get("license") == REVIEWED[name]
-            and str(item.get("resolved")).startswith("https://registry.npmjs.org/%s/-/" % name))
+    """True for a package on the REVIEWED list that is really that package: its whole download address must say so."""
+    if not isinstance(name, str) or name not in REVIEWED or item.get("license") != REVIEWED[name]:
+        return False
+    version = item.get("version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9A-Za-z.+-]+", version):
+        return False  # Anything else, such as a "/", could bend the address.
+    return item.get("resolved") == "%s%s/-/%s-%s.tgz" % (REGISTRY, name, name.rpartition("/")[2], version)
+
+
+def not_ours(packages):
+    """Every entry but our own: the root, its workspace folders, and the links to those folders."""
+    folders = {folder for folder in packages.get("", {}).get("workspaces", []) if "node_modules" not in folder}
+    return [(path, item) for path, item in packages.items()
+            if not (path == "" or path in folders and "resolved" not in item
+                    or item.get("link") is True and item.get("resolved") in folders)]
 
 
 def license_result(text):
     """The state and one public line, from the text of package-lock.json."""
     try:
-        packages = json.loads(text)["packages"].items()
-        # Our own packages sit outside node_modules, or are links to there.
-        others = [(package_name(path, item), item) for path, item in packages
-                  if "node_modules/" in path and not item.get("link")]
+        others = [(package_name(path, item), item) for path, item in not_ours(json.loads(text)["packages"])]
     except (ValueError, KeyError, TypeError, AttributeError):
         return NOT_RUN, "package-lock.json could not be read."
     if not others:
@@ -130,14 +162,19 @@ def run_licenses():
     try:
         with open("package-lock.json", encoding="utf-8") as lock:
             return license_result(lock.read())
-    except OSError:
+    except (OSError, ValueError):
         return NOT_RUN, "package-lock.json could not be read."
+
+
+def clean(line):
+    """Safe to print in a job log. The lockfile and npm write part of it, and GitHub reads some log text as commands."""
+    return re.sub(r"[^0-9A-Za-z .,:@/_+()-]", "?", line)
 
 
 def finish(result):
     """Print the line, hand the state to the workflow, and fail the step unless all is well."""
     state, line = result
-    print("%s: %s" % (state, line))
+    print("%s: %s" % (state, clean(line)))
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as out:

@@ -25,7 +25,8 @@ def audit(critical=0, high=0, moderate=0, low=0, total=9):
 
 
 def lock(**licenses):
-    packages = {"": {}, "app": {}, "node_modules/@questing/app": {"link": True}}
+    packages = {"": {"workspaces": ["app"]}, "app": {"version": "0.0.0"},
+                "node_modules/@questing/app": {"resolved": "app", "link": True}}
     for name, text in licenses.items():
         packages["node_modules/" + name] = {"version": "1.0.0", "license": text}
     return json.dumps({"packages": packages})
@@ -82,6 +83,43 @@ class AuditTests(unittest.TestCase):
             with mock.patch.object(mh.subprocess, "run", side_effect=trouble):
                 self.assertEqual(mh.run_audit()[0], mh.NOT_RUN)
 
+    def ask(self, *answers):
+        """Run the audit with npm answering these texts in turn. Gives the result and what npm was asked."""
+        asked = []
+
+        def npm(command, cwd, **_):
+            with open(os.path.join(cwd, "package-lock.json"), encoding="utf-8") as file:
+                asked.append((command, os.listdir(cwd), json.load(file)))
+            return mock.Mock(stdout=answers[len(asked) - 1])
+
+        home = os.getcwd()
+        with tempfile.TemporaryDirectory() as repo:
+            for name, text in (("package.json", "{}"), ("package-lock.json", lock(good="MIT")),
+                               (".npmrc", "offline=true")):
+                with open(os.path.join(repo, name), "w", encoding="utf-8") as file:
+                    file.write(text)
+            os.chdir(repo)
+            try:
+                with mock.patch.object(mh.subprocess, "run", npm):
+                    return mh.run_audit(), asked
+            finally:
+                os.chdir(home)
+
+    def test_npm_must_find_a_known_problem_before_a_clean_answer_counts(self):
+        (state, _), asked = self.ask(audit(critical=1), audit())
+        self.assertEqual(state, mh.OK)
+        self.assertEqual([a[2] for a in asked], [mh.KNOWN_BAD_LOCK, json.loads(lock(good="MIT"))])
+        self.assertEqual(self.ask(audit(critical=1), audit(high=1))[0][0], mh.RED)
+        for first in (audit(), audit(moderate=1), "null", "[]", "{}", '{"error": {"code": "ENOTFOUND"}}'):
+            self.assertEqual(self.ask(first, audit())[0][0], mh.NOT_RUN, first)
+        self.assertEqual(self.ask(audit(critical=1), "{}")[0][0], mh.NOT_RUN)
+
+    def test_every_npm_setting_the_answer_depends_on_is_set_here(self):
+        for command, files, _ in self.ask(audit(critical=1), audit())[1]:
+            self.assertLessEqual({"--offline=false", "--audit=true", "--registry=https://registry.npmjs.org/",
+                                  "--include=dev", "--include=optional", "--include=peer"}, set(command))
+            self.assertEqual(sorted(files), ["package-lock.json", "package.json"])  # No .npmrc from the repo.
+
 
 class LicenseTests(unittest.TestCase):
     def test_allowed_and_dual_licenses(self):
@@ -94,7 +132,7 @@ class LicenseTests(unittest.TestCase):
             self.assertFalse(mh.license_ok(text), text)
 
     def state(self, path, license, tarball, **more):
-        address = "https://registry.npmjs.org/%s/-/x-1.0.0.tgz" % tarball
+        address = "https://registry.npmjs.org/%s/-/%s-1.0.0.tgz" % (tarball, tarball.rpartition("/")[2])
         item = {"version": "1.0.0", "license": license, "resolved": address}
         return mh.license_result(json.dumps({"packages": {path: dict(item, **more)}}))
 
@@ -130,6 +168,33 @@ class LicenseTests(unittest.TestCase):
         for address in (None, "", "git+ssh://git@github.com/x/elkjs.git", "https://example.test/elkjs/-/x.tgz"):
             self.assertEqual(self.state(path, "EPL-2.0", "elkjs", resolved=address)[0], mh.RED, address)
 
+    def test_the_whole_download_address_must_match(self):
+        path, start = "node_modules/elkjs", "https://registry.npmjs.org/elkjs"
+        for address in ("-extra/-/elkjs-1.0.0.tgz", "/elkjs-1.0.0.tgz", "/-/elkjs-1.0.1.tgz", "/-/other-1.0.0.tgz",
+                        "/-/elkjs-1.0.0.tgz?x", "/-/../../other/-/elkjs-1.0.0.tgz"):
+            self.assertEqual(self.state(path, "EPL-2.0", "elkjs", resolved=start + address)[0], mh.RED, address)
+        for version in ("1.0.0/../../../other/-/other-1.0.0", "1.0.0\n", "", None, 1):
+            address = "%s/-/elkjs-%s.tgz" % (start, version)
+            self.assertEqual(self.state(path, "EPL-2.0", "elkjs", resolved=address, version=version)[0], mh.RED,
+                             version)
+
+    def test_only_our_own_packages_are_skipped(self):
+        def result(extra):
+            packages = dict(json.loads(lock(good="MIT"))["packages"], **extra)
+            return mh.license_result(json.dumps({"packages": packages}))
+
+        self.assertEqual(result({}), (mh.OK, "1 packages checked. Every license is allowed."))
+        address = "https://registry.npmjs.org/x/-/x-1.0.0.tgz"
+        for path, item in (("vendor/x", {"license": "GPL-3.0"}),
+                           ("node_modules/x", {"license": "GPL-3.0", "link": True}),
+                           ("node_modules/x", {"license": "GPL-3.0", "link": True, "resolved": address}),
+                           ("node_modules/x", {"license": "GPL-3.0", "link": True, "resolved": "vendor/x"}),
+                           ("node_modules/x", {"license": "GPL-3.0", "link": "yes", "resolved": "app"}),
+                           ("app", {"license": "GPL-3.0", "resolved": address}),
+                           ("", {"workspaces": ["app", "node_modules/x"]})):
+            extra = {path: item} if path else {path: item, "node_modules/x": {"license": "GPL-3.0"}}
+            self.assertEqual(result(extra)[0], mh.RED, (path, item))
+
     def test_red_names_each_package_and_its_license(self):
         state, line = mh.license_result(lock(good="MIT", bad="GPL-3.0", none=None))
         self.assertEqual(state, mh.RED)
@@ -158,6 +223,18 @@ class FinishTests(unittest.TestCase):
                     self.assertEqual(mh.finish((state, "line")), code)
                 with open(path, encoding="utf-8") as file:
                     self.assertEqual(file.read(), "state=%s\n" % state)
+
+
+    def test_text_from_outside_cannot_give_the_job_log_a_command(self):
+        bad = "GPL\n::error::x\r\x1b[31m\u2028##[group]x"
+        for result in (mh.license_result(lock(evil=bad)),
+                       mh.audit_result(json.dumps({"error": {"code": bad}}))):
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": ""}), redirect_stdout(out):
+                self.assertEqual(mh.finish(result), 1)
+            self.assertIn("GPL?::error::x??", out.getvalue())
+            self.assertEqual(len(out.getvalue().splitlines()), 1)
+            self.assertNotIn("##[", out.getvalue())
 
 
 class ReportTests(unittest.TestCase):
@@ -215,6 +292,12 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(github.writes, [])
         self.run_report(github, TESTS="failure")
         self.assertEqual([w[1] for w in github.writes], ["/repos/o/r/issues"])
+
+    def test_the_marker_counts_only_at_the_start_of_the_text(self):
+        for body in ("A quote: " + mh.MARK, "\n" + mh.MARK, "Main health\n" + mh.MARK + "\nold"):
+            github = FakeGitHub([dict(own_issue(), body=body)])
+            self.run_report(github)
+            self.assertEqual(github.writes, [], body)
 
     def test_its_issue_is_found_on_a_later_page(self):
         others = [{"number": n, "user": {"login": "x"}, "body": ""} for n in range(100, 200)]
