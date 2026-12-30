@@ -270,7 +270,7 @@ class Sandbox:
         for version, what in ((base, "before the change"), (head, "after the change")):
             found = self._git("ls-tree", "-r", "-z", version, "--", *LESSONS) + self._git("ls-tree", "-z", version, "--", "metrics")
             if not all(re.match(r"100(644|755) blob |040000 tree ", entry) for entry in found.split("\0")[:-1]):
-                raise SandboxError("a lesson, or the folder it is in, is a link, so the lessons can't be left out of the box")
+                raise SandboxError("a lesson, or the folder it is in, is a link or a submodule, so the lessons can't be left out of the box")
             self._git("read-tree", version)
             self._git("rm", "-r", "-f", "-q", "--cached", "--ignore-unmatch", "--", *LESSONS)
             kept = self._git("-c", "user.name=review", "-c", "user.email=review@localhost", "commit-tree", self._git("write-tree").strip(),
@@ -290,6 +290,8 @@ class Sandbox:
     def _file(self, version, path):
         """A file's text in one version, or nothing when it is not there."""
         there = self._git("ls-tree", "-z", version, "--", path)
+        if there.startswith("160000 "):
+            raise SandboxError("%s is a submodule. What it holds is in another repo, so the change can't be read in full" % quoted(path[:200]))
         return self._git("cat-file", "blob", "%s:%s" % (version, path)) if there else ""
 
     def changes(self, base, head):
