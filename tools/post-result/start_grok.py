@@ -6,13 +6,11 @@ could still take it now. It marks the comment with a rocket, so one ask never st
 web address of Grok's routine. The address and the key are Actions secrets, and nothing that could show them is printed.
 """
 import argparse
-import http.client
 import json
 import os
 import re
 import sys
 import urllib.error
-import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -21,11 +19,16 @@ import seats as seat_list  # noqa: E402
 import wake  # noqa: E402
 
 ASK = re.compile(r"\[wake grok\] .* as seat (\S+), provider .* Head ([0-9a-f]{40})\. Round ([1-%d])\. " % wake.MAX_ROUND)
-# The companies that run Grok Bot. The key goes to nobody else. Grok's page doesn't name the exact host.
-HOSTS = ("grok.com", "x.ai", "cursor.com", "cursor.sh")
+# The one address that a Grok Bot routine has, and the key goes nowhere else. Grok's own page doesn't name it. These do:
+# https://hookdeck.com/webhooks/platforms/using-hookdeck-with-grok-bot-reliable-webhook-triggers
+# https://aiengineerguide.com/til/webhook-trigger-for-grok-bot/ and people's posts in Cursor's own forum, such as
+# https://forum.cursor.com/t/webhook-trigger-endpoint-returns-401/155752, where the id at the end is a UUID.
+ADDRESS = re.compile(r"https://api2\.cursor\.sh/automations/webhook/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SEND_SECONDS = 30
 UNCLEAR = "Grok may have started. Look for its lease on the pull request before you ask again."
+# The answers that surely mean that nothing started. Any other one, a redirect too, can come after the ask was taken.
 REFUSALS = {400: "its routine is switched off, or didn't accept the ask", 401: "the key is wrong",
+            403: "the key may not start it", 404: "there is no routine at this address",
             429: "it had too many asks this hour"}
 
 
@@ -38,7 +41,7 @@ class Skip(Exception):
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
-    """A redirect would carry the key to another address, so it counts as a refusal."""
+    """A redirect would carry the key to another address, so it is never followed."""
 
     def redirect_request(self, *args, **kwargs):
         return None
@@ -153,16 +156,10 @@ def claim(a, token):
 
 
 def check_address(url):
-    """The key may only go to Grok's own companies, over https."""
-    try:
-        parts = urllib.parse.urlsplit(url)
-        host, port = parts.hostname or "", parts.port
-    except ValueError:
-        host, parts, port = "", None, None
-    # Plain characters only, because urlsplit drops tabs and line breaks, and would check another address than is used.
-    if not (parts and re.fullmatch("[!-~]+", url) and parts.scheme == "https" and port in (None, 443) and "@" not in parts.netloc
-            and re.fullmatch(r"([a-z0-9-]+\.)*(%s)" % "|".join(map(re.escape, HOSTS)), host)):
-        raise pr.Refused("GROK_WAKE_URL is not an https address at %s." % ", ".join(HOSTS))
+    """The key may only go to a Grok Bot routine. The whole text must match, so nothing has to be parsed first."""
+    if not ADDRESS.fullmatch(url):
+        raise pr.Refused("GROK_WAKE_URL is not the address of a Grok Bot routine, which is "
+                         "https://api2.cursor.sh/automations/webhook/ and then the routine's id.")
 
 
 def send(ask, url, key):
@@ -177,16 +174,23 @@ def send(ask, url, key):
         with urllib.request.build_opener(NoRedirects).open(request, timeout=SEND_SECONDS) as answer:
             status = answer.status
     except urllib.error.HTTPError as err:
-        if err.code >= 500:
+        if err.code not in REFUSALS:
             raise pr.Refused("Grok's address answered %d. %s" % (err.code, UNCLEAR)) from None
-        raise NotStarted("Grok's address answered %d: %s." % (
-            err.code, REFUSALS.get(err.code, "it refused the ask"))) from None
-    except (ValueError, http.client.InvalidURL):
-        raise NotStarted("GROK_WAKE_URL or GROK_WAKE_KEY is not written right.") from None
+        raise NotStarted("Grok's address answered %d: %s." % (err.code, REFUSALS[err.code])) from None
+    except ValueError:
+        raise NotStarted("GROK_WAKE_KEY is not written right.") from None
     except wake.LOST as err:
         raise pr.Refused("No answer came from Grok's address (%s). %s" % (type(err).__name__, UNCLEAR)) from None
     if status != 200:
         raise pr.Refused("Grok's address answered %d, which doesn't say that Grok started. %s" % (status, UNCLEAR))
+
+
+def release(a, rocket, token):
+    """Nothing started, so the mark comes off and this run can be started again."""
+    try:
+        pr.api("DELETE", "/repos/%s/issues/comments/%d/reactions/%d" % (a.repo, a.comment, rocket), token)
+    except (pr.Refused,) + wake.LOST:
+        say("error", "The rocket is still on the ask, so running this again sends nothing. Ask again with wake.py.")
 
 
 def main():
@@ -199,7 +203,7 @@ def main():
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as saved:
             a = read_ask(json.load(saved), os.environ["GITHUB_REPOSITORY"])
         token = pr.get_token()
-        roles = open_roles(a, token)
+        open_roles(a, token)
         rocket = claim(a, token)
     except Skip as why:
         say("notice", "Nothing was sent. %s" % why)
@@ -208,15 +212,21 @@ def main():
         say("error", "%s Grok was not started." % err)
         return 1
     try:
+        roles = open_roles(a, token)  # again, because a push or a lease can come in while the mark is being made
+    except Skip as why:
+        say("notice", "Nothing was sent. %s" % why)
+        release(a, rocket, token)
+        return 0
+    except (pr.Refused,) + wake.LOST as err:
+        say("error", "%s Grok was not started." % err)
+        release(a, rocket, token)
+        return 1
+    try:
         send({"event": "review_asked", "repo": a.repo, "pr": a.pr, "head": a.sha, "seat": a.seat, "round": a.round,
               "roles": roles, "ask": "https://github.com/%s/pull/%d#issuecomment-%d" % (a.repo, a.pr, a.comment)}, url, key)
     except NotStarted as err:
         say("error", "%s Grok was not started. Fix that, then run this again." % err)
-        # Nothing started, so the mark comes off and this run can be started again.
-        try:
-            pr.api("DELETE", "/repos/%s/issues/comments/%d/reactions/%d" % (a.repo, a.comment, rocket), token)
-        except (pr.Refused,) + wake.LOST:
-            say("error", "The rocket is still on the ask, so running this again sends nothing. Ask again with wake.py.")
+        release(a, rocket, token)
         return 1
     except pr.Refused as err:
         say("error", err)

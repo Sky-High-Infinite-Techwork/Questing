@@ -24,7 +24,9 @@ import wake  # noqa: E402
 HEAD = "a" * 40
 REPO = "Sky-High-Infinite-Techwork/Questing"
 KEY = "test-key-not-real"
-ROUTINE = "routine-id-not-real"
+ROUTINE = "0f0f0f0f-1111-4222-8333-abcdefabcdef"  # not a real one
+PLACE = "https://api2.cursor.sh"
+PATH = "/automations/webhook/"
 STARTED = (200, '{"success":true,"runUuid":"1"}')
 
 
@@ -65,7 +67,7 @@ class StartGrok(unittest.TestCase):
                     return
                 status, text = case.answer
                 self.send_response(status)
-                if status == 302:
+                if 300 <= status < 400:
                     self.send_header("Location", "/elsewhere")
                 self.end_headers()
                 self.wfile.write(text.encode())
@@ -75,6 +77,8 @@ class StartGrok(unittest.TestCase):
                 status = case.rocket_answer or (200 if comment in case.board.rockets else 201)
                 if status == 201:
                     case.board.rockets.add(comment)
+                    case.marked += 1
+                    case.while_marking()
                 self.send_response(status)
                 self.end_headers()
                 self.wfile.write(b'{"id": 5}')
@@ -93,7 +97,8 @@ class StartGrok(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.local = "http://127.0.0.1:%d" % server.server_port
-        self.rocket_answer = None
+        self.marked = 0
+        self.rocket_answer, self.while_marking = None, lambda: None
         self.comment = fake.comment(ask_text())
         self.issue = {"number": 28, "pull_request": {"url": "x"}}
         self.new_board()
@@ -104,13 +109,13 @@ class StartGrok(unittest.TestCase):
 
     def run_it(self, **secrets):
         """Runs the whole script. The web client swaps the two outside addresses for the local one."""
-        env = {"GROK_WAKE_URL": "https://hooks.grok.com/" + ROUTINE, "GROK_WAKE_KEY": KEY, "GITHUB_REPOSITORY": REPO,
+        env = {"GROK_WAKE_URL": PLACE + PATH + ROUTINE, "GROK_WAKE_KEY": KEY, "GITHUB_REPOSITORY": REPO,
                "GITHUB_TOKEN": "t", "GH_TOKEN": "", "no_proxy": "127.0.0.1"}
         env.update(secrets)
         real = start_grok.urllib.request.Request
 
         def local(url, **kwargs):
-            for outside in ("https://hooks.grok.com", start_grok.pr.API):
+            for outside in (PLACE, start_grok.pr.API):
                 url = url.replace(outside, self.local)
             self.assertTrue(url.startswith(self.local), url)
             return real(url, **kwargs)
@@ -146,7 +151,7 @@ class StartGrok(unittest.TestCase):
         # The address only took the ask, so nothing here may say that a review began.
         self.assertIn("Grok's routine took the ask on PR #28 for critic, shield, probe. Its lease on the pull request shows "
                       "when a review starts.", out)
-        self.assertEqual([("/" + ROUTINE, "Bearer " + KEY, {
+        self.assertEqual([(PATH + ROUTINE, "Bearer " + KEY, {
             "event": "review_asked", "repo": REPO, "pr": 28, "head": HEAD, "seat": "grok", "round": 1,
             "roles": ["critic", "shield", "probe"],
             "ask": "https://github.com/%s/pull/28#issuecomment-%d" % (REPO, self.comment["id"])})], self.received)
@@ -330,17 +335,49 @@ class StartGrok(unittest.TestCase):
                 self.new_board()
                 self.board.then = ("/issues/28/comments", lambda change=change: self.board.pull.update(change))
                 self.assert_skipped(why)
+                self.assertEqual(0, self.marked)  # an ask that can't be sent is never marked
+
+    def test_what_changes_while_the_ask_is_being_marked_counts(self):
+        def push():
+            self.board.pull["head"] = {"sha": "b" * 40, "ref": "work"}
+
+        for change, why in ((push, "older head"), (lambda: self.board.pull.update(state="closed"), "closed"),
+                            (lambda: self.board.comments.clear(), "changed or deleted"),
+                            (lambda: self.board.comments.extend(fake.result("dot", 1, role) for role in ("critic", "shield", "probe")),
+                             "Every role in the ask is taken")):
+            with self.subTest(why):
+                self.new_board()
+                self.while_marking = change
+                self.assert_skipped(why)
                 self.assertEqual(set(), self.board.rockets)
+        self.new_board()  # and a push in the middle of that second look
+        self.while_marking = lambda: setattr(self.board, "then", ("/issues/28/comments", push))
+        self.assert_skipped("older head")
+        self.new_board()
+        self.while_marking = lambda: self.board.paused.append(9)
+        self.board.paused = []
+        self.assert_failed("pause-all", sent=0)
+        self.assertEqual(set(), self.board.rockets)
+        self.new_board()
+        self.while_marking = lambda: self.board.comments.append(fake.lease("dot"))
+        self.assertEqual(0, self.run_it()[0])
+        self.assertEqual(["shield", "probe"], self.received[0][2]["roles"])
 
     def test_the_key_goes_to_no_other_address(self):
-        for url in ("http://grok.com/x", "https://grok.com.evil.test/x", "https://evilgrok.com/x", "https://evil.test/grok.com",
-                    "https://grok.com@evil.test/x", "https://me:pw@grok.com/x", "https://grok.com:8443/x", "https://grok.com:x/",
-                    "https://evil.test\\.grok.com/x", "https://gr\tok.com/x", "https://gro\u212a.com/x", "https://grok.com/\u00e9", "https://[grok.com/x", "https:///x", "grok.com/x"):
-            with self.subTest(url):
-                self.assert_failed("is not an https address at grok.com", sent=0, GROK_WAKE_URL=url)
-                self.assertEqual(set(), self.board.rockets)
-        for url in ("https://grok.com/x", "https://API2.cursor.sh:443/x", "https://api.x.ai/x"):
-            start_grok.check_address(url)
+        good = PLACE + PATH + ROUTINE
+        start_grok.check_address(good)
+        for url in ("http" + good[5:], good[8:], "https://other.cursor.sh" + PATH + ROUTINE, "https://cursor.sh" + PATH + ROUTINE,
+                    "https://x.ai", "https://grok.com:/", "https://api2.cursor.sh.evil.test" + PATH + ROUTINE,
+                    "https://api2xcursor.sh" + PATH + ROUTINE, "https://evil.test/" + good, "https://api2.cursor.sh@evil.test" + PATH + ROUTINE,
+                    "https://me:pw@api2.cursor.sh" + PATH + ROUTINE, PLACE + ":" + PATH + ROUTINE, PLACE + ":443" + PATH + ROUTINE,
+                    PLACE + ":8443" + PATH + ROUTINE, PLACE, PLACE + PATH, PLACE + "/unrelated", PLACE + "/v1" + PATH + ROUTINE,
+                    PLACE + "/automations/" + ROUTINE, good + "/", good + "/x", good + "0", good[:-1], good + "?a=1", good + "?", good + "#a",
+                    good + "#", PLACE + PATH + "../" + ROUTINE, PLACE + PATH + "g" + ROUTINE[1:], good.replace("cursor", "cur\tsor"),
+                    good.replace("cursor", "cur\nsor"), good + "\nx", good.replace("0f", "\u0660f", 1)):
+            with self.subTest(url), mock.patch.object(start_grok, "send") as sender:
+                self.assert_failed("is not the address of a Grok Bot routine", sent=0, GROK_WAKE_URL=url)
+                sender.assert_not_called()
+                self.assertEqual((set(), 0), (self.board.rockets, self.marked))
 
     def test_a_pull_request_that_needs_no_review_starts_nobody(self):
         for change in ({"state": "closed"}, {"draft": True}, {"base": {"ref": "section/posting"}}):
@@ -353,23 +390,24 @@ class StartGrok(unittest.TestCase):
 
     def test_a_refusal_fails_and_says_grok_was_not_started(self):
         for status, why in ((400, "its routine is switched off, or didn't accept the ask"), (401, "the key is wrong"),
-                            (404, "it refused the ask"), (429, "it had too many asks this hour")):
+                            (403, "the key may not start it"), (404, "there is no routine at this address"), (429, "it had too many asks this hour")):
             with self.subTest(status):
                 self.received.clear()
                 self.answer = (status, "Automation %s is disabled" % ROUTINE)
+                self.board.rockets.clear()
                 self.assert_failed("answered %d: %s. Grok was not started." % (status, why))
-
-    def test_a_redirect_is_not_followed(self):
-        self.answer = (302, "")
-        self.assert_failed("Grok was not started")
+                self.assertEqual(set(), self.board.rockets)
 
     def test_an_unclear_answer_fails_says_so_and_is_not_sent_again(self):
-        for answer in (None, (500, "x"), (202, "")):
+        # A 303 can mean "taken, look over there", and a 408 or 409 can come after the work began. No redirect is followed.
+        for answer in (None, *((status, "x") for status in (202, 204, 301, 302, 303, 307, 308, 402, 408, 409, 418, 500, 503))):
             with self.subTest(answer):
                 self.received.clear()
                 self.new_board()
                 self.answer = answer
                 self.assert_failed("Grok may have started.")
+                self.received.clear()
+                self.assert_skipped("already sent once")
 
     def test_a_secret_written_wrong_fails_without_sending(self):
         self.assert_failed("is not written right", sent=0, GROK_WAKE_KEY="two\nlines")
