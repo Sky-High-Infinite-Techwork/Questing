@@ -17,10 +17,13 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18200363623/zip" > a.zip
           mkdir a && unzip -q a.zip -d a && cd a
           find . -type f -printf '%s %p\n' | sort -k2 | head -150
-      - name: Device log, focus and keyboard
-        if: always()
+      - name: Failed log-in
         run: |
-          cd a
-          for f in $(find . -name '*.log' -size +0 | grep -v xcodebuild); do echo "== $f"; wc -l < "$f"; head -c 300 "$f"; echo; grep -c '01:08:\(2[6-9]\|3[0-9]\)' "$f" || true; done
-          for f in $(find . -name '*.log' | grep -v xcodebuild); do
-            echo "##### $f"; grep -E '01:08:(2[6-9]|3[0-9])' "$f" | cut -c1-330 | grep -iE 'keyboard|responder|focus|UIKeyboard|RTI|input|autofill|textfield|resign|dismiss|scene|Questing' | head -500; done
+          cd a/proof
+          f=$(find accounts-5* -path '*9-accounts-log-in*' -name device-simulator.log)
+          grep -nE '01:08:(29\.[6-9]|3[0-8])' "$f" | grep -E 'QuestingTest\[|kbd\[|SpringBoard\[|InputUI|backboardd|runningboardd' | grep -vE 'XCTAutomation|EventDispatch|containermanager|Backlight|locationd' | cut -c1-520 | head -900
+      - name: Passed log-in, 01:22
+        run: |
+          cd a/proof
+          f=$(find smoke-0* -path '*3-accounts-log-in*' -name device-simulator.log)
+          grep -nE 'QuestingTest\[' "$f" | grep -E 'InputSession|KeyboardSceneDelegate|KeyboardArbiter|InputWindow|irstResponder|RCTUI|Peripheral' | cut -c1-420 | head -260
