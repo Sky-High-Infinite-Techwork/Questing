@@ -1,0 +1,26 @@
+# Temporary, for issue 573: prints the saved phone logs around the failed taps. Removed before the pull request.
+name: Temporary 573 logs
+on:
+  push:
+    branches: [claude/project-thread-54u1s3]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  logs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18200363623/zip" > a.zip
+          mkdir a && unzip -q a.zip -d a && cd a
+          find . -type f -printf '%s %p\n' | sort -k2 | head -150
+      - name: Device log, focus and keyboard
+        if: always()
+        run: |
+          cd a
+          for f in $(find . -name '*.log' -size +0 | grep -v xcodebuild); do echo "== $f"; wc -l < "$f"; head -c 300 "$f"; echo; grep -c '01:08:\(2[6-9]\|3[0-9]\)' "$f" || true; done
+          for f in $(find . -name '*.log' | grep -v xcodebuild); do
+            echo "##### $f"; grep -E '01:08:(2[6-9]|3[0-9])' "$f" | cut -c1-330 | grep -iE 'keyboard|responder|focus|UIKeyboard|RTI|input|autofill|textfield|resign|dismiss|scene|Questing' | head -500; done
