@@ -38,6 +38,8 @@ export interface Relay {
   readonly loseNextReply: () => void;
   /** Puts another server behind it, for a journey whose actions ours doesn't have yet. */
   readonly passTo: (serverUrl: string) => void;
+  /** Has the app show the test screen where Home would be, from now on. See app/journey/outbox-check.ts. */
+  readonly askForStandIn: () => void;
   /**
    * Loses every reply until it is turned off. On a phone this is the sure one, because the phone may
    * ask again by itself, and the app asks for the server's commit at any time.
@@ -60,6 +62,7 @@ export function createRelay(firstServer: string, port = relayPort): Relay {
   const buildAnswers: BuildAnswer[] = [];
   let losesNextReply = false;
   let losesReplies = false;
+  let asksForStandIn = false;
   let servers: Server[] = [];
 
   const pass: RequestListener = (incoming, reply) => {
@@ -70,6 +73,11 @@ export function createRelay(firstServer: string, port = relayPort): Relay {
     if (path === stopLosingPath) {
       losesReplies = false;
       reply.writeHead(204).end();
+      return;
+    }
+    // Not one of the app's own questions, and it comes twice a second.
+    if (asksForStandIn && path.startsWith("/journey/outbox/")) {
+      reply.setHeader("content-type", "application/json").end('{"standIn":true}');
       return;
     }
     const header = incoming.headers["x-questing-app-commit"];
@@ -115,6 +123,7 @@ export function createRelay(firstServer: string, port = relayPort): Relay {
     close,
     loseNextReply: () => (losesNextReply = true),
     passTo: (url) => (serverUrl = url),
+    askForStandIn: () => (asksForStandIn = true),
     loseReplies: (isOn) => (losesReplies = isOn),
     open: async () => {
       if (servers.length > 0) return;

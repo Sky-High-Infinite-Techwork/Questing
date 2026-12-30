@@ -1,0 +1,5 @@
+# Someone else gets in with their code, and sees nothing of the person before.
+appId: ${APP_ID}
+---
+- runFlow: type-code.yaml
+- assertNotVisible: ".*Sam in .*"
