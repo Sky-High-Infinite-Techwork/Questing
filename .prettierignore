@@ -8,3 +8,5 @@ metrics/
 tools/
 package-lock.json
 server/prisma/generated/
+# Made by others, and kept as they came.
+server/maps/tiny/

@@ -43,6 +43,7 @@ export async function postQuest(
       posterId,
       postKey,
       createdAt: now,
+      headStartFrom: now,
       repeatId,
       tools: { create: quest.tools },
     },

@@ -52,7 +52,8 @@ How to work:
 - Run the tests, then try to break the change yourself: write small scripts that hit edge cases and failure paths,
   and follow each changed rule through every other place that applies the same rule.
 - Commands run in a copy of the repo on the exact version under review. There is no internet. `review-base` is the
-  version before the change. You may write scratch files. Ask for several things in one turn when you can.
+  version before the change. There is no older history, and LESSONS.md and metrics/lessons are left out on purpose:
+  read_diff shows any change to them, and a file missing there is not a problem. You may write scratch files. Ask for several things in one turn when you can.
 - Report only problems you confirmed in the code or by running it. Each needs a file, a line, what goes wrong, and
   what must be true to pass. Style opinions and problems that were there before this change are not failures.
 - Fail the role if the change does not do what it says, or breaks something, or leaves a hole it was meant to close.
@@ -397,7 +398,8 @@ def outside_check_exists(comments, sha, roles):
 
 def check_allowed(paths, names, texts, diffs=None):
     """Sign-in, payments, the ID check and safety features never go to an outside model."""
-    why = limits.refusal(paths, names) or limits.text_refusal(texts) or limits.code_refusal(diffs or {})
+    why = limits.refusal(paths, names) or limits.text_refusal(texts) or limits.code_refusal(diffs or {}) or \
+        limits.lesson_refusal(diffs or {})
     if why:
         raise Stopped(why)
 

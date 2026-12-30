@@ -50,6 +50,12 @@ PROVIDERS = ("claude", "gpt", "grok", "human", "openrouter")
 # "openrouter/auto", which can pass the job to any of them.
 OUTSIDE_MAKERS = ("moonshotai", "minimax", "z-ai")
 SEAT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
+# Whose seat each AI seat name is. A second session of a seat adds a number from 2 up: dot-2, duet-14. Add a new seat here
+# before its first job. OpenRouter seats are named after the maker of their model.
+AI_SEATS = {"claude": ("duet", "claude"), "gpt": ("dot", "gpt"), "grok": ("grok", "nix", "ranger"),
+            "openrouter": tuple("openrouter-" + maker for maker in OUTSIDE_MAKERS)}
+# A name that reads as an AI's seat, which no person may use: one of those names, or openrouter, with no letter after it.
+AI_SEAT_NAME = re.compile(r"(?:%s)(?![a-z])" % "|".join(["openrouter"] + [seat for seats in AI_SEATS.values() for seat in seats]))
 VERDICTS = ("pass", "fail")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 RESULT_MARK = re.compile(r"(<!-- questing-result role=(\S+) sha=)([0-9a-f]{40})(?= seat=)")
@@ -59,12 +65,18 @@ LEASE_LIFE = timedelta(minutes=LEASE_MINUTES)
 # Only comments from these author associations count as leases, results or claims.
 # Anyone can comment on a public repo, so comments from outside accounts are ignored.
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
-# A section-to-main PR whose files match these is treated as risky, even if its body says "Risky: no".
+# A PR into main that changes one of these is risky, even if its body says "Risky: no". See risky_file.
+RISKY_WORDS = (r"auth|authn|authz|authorization|authentication|oauth|log-?ins?|log-?outs?|sign-?(?:in|up|out|off)s?|sessions?|"
+               r"identity|id-?check|passwords?|passcodes?|credentials?|secrets?|tokens?|keys?|permissions?|polic(?:y|ies)|"
+               r"safety|sos|pay|refunds?|ledger")
 RISKY_PATHS = re.compile(
-    r"(^|/)\.github/workflows/|(^|/)(auth|login|signin|signup|session|sessions|oauth|identity)(/|\.|$)|"
-    r"stripe|payment|payout|checkout|billing|wallet|(^|/)prisma/|migration|schema\.prisma|(^|/)db/|"
-    r"(^|/)shared/|(^|/)tools/(post-result|openrouter-review)/|(^|/)\.claude/settings\.json$",
-    re.I)
+    # What decides how work is checked: GitHub's own settings, the tools, the skills and the rule files.
+    r"^\.github/|(^|/)tools/|(^|/)\.(agents|claude|codex)/|(^|/)\.mcp\.json$|(^|/)(AGENTS|CLAUDE)\.md$|"
+    r"^(START-HERE|QUALITY|PRE-BUILD|SECURITY|FIX-THE-CAUSE)\.md$|"
+    # Money, the database and the shared contract.
+    r"stripe|payment|payout|checkout|billing|wallet|(^|/)prisma/|migration|schema\.prisma|(^|/)db/|(^|/)shared/|"
+    # Accounts, access and safety. A word counts on its own, so "author" and "monkey" don't.
+    r"(^|/)server/src/accounts/|\.rules$|(?<![a-z])(?:" + RISKY_WORDS + r")(?![a-z])", re.I)
 # Roles that check someone else's work. The team that built the PR may never post these.
 CHECK_ROLES = ("critic", "shield", "probe", "compliance", "plan-check", "phone-check")
 LABEL_SEATS = {"orch:grok": ("grok", "grok"), "orch:duet": ("duet", "claude"), "orch:dot": ("dot", "gpt")}
@@ -253,8 +265,37 @@ def base_ref(repo, pr, token):
 BY_A_PERSON = ("human claim", "human claim on a part")  # what builder_info says when a person built some of it
 
 
+class Builders(tuple):
+    """What builder_info says: (seats, providers, where, risky, models).
+
+    proven holds the providers that a merged part PR, or a trusted claim on a job of this PR, names with all three lines.
+    why_risky says what made the PR risky, when its body didn't.
+    """
+    proven = frozenset()
+    why_risky = ""
+
+
+def risky_file(path):
+    """True when a change to this file needs the risky checks. A name like signIn.ts is read as sign-in.ts too."""
+    path = path.replace("_", "-")
+    return any(RISKY_PATHS.search(p) for p in (path, re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", path)))
+
+
+def why_risky(repo, pull, pr, risky_jobs, token):
+    """Why a PR into main is risky, whatever its body says. Empty when nothing says so."""
+    if risky_jobs:
+        return "job #%d is labelled risky" % min(risky_jobs)
+    try:
+        files = changed_files(repo, pull, pr, token)
+    except Refused:
+        return "the changed files could not be read"  # fail safe
+    if len(files) >= MOST_FILES:
+        return "it changes more files than GitHub lists"
+    return next(("it changes %s" % f for f in files if risky_file(f)), "")
+
+
 def builder_info(repo, pr, token, fail_closed=True):
-    """(seats, providers, where) that built this PR.
+    """The Builders of this PR: (seats, providers, where, risky, models).
 
     The exclusion set is every seat named in a claim on a job this PR did: GitHub's closing and
     connected issues, and the ones the PR body says it finishes or is part of. Any other issue of this
@@ -275,7 +316,7 @@ def builder_info(repo, pr, token, fail_closed=True):
     if m:
         risky = m.group(1).lower() == "yes"
     where = "PR body" if seats else "linked issue claim"
-    models_found = set(models)
+    models_found, proven = set(models), set()
     try:
         strict_linked, loose_linked = linked_job_issues(repo, pr, token)
     except Refused:
@@ -305,6 +346,7 @@ def builder_info(repo, pr, token, fail_closed=True):
         part_jobs |= part["jobs"] | part["named"]
         seats |= part["seats"]
         provs |= part["provs"]
+        proven |= named_in_full(part["body"])
         texts.append(("the text of PR #%d" % part["number"], part["body"]))
         models_found |= part["models"]
     roots |= part_jobs
@@ -313,6 +355,7 @@ def builder_info(repo, pr, token, fail_closed=True):
     claimed = set()
     human = human_part = False
     real = False
+    risky_jobs = set()
     for num in linked:
         try:
             issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
@@ -366,6 +409,8 @@ def builder_info(repo, pr, token, fail_closed=True):
                 claimed.add(LABEL_SEATS[name][0])
                 seats.add(LABEL_SEATS[name][0])
                 provs.add(LABEL_SEATS[name][1])
+            if name == "risky" and is_job:
+                risky_jobs.add(num)
             if name == "who:human" and is_job:
                 # Issue labels can only be set by collaborators, so this is a trusted actor's label.
                 provs.add("human")
@@ -381,6 +426,7 @@ def builder_info(repo, pr, token, fail_closed=True):
                 claim_texts.append(("a claim on issue #%d" % num, text))
                 real = real or is_strict and bool(found)
                 provs |= claim_provs
+                proven |= named_in_full(text)
                 models_found |= claim_models
         found = builder_names(issue.get("body") or "")[0]
         claimed |= found
@@ -400,16 +446,14 @@ def builder_info(repo, pr, token, fail_closed=True):
             where = "human claim"
         elif human_part:
             where = "human claim on a part"
+    why = ""
     if risky is not True and base_ref(repo, pr, token) == "main":
-        try:
-            files = list_files(repo, pr, token)
-        except Refused:
-            files = None
-        if files is None:
-            risky = True  # cannot read the files: fail safe
-        elif any(RISKY_PATHS.search(f) for f in files):
-            risky = True
-    return seats, provs, where, risky, models_found
+        why = why_risky(repo, pull, pr, risky_jobs, token)
+        risky = True if why else risky
+    builders = Builders((seats, provs, where, risky, models_found))
+    builders.proven = frozenset(proven)
+    builders.why_risky = why
+    return builders
 
 
 def is_part_of(issue, jobs):
@@ -627,6 +671,11 @@ def builders_in(text):
     return groups if all(len(group) == 3 for group in groups) else None
 
 
+def named_in_full(text):
+    """The providers that a text names with all three builder lines."""
+    return set(builder["provider"].lower() for builder in builders_in(text) or [])
+
+
 def builder_names(text):
     """(seats, providers, models) that a text names, in lower case.
 
@@ -656,6 +705,23 @@ def known_model(name, providers=PROVIDERS):
             if key(name, provider) in [key(known, provider) for known in (model,) + others]:
                 return model
     return ""
+
+
+def seat_problem(seat, provider):
+    """Why this can't be the name of a seat of this provider, or "" when it can. One session must not pass for two, or for
+    another company, so an AI's seat has one spelling. A person picks a name that is no AI's."""
+    seat = seat or ""
+    if provider not in PROVIDERS:
+        return "%s is not a company this tool knows" % ((provider or "")[:60] or "none")
+    if not SEAT_RE.fullmatch(seat):
+        return "a seat name is lowercase letters, digits and dashes, like dot-2"
+    if provider == "human":
+        return "%s reads as an AI's seat, and the company is human" % seat if AI_SEAT_NAME.match(seat) else ""
+    names = AI_SEATS[provider]
+    if seat in names or provider != "openrouter" and re.sub(r"-(?:[2-9]|[1-9][0-9]+)$", "", seat) in names:
+        return ""
+    return "%s is not a seat of %s. Its seats are %s%s" % (
+        seat, provider, ", ".join(names), "" if provider == "openrouter" else ", and for a second session %s-2 and up" % names[0])
 
 
 def models_known(providers):
@@ -701,6 +767,10 @@ def check_builder_lines(texts, claims):
                           "seat, provider and model line together. Nothing was posted." % where)
         for builder in builders:
             value, provider = builder["model"], builder["provider"].lower()
+            wrong = seat_problem(builder["seat"].lower(), provider)
+            if wrong:
+                raise Refused("'Builder seat: %s' in %s does not fit 'Builder provider: %s': %s. Nothing was posted."
+                              % (builder["seat"][:60], where, builder["provider"], wrong))
             if not known_model(value, (provider,)):
                 raise Refused("'Builder model: %s' in %s is not a model this tool knows for %s. Write one model's full name on "
                               "the line, and nothing after it. It knows: %s. Nothing was posted."
@@ -752,20 +822,42 @@ def field(body, name):
     return m.group(1).lower() if m else None
 
 
+def read_verdict(body):
+    """What a result says: "pass", "fail" or "unclear". The first line with the word "verdict" decides, whatever stands in
+    front of the word. A pass must be written exactly as the tool writes it, with nothing around it. A fail counts however
+    it is written, like "1. **Verdict:** Failed". Anything else is unclear, and so is no such line. An unclear one blocks."""
+    m = re.search(r"^.*?verdict(.*)", body, re.I | re.M)
+    if m and re.match(r"[\W_]*fail", m.group(1), re.I):
+        return "fail"
+    return "pass" if m and re.fullmatch(r"Verdict:[ \t]*pass\s*", m.group()) else "unclear"
+
+
+def whole_line(body, name):
+    """All that a line says, so nothing after the first word goes unseen."""
+    m = re.search(r"^%s:[ \t]*(.*)" % name, body, re.M)
+    return m.group(1).strip().lower() if m else ""
+
+
+def signed_wrong(body):
+    """Why a lease or result is not signed by a seat of its company, or "". Both lines must hold one name and nothing else."""
+    return seat_problem(whole_line(body, "Seat"), whole_line(body, "Provider"))
+
+
 def result_text(body):
     """What a result says to the people who read it. A hidden comment proves nothing, so it is taken out. What follows one
     that spans lines stays on its own line. A fail is read as it is, because it blocks wherever it stands."""
-    if field(body, "Verdict") == "fail":
+    if read_verdict(body) == "fail":
         return body
     return re.sub(r"<!--.*?(-->|\Z)", lambda m: "\n" * (len(m.group().splitlines()) > 1), body, flags=re.S)
 
 
 def leases_for(comments, role, sha):
+    """The leases for this role on this head. One whose seat is not a seat of its company holds no place."""
     marker = lease_marker(role, sha)
     found = []
     for c in comments:
         body = c.get("body") or ""
-        if marker in body:
+        if marker in body and not signed_wrong(body):
             found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
                           "at": c.get("created_at")})
     return found
@@ -823,8 +915,8 @@ def left_out(role, body):
     result: a fail blocks whatever it says."""
     body = result_text(body)
     lines = {"plan-check": PLAN_LINES, "phone-check": PHONE_LINES,
-             "probe": PROBE_LINES if field(body, "Final") == "yes" else ()}.get(role, ())
-    if field(body, "Verdict") != "pass":
+             "probe": PROBE_LINES if whole_line(body, "Final") == "yes" else ()}.get(role, ())
+    if read_verdict(body) != "pass":
         return []
     return [name for name in lines if not filled_in(name, body)]
 
@@ -844,9 +936,10 @@ def filled_in(name, body):
 
 
 def model_line(body):
-    """The whole Model line of a result, so nothing after the name goes unseen."""
-    named = re.search(r"^Model:[ \t]*(.*)", body, re.M)
-    return named.group(1).strip().lower() if named else ""
+    return whole_line(body, "Model")
+
+
+UNCLEAR = "it says neither pass nor fail"
 
 
 def result_prefix(role, sha):
@@ -856,16 +949,19 @@ def result_prefix(role, sha):
 def why_incomplete(role, body):
     """Why this pass counts for nothing as it was posted. Empty when it is complete, and for a fail, which always blocks."""
     body = result_text(body)
-    if not field(body, "Verdict"):
-        return "it shows no verdict"
-    if role in FINAL_ROLES and field(body, "Verdict") == "pass" and field(body, "Final") != "yes":
+    if read_verdict(body) == "unclear":
+        return UNCLEAR
+    if role in FINAL_ROLES and read_verdict(body) == "pass" and whole_line(body, "Final") != "yes":
         return "it is not marked final"
-    if role in FINAL_ROLES and field(body, "Verdict") == "pass":
+    if role in FINAL_ROLES and read_verdict(body) == "pass":
         weak = not_top_model(field(body, "Provider"), model_line(body))
         if weak:
             return weak
-    if role in CHECK_ROLES and field(body, "Verdict") == "pass" and not known_model(model_line(body), (field(body, "Provider"),)):
+    if role in CHECK_ROLES and read_verdict(body) == "pass" and not known_model(model_line(body), (field(body, "Provider"),)):
         return "it names no model this tool knows for %s: %s" % (field(body, "Provider"), model_line(body)[:60] or "none")
+    wrong = signed_wrong(body) if read_verdict(body) == "pass" else ""
+    if wrong:
+        return wrong
     missing = left_out(role, body)
     return "it leaves out: " + ", ".join(missing) if missing else ""
 
@@ -884,16 +980,17 @@ def results_for(comments, role, sha):
         body = c.get("body") or ""
         if prefix in body:
             body = result_text(body)
-            if (field(body, "Provider") == "openrouter" and field(body, "Verdict") == "pass"
+            if (field(body, "Provider") == "openrouter" and read_verdict(body) == "pass"
                     and not outside_model(field(body, "Seat"), field(body, "Model"))):
                 continue  # a pass that does not prove who made the model counts for nothing
             if why_incomplete(role, body):
                 continue  # nor does a pass that is not final, or hides or leaves out a line. It holds no place, and its seat may post again
             found.append({"id": c["id"], "from": c.get("carried_from"),  # the older commit it was posted on, if any
-                          "seat": field(body, "Seat"), "provider": field(body, "Provider"), "verdict": field(body, "Verdict"),
+                          "account": (c.get("user") or {}).get("login"),  # who posted it
+                          "seat": field(body, "Seat"), "provider": field(body, "Provider"), "verdict": read_verdict(body),
                           "model": known_model(model_line(body), (field(body, "Provider"),)) or field(body, "Model"),
                           "alone": filled_in(ALONE_LINE, body),
-                          "final": (field(body, "Final") or "no") == "yes"})
+                          "final": whole_line(body, "Final") == "yes"})
     return found
 
 
@@ -1035,8 +1132,8 @@ def read_comments(repo, pr, sha, token, known=None):
     results = []  # (older commit, "critic pass by dot", is it a fail)
     for c in comments:
         body = c.get("body") or ""
-        verdict = field(result_text(body), "Verdict")
-        results += [(old, "%s %s by %s" % (role, verdict or "result", field(body, "Seat")), verdict == "fail")
+        verdict = read_verdict(result_text(body))
+        results += [(old, "%s %s by %s" % (role, verdict, field(body, "Seat")), verdict in ("fail", "unclear"))
                     for _, role, old in RESULT_MARK.findall(body) if role in CHECK_ROLES and old != sha]
     older = list(dict.fromkeys(old for old, _, _ in results))
     new = [old for old in older if old not in known]
@@ -1048,7 +1145,7 @@ def read_comments(repo, pr, sha, token, known=None):
 
     def moved(c):
         body = c.get("body") or ""
-        fail, came_from = field(result_text(body), "Verdict") == "fail", []
+        fail, came_from = read_verdict(result_text(body)) in ("fail", "unclear"), []
 
         def mark(m):
             start, role, old = m.groups()
@@ -1165,9 +1262,10 @@ def on_builders_model(role, provider, model, builders, risky):
 
     On a risky PR that several companies built, a checker is there for what the others built, and unchecked_companies sees
     to it that someone else covers its own company's part. The single checks have no second checker, so they get no such pass.
+    Only proven builders count here. A caller that has read no claims or parts goes by the providers it has.
     """
     _, provs, _, _, models = builders
-    if risky and role not in SINGLE_ROLES and provs - {provider}:
+    if risky and role not in SINGLE_ROLES and getattr(builders, "proven", provs) - {provider}:
         return False
     return model in models
 
@@ -1971,6 +2069,7 @@ def look_at_gate(a, token):
           % (", ".join(sorted(seats)) or "unknown", ", ".join(sorted(provs)) or "unknown",
              ", ".join(sorted(bmodels)) or "unknown", where,
              {True: "yes", False: "no", None: "not stated"}[risky]
+             + (" (%s)" % builders.why_risky if builders.why_risky else "")
              + ("" if into_main or not risky else " (risky counts only on the section-to-main PR)")))
     paused = pause_all_issues(a.repo, token)
     if paused:
@@ -2005,6 +2104,8 @@ def look_at_gate(a, token):
                           "'%s: <why none could>')" % ALONE_LINE)
         if role in required_roles:
             for seat, why in incomplete_passes(comments, role, sha):
+                if why == UNCLEAR:
+                    continue  # it gets its own line below
                 skipped = "the pass by %s does not count, because %s" % (seat, why)
                 print("%s: %s" % (role, skipped))
                 if state != "ok":
@@ -2016,6 +2117,7 @@ def look_at_gate(a, token):
         role_passes[role] = passes
         print("%s: %s%s" % (role, state, "".join(" [%s/%s/%s %s%s]" % (
             r["seat"], r["provider"], r["model"], r["verdict"], (" final" if r["final"] else "") +
+            (" by " + r["account"] if r["account"] else "") +
             (" from " + r["from"][:8] if r["from"] else "")) for r in res)))
     for role in GATE_ROLES + SINGLE_ROLES:  # a fail blocks, even where no result is needed
         fails = [r for r in results_for(comments, role, sha) if r["verdict"] == "fail"]
@@ -2023,6 +2125,10 @@ def look_at_gate(a, token):
             msg = "%s: fail by %s" % (role, ", ".join(str(r["seat"]) for r in fails))
             problems.append(msg)
             print(msg)
+    for role in CHECK_ROLES:  # it may be meant as a fail, so it blocks until somebody makes it clear
+        for seat, why in incomplete_passes(comments, role, sha):
+            if why == UNCLEAR:
+                problems.append("%s: the result by %s can't be read, because %s. Edit it to say one of them" % (role, seat, why))
     if not into_main:
         checks = ci_problems(a.repo, sha, token, base, label="checks")
         print("; ".join(checks) or "checks: ok")
@@ -2077,6 +2183,7 @@ def do_gate(a, token):
         print("Check these by hand before you merge:")
         print("- Every required CI check is green on this head. The gate reads only the phone checks.")
         print("- The files changed are the ones expected, and the diff does what the PR says.")
+        print("- Every pass is from a session of its own. The gate sees only seat names, and the account each was posted from.")
         print("- For a section: open the plan-check link. The plan passed its check, and it matches what was built. "
               "The gate sees only that a seat recorded it.")
         print("- For a PR that changes phone-journeys.yml: the phone-check says what was checked, and it fits the diff.")
@@ -2118,8 +2225,9 @@ def main(argv=None):
         a.seat = a.seat.lower()
         if not SHA_RE.match(a.sha):
             raise Refused("--sha must be the full 40-character commit SHA. Nothing was posted.")
-        if not SEAT_RE.match(a.seat):
-            raise Refused("--seat must be lowercase letters, digits and dashes, like claude-2. Nothing was posted.")
+        wrong = seat_problem(a.seat, a.provider)
+        if wrong:
+            raise Refused("--seat and --provider don't fit: %s. Nothing was posted." % wrong)
         if a.model:
             a.model = a.model.strip().lower()
         if a.action == "result" and not a.verdict:
