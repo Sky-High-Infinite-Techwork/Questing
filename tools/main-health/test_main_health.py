@@ -99,6 +99,14 @@ def with_one_field_twice(text):
             yield path, json.dumps(whole["all"]).replace('"FIRST"', json.dumps(last))
 
 
+# Names npm 11 takes and refuses for packages already there, by its own validate-npm-package-name. "@me/node_modules" is the
+# one that only we refuse, because its folder can't be told from a folder of packages.
+GOOD_NAMES = ("a", "A", "x.y", "~x", "7", "@me/x", "@_me/_x", "@me/-x", "@questing/app")
+BAD_NAMES = (None, "", " ", "a b", "@me", "@me/", "a/b", "../x", ".", "..", ".x", "_bad", "-bad", "__proto__", "node_modules",
+             "Node_Modules", "favicon.ico", "@me/node_modules", "@me/.x", "@/x", "@me/x/y", "a\n", "a%2f", "\u00e9", 5, True, [],
+             ["x"], {}, {"x": 1})
+
+
 class FakeGitHub:
     def __init__(self, issues=()):
         self.issues = [dict(i) for i in issues]
@@ -227,12 +235,30 @@ class AuditTests(unittest.TestCase):
 
         self.assertEqual(state("@questing/app"), mh.OK)
         self.assertEqual(state("@questing/app", name="@questing/app"), mh.OK)
-        self.assertEqual(state("real-lib", resolved="lib"), mh.OK)
+        self.assertEqual(state("real-lib", resolved="lib"), mh.NOT_RUN)  # npm 11 never asks about "lib" then.
         self.assertEqual(state("x"), mh.NOT_RUN)
         for name in ("x", "@questing/app"):  # The link's own name can't differ from the package it leads to.
             self.assertEqual(state(name, name="x"), mh.NOT_RUN)
         for name, to in (("x", "lib"), ("x", "gone"), ("x", None), ("@questing/app", "other"), ("other", "other")):
             self.assertEqual(state(name, resolved=to), mh.NOT_RUN, (name, to))
+
+    def test_only_true_makes_a_link(self):
+        """npm reads false, 0 or null as a plain package, so its broken version was skipped (round 2 on PR 637)."""
+        for odd in (False, None, 0, 1, "", "yes", "true", [], {}):
+            for changes in ({"version": "0.0.8x"}, {}):
+                packages = json.loads(lock(good="MIT"))["packages"]
+                packages["node_modules/good"] = dict({"link": odd, "resolved": "app"}, **changes)
+                answer = audit(low=1, named={"@questing/app": "low"}, node="good", packages=3)
+                (state, _), asked = self.ask(control(), answer, ours=json.dumps({"packages": packages}))
+                self.assertEqual((state, len(asked)), (mh.NOT_RUN, 0), (odd, changes))
+
+    def test_a_link_may_only_lead_to_our_own_workspace(self):
+        """npm 11 counts a package that a link leads to, but never asks about it (seen with npm 11.19.1)."""
+        for to in ("lib", "node_modules/good"):
+            packages = json.loads(lock(good="MIT"))["packages"]
+            packages.update({"lib": {"name": "lib", "version": "1.0.0"}, "node_modules/lib": {"link": True, "resolved": to}})
+            (state, _), asked = self.ask(control(), audit(packages=5), ours=json.dumps({"packages": packages}))
+            self.assertEqual((state, len(asked)), (mh.NOT_RUN, 0), to)
 
     def test_a_package_npm_cannot_look_up_is_never_ok(self):
         """npm skips a package with a broken version without a word, but still counts it (seen with npm 10.9.9)."""
@@ -242,12 +268,15 @@ class AuditTests(unittest.TestCase):
             (state, _), asked = self.ask(control(), audit(packages=3), ours=json.dumps({"packages": packages}))
             return state, len(asked)
 
-        for version in ("1.0.0", "10.20.30-rc.1", "1.0.0+build.5", "1.0.0-0.x-y+b"):
+        for version in ("1.0.0", "10.20.30-rc.1", "1.0.0+build.5", "1.0.0-0.x-y+b", "1.0.0-" + "a" * 250):
             self.assertEqual(asked(version=version), (mh.OK, 2), version)
         for version in (None, "", "1", "1.0", "1.0.0x", "v1.0.0", " 1.0.0", "1.0.0\n", "latest", "^1.0.0", "\u0661.0.0", "01.0.0",
-                        "1.0.0-01", "1.0.0-a..b", "1.0.0-", "1.0.0+", "9" * 17 + ".0.0", 1, ["1.0.0"], {}):
+                        "1.0.0-01", "1.0.0-a..b", "1.0.0-", "1.0.0+", "9" * 17 + ".0.0", 1, ["1.0.0"], {},
+                        "1.0.0-" + "a" * 251, "1.0.0+" + "a" * 251):  # npm compares at most 256 characters.
             self.assertEqual(asked(version=version), (mh.NOT_RUN, 0), version)
-        for name in (None, "", " ", "a b", "@me", "@me/", "a/b", "../x", ".", "..", 5, [], {}):
+        for name in GOOD_NAMES:
+            self.assertEqual(asked(name=name), (mh.OK, 2), name)
+        for name in BAD_NAMES:
             self.assertEqual(asked(name=name), (mh.NOT_RUN, 0), name)
 
     def test_a_list_of_folders_must_be_a_real_list(self):
@@ -433,7 +462,7 @@ class LicenseTests(unittest.TestCase):
 
     def test_two_broken_names_that_agree_prove_nothing(self):
         """A workspace and its link with the same broken name were both skipped (round 1 on PR 637)."""
-        for name in (None, "", " ", 5, True, [], ["x"], {}, {"x": 1}):
+        for name in BAD_NAMES:
             for link in ({"name": name}, {}, {"name": "@questing/app"}, None):
                 packages = json.loads(lock(good="MIT"))["packages"]
                 packages["app"]["name"] = name
@@ -442,6 +471,18 @@ class LicenseTests(unittest.TestCase):
                     del packages["node_modules/@questing/app"]
                 text = json.dumps({"packages": packages})
                 self.assertEqual(mh.license_result(text)[0], mh.NOT_RUN, text)
+
+    def test_a_workspace_is_skipped_only_when_npm_can_have_its_name(self):
+        """The folder, the link and the workspace all said "_bad", so all three agreed (round 2 on PR 637)."""
+        def state(name):
+            packages = {"": {"workspaces": ["app"]}, "app": {"name": name}, "node_modules/good": {"license": "MIT"},
+                        "node_modules/%s" % name: {"name": name, "link": True, "resolved": "app"}}
+            return mh.license_result(json.dumps({"packages": packages}))
+
+        for name in GOOD_NAMES:
+            self.assertEqual(state(name), (mh.OK, "1 packages checked. Every license is allowed."), name)
+        for name in BAD_NAMES:
+            self.assertEqual(state(name)[0], mh.NOT_RUN, name)
 
     def test_the_same_wrong_value_in_two_places_is_never_ok(self):
         """One wrong part at a time can't show what happens when two wrong parts agree."""

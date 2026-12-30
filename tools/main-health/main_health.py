@@ -65,8 +65,11 @@ KNOWN_BAD_LOCK = {"name": "known-bad", "version": "1.0.0", "lockfileVersion": 3,
     "": KNOWN_BAD, "node_modules/minimist": {"version": "0.0.8", "dev": True,
                                              "resolved": REGISTRY + "minimist/-/minimist-0.0.8.tgz"}}}
 LEVELS = ("critical", "high", "moderate", "low", "info")  # How bad npm can say a problem is.
-NAME = re.compile(r"(@[0-9A-Za-z_~-][0-9A-Za-z._~-]*/)?[0-9A-Za-z_~-][0-9A-Za-z._~-]*")
-# A whole version by the rules on semver.org. npm skips any other, such as 01.0.0 or 1.0.0-01.
+# A name npm can have in its registry. Only after a scope may it start with "_" or "-", and two names are never a package.
+NAME = re.compile(r"(@[0-9A-Za-z_~-][0-9A-Za-z._~-]*/[0-9A-Za-z_~-]|[0-9A-Za-z~])[0-9A-Za-z._~-]*")
+NOT_NAMES = ("node_modules", "favicon.ico")
+# A whole version by the rules on semver.org. npm skips any other, such as 01.0.0 or 1.0.0-01, and any longer than this.
+LONGEST_VERSION = 256
 NUMBER, PART = r"(0|[1-9][0-9]{0,14})", r"(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 VERSION = re.compile(r"{0}\.{0}\.{0}(-{1}(\.{1})*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?".format(NUMBER, PART))
 
@@ -114,27 +117,41 @@ def folder_name(path):
     return "%s/%s" % (above[-1], last) if above and above[-1].startswith("@") else last
 
 
+def real_name(name):
+    """True for a name that npm can have in its registry."""
+    return isinstance(name, str) and bool(NAME.fullmatch(name)) and name.rpartition("/")[2].lower() not in NOT_NAMES
+
+
+def whole_version(version):
+    """True for a version that npm can compare with the versions that have a problem."""
+    return isinstance(version, str) and len(version) <= LONGEST_VERSION and bool(VERSION.fullmatch(version))
+
+
 def package_name(packages, path):
     """The real name of the package in this folder. This is the only place that says so. A link holds the package it leads
     to. npm writes "name" when that isn't the folder's name (an alias). An error when we can't tell for sure."""
     item, said = packages[path], []
     if "link" in item:
+        if item["link"] is not True:  # npm only ever writes true. It treats false, 0 or null as a package, not a link.
+            raise ValueError("not clear if it is a link")
         said, path = [item["name"]] if "name" in item else [], item["resolved"]
         item = packages[path]  # A link that leads nowhere is a KeyError.
     name = item["name"] if "name" in item else folder_name(path)
-    if "link" in item or not isinstance(name, str) or not NAME.fullmatch(name) or said not in ([], [name]):
+    if "link" in item or not real_name(name) or said not in ([], [name]):
         raise ValueError("not a clear name")
     return name
 
 
 def check_npm_can_look_up(packages):
-    """An error when npm would skip a package without a word, or look up another one. It needs a name and a whole version."""
+    """An error when npm would skip a package without a word, or look up another one. It needs a name and a whole version,
+    and npm 11 also skips a package that a link leads to, so a link may only lead to one of our own workspaces."""
     ours = own_folders(packages)
     for path in filter(None, packages):  # Not the root.
         package_name(packages, path)
-        version = packages[path].get("version")
-        if path not in ours and "link" not in packages[path] and not (isinstance(version, str) and VERSION.fullmatch(version)):
-            raise ValueError("not a whole version")
+        item = packages[path]
+        asked = item["resolved"] in ours if "link" in item else path in ours or whole_version(item.get("version"))
+        if not asked:
+            raise ValueError("npm would skip it")
 
 
 def named_problems(answer, packages):
