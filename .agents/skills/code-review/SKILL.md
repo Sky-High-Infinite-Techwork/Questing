@@ -35,6 +35,8 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    - After a fix, review what changed since that head and the code it calls, and re-check every earlier finding.
    - After main came in, run main's copy of the gate first. An old pass that still counts needs no new check. When you do check, look at what main brought. If it is only notes or team tools, and the PR's own changes are the same, re-check the earlier findings. If it touched the app, the server, shared code, packages, the phone tests or the build, check again that the PR works with it, before you post on the new head.
 7. Decide pass or fail. A fail lists every must-fix finding at once, so one fix round can cover them.
+   Before you post a fail, look for the rest of each kind of mistake you found. Check every place in the changed files, and in the code they call, where the same kind can happen, and list them all in this result. Say which places you checked. The fixer should not learn about the second place in the next round.
+   On a later round, if a must-fix was already there on a head you reviewed before, still fail it, and write "missed earlier" next to it.
    If a finding is new or repeats, note it so the fixer can add a lesson file. [LESSONS.md](../../../LESSONS.md) says how.
 8. Post the result with role critic. On any PR into main, add `--final`, or a pass is not posted and does not count.
 

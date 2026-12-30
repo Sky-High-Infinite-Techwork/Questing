@@ -1,0 +1,1 @@
+- 2026-12-30 | what: the check of a phone test's first tap missed a tap that starts the second round of a loop | why: it read the inside of a loop once, but the phone runs it again from where the last round ended | root cause: the made-up files for loops had only one command each, so no round changed how the next one starts | role: builder
