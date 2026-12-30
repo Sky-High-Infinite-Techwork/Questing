@@ -8,4 +8,4 @@ maestro --device "$PHONE" test -e APP_ID=$app $keep --test-output-dir "$d" ".git
 echo "=== $3 $1 hold $2: maestro ended with $? (load $(sysctl -n vm.loadavg))"
 tail -4 "$d/said.txt"
 grep -v '^    ' "$d/watch.txt" | head -40
-find "$d" -name device-simulator.log -exec grep -hE 'assertions? remaining|failedConnection|resignFirstResponder|XPC connection interrupted|signalKeyboardChange|InputSessionChange' {} + | cut -c12-260 | tail -25
+find "$d" -name device-simulator.log -exec grep -hE 'QuestingTest\[|SpringBoard\[' {} + | grep -E 'assertions? remaining|\] failedConnection|handleKeyboardChange: resign|\[com.apple.KeyboardArbiter:Client\] XPC connection|signalKeyboardChange|adds a string|inserts text' | cut -c12-26,43-60,70-230 | tail -${4:-24}

@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [prove, busy]
+        kind: [prove, cold]
     name: ${{ matrix.kind }}
     runs-on: macos-26
     timeout-minutes: 45
@@ -53,17 +53,19 @@ jobs:
       - name: PROVE
         if: matrix.kind == 'prove'
         run: |
-          n=0; for a in 'log-in 0' 'log-in 7' 'log-in 3' 'log-in 7' 'log-in 4.5' 'name 0' 'name 7' 'name 3'; do n=$((n+1)); bash .github/tmp573/go.sh $a $n; done
-      - name: BUSY
-        if: matrix.kind == 'busy'
+          n=0; for a in 'log-in 0' 'log-in 7' 'log-in 3' 'log-in 7' 'name 7' 'name 3'; do n=$((n+1)); bash .github/tmp573/go.sh $a $n; done
+      - name: COLD
+        if: matrix.kind == 'cold'
         run: |
-          bash .github/tmp573/go.sh log-in 0 1
-          for i in $(seq 12); do yes > /dev/null & done
-          for n in $(seq 2 14); do bash .github/tmp573/go.sh log-in 0 $n; done
+          bash .github/tmp573/go.sh log-in 0 1 3
+          (while sleep 1; do sudo purge; done) & a=$!
+          for n in 2 3 4 5 6; do bash .github/tmp573/go.sh log-in 0 $n 6; done
+          for i in $(seq 8); do yes > /dev/null & done
+          for n in 7 8 9 10 11; do bash .github/tmp573/go.sh log-in 0 $n 6; done
           kill $(jobs -p)
       - name: STACKS
         if: always()
-        run: for f in "$RUNNER_TEMP"/out/*/watch.txt; do echo "## $f"; grep -A45 STUCK "$f" | cut -c1-170 | head -260; done
+        run: for f in "$RUNNER_TEMP"/out/*/watch.txt; do echo "## $f"; sed -n '/hooked/,$p' "$f" | cut -c1-120 | head -190; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

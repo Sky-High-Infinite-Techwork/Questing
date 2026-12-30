@@ -11,12 +11,13 @@ static void maybeHold(const char *where) {
   if (held) return; held = YES; say([NSString stringWithFormat:@"first letter in %s", where]);
   if (hold > 0) { say([NSString stringWithFormat:@"holding %.1f", hold]); usleep(hold * 1e6); say(@"let go"); }
 }
-static void hook(const char *cls) {
-  Class c = objc_getClass(cls); if (!c) { say([NSString stringWithFormat:@"no class %s", cls]); return; }
-  Method m = class_getInstanceMethod(c, @selector(insertText:)); if (!m) { say([NSString stringWithFormat:@"no insertText in %s", cls]); return; }
-  void (*old)(id, SEL, id) = (void *)method_getImplementation(m);
-  IMP mine = imp_implementationWithBlock(^(id me, id text) { maybeHold(cls); old(me, @selector(insertText:), text); });
-  if (!class_addMethod(c, @selector(insertText:), mine, method_getTypeEncoding(m))) method_setImplementation(m, mine);
+static void hook(void) {
+  // React Native's own answer to "may this letter go in?", which iOS asks between adding and inserting it.
+  Class c = objc_getClass("RCTBackedTextFieldDelegateAdapter"); SEL sel = @selector(textField:shouldChangeCharactersInRange:replacementString:);
+  Method m = class_getInstanceMethod(c, sel); if (!m) { say(@"no hook"); return; }
+  BOOL (*old)(id, SEL, id, NSRange, id) = (void *)method_getImplementation(m);
+  method_setImplementation(m, imp_implementationWithBlock(^BOOL(id me, id box, NSRange at, id text) { maybeHold("shouldChange"); return old(me, sel, box, at, text); }));
+  say(@"hooked");
 }
 static BOOL rd(uintptr_t a, void *to, size_t n) { vm_size_t got = 0; return vm_read_overwrite(mach_task_self(), a, n, (vm_address_t)to, &got) == KERN_SUCCESS && got == n; }
 static void stack(double stuck) {
@@ -35,7 +36,7 @@ static void stack(double stuck) {
 __attribute__((constructor)) static void start(void) {
   const char *f = getenv("W573_OUT"); if (f) out = fopen(f, "a"); hold = atof(getenv("W573_HOLD") ?: "0"); mainThread = mach_thread_self();
   say([NSString stringWithFormat:@"in the app, pid %d, hold %.1f", getpid(), hold]);
-  dispatch_async(dispatch_get_main_queue(), ^{ hook("UIKeyboardImpl"); hook("UITextField"); });
+  dispatch_async(dispatch_get_main_queue(), ^{ hook(); });
   [NSThread detachNewThreadWithBlock:^{
     __block volatile double seen = now(); double asks[] = {0.5, 1.2, 2.5, 4, 5.5};
     for (;;) {
