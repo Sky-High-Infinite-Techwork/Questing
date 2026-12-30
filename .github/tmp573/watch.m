@@ -16,7 +16,11 @@ static void hook(void) {
   Class c = objc_getClass("RCTBackedTextFieldDelegateAdapter"); SEL sel = @selector(textField:shouldChangeCharactersInRange:replacementString:);
   Method m = class_getInstanceMethod(c, sel); if (!m) { say(@"no hook"); return; }
   BOOL (*old)(id, SEL, id, NSRange, id) = (void *)method_getImplementation(m);
-  method_setImplementation(m, imp_implementationWithBlock(^BOOL(id me, id box, NSRange at, id text) { maybeHold("shouldChange"); return old(me, sel, box, at, text); }));
+  method_setImplementation(m, imp_implementationWithBlock(^BOOL(id me, id box, NSRange at, id text) { 
+    if (![text rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet].length) return old(me, sel, box, at, text);
+    maybeHold("shouldChange"); static int digits; digits++;
+    if (digits == 10 && getenv("W573_BLUR")) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ say(@"the app closes the box itself"); [(UITextField *)box resignFirstResponder]; });
+    return old(me, sel, box, at, text); }));
   say(@"hooked");
 }
 static BOOL rd(uintptr_t a, void *to, size_t n) { vm_size_t got = 0; return vm_read_overwrite(mach_task_self(), a, n, (vm_address_t)to, &got) == KERN_SUCCESS && got == n; }
