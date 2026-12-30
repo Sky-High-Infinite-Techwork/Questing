@@ -46,12 +46,6 @@ export interface PhoneTools {
    * to the time once a minute, even with Reduce Motion on, and that can change one pair at most.
    */
   readonly watchForMovement: (name: string) => Promise<[boolean, boolean]>;
-  readonly film: Phone["film"];
-  readonly twoFingers: () => void;
-  readonly frameReport: Phone["frameReport"];
-  readonly screenshot: Phone["screenshot"];
-  /** Where this journey's pictures and reports go. */
-  readonly proof: string;
   /** Saves a picture of the screen in light and in dark. */
   readonly pictures: (name: string) => Promise<void>;
 }
@@ -223,13 +217,6 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     closeApp: phone.closeApp,
     installFresh: phone.installFresh,
     setReduceMotion: phone.setReduceMotion,
-    film: phone.film,
-    twoFingers: () => {
-      phone.twoFingers(proof);
-    },
-    frameReport: phone.frameReport,
-    screenshot: phone.screenshot,
-    proof,
     watchForMovement: async (name) => {
       const files = [1, 2, 3].map((number) => join(proof, `${name}-${String(number)}.png`));
       for (const file of files) {

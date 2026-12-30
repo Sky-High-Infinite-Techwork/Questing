@@ -1,0 +1,53 @@
+name: Map area
+
+# Builds the tiny test map and prints how big the real one would be.
+# It publishes nothing. The plan is "Map tiles (M0)" in map-and-search.
+on:
+  push:
+    branches: [claude/project-thread-7fatu0]
+  pull_request:
+    paths:
+      - '.github/workflows/map-area.yml'
+      - 'server/maps/build-area.ts'
+      - 'server/maps/area-file.ts'
+
+concurrency:
+  group: map-area-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  map-area:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install packages
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      # Go checks the download against its public list of checksums.
+      - name: Install the pmtiles tool
+        run: |
+          version=$(node -e 'import("./server/maps/build-area.ts").then((script) => console.log(script.toolVersion))')
+          go install "github.com/protomaps/go-pmtiles@v$version"
+          mkdir -p "$RUNNER_TEMP/bin"
+          mv "$(go env GOPATH)/bin/go-pmtiles" "$RUNNER_TEMP/bin/pmtiles"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Size of the default download at each zoom level
+        run: node server/maps/build-area.ts sizes
+      - name: Build the tiny map
+        run: node server/maps/build-area.ts tiny --out server/maps/tiny
+      - name: TEMPORARY, print the file
+        run: cat server/maps/tiny/area.build.json && base64 -w 200 server/maps/tiny/area.pmtiles
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tiny-map
+          path: server/maps/tiny/area.*
+          if-no-files-found: error
