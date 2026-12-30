@@ -1,27 +1,36 @@
 #!/usr/bin/env python3
 """Start Grok when a comment asks it for a review. The "Start Grok" workflow runs this on each new ask.
 
-It reads the comment from the event GitHub saved, checks that it is a real ask for the pull request as it is now, and
-sends the number, the head and the roles to the web address of Grok's routine. It posts nothing on GitHub. The address
-and the key are Actions secrets, and nothing that could show them is printed.
+It reads the comment from the event GitHub saved, then checks on GitHub that the ask is one wake.py wrote and that Grok
+could still take it now. It marks the comment with a rocket, so one ask never starts Grok twice, and sends the job to the
+web address of Grok's routine. The address and the key are Actions secrets, and nothing that could show them is printed.
 """
+import argparse
 import http.client
 import json
 import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import post_result as pr  # noqa: E402
+import seats as seat_list  # noqa: E402
 import wake  # noqa: E402
 
-HEAD = re.compile(r" Head ([0-9a-f]{40})\. ")
+ASK = re.compile(r"\[wake grok\] .* as seat (\S+), provider .* Head ([0-9a-f]{40})\. Round ([1-%d])\. " % wake.MAX_ROUND)
+# The companies that run Grok Bot. The key goes to nobody else. Grok's page doesn't name the exact host.
+HOSTS = ("grok.com", "x.ai", "cursor.com", "cursor.sh")
 SEND_SECONDS = 30
 UNCLEAR = "Grok may have started. Look for its lease on the pull request before you ask again."
 REFUSALS = {400: "its routine is switched off, or didn't accept the ask", 401: "the key is wrong",
             429: "it had too many asks this hour"}
+
+
+class NotStarted(pr.Refused):
+    """Grok's address gave a clear no."""
 
 
 class Skip(Exception):
@@ -35,26 +44,118 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def read_ask(event, repo, token):
-    """What to tell Grok, or Skip. Only checked values leave here, never the comment's own words."""
+def read_ask(event, repo):
+    """What the comment asks for, or Skip. It must be the exact ask that wake.py writes for this pull request."""
     comment, issue = event["comment"], event["issue"]
-    first_line = (comment.get("body") or "").split("\n")[0]
+    body = comment.get("body") or ""
+    first_line = body.split("\n")[0]
     if not first_line.startswith("[wake grok]"):
         raise Skip("The comment doesn't start with [wake grok].")
     if not pr.trusted(comment):
         raise Skip("The comment is not from an owner, member or collaborator.")
     if not issue.get("pull_request"):
         raise Skip("The comment is on an issue, not on a pull request.")
-    head, roles = HEAD.search(first_line), wake.asked_for(first_line)
-    if not head or not roles or not set(roles) <= set(pr.CHECK_ROLES):
-        raise Skip("The first line names no full head or no known roles. tools/post-result/wake.py writes it right.")
-    pull = pr.get_pull(repo, issue["number"], token)
+    not_an_ask = Skip("This is not an ask that tools/post-result/wake.py wrote for this pull request. Use it to ask.")
+    found = ASK.match(first_line)
+    if not found:
+        raise not_an_ask
+    seat, head, round_ = found.groups()
+    try:
+        roles = wake.roles_list(",".join(wake.asked_for(first_line)))
+    except argparse.ArgumentTypeError:
+        raise not_an_ask from None
+    a = argparse.Namespace(repo=repo, pr=issue["number"], sha=head, to="grok", sender="", roles=roles, round=int(round_),
+                           details=None, seat=seat, provider="grok", comment=comment["id"], body=body)
+    # Writing the ask again must give the same line, so the number, the company and every other word are checked too.
+    if (first_line != wake.build_ask(a, sign_as=seat).split("\n")[0]
+            or wake.ask_marker("grok", head) not in body.splitlines()):
+        raise not_an_ask
+    return a
+
+
+def check_pull(a, token):
+    pull = wake.read_pull(a, token)
     if pull["state"] != "open" or pull["draft"] or pull["base"]["ref"] != "main":
         raise Skip("The pull request is closed, a draft, or doesn't go into main.")
-    if pull["head"]["sha"] != head.group(1):
+    if pull["head"]["sha"] != a.sha:
         raise Skip("The ask is for an older head. Ask again for the head it has now.")
-    return {"event": "review_asked", "repo": repo, "pr": issue["number"], "head": head.group(1), "roles": roles,
-            "ask": "https://github.com/%s/pull/%d#issuecomment-%d" % (repo, issue["number"], comment["id"])}
+    return pull
+
+
+def open_roles(a, token):
+    """The roles of this ask that Grok can still take, or Skip. The same rules as wake.py's, read again now, because a
+    run can start late or be started again by hand."""
+    pull = check_pull(a, token)
+    pr.check_pause_all(a.repo, token)
+    builders = pr.builder_info(a.repo, a.pr, token)
+    risky = bool(builders[3])
+    off = wake.switched_off(a)
+    if off or not seat_list.may_review(wake.SEATS["grok"], risky):
+        raise Skip("Grok may not take this now: %s." % (off or "seats.json keeps it off risky work"))
+    if a.seat != wake.seat_to_ask("grok", builders, pr.brings_parts(a.repo, pull, token)):
+        raise Skip("The ask names a seat that can't review this pull request.")
+    a.role = a.roles[0]
+    pr.check_not_builder(a, token)
+    waits, _ = wake.unfinished_checks(a, token)
+    if waits:
+        raise Skip("These checks haven't passed on this head: %s." % ", ".join(waits))
+
+    comments, _ = pr.read_comments(a.repo, a.pr, a.sha, token)
+    asks = wake.tool_asks(comments, "grok", a.sha)
+    mine = next((c for c in asks if c["id"] == a.comment and c["body"] == a.body), None)
+    if not mine:
+        raise Skip("The ask was changed or deleted.")
+    if wake.minutes_since(pr.parse_time(mine["created_at"])) >= seat_list.HAND_ON_MINUTES:
+        raise Skip("The ask is over %d minutes old, so the review has moved to the next seat." % seat_list.HAND_ON_MINUTES)
+    if wake.asked_round(comments, "grok", a.sha) != a.round:
+        raise Skip("The ask names another round than the first ask for this head.")
+    work = wake.Work(comments, "grok", a.sha)
+    if wake.Asks(comments, "grok", a.sha, pull, work).count > wake.MAX_ASKS:
+        raise Skip("Grok was already asked %d times for this head and took nothing." % wake.MAX_ASKS)
+    left = []
+    for a.role in a.roles:
+        newest = max(c["id"] for c in asks if a.role in wake.asked_for(c["body"]))
+        try:
+            held, places = pr.review_slots(a, comments, builders, risky, posting=True)
+        except pr.Refused:  # every place is filled, or a failed review means that a fix comes first
+            continue
+        if newest == a.comment and a.role not in work.taken and len(held) < places:
+            left.append(a.role)
+    if not left:
+        raise Skip("Every role in the ask is taken, blocked by a failed review, or in a newer ask.")
+    check_pull(a, token)  # again, because a push during the checks above makes the ask stale
+    return left
+
+
+def claim(a, token):
+    """Put a rocket on the ask, and return its id. GitHub adds one only once and says so, even to two runs at the same
+    moment, so it is what keeps one ask from starting Grok twice."""
+    request = urllib.request.Request(
+        "%s/repos/%s/issues/comments/%d/reactions" % (pr.API, a.repo, a.comment), data=b'{"content":"rocket"}',
+        method="POST", headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+                                "Content-Type": "application/json", "User-Agent": "questing-start-grok"})
+    try:
+        with urllib.request.urlopen(request, timeout=SEND_SECONDS) as answer:
+            status, rocket = answer.status, json.load(answer)["id"]
+    except urllib.error.HTTPError as err:
+        raise pr.Refused("GitHub answered %d when the ask was marked as sent." % err.code) from None
+    except (ValueError, KeyError, TypeError) + wake.LOST:
+        raise pr.Refused("GitHub gave no clear answer when the ask was marked as sent.") from None
+    if status != 201:
+        raise Skip("This ask was already sent once.")
+    return rocket
+
+
+def check_address(url):
+    """The key may only go to Grok's own companies, over https."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        host, parts, port = "", None, None
+    if not (parts and parts.scheme == "https" and port in (None, 443) and "@" not in parts.netloc
+            and re.fullmatch(r"([a-z0-9-]+\.)*(%s)" % "|".join(map(re.escape, HOSTS)), host)):
+        raise pr.Refused("GROK_WAKE_URL is not an https address at %s." % ", ".join(HOSTS))
 
 
 def send(ask, url, key):
@@ -63,8 +164,6 @@ def send(ask, url, key):
     Only a 200 means the routine took it: https://docs.grok.com/grok-bot/routine-triggers. The answer's own
     words stay out of every message, because they can hold a part of the address.
     """
-    if not url.startswith("https://"):
-        raise pr.Refused("GROK_WAKE_URL is not an https address. Grok was not started.")
     try:
         request = urllib.request.Request(url, data=json.dumps(ask).encode(), method="POST", headers={
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "questing-start-grok"})
@@ -73,10 +172,10 @@ def send(ask, url, key):
     except urllib.error.HTTPError as err:
         if err.code >= 500:
             raise pr.Refused("Grok's address answered %d. %s" % (err.code, UNCLEAR)) from None
-        raise pr.Refused("Grok's address answered %d: %s. Grok was not started." % (
+        raise NotStarted("Grok's address answered %d: %s." % (
             err.code, REFUSALS.get(err.code, "it refused the ask"))) from None
     except (ValueError, http.client.InvalidURL):
-        raise pr.Refused("GROK_WAKE_URL or GROK_WAKE_KEY is not written right. Grok was not started.") from None
+        raise NotStarted("GROK_WAKE_URL or GROK_WAKE_KEY is not written right.") from None
     except wake.LOST as err:
         raise pr.Refused("No answer came from Grok's address (%s). %s" % (type(err).__name__, UNCLEAR)) from None
     if status != 200:
@@ -89,17 +188,34 @@ def main():
         print("Nothing was sent. GROK_WAKE_URL and GROK_WAKE_KEY are not both set.")
         return 0
     try:
+        check_address(url)
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as saved:
-            event = json.load(saved)
-        ask = read_ask(event, os.environ["GITHUB_REPOSITORY"], pr.get_token())
-        send(ask, url, key)
+            a = read_ask(json.load(saved), os.environ["GITHUB_REPOSITORY"])
+        token = pr.get_token()
+        roles = open_roles(a, token)
+        rocket = claim(a, token)
     except Skip as why:
         print("::notice::Nothing was sent. %s" % why)
         return 0
+    except (pr.Refused,) + wake.LOST as err:
+        print("::error::%s Grok was not started." % err)
+        return 1
+    try:
+        send({"event": "review_asked", "repo": a.repo, "pr": a.pr, "head": a.sha, "seat": a.seat, "round": a.round,
+              "roles": roles, "ask": "https://github.com/%s/pull/%d#issuecomment-%d" % (a.repo, a.pr, a.comment)}, url, key)
+    except NotStarted as err:
+        print("::error::%s Grok was not started. Fix that, then run this again." % err)
+        # Nothing started, so the mark comes off and this run can be started again.
+        try:
+            pr.api("DELETE", "/repos/%s/issues/comments/%d/reactions/%d" % (a.repo, a.comment, rocket), token)
+        except (pr.Refused,) + wake.LOST:
+            print("::error::The rocket is still on the ask, so running this again sends nothing. Ask again with wake.py.")
+        return 1
     except pr.Refused as err:
         print("::error::%s" % err)
         return 1
-    print("Grok started on PR #%d for %s." % (ask["pr"], ", ".join(ask["roles"])))
+    print("Grok's routine took the ask on PR #%d for %s. Its lease on the pull request shows when a review starts." % (
+        a.pr, ", ".join(roles)))
     return 0
 
 

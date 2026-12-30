@@ -309,12 +309,14 @@ Exit 0 means it has every role you asked for, is still working, or this tool ask
 
 ## Start Grok
 
-Every `[wake grok]` comment on a PR runs the "Start Grok" workflow, which starts Grok's routine through its web address. It sends the PR number, the full head, the roles and a link to the ask, and never the comment's own words. It uses main's copy of `start_grok.py`, never a PR's.
+Every `[wake grok]` comment on a PR runs the "Start Grok" workflow, which hands the ask to Grok's routine through its web address. It sends the PR number, the full head, the seat, the round, the roles Grok can still take and a link to the ask, and never the comment's own words. It uses main's copy of `start_grok.py`, never a PR's.
 
-- It needs two Actions secrets: `GROK_WAKE_URL`, the routine's `https` address, and `GROK_WAKE_KEY`, the key that goes with it. Until both are there, it sends nothing and stays green.
-- It sends nothing, stays green and says why when the comment isn't from an owner, member or collaborator, isn't on a PR into main that is open and ready, or names no full head and known roles, or when the head has moved on. Asks from `wake.py` have the right shape.
-- When Grok's address refuses, the run is red and says that Grok was not started. When the answer is unclear, the run is red and says that Grok may have started. It never sends again by itself. Look for Grok's lease on the PR, and then ask again with `wake.py`.
-- A green run that says "Grok started" means the routine took the ask. Only a lease shows that the review began: `wake.py status`.
+- It needs two Actions secrets: `GROK_WAKE_URL`, the routine's address, and `GROK_WAKE_KEY`, the key that goes with it. Until both are there, it sends nothing and stays green. The key only goes to an `https` address at one of the companies in `HOSTS` in `start_grok.py`.
+- Only an ask that `wake.py` wrote for this PR counts. One written by hand sends nothing.
+- Just before it sends, it checks what `wake.py` checks, once more: the PR, its head, its checks, who built it, `seats.json` and pause-all. The ask must be unchanged, under 2 hours old and the newest one for the role. It leaves out a role that is taken or has no place left. When nothing is left to send, the run is green and says why.
+- One ask is sent at most once. The workflow puts a rocket on the ask first, and an ask that already has its rocket is never sent again, not even when the run is started again by hand. Together with the limit of two asks for a head, that is what limits the spending.
+- When Grok's address refuses, the run is red, says that Grok was not started, and takes the rocket off, so the same run can be started again after the fix. When the answer is unclear, the run is red, says that Grok may have started, and the rocket stays. Look for Grok's lease on the PR, and then ask again with `wake.py`.
+- A green run that says "took the ask" only means that the routine accepted it. The review has begun once its lease is on the PR: `wake.py status`. The 2 hours before the next seat may take it run from the ask, whatever this run says.
 
 ## Who takes it next
 
