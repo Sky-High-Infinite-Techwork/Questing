@@ -146,14 +146,17 @@ Finished result: the app can ask for a card hold, send a login code, send an ema
 
 ### map-and-search
 
-Branch: section/map-and-search. Risky: no. Blocked by: posting.
+Branch: section/map-and-search. Risky: no. Blocked by: posting, except M0 and M2's first two pull requests, which don't wait for it. Accounts A19 (#506) must be on main before the section goes to main. No release without M5 and M6, and the signed-off version of M6 (#577).
 
 Finished result: a worker can find open quests on the map, in the list, and by search.
 
-- M0. Map tiles: build the area file, host it, and the map style for each theme. Owns: server/maps/.
-- M1. Server: search and map query. Owns: server/src/search/.
-- M2. Map view. Owns: app/screens/map/map/.
-- M3. List view and search. Owns: app/screens/map/list/.
+- M0. Map tiles: build the area file, host it, and the two map styles, light and dark. Its first pull request is risky (workflows) and goes straight into main. The rest go into the section branch and change no workflow. Blocked by: nothing. Owns: server/maps/, server/app/map/, .github/workflows/map-area.yml.
+- M1. Server: search, map query and saved quests. Two contract changes first, each merged into main on its own: 1 for the search and map query, 2 for saved quests. M3, M5 and M2's later pull requests also wait for the first, and M4 for the second. Owns: server/src/search/.
+- M2. Map view, its filters, and the top shared with the list. Its first two pull requests prove the map library on both simulated phones, and nothing else is built on it before both pass. The first waits only for the section branch, the second for M0's route and styles. Owns: app/screens/map/canvas/, app/screens/map/map/, and the files right in app/screens/map/.
+- M3. List view and search. Blocked by: M2's third pull request, which makes the shared top. Owns: app/screens/map/list/.
+- M4 (#574). Saved jobs: the bookmark on Quest details, the Saved page, and its row on Quests. Blocked by: M1's saved actions, and A19 to open in the real app. Owns: app/screens/map/saved/.
+- M5 (#575). Jobs near you on Home. If A8 is late, it follows on a second trip of the section branch. Blocked by: A8 and A19. Owns: app/screens/map/near/.
+- M6 (#576). Put a job's pin on the map, in the place sheet of posting's form. Exact version waiting for sign-off. Blocked by: M2's first two pull requests, and P2. Owns: app/screens/map/pin/.
 
 ### hiring
 
@@ -276,4 +279,4 @@ Finished result: paid jobs hold, capture, and pay out through the real payment p
 
 - S3. Real payment provider behind the payments interface, including instant payouts. Owns: server/src/services/payments/live/.
 - S4. Real texts, email, push and storage behind their interfaces. Owns: server/src/services/live/.
-- S5. Hosting setup notes and deploy checks. Owns: server/deploy/.
+- S5. Hosting setup notes and deploy checks. Also the workflow that publishes the map file or goes back to the last one, after a reviewed change to PRE-BUILD.md section 15. Owns: server/deploy/, and that publishing workflow.
