@@ -404,6 +404,13 @@ class WholeRunTests(unittest.TestCase):
         self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
         self.assertIn("Add --final", out)
 
+    def test_a_lesson_about_a_closed_area_stops_before_anything_is_asked(self):
+        fake, model = PullRequest("claude"), Model(*full_review())
+        code, _, out = self.run_tool(fake, model, moved=["metrics/lessons/2026-12-30-605-edge.md"],
+                                     line="new file mode 100644\n@@ -0,0 +1 @@\n+- | what: login requires 6 digits")
+        self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
+        self.assertIn("touches sign-in (a changed line in metrics/lessons/2026-12-30-605-edge.md)", out)
+
     def test_openrouter_alone_is_not_two_checkers(self):
         code, gate, out = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
         self.assertEqual((code, gate), (0, 1))
@@ -792,17 +799,49 @@ class LimitTests(unittest.TestCase):
     def test_ordinary_work_still_gets_its_backup_check(self):
         files = ["app/look/sun.ts", "app/theme/colors.test.ts", "app/screens/map/list/list.tsx", "app/offline/refresh.ts",
                  "server/maps/build.ts", "shared/actions/maps.ts", "shared/job-suggestions.ts", "tools/stage-metrics/bench.py",
-                 "tests/journeys/offline-maps/roads.phone.ts", "LESSONS.md", "metrics/lessons/2026-12-30-short-name.md"]
+                 "tests/journeys/offline-maps/roads.phone.ts", "LESSONS.md", "metrics/lessons/2026-12-30-605-short-name.md"]
         names = ["Section offline-maps: saved roads", "section/offline-maps", "main", "offline-maps O1: Download this area"]
         self.assertIsNone(limits.refusal(files, names))
         ordinary = '+  who: "signed_in", pay: pay.nullable(), // a double tap is safe\n+ idVerifiedOnly: false, status: "dispute"\n+Blocked by: Foundation.'
         self.assertIsNone(limits.code_refusal({"server/src/posting/post.ts": ordinary + "\n isIdVerified is not a changed line"}))
 
     def test_only_a_lesson_file_is_allowed_beside_the_lessons(self):
-        for path in ("metrics/speed-baseline.json", "metrics/lessons/run.py", "metrics/lessons/more/2026-12-30-short-name.md",
-                     "metrics/lessons/2026-12-30-short-name.md.py", "app/metrics/lessons/2026-12-30-short-name.md"):
+        for path in ("metrics/speed-baseline.json", "metrics/lessons/run.py", "metrics/lessons/more/2026-12-30-605-short-name.md",
+                     "metrics/lessons/2026-12-30-605-short-name.md.py", "app/metrics/lessons/2026-12-30-605-short-name.md",
+                     "metrics/lessons/2026-12-30-short-name.md", "metrics/lessons/README.md"):
             with self.subTest(path):
                 self.assertIn("never go to OpenRouter", limits.refusal(["LESSONS.md", path], ["Change"]))
+
+    def lesson(self, *lines, head="new file mode 100644\nindex 0000000..1234567"):
+        return "diff --git a/x b/x\n%s\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n%s\n" % (head, "\n".join(lines))
+
+    def test_a_lesson_is_read_whatever_its_file_is_called(self):
+        fine = "- 2026-12-30 | what: a tab jumped | why: a guess | root cause: no test | role: builder | again: 2026-12-29-605-tab-jumped-too"
+        good, path = {"metrics/lessons/2026-12-30-605-a.md": self.lesson("+" + fine)}, "metrics/lessons/2026-12-30-605-edge.md"
+        self.assertIsNone(limits.lesson_refusal(dict(good, **{path: self.lesson("+" + fine, "-" + fine), "app/look/sun.ts": "+login"})))
+        for area, words in {"sign-in": ("login requires 6 digits", "a session ended"), "payments": ("pay must be positive", "a refund"),
+                            "safety features": ("trip sharing must stop immediately",), "the ID check": ("the ID check passed",)}.items():
+            for where in (path, "LESSONS.md"):
+                for sign in "+-":
+                    with self.subTest(sign + words[0], where=where):
+                        for text in words:
+                            self.assertIn("touches %s (a changed line in %s)" % (area, where),
+                                          limits.lesson_refusal(dict(good, **{where: self.lesson(sign + "- | what: " + text)})))
+        for text in ("API_KEY=abc", "the key: abc", "a.person@example.com", "call (307) 555-0120", "call 307 555 0120", "at 12 Main Street",
+                     "see https://example.com", "Zx81kQ02mN55pL77vB13", "code 123456", "l\u043egin", "a\u2028b", "a\rb", "a\x0bb"):
+            with self.subTest(text):
+                why = limits.lesson_refusal(dict(good, **{path: self.lesson("+- | what: " + text)}))
+                self.assertIn("may hold something private", why)
+                self.assertNotIn(text, why)
+
+    def test_a_lesson_that_is_not_a_plain_file_is_refused(self):
+        path = "metrics/lessons/2026-12-30-605-edge.md"
+        for head in ("new file mode 120000\nindex 0000000..1234567", "index 0000000..1234567 120000", "new file mode 160000\nindex 0..1",
+                     "old mode 100644\nnew mode 100755\nindex 1..2", "deleted file mode 120000\nindex 1..0"):
+            with self.subTest(head):
+                self.assertIn("not a plain text file", limits.lesson_refusal({path: self.lesson("+words", head=head)}))
+        self.assertIsNone(limits.lesson_refusal({path: self.lesson("+words", head="index 1..2 100644")}))
+        self.assertIn("not a plain text file", limits.lesson_refusal({path: "diff --git a/x b/x\nnew file mode 100644\nindex 0..1\n"}))
 
     def test_descriptions_get_every_word_that_titles_and_lines_get(self):
         for area, lines in {"sign-in": ["Keep people logged in", "How people sign in", "An OTP by text", "the login page"],
@@ -818,6 +857,11 @@ class LimitTests(unittest.TestCase):
                 "\nA poster can add photos.\nhttps://claude.ai/code/session_01ab"
         self.assertIsNone(limits.text_refusal({"its description": plain, "job #7": None}))
         self.assertIn("sign-in", limits.text_refusal({"its description": "<!-- changes the login page -->"}))
+
+    def test_an_odd_line_break_hides_nothing(self):
+        for odd in "\r\x0b\x0c\x85\u2028":
+            with self.subTest(repr(odd)):
+                self.assertIn("touches payments", limits.code_refusal({"a.ts": "+one%srefundPoster()" % odd}))
 
     def test_changed_lines_name_their_area(self):
         for area, lines in {"the ID check": ['"id_not_verified",', "await isIdVerified(person)", "services.identity.openPage()", "needsBackgroundCheck(kind)"],
@@ -942,6 +986,27 @@ class BoxTests(unittest.TestCase):
             self.assertIn("Not taken", work.submit("critic", "pass", "ok", "", []))
             self.assertIn("+text of %r" % name, work.read_diff(name, 1))
         self.assertIn("Taken", work.submit("critic", "pass", "ok", "", []))
+
+    def test_a_real_lesson_change_is_screened_as_git_writes_it(self):
+        fine, path = "- 2026-12-30 | what: a tab jumped | why: a guess | root cause: no test | role: builder\n", "metrics/lessons/2026-12-30-605-edge.md"
+        for before, after, why in ((fine, fine.replace("a guess", "no guess"), None), (fine, fine + "login requires 6 digits\n", "touches sign-in"),
+                                   (fine + "pay must be positive\n", fine, "touches payments"),
+                                   (fine, fine + "API_KEY=abc\n", "may hold something private")):
+            box, versions = self.git_box({path: before}, {path: after, "metrics/lessons/2026-12-30-606-fine.md": fine})
+            with self.subTest(after):
+                diffs = box.changes(*versions)[0]
+                if why:
+                    with self.assertRaisesRegex(tool.Stopped, why):
+                        tool.check_allowed(diffs, ["Change"], {}, diffs)
+                else:
+                    tool.check_allowed(diffs, ["Change"], {}, diffs)
+        box, versions = self.git_box({path: fine}, {"metrics/lessons/2026-12-30-606-fine.md": fine})
+        os.symlink("edge.md", os.path.join(box.repo, "metrics/lessons/2026-12-30-607-link.md"))
+        box._git("add", "-A")
+        box._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "link")
+        diffs = box.changes(versions[1], "HEAD")[0]
+        with self.assertRaisesRegex(tool.Stopped, "not a plain text file"):
+            tool.check_allowed(diffs, ["Change"], {}, diffs)
 
     def test_characters_a_reader_would_not_see_are_shown(self):
         for code in (0, 0x0d, 0x1b, 0x7f, 0xa0, 0xad, 0x34f, 0x2800, 0x3000, 0x61c, 0x180e, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x3164, 0xfe0f, 0xfeff,

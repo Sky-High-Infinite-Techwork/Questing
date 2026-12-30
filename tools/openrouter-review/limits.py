@@ -51,7 +51,16 @@ LOOK_PIECES = r"app/ui/(announce\.ts|(arrive|distance|toast)(\.test)?\.tsx|(butt
 ORDINARY = re.compile(
     LOOK_PIECES + r"|app/(look|theme|offline)/.+|app/screens/(map|offline)/.+|server/maps/.+|"
     r"shared/actions/maps(\.test)?\.ts|shared/(job-suggestions|service-area)(\.test)?\.ts|"
-    r"(tests/journeys|\.maestro)/offline-maps/.+|tools/stage-metrics/.+|LESSONS\.md|metrics/lessons/[a-z0-9-]+\.md")
+    r"(tests/journeys|\.maestro)/offline-maps/.+|tools/stage-metrics/.+|LESSONS\.md|metrics/lessons/\d{4}-\d\d-\d\d-\d+-[a-z0-9-]+\.md")
+
+# A lesson can be about any part of the app, whatever its file is called, so its words are read too.
+LESSON = re.compile(r"LESSONS\.md|metrics/lessons/.+")
+# What looks private in a lesson: an address, a link, a phone number, a set value, a long code, or a character that can hide a word.
+# The name of another lesson file is long too, but fine.
+PRIVATE = re.compile(
+    r"@|://|\+?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}(?!\d)|\d{6}|(?i:key|secret|token|passw(or)?d|pwd|credentials?)[\"'`]?\s*[:=]|"
+    r"(?<![\w+/=-])(?!\d{4}-\d\d-\d\d-\d+-[a-z-]+(?![\w+/=-]))(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])[\w+/=-]{20,}|[^\t -~]|"
+    r"(?i:\d+ [\w. ]{1,30}\b(street|st|road|rd|lane|ln|avenue|ave|drive|dr|highway|hwy|way|court|ct)\b)")
 
 
 def area_of(text, areas=AREAS):
@@ -63,10 +72,32 @@ def area_of(text, areas=AREAS):
 def code_refusal(diffs):
     """Why the changed lines may not go to an outside model, or None. diffs is {path: its diff}."""
     for path, diff in sorted(diffs.items()):
-        for line in diff.splitlines():
+        for line in diff.split("\n"):  # only a real new line, or an odd break could hide the rest of a changed line
             area = area_of(line, CODE) if line[:1] in ("+", "-") else None
             if area:
                 return "this pull request touches %s (a changed line in %s). %s. %s" % (area, path, RULE, WHO)
+    return None
+
+
+def lesson_refusal(diffs):
+    """Why the changed lessons may not go to an outside model, or None. diffs is {path: its diff}, as git wrote it.
+
+    Lessons are plain words, so they get every word that a description gets. One that can't be read as plain text is refused.
+    """
+    for path, diff in sorted(diffs.items()):
+        if not LESSON.fullmatch(path):
+            continue
+        head, cut, body = diff.partition("\n@@ ")
+        if not cut or re.search(r"(?m)^(new|old|deleted)( file)? mode (?!100644$)|^index \S+ (?!100644$)", head):
+            return "%s is not a plain text file. %s. %s" % (path, RULE, WHO)
+        for line in body.split("\n")[1:]:
+            if line[:1] not in ("+", "-"):
+                continue
+            area = area_of(line, AREAS + CODE)
+            if area:
+                return "this pull request touches %s (a changed line in %s). %s. %s" % (area, path, RULE, WHO)
+            if PRIVATE.search(line):  # the line itself is not repeated here
+                return "a changed line in %s may hold something private, so read it before anyone else does. %s" % (path, WHO)
     return None
 
 

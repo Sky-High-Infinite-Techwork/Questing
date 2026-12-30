@@ -397,7 +397,8 @@ def outside_check_exists(comments, sha, roles):
 
 def check_allowed(paths, names, texts, diffs=None):
     """Sign-in, payments, the ID check and safety features never go to an outside model."""
-    why = limits.refusal(paths, names) or limits.text_refusal(texts) or limits.code_refusal(diffs or {})
+    why = limits.refusal(paths, names) or limits.text_refusal(texts) or limits.code_refusal(diffs or {}) or \
+        limits.lesson_refusal(diffs or {})
     if why:
         raise Stopped(why)
 
