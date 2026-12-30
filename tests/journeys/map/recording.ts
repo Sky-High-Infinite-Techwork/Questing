@@ -168,6 +168,8 @@ export interface FilmReport {
   /** Half of the tips, and 99 of 100, were at least this close. */
   readonly halfWithin: number;
   readonly mostWithin: number;
+  /** Each picture with a tip off its dot: when, how many dots and tips it shows, how many are off. */
+  readonly bad: readonly string[];
 }
 
 /** Looks at the part of a film in which the bar at the top says the map is moving. */
@@ -175,6 +177,7 @@ export async function readFilm(file: string, points: number): Promise<FilmReport
   let last: Frame | undefined;
   let [firstAt, lastAt, newAt, pictures, longestStop] = [-1, 0, 0, 0, 0];
   const distances: number[] = [];
+  const bad: string[] = [];
   await readFrames(file, points, (frame, seconds) => {
     if (colorAt(frame, 10, 20 * SCALE) !== "moving") return;
     if (firstAt < 0) firstAt = seconds;
@@ -185,7 +188,12 @@ export async function readFilm(file: string, points: number): Promise<FilmReport
     newAt = seconds;
     lastAt = seconds;
     last = frame;
-    distances.push(...tipDistances(frame));
+    const found = tipDistances(frame);
+    distances.push(...found);
+    const off = found.filter((distance) => distance > 6).length;
+    if (off === 0) return;
+    const dots = patches(frame, "dot").length;
+    bad.push(`${seconds.toFixed(3)} s: ${[dots, found.length, off].join(" ")}`);
   });
   const sorted = distances.sort((one, other) => one - other);
   const at = (share: number) => sorted[Math.floor((sorted.length - 1) * share)] ?? 0;
@@ -198,5 +206,12 @@ export async function readFilm(file: string, points: number): Promise<FilmReport
     farthest: at(1),
     halfWithin: at(0.5),
     mostWithin: at(0.99),
+    bad,
   };
+}
+
+/** Saves the picture a film shows at a time as a PNG. */
+export function savePicture(film: string, seconds: number, file: string): void {
+  const words = ["-v", "error", "-y", "-ss", String(seconds), "-i", film, "-frames:v", "1", file];
+  execFileSync("ffmpeg", words);
 }

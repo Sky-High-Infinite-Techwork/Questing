@@ -1,5 +1,5 @@
-// Puts two fingers on the iPhone's screen. Maestro has one finger only. It spreads them, turns them, and
-// slides them up together, on whatever app is named in APP_ID.
+// Puts two fingers on the iPhone's screen. Maestro has one finger only. It spreads them, turns them,
+// slides them up together and spreads them again, on whatever app is named in APP_ID.
 #import <XCTest/XCTest.h>
 
 // Xcode's own names for this, which it doesn't publish. Appium's WebDriverAgent uses the same ones.
@@ -49,6 +49,8 @@
   [self move:@"slide" where:^(int finger, double part) {
     return CGPointMake(middle.x + (finger == 0 ? -60 : 60), middle.y + 100 - 200 * part);
   }];
+  // A phone can miss the first thing that touches it, so it spreads them once more.
+  [self move:@"spread again" where:^(int finger, double part) { return around(finger, 40 + 120 * part, 0); }];
 }
 
 @end

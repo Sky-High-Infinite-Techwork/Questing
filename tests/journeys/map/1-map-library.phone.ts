@@ -9,7 +9,15 @@ import type { PhoneJourney } from "../phone-journey.ts";
 import { relayPort } from "../relay.ts";
 import { waitUntil } from "../wait.ts";
 import { startProofServer } from "./proof-server.ts";
-import { type Frame, patches, readFilm, readFrames, SCALE, tipDistances } from "./recording.ts";
+import {
+  type Frame,
+  patches,
+  readFilm,
+  readFrames,
+  savePicture,
+  SCALE,
+  tipDistances,
+} from "./recording.ts";
 
 const afton = { lat: 42.725, lng: -110.932, zoom: 13 };
 /** One point of the screen at zoom 13, in degrees. The library's maps are 512 points wide at zoom 0. */
@@ -123,6 +131,12 @@ export const journey: PhoneJourney = async (phone) => {
         const report = phone.frameReport();
         await stop();
         const film = await readFilm(inProof(`moves-${kind}.mp4`), points);
+        for (const [number, line] of film.bad.slice(0, 3).entries())
+          savePicture(
+            inProof(`moves-${kind}.mp4`),
+            Number.parseFloat(line) - 0.005,
+            inProof(`bad-${kind}-${String(number)}.png`),
+          );
         const frames = /Total frames rendered: \d+/.exec(report)?.[0];
         const slowest = /90th percentile: \d+ms/.exec(report)?.[0];
         const still = tipDistances(await picture(`after-${kind}`));

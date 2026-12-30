@@ -34,6 +34,8 @@ export function DrawnPins({
             geometry: { type: "Point", coordinates: [lng, lat] },
           })),
         }}
+        // A pin is 44 points wide by itself. The library's own 22 around a finger would reach the pins beside it.
+        hitbox={{ top: 1, right: 1, bottom: 1, left: 1 }}
         onPress={({ nativeEvent }) => {
           const name: unknown = nativeEvent.features[0]?.properties?.["name"];
           if (typeof name === "string") onOpen(name);

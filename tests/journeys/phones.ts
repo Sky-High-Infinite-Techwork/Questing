@@ -108,6 +108,8 @@ export function twoFingersOnAndroid(devices: string): string {
     return [side * 0.25 * Math.cos(angle), side * 0.25 * Math.sin(angle)];
   });
   move((side, part) => [side * 0.15, 0.25 - 0.5 * part]);
+  // A phone can miss the first thing that touches it, so it spreads them once more.
+  move((side, part) => [side * (0.08 + 0.34 * part), 0]);
   return `${lines.join("\n")}\n`;
 }
 
