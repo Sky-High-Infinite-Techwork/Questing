@@ -1,0 +1,1 @@
+- 2026-12-30 | what: the app crashed on Android when the map was asked where it is looking before it had started | why: the iPhone answers that early call and Android doesn't | root cause: a call to a native view was made without waiting for its own "ready" signal, and it was tried on one phone first | role: builder
