@@ -719,7 +719,7 @@ def ask_mark(state, checks):
 
 
 def ask_is_there(repo, number, sha, seat, before, token):
-    """True when a new ask to this seat is on the pull request, or when that can't be read.
+    """True when a new ask to this seat is on the pull request, False when it isn't, None when that can't be read.
 
     An ask can be refused halfway, with its comment posted and its label not. It counts as sent, so no second seat is
     asked for the same place. If the seat does not start, the 5-minute rule moves the job on.
@@ -728,11 +728,15 @@ def ask_is_there(repo, number, sha, seat, before, token):
         comments = pr.list_comments(repo, number, token)
         return any(c.get("id") not in before for c in wake.tool_asks(comments, seat, sha))
     except UNREADABLE:
-        return True
+        return None
 
 
 def send_ask(repo, number, state, action, status, token):
-    """Ask the first seat that can be asked. True when an ask went out, or may have."""
+    """Ask the first seat that can be asked. Returns two answers: an ask went out or may have, and more may be asked.
+
+    Only a refusal about one seat moves on to the next seat. When something could not be read, nobody else is asked for
+    this pull request on this run: what is unread may say who built it. The next run reads it all again.
+    """
     before = {c.get("id") for c in state["comments"]}
     tried = set(action["skip"])
     seat = action["to"]
@@ -743,15 +747,20 @@ def send_ask(repo, number, state, action, status, token):
                                   repo=repo, dry_run=False, wait=False)
         try:
             wake.do_send(args, token)
-            return True
+            return True, True
         except UNREADABLE as err:
+            this_seat_only = isinstance(err, wake.SeatRefused)
             print("PR #%s, seat %s was not asked: %s. See why with: wake.py send --dry-run"
                   % (number, seat, why_refused(err)))
-        if ask_is_there(repo, number, state["sha"], seat, before, token):
+        there = ask_is_there(repo, number, state["sha"], seat, before, token)
+        if there is not False:
             print("The ask to %s on PR #%s may be out, so no other seat is asked now." % (seat, number))
-            return True
+            return True, this_seat_only and there is True
+        if not this_seat_only:
+            print("PR #%s: nobody else is asked on this run." % number)
+            return False, False
         seat = next_seat(state["body"], status, skip=tuple(tried), who=state["who"])
-    return False
+    return False, True
 
 
 def ask_for_reviews(repo, pull, now, status, waits, token):
@@ -799,11 +808,14 @@ def ask_for_reviews(repo, pull, now, status, waits, token):
         return 0
     asked = 0
     for action in to_do():
-        if send_ask(repo, number, state, action, status, token):
+        out, more = send_ask(repo, number, state, action, status, token)
+        if out:
             asked += 1
             waits.sent(ask_key(number, action))
         else:
             waits.refused(ask_key(number, action), mark)
+        if not more:
+            break
     if asked:
         waits.sent(look)
     else:

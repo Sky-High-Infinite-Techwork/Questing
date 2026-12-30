@@ -1,0 +1,1 @@
+- 2026-12-30 | what: an odd answer from GitHub about the pause switch read as "not paused" | why: the check dropped every entry it did not understand, and nothing left meant not paused; its test broke all other replies too, so it passed for the wrong reason | root cause: a safety check looked for proof of a pause instead of proof of no pause | role: builder

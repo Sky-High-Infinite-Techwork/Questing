@@ -153,6 +153,29 @@ class SendTests(unittest.TestCase):
         board.changes = []
         self.refused(board, "was already asked", **more)
 
+    def test_only_a_refusal_about_the_seat_says_another_seat_may_be_asked(self):
+        """The dispatcher moves on to the next seat for these only. All others end the asks for that pull request."""
+        class Odd(Board):
+            def __call__(self, method, path, token, body=None):
+                return {} if "labels=pause-all" in path else super().__call__(method, path, token, body)
+
+        for seat_only, board in ((True, Board([result("dot")])), (True, Board([lease("dot")])),
+                                 (True, Board([ask(5)], labels=["wake:dot"])),
+                                 (False, Board(paused=[9])), (False, Odd()), (False, Board(draft=True)),
+                                 (False, Board(state="closed"))):
+            seen = []
+
+            def spy(args, token, real=wake.do_send):
+                try:
+                    return real(args, token)
+                except wake.pr.Refused as err:
+                    seen.append(isinstance(err, wake.SeatRefused))
+                    raise
+
+            with self.subTest(seat_only=seat_only, board=type(board).__name__), mock.patch.object(wake, "do_send", spy):
+                self.assertNotEqual(send(board)[0], 0)
+                self.assertEqual((seen, board.changes), ([seat_only], []))
+
     def test_dot_gets_the_label_first_then_a_complete_ask(self):
         board = Board()
         self.assertEqual(send(board)[0], 0)

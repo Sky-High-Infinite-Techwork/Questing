@@ -890,7 +890,7 @@ class MainTests(unittest.TestCase):
 
     def refuse(self, args, token):
         self.sent.append(args)
-        raise dispatch.pr.Refused("not now")
+        raise dispatch.wake.SeatRefused("not now")
 
     def test_a_refused_ask_waits_longer_each_time_and_a_change_ends_the_wait(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1061,12 +1061,30 @@ class MainTests(unittest.TestCase):
         self.assertEqual([number for kind, number, _ in self.fake.writes if kind == "COMMENT"], [12])
 
     def test_an_odd_answer_about_pause_all_counts_as_paused(self):
-        self.fake.pulls = [self.pull()]
+        """Everything else is healthy, so an empty list lets the ask and the notice out. Only that may."""
+        self.stuck()
+        self.real_ask()
         dispatch.pr.pause_all_issues = self.old_pause
-        with mock.patch.object(self.fake, "paused", [1]), mock.patch.object(
-                self.fake, "answer", lambda method, path, body: ["words"] if "pause-all" in path else {}):
-            self.assertEqual(dispatch.main([]), 0)
-        self.assertEqual(self.sent, [])
+        real = self.fake.answer
+        odd = ([{}], {}, None, "words", ["words"], [None], [{"number": None}], [{"number": 0}, {}], [{"number": "1"}],
+               {"message": "words"}, [{"number": 1}])
+        for later in (False, True):  # odd at the start of the run, or only once the ask is being sent
+            for answer in odd + ([],):
+                with self.subTest(answer=answer, later=later):
+                    self.fake.writes, looks = [], []
+
+                    def reply(method, path, body):
+                        if "pause-all" not in path:
+                            return real(method, path, body)
+                        looks.append(path)
+                        return [] if later and len(looks) == 1 else answer
+
+                    comments = copy.deepcopy(self.fake.comments)
+                    with mock.patch.object(self.fake, "answer", reply):
+                        self.assertEqual(dispatch.main([]), 0)
+                    self.fake.comments = comments
+                    self.assertEqual({w[1] for w in self.fake.writes if w[0] == "COMMENT"}, set() if answer != [] else {12, 28})
+                    self.assertEqual(bool(self.fake.writes), answer == [])
 
     def test_the_answer_is_read_again_right_before_an_ask(self):
         """The kept answer says ordinary. A person's label makes the job risky, and the ask follows the new answer."""
@@ -1386,6 +1404,70 @@ class MainTests(unittest.TestCase):
             self.assertEqual([a.to for a in self.sent], ["duet"])
         finally:
             dispatch.decide = old
+
+    def test_a_read_that_goes_wrong_during_an_ask_ends_the_asks_for_that_pull_request_only(self):
+        """The job reads fine at first and not inside the send. Nobody is asked for 28, and 29 still gets its ask."""
+        self.real_ask()
+        self.fake.pulls.append(dict(self.fake.pulls[0], number=29))
+        self.fake.comments[29], self.fake.history[29] = [], self.fake.history[28]
+        old = dispatch.read_status
+        self.addCleanup(setattr, dispatch, "read_status", old)
+        dispatch.read_status = lambda token: UNDER
+        real, before = self.fake.answer, copy.deepcopy(self.fake.comments)
+        real_send, sending = dispatch.wake.do_send, []
+
+        def send(args, token):
+            sending.append(args.pr)
+            try:
+                return real_send(args, token)
+            finally:
+                sending.append(None)
+
+        dispatch.wake.do_send = send
+        for odd in ("words", None, [], 3, dispatch.pr.Refused("read failed"), dispatch.pr.Refused("gone", status=502)):
+            with self.subTest(odd=odd):
+                self.fake.comments, self.fake.writes = copy.deepcopy(before), []
+                sending.clear()
+
+                def reply(method, path, body):
+                    if path.endswith("/issues/389") and sending and sending[-1] == 28:
+                        if isinstance(odd, Exception):
+                            raise odd
+                        return odd
+                    return real(method, path, body)
+
+                with mock.patch.object(self.fake, "answer", reply):
+                    self.assertEqual(dispatch.main([]), 0)
+                self.assertEqual([n for n in sending if n], [28, 29])
+                self.assertEqual([w[1] for w in self.fake.writes if w[0] == "COMMENT"], [29])
+                self.assertFalse([w for w in self.fake.writes if w[0] != "COMMENT" and "/issues/28/" in w[1]])
+
+    def test_a_read_that_goes_wrong_also_stops_the_other_asks_of_that_run(self):
+        """Two asks are due. The first can't be read, or may be out, so the second waits for the next run."""
+        self.fake.pulls = [self.pull(body="Builder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7")]
+        self.claimed_by("grok", "grok")
+        self.fake.comments[28] = []
+        two = [{"kind": "ask", "to": to, "roles": [role], "round": 1, "why": "final test", "skip": ()}
+               for to, role in (("duet", "critic"), ("dot", "shield"))]
+        for posts, error, asked in ((False, dispatch.pr.Refused("read failed"), ["duet"]),
+                                    (True, TypeError("odd"), ["duet"]),
+                                    (True, dispatch.wake.SeatRefused("no label"), ["duet", "dot"])):
+            with self.subTest(posts=posts, error=error):
+                self.sent.clear()
+                self.fake.comments[28] = []
+
+                def send(args, token):
+                    if posts:
+                        self.really_ask(args, token)
+                    else:
+                        self.sent.append(args)
+                    if args.to == "duet":
+                        raise error
+
+                dispatch.wake.do_send = send
+                with mock.patch.object(dispatch, "decide", lambda *_: two):
+                    dispatch.main([])
+                self.assertEqual([a.to for a in self.sent], asked)
 
     def test_a_lost_connection_ends_the_run_with_a_clear_message(self):
         self.fake.pulls = [self.pull()]

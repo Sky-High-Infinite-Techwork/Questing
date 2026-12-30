@@ -284,6 +284,11 @@ def switched_off(a):
     return None
 
 
+class SeatRefused(pr.Refused):
+    """This seat can't be asked, or GitHub clearly said no to a step of its ask, so another seat may be asked. Any other
+    refusal is about the pull request, or something that could not be read, and then the dispatcher asks nobody else."""
+
+
 def change(what, waits, call, *args):
     """Make one change on GitHub. If it fails, say which one and never claim that nothing happened. waits: who takes the
     review next, for when GitHub said no. Asking again would only be refused again."""
@@ -293,7 +298,7 @@ def change(what, waits, call, *args):
         status = getattr(err, "status", None)
         sure = status is not None and status < 500  # GitHub said no. Anything else may still have gone through.
         reason = "GitHub answered %d" % status if status else "no clear answer from GitHub"
-        raise pr.Refused("%s %s (%s). Steps before it are done. %s" % (
+        raise (SeatRefused if sure else pr.Refused)("%s %s (%s). Steps before it are done. %s" % (
             what, "failed" if sure else "may not have gone through", reason,
             waits if sure else "Run the same command again to finish it."))
 
@@ -397,7 +402,7 @@ def do_send(a, token):
         off = "seat %s may not review risky work, by seats.json" % a.to
     if off:  # before anything is written, a missing label too
         comments, _ = pr.read_comments(a.repo, a.pr, a.sha, token)
-        raise pr.Refused("%s. Nothing was posted. %s" % (
+        raise SeatRefused("%s. Nothing was posted. %s" % (
             off, next_step(a, builders, section, comments, a.sha, pull, (a.to,))))
     seat = argparse.Namespace(repo=a.repo, pr=a.pr, sha=a.sha, seat=seat_to_ask(a.to, builders, section),
                               provider=SEATS[a.to]["provider"])
@@ -418,17 +423,17 @@ def do_send(a, token):
     work = Work(comments, a.to, a.sha)
     again = [work.taken[role] for role in a.roles if role in work.taken]
     if again:
-        raise pr.Refused("seat %s already has this head (%s). Ask only for the roles it has not taken." % (
+        raise SeatRefused("seat %s already has this head (%s). Ask only for the roles it has not taken." % (
             a.to, ", ".join(again)))
     if work.going:
-        raise pr.Refused("seat %s is still working on this head. Wait until its leases end, and at least %d minutes "
-                         "after its last lease or result." % (a.to, START_MINUTES))
+        raise SeatRefused("seat %s is still working on this head. Wait until its leases end, and at least %d minutes "
+                          "after its last lease or result." % (a.to, START_MINUTES))
     asks = Asks(comments, a.to, a.sha, pull, work)
     if asks.waiting:
-        raise pr.Refused("seat %s was already asked to review this head. Do not ask again yet. If it has not started "
-                         "after %d minutes, another seat takes the check. One more ask can go out %d minutes after it "
-                         "answers with only a comment, or %d minutes after the ask."
-                         % (a.to, START_MINUTES, START_MINUTES, LOST_MINUTES))
+        raise SeatRefused("seat %s was already asked to review this head. Do not ask again yet. If it has not started "
+                          "after %d minutes, another seat takes the check. One more ask can go out %d minutes after it "
+                          "answers with only a comment, or %d minutes after the ask."
+                          % (a.to, START_MINUTES, START_MINUTES, LOST_MINUTES))
     waits = next_step(a, builders, section, comments, a.sha, pull, (a.to,))
     label, on = SEATS[a.to]["label"], label_is_on(pull, a.to)
     body = build_ask(a, phones, again_after=asks.at, sign_as=seat.seat)
@@ -437,23 +442,23 @@ def do_send(a, token):
     finish = bool(asks.unlabelled and minutes_since(asks.at) < START_MINUTES
                   and same_ask(asks.unlabelled, body, a.details))
     if asks.count >= MAX_ASKS and not finish:
-        raise pr.Refused("seat %s was already asked %d times to review this head and took nothing. Do not ask again. %s"
-                         % (a.to, asks.count, waits))
+        raise SeatRefused("seat %s was already asked %d times to review this head and took nothing. Do not ask again. %s"
+                          % (a.to, asks.count, waits))
     first_round = asked_round(comments, a.to, a.sha)
     if first_round is not None and a.round != first_round:
-        raise pr.Refused("seat %s was asked for round %d on this head. Use --round %d again. The round only goes up "
-                         "after a new commit." % (a.to, first_round, first_round))
+        raise SeatRefused("seat %s was asked for round %d on this head. Use --round %d again. The round only goes up "
+                          "after a new commit." % (a.to, first_round, first_round))
     if asks.at and not asks.unlabelled and not (a.details or "").strip():
-        raise pr.Refused("seat %s %s the last ask for this head. Add --details with what is different now, or what "
-                         "you know about why it did not start."
-                         % (a.to, "answered with only a comment to" if asks.declined else "never answered"))
+        raise SeatRefused("seat %s %s the last ask for this head. Add --details with what is different now, or what "
+                          "you know about why it did not start."
+                          % (a.to, "answered with only a comment to" if asks.declined else "never answered"))
     for seat.role in a.roles:
         # A risky PR has two places for each role, so one other checker's claim leaves room for this seat.
         # On any other PR one result fills the only place, even after its lease has run out.
         risky = bool(builders[3])
         held, places = pr.review_slots(seat, comments, builders, risky, posting=not risky)
         if len(held) >= places:
-            raise pr.Refused("every %s place on this head is taken (%s)." % (seat.role, ", ".join(
+            raise SeatRefused("every %s place on this head is taken (%s)." % (seat.role, ", ".join(
                 str(l["seat"]) for l in held)))
 
     if deadline is not None:
@@ -538,7 +543,7 @@ def main(argv=None):
     send.add_argument("--from", dest="sender", required=True, help="your seat name")
     send.add_argument("--round", type=round_number, required=True,
                       help="1 for the first head you ask about, then one more for each new head, up to %d. Another ask on "
-                           "the same head keeps its round" % MAX_ROUND)
+                          "the same head keeps its round" % MAX_ROUND)
     send.add_argument("--roles", type=roles_list, default=["critic", "shield", "probe"])
     send.add_argument("--details", help="what changed since the last round, or what to look at")
     send.add_argument("--wait", action="store_true",

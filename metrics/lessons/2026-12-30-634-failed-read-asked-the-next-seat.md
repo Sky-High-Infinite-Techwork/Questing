@@ -1,0 +1,1 @@
+- 2026-12-30 | what: when the job could not be read while an ask was being sent, the dispatcher asked the next AI, though what was unread may say who built it | why: every refusal from the sending tool was handled as "this seat said no" | root cause: one error type stood for two different things, so the caller could not tell a seat's no from a failed read | role: builder

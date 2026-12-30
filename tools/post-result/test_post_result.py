@@ -1811,6 +1811,22 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("pause-all", out)
 
+    def test_an_odd_answer_about_pause_all_never_reads_as_not_paused(self):
+        old = pr.api
+        self.addCleanup(setattr, pr, "api", old)
+        for odd in ([{}], {}, None, "words", ["words"], [None], [{"number": None}], [{"number": True}],
+                    [{"number": "1"}], [{"number": 1}, {}], {"message": "words"}):
+            with self.subTest(odd=odd):
+                pr.api = lambda *_, **__: odd
+                for check in (pr.pause_all_issues, pr.check_pause_all):
+                    with self.assertRaisesRegex(pr.Refused, "Could not check the pause-all kill switch"):
+                        check(pr.DEFAULT_REPO, "t")
+        pr.api = lambda *_, **__: []
+        self.assertEqual(pr.pause_all_issues(pr.DEFAULT_REPO, "t"), [])
+        pr.check_pause_all(pr.DEFAULT_REPO, "t")
+        pr.api = lambda *_, **__: [{"number": 5}]
+        self.assertEqual(pr.pause_all_issues(pr.DEFAULT_REPO, "t"), [5])
+
     def test_risky_paths_include_shared_and_post_result(self):
         cs = [result_comment(1, "critic", HEAD, "claude-3", "claude", "pass"),
               result_comment(2, "shield", HEAD, "claude-3", "claude", "pass"),

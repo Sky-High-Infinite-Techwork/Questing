@@ -1231,7 +1231,11 @@ def pause_all_issues(repo, token):
         items = api("GET", "/repos/%s/issues?labels=pause-all&state=open&per_page=5" % repo, token)
     except Refused as err:
         raise Refused("Could not check the pause-all kill switch (%s). Refusing until it can be checked." % err)
-    return [i.get("number") for i in (items or []) if i.get("number")]
+    # Only a real, empty list means that nothing is paused. An odd answer must not read as one.
+    if not isinstance(items, list) or not all(isinstance(i, dict) and type(i.get("number")) is int for i in items):
+        raise Refused("Could not check the pause-all kill switch (GitHub's answer had an unexpected shape). "
+                      "Refusing until it can be checked.")
+    return [i["number"] for i in items]
 
 
 def check_pause_all(repo, token):
