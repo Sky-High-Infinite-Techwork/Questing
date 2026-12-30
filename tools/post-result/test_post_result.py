@@ -1876,7 +1876,9 @@ class Tests(unittest.TestCase):
         for text, said in (("Verdict: pass", "pass"), ("Verdict: fail", "fail"), ("**Verdict:** Fail", "fail"),
                            ("- verdict: FAILED, see below", "fail"), ("Verdict: **fail**", "fail"), ("### Verdict: \u274c fail", "fail"),
                            ("Verdict: passed", "unclear"), ("**Verdict:** pass", "unclear"), ("Verdict: blocked", "unclear"),
-                           ("Verdict:", "unclear"), ("Verdict: pass/fail", "unclear"), ("no line", None),
+                           ("Verdict:", "unclear"), ("Verdict: pass/fail", "unclear"), ("Verdict: pass or fail", "unclear"),
+                           ("Verdict: pass pending fixes", "unclear"), ("Verdict: PASS", "unclear"), ("Verdict:\npass", "unclear"),
+                           ("Verdict: pass \r\nHead: x", "pass"), ("no line", None),
                            ("Verdict: pass\nNotes: the old one said\nVerdict: fail", "pass"),
                            ("**Verdict:** pass\nVerdict: fail", "unclear")):
             self.assertEqual(pr.read_verdict(text), said, text)
@@ -1889,12 +1891,28 @@ class Tests(unittest.TestCase):
             return run(FakeGitHub(comments=cs + [extra], body=BODY, base=base, checks=self.OK_CHECKS), "gate", "--pr", "24")
         for base in ("main", "section/posting"):
             self.assertIn("fail by gpt", gate("**Verdict:** Failed", base=base)[1])
-            code, out, _ = gate("Verdict: blocked", base=base)
-            self.assertEqual(code, 1)
-            self.assertIn("critic: the result by gpt can't be read", out)
-            self.assertNotIn("the pass by gpt", out, "it is not called a pass")
+            for line in ("Verdict: blocked", "Verdict: pass or fail", "Verdict: pass pending fixes"):
+                code, out, _ = gate(line, base=base)
+                self.assertEqual(code, 1, line)
+                self.assertIn("critic: the result by gpt can't be read", out)
+                self.assertNotIn("the pass by gpt", out, "it is not called a pass")
             self.assertNotIn("can't be read", gate("Verdict: pass", base=base)[1])
         self.assertEqual(gate("Verdict: pass", base="section/posting")[0], 0)
+
+    def test_final_must_be_an_exact_yes(self):
+        body = result_comment(1, "critic", HEAD, "gpt", "gpt", "pass")["body"]
+        self.assertEqual(pr.why_incomplete("critic", body), "")
+        self.assertEqual(pr.why_incomplete("critic", body.replace("Final: yes", "Final: yes or no")), "it is not marked final")
+
+    def test_an_unclear_verdict_never_fills_the_role(self):
+        for line, ok in (("Verdict: pass", 0), ("Verdict: pass or fail", 1), ("Verdict: pass pending fixes", 1),
+                         ("Verdict: pass/fail", 1), ("Verdict: blocked", 1)):
+            cs = [result_comment(n, role, HEAD, "gpt", "gpt", "pass") for role, n in self.ONE_PASS_EACH]
+            cs[0]["body"] = cs[0]["body"].replace("Verdict: pass", line)
+            fake = FakeGitHub(comments=cs, body=BODY, base="main", files=["docs/x.txt"], checks=self.OK_CHECKS)
+            code, out, _ = run(fake, "gate", "--pr", "24")
+            self.assertEqual(code, ok, line + "\n" + out)
+            self.assertEqual("- critic: needs 1 pass, has 0" in out, bool(ok), line)
 
     def test_gate_risky_requires_cross_company_per_role(self):
         body = "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: sonnet\nRisky: yes"

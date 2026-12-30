@@ -823,14 +823,15 @@ def field(body, name):
 
 
 def read_verdict(body):
-    """What a result says: "pass", "fail", "unclear", or None without a verdict line. A pass must be written exactly as the
-    tool writes it. A fail counts however it is written, like **Verdict:** Failed."""
-    m = re.search(r"^[ \t>*_`#+-]*verdict[ \t*_`]*:[\W_]*([a-z]*)", body, re.I | re.M)
+    """What a result says: "pass", "fail", "unclear", or None without a verdict line. Only the first verdict line counts.
+    A pass must be written exactly as the tool writes it, with nothing after it, so "pass or fail" is unclear.
+    A fail counts however it is written, like **Verdict:** Failed."""
+    m = re.search(r"^[ \t>*_`#+-]*verdict[ \t*_`]*:(.*)", body, re.I | re.M)
     if not m:
         return None
-    if m.group(1).lower().startswith("fail"):
+    if re.match(r"[\W_]*fail", m.group(1), re.I):
         return "fail"
-    return "pass" if field(body, "Verdict") == "pass" else "unclear"
+    return "pass" if re.fullmatch(r"Verdict:[ \t]*pass\s*", m.group()) else "unclear"
 
 
 def whole_line(body, name):
@@ -916,7 +917,7 @@ def left_out(role, body):
     result: a fail blocks whatever it says."""
     body = result_text(body)
     lines = {"plan-check": PLAN_LINES, "phone-check": PHONE_LINES,
-             "probe": PROBE_LINES if field(body, "Final") == "yes" else ()}.get(role, ())
+             "probe": PROBE_LINES if whole_line(body, "Final") == "yes" else ()}.get(role, ())
     if read_verdict(body) != "pass":
         return []
     return [name for name in lines if not filled_in(name, body)]
@@ -954,7 +955,7 @@ def why_incomplete(role, body):
         return "it shows no verdict"
     if read_verdict(body) == "unclear":
         return UNCLEAR
-    if role in FINAL_ROLES and read_verdict(body) == "pass" and field(body, "Final") != "yes":
+    if role in FINAL_ROLES and read_verdict(body) == "pass" and whole_line(body, "Final") != "yes":
         return "it is not marked final"
     if role in FINAL_ROLES and read_verdict(body) == "pass":
         weak = not_top_model(field(body, "Provider"), model_line(body))
@@ -993,7 +994,7 @@ def results_for(comments, role, sha):
                           "seat": field(body, "Seat"), "provider": field(body, "Provider"), "verdict": read_verdict(body),
                           "model": known_model(model_line(body), (field(body, "Provider"),)) or field(body, "Model"),
                           "alone": filled_in(ALONE_LINE, body),
-                          "final": (field(body, "Final") or "no") == "yes"})
+                          "final": whole_line(body, "Final") == "yes"})
     return found
 
 
