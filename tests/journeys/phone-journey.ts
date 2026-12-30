@@ -9,6 +9,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
+import { keyboardStory } from "./keyboard-log.ts";
 import { appId, type Phone } from "./phones.ts";
 import { differsBelow, type Pixels, readPng } from "./pixels.ts";
 import type { Relay } from "./relay.ts";
@@ -117,6 +118,9 @@ function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): 
     asked.map(({ method, path }) => `${method} ${path}`),
   );
   // A picture shows what the words can't, like a step that is there but can't be seen.
+  // Only the simulated iPhone's log says what its keyboard did.
+  for (const file of globSync("**/device-simulator.log", { cwd: folder }))
+    print("what the keyboard did", keyboardStory(readFileSync(join(folder, file), "utf8")));
   const picture = globSync("**/*.png", { cwd: folder }).sort().at(-1);
   if (picture === undefined) return;
   try {

@@ -144,6 +144,22 @@ await test("taps that fail without a code print the last picture, made small", a
   assert.match(printed, /Maestro didn't save the screen\./);
 });
 
+await test("taps that fail on the iPhone say what its keyboard did", async () => {
+  const printed = await printedBy(() =>
+    tapsWith(
+      () => `
+        const { dirname, join } = require("node:path");
+        const out = dirname(process.argv[process.argv.indexOf("--output") + 1]);
+        const time = "2026-12-30 01:08:36.510000+0000  localhost QuestingTest[81512]: ";
+        const quiet = Array(100).fill(time + "a later line");
+        const log = [time + "handleKeyboardChange: resignFirstResponder", ...quiet].join("\\n");
+        require("node:fs").writeFileSync(join(out, "device-simulator.log"), log);
+        process.exitCode = 1;`,
+    ),
+  );
+  assert.match(printed, /what the keyboard did\n01:08:36\.510 iOS TOOK THE KEYBOARD AWAY/);
+});
+
 await test("a Maestro that can't start stops the journey, with no timer left behind", async () => {
   const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
   const before = timers();
