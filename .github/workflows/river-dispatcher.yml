@@ -1,0 +1,72 @@
+# Hands out review and full-test jobs. Checks out main only, and never runs pull-request code.
+# Stays off until DISPATCHER_BOT_TOKEN exists. Without it the job logs why and exits cleanly.
+# A team comment on a pull request and a finished check start it, because those can open or fill a review place.
+# The schedule does the time checks (5 minutes, 30 minutes, 2 hours) and picks up everything else. No AI runs here.
+# Every run spends the token's GitHub calls. tools/dispatcher/README.md has the numbers, so read it before adding a trigger.
+name: River dispatcher
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: [Full checks, Soft checks, Phone journeys]
+    types: [completed]
+  push:
+    branches:
+      - main
+    paths:
+      - tools/dispatcher/**
+      - tools/post-result/wake.py
+      - .github/workflows/river-dispatcher.yml
+  schedule:
+    - cron: "*/5 * * * *"
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  checks: read
+
+jobs:
+  dispatch:
+    if: >-
+      github.repository == 'Sky-High-Infinite-Techwork/Questing' &&
+      (github.event_name != 'issue_comment' || (github.event.issue.pull_request &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)))
+    # On the job, not the workflow, so a run that the line above skips never pushes out one that is waiting.
+    concurrency:
+      group: river-dispatcher
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: |
+            tools/dispatcher
+            tools/post-result
+      # When refused asks may be tried again. If it is missing, they are tried on every run.
+      - name: Load the waits
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: dispatcher-state.json
+          key: dispatcher-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: dispatcher-state-
+      - name: Hand out jobs, or say why the dispatcher is off
+        id: dispatch
+        env:
+          DISPATCHER_STATE: dispatcher-state.json
+          DISPATCHER_BOT_TOKEN: ${{ secrets.DISPATCHER_BOT_TOKEN }}
+          # GitHub's own token for this run. Read only, and used only when the token above may not read check results.
+          CHECKS_READ_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python3 tools/dispatcher/dispatch.py
+      # GitHub lets a run that a comment started read the cache but not write it. The next scheduled run writes it then.
+      - name: Keep the waits
+        if: steps.dispatch.outputs.changed == 'true' && github.event_name != 'issue_comment'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: dispatcher-state.json
+          key: dispatcher-state-${{ github.run_id }}-${{ github.run_attempt }}

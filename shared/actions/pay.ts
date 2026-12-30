@@ -22,11 +22,15 @@ export const tipWorker = defineAction({
   failures: ["job_not_done", "job_refunded", "already_tipped", "charge_failed"],
 });
 
-/** Places a new card hold when the old one failed or ran out. No money moves. */
+/**
+ * Places a new card hold when the old one failed or ran out. No money moves. The answer is
+ * "account_paused" only when the new hold would book someone. A job that is already booked gets its
+ * hold, so its worker is paid.
+ */
 export const renewHold = defineAction({
   input: oneQuest,
   output: paymentNow,
-  failures: ["hold_not_needed", "hold_failed"],
+  failures: ["account_paused", "hold_not_needed", "hold_failed"],
 });
 
 const ratedMeasures = {

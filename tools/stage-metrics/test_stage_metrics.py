@@ -108,5 +108,58 @@ class Tests(unittest.TestCase):
         cs = [{"author_association": "OWNER"}, {"author_association": "NONE"}, {"author_association": "COLLABORATOR"}]
         self.assertEqual(len(sm.trusted_only(cs)), 2)
 
+    @staticmethod
+    def check(start, end):
+        day = "2026-12-29T"
+        return {"started_at": day + start + "Z", "completed_at": (day + end + "Z") if end else None}
+
+    def test_ci_times_leaves_out_checks_started_after_the_merge(self):
+        merged = sm.parse_iso("2026-12-29T18:00:00Z")
+        runs = [self.check("03:00:00", "03:06:00"), self.check("18:00:10", "18:20:00")]
+        self.assertEqual(sm.ci_times(runs, merged), (6.0, 0.0))
+
+    def test_ci_times_keeps_the_wait_between_checks_apart(self):
+        merged = sm.parse_iso("2026-12-29T18:00:00Z")
+        runs = [self.check("15:00:00", "15:01:00"), self.check("03:00:00", "03:06:00")]
+        self.assertEqual(sm.ci_times(runs, merged), (7.0, 714.0))
+
+    def test_ci_times_side_by_side_counts_once_and_in_a_row_adds_up(self):
+        runs = [self.check("10:00:00", "11:00:00"), self.check("10:05:00", "10:30:00"),
+                self.check("11:00:00", "11:05:00")]
+        self.assertEqual(sm.ci_times(runs), (65.0, 0.0))
+
+    def test_ci_times_stops_the_clock_at_the_merge_and_skips_unfinished_checks(self):
+        merged = sm.parse_iso("2026-12-29T10:10:00Z")
+        runs = [self.check("10:00:00", "10:30:00"), self.check("10:01:00", None)]
+        self.assertEqual(sm.ci_times(runs, merged), (10.0, 0.0))
+        self.assertEqual(sm.ci_times([self.check("10:01:00", None)], merged), (None, None))
+
+    def test_measure_pr_records_a_slow_phone_run_as_over_budget_without_the_later_jobs(self):
+        runs = [dict(self.check("10:00:00", "11:02:00"), name="phone-journeys-iphone"),
+                dict(self.check("14:00:05", "14:20:00"), name="measure")]
+        def fake_api(method, path, token, body=None):
+            if path.endswith("/pulls/9"):
+                return {"number": 9, "merged_at": "2026-12-29T14:00:00Z", "created_at": "2026-12-29T09:59:00Z",
+                        "head": {"sha": "a" * 40}, "base": {"ref": "main"}, "body": ""}
+            if "/check-runs" in path:
+                return {"check_runs": runs}
+            return []
+        saved = sm.collect_ci_detail, sm.collect_resources, sm.api
+        sm.collect_ci_detail, sm.collect_resources, sm.api = (lambda *a: {}), (lambda *a: {}), fake_api
+        try:
+            row = sm.measure_pr("org/repo", 9, "tok")
+        finally:
+            sm.collect_ci_detail, sm.collect_resources, sm.api = saved
+        self.assertEqual((row["ci_min"], row["ci_idle_min"]), (62.0, 0.0))
+        self.assertEqual([s[1] for s in sm.analyze([row], BASELINE)["over_budget"]], ["ci_min"])
+
+    def test_report_names_slow_prs_that_the_median_hides(self):
+        an = sm.analyze([{"pr": n, "ci_min": m} for n, m in ((1, 6), (2, 62), (3, 7))], BASELINE)
+        want = "(0.47x, n=3) [1 of 3 PRs over budget]"
+        self.assertIn(want, sm.format_report(an))
+        self.assertIn("[1 of 3 PRs over budget]", sm.bottleneck_checklist([], an))
+        self.assertNotIn("PRs over", sm.format_report(sm.analyze([{"pr": 1, "ci_min": 6}], BASELINE)))
+
+
 if __name__ == "__main__":
     unittest.main()

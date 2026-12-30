@@ -3,6 +3,9 @@ import { inboxPassword } from "../../../deploy/test/check-site.ts";
 import { db } from "../database.ts";
 import { makePass, passCookie, passSeconds, tryPassword } from "../door.ts";
 
+/** In characters. Far more than any real password needs, even with every one of them written as %XX. */
+const longestForm = 2000;
+
 export async function POST(request: Request): Promise<Response> {
   const password = inboxPassword(process.env);
   if (!password) return new Response(null, { status: 404 });
@@ -21,10 +24,16 @@ export async function POST(request: Request): Promise<Response> {
   });
 }
 
-async function readPassword(request: Request): Promise<string | undefined> {
-  const form = await request.formData().catch(() => undefined);
-  const typed = form?.get("password");
-  return typeof typed === "string" ? typed : undefined;
+/** Undefined when it is missing or far too long. It stops reading there, so nobody can fill the memory. */
+async function readPassword({ body }: Request): Promise<string | undefined> {
+  if (!body) return undefined;
+  const decoder = new TextDecoder();
+  let form = "";
+  for await (const part of body) {
+    form += decoder.decode(part, { stream: true });
+    if (form.length > longestForm) return undefined;
+  }
+  return new URLSearchParams(form).get("password") ?? undefined;
 }
 
 function goTo(path: string, headers: Record<string, string> = {}): Response {

@@ -178,7 +178,6 @@ const post = (title = "Stack my firewood", key = idOf(50)) =>
           repeats: null,
           tools: [],
           proof: { photos: true, video: false, note: false },
-          idVerifiedOnly: false,
           needsCheck: false,
           materials: "none",
           workerMaterialsAllowed: false,

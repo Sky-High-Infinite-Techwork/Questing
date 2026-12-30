@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -16,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("post_result", os.path.join(HERE, "post_result.py"))
 pr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pr)
+REAL_API = pr.api  # most tests here put a fake in its place
 
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -85,6 +87,7 @@ class FakeGitHub:
         self.checks = checks
         self.phone_runs = [phone_run()]
         self.events, self.other_prs = [], []
+        self.timeline = []  # the PR's own history, read only when GraphQL is refused
         self.parts, self.subs = {}, {}  # merged part PRs by the branch they went into, and sub-issues by their parent
         self.merged_prs = {}  # other PRs by their number. Every issue's history shows them all
         self.part_links = {}  # the jobs GitHub links to a part PR, by its number
@@ -145,18 +148,24 @@ class FakeGitHub:
             if isinstance(subs, Exception):
                 raise subs
             return self.page(subs, path)
+        if method == "GET" and "/issues/24/timeline?" in path:
+            return self.page(self.timeline, path)
         if method == "GET" and re.search(r"/issues/(?!24/)\d+/timeline\?", path):
             return self.page([{"event": "labeled"}] + [{"event": "cross-referenced", "source": {"issue": {
                 "number": n, "body": other["body"], "pull_request": {}, "repository": {"full_name": other["home"]}}}}
                 for n, other in self.merged_prs.items()], path)
         if method == "GET" and path.rsplit("/pulls/", 1)[-1] in map(str, self.merged_prs):
             return self.merged_prs[int(path.rsplit("/", 1)[1])]
+        if method == "GET" and "/pulls/24/commits?" in path:
+            return self.page([{"commit": {"message": m}} for m in getattr(self, "messages", ["Do it"])], path)
         if method == "GET" and "/pulls/" in path:
             return {"head": {"sha": self.head, "ref": self.branch, "label": "a:" + self.branch, "repo": {"id": 1}},
                     "created_at": "2026-12-27T10:00:00Z", "state": self.state, "merged": self.merged,
-                    "body": self.body,
+                    "body": self.body, "title": getattr(self, "title", "A change"),
                     "base": {"ref": self.base, "sha": getattr(self, "base_sha", "b" * 40)},
                     "changed_files": len(self.files), "labels": [{"name": n} for n in self.labels]}
+        if method == "GET" and path.endswith("/commits/" + self.head):  # an ordinary commit, not a merge
+            return {"parents": [{"sha": "e" * 40}]}
         if method == "GET" and "/check-runs" in path:
             return {"total_count": len(self.checks or []), "check_runs": list(self.checks or [])}
         if method == "GET" and "/actions/workflows/phone-journeys.yml/runs?head_sha=%s&event=pull_request&" % self.head in path:
@@ -246,8 +255,11 @@ def with_lease(fake, role, seat, provider):
     return fake
 
 
-def L(role, seat, provider, sha=HEAD):
-    return ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
+def L(role, seat, provider, sha=HEAD, model=None, proof="own"):
+    args = ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
+    if role in pr.FINAL_ROLES:
+        args += ["--model", model or top_model(seat, provider), "--proof", proof]
+    return args
 
 
 def R(role, seat, provider, verdict, sha=HEAD, model=None, final=True):
@@ -264,7 +276,7 @@ class ExplicitGraphQL(FakeGitHub):
         self.response = response
 
     def __call__(self, method, path, token, body=None):
-        if method == "POST" and path == "/graphql":
+        if method == "POST" and path == "/graphql" and self.response is not None:
             return self.response
         return super().__call__(method, path, token, body)
 
@@ -680,12 +692,60 @@ class Tests(unittest.TestCase):
               ("grok", "grok-4.7-high-fast", False), ("human", "gpt-6.3-astra", False),
               ("claude", "claude-opus-5-6", False), ("claude", "fable", False), ("claude", "made-up", False))
 
+    def test_unconfirmed_model_is_refused_before_a_final_lease(self):
+        fake = FakeGitHub()
+        code, _, err = run(fake, "lease", "--pr", "24", "--role", "critic", "--sha", HEAD,
+                           "--seat", "grok", "--provider", "grok")
+        self.assertEqual(code, 1)
+        self.assertIn("unconfirmed model", err)
+        self.assertEqual(fake.posted, [])
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "grok", "grok", model="grok-4"))
+        self.assertEqual(code, 1)
+        self.assertIn("not a model this tool knows", err)
+        self.assertEqual(fake.posted, [])
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "claude-3", "claude", proof="setting"))
+        self.assertEqual(code, 1)
+        self.assertIn("owner's setting counts as proof only for GPT", err)
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "grok", "grok", proof="setting"))
+        self.assertEqual(code, 0, err)
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("probe", "dot", "gpt", proof="setting"))
+        self.assertEqual(code, 0, err)
+        self.assertIn("Proof: setting", fake.posted[0]["body"])
+
+    def test_a_final_lease_takes_no_other_word_as_proof(self):
+        for proof in ("trust me", "yes", "own-ish", ""):
+            with self.assertRaisesRegex(pr.Refused, "needs --proof own"):
+                pr.check_confirmed_model(mock.Mock(role="critic", provider="grok", model="grok-4.7", proof=proof))
+
+    def test_a_fail_into_main_needs_the_confirmed_lease_too(self):
+        """The README and the tool say the same: no --model, no lease, and so no result, not even a fail."""
+        for role in pr.FINAL_ROLES:
+            fake = FakeGitHub()
+            code, _, err = run(fake, "lease", "--pr", "24", "--role", role, "--sha", HEAD, "--seat", "grok", "--provider", "grok")
+            self.assertEqual((code, fake.posted), (1, []))
+            self.assertIn("needs --model", err)
+            self.assertEqual(run(fake, *R(role, "grok", "grok", "fail"))[0], 1)
+            self.assertEqual(run(fake, *L(role, "grok", "grok"))[0], 0)
+            code, _, err = run(fake, *R(role, "grok", "grok", "fail"))
+            self.assertEqual(code, 0, err)
+        with open(os.path.join(os.path.dirname(os.path.abspath(pr.__file__)), "README.md"), encoding="utf-8") as readme:
+            rule = next(line for line in readme if line.startswith("- A fail counts from any model"))
+        self.assertIn("always needs `--model` and `--proof`", rule)
+        self.assertIn("For every other check, take the lease without `--model`", rule)
+        fake = FakeGitHub(base="section/posting")
+        code, _, err = run(fake, "lease", "--pr", "24", "--role", "critic", "--sha", HEAD, "--seat", "grok", "--provider", "grok")
+        self.assertEqual(code, 0, err)
+
     def test_only_a_top_model_can_take_or_post_a_final_check(self):
         for provider, model, good in self.MODELS:
             for role in pr.GATE_ROLES:
                 with self.subTest(provider=provider, model=model, role=role):
                     fake = FakeGitHub()
-                    code, _, err = run(fake, *(L(role, "checker-1", provider) + ["--model", model]))
+                    code, _, err = run(fake, *L(role, "checker-1", provider, model=model))
                     self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
                     known = pr.known_model(model, (provider,))
                     if not good:
@@ -1364,7 +1424,7 @@ class Tests(unittest.TestCase):
                   for i, (role, seat) in enumerate((r, s) for r in pr.GATE_ROLES for s in ("duet", "claude-3"))]
         return ExplicitGraphQL(graphql_response(closing=[12], timeline=[mention]), comments=passes,
                                body="Fixes #12\n%s\nBuilder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: yes" % body_ref,
-                               issues={12: {"labels": ["orch:dot"]}, 13: {"labels": ["orch:duet"]}},
+                               issues={12: {"labels": ["orch:dot"]}, 13: {"labels": ["orch:duet"], "state": "open"}},
                                issue_comments={12: [{"id": 1, "body": claim % ("dot", "gpt", "gpt-6"), "author_association": "OWNER"}],
                                                13: [{"id": 2, "body": claim % ("duet", "claude", "claude-opus-5-6"), "author_association": "OWNER"},
                                                     {"id": 3, "body": note, "author_association": "OWNER"}]})
@@ -1392,10 +1452,92 @@ class Tests(unittest.TestCase):
                      "Next step: merge #24 first.", "Branch or PR:\n#24", "Branch or PR: y, not open yet. See #24."):
             self.check_mention(note, 1)
 
+    def test_job_that_just_started_on_another_branch_is_not_the_builder(self):
+        # Dec 29, 2026: a new job's note said to keep another PR's merge hold. That PR lost its passes and left the queue.
+        for note in ("Branch or PR: claude/new-job, no PR yet\nNext step: keep the merge hold on #24.",
+                     "- **Branch or PR:** `dot/e13-p7k4`, no PR yet.", "Branch or PR: section/y, no PR", "Branch: a1/b.c_d/e2, No PR yet  "):
+            self.check_mention(note, 0)
+
+    def test_job_that_just_started_still_counts_when_its_note_may_mean_this_pr(self):
+        for line in ("work, no PR yet", "`work`, no PR yet", "origin/work, no PR yet", "Claude/WORK, no PR yet",
+                     "claude/new-job, no PR yet, see #24", "claude/new-job, no PR yet. Goes in with section/z.",
+                     "claude/new-job, no PR of its own", "claude/new-job, no PR yet\nBranch or PR: work", "claude/new-job",
+                     "work, no PR yet\nBranch or PR: claude/new-job, no PR yet",
+                     "claude/new-job, no PR yet\nBranch or PR: claude/new-job, ships in another PR", "no PR yet", "none, no PR yet",
+                     "n/a, no PR yet", "claude/new-job, not open yet", "claude/new-job and work, no PR yet", ", no PR yet",
+                     "`claude/new-job, no PR yet", "\nclaude/new-job, no PR yet"):
+            self.check_mention("Branch or PR: " + line, 1)
+
+    def test_no_pr_yet_never_clears_a_job_this_pr_did(self):
+        note = "Branch or PR: claude/new-job, no PR yet"
+        for body_ref in ("Fixes #13", "Part of #13"):
+            fake = self.mentioned_by(note, body_ref=body_ref)
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1, body_ref)
+        part = self.mentioned_by(note)
+        part.issues[13]["parent_issue_url"] = "https://api.github.com/repos/%s/issues/12" % pr.DEFAULT_REPO
+        finished = self.mentioned_by(note)
+        finished.issues[13]["state"] = "closed"  # finished work got in through some PR, so the note is out of date
+        reopened = self.mentioned_by(note)
+        reopened.issues[13]["state_reason"] = "reopened"
+        for fake in (part, finished, reopened):
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
+            fake.comments = []
+            self.assertEqual(run(fake, *L("critic", "duet", "claude"))[0], 1)
+        no_state = self.mentioned_by(note)
+        del no_state.issues[13]["state"]
+        self.assertEqual(run(no_state, "gate", "--pr", "24")[0], 1)
+
+    def test_no_pr_yet_never_clears_a_job_that_this_prs_own_text_names(self):
+        # Work can be merged by hand into someone else's branch and never get a PR of its own. Then the text names its job.
+        note = "Branch or PR: claude/new-job, no PR yet"
+        url = "https://github.com/%s/issues/13" % pr.DEFAULT_REPO
+        for text in ("", "Parts: #13", "Includes the work of #13.", "Builds on #13", "See [the job](%s)." % url, "- [x] #13"):
+            for graphql in (True, False):
+                fake = self.mentioned_by(note, body_ref=text)
+                if not graphql:
+                    fake.response = None
+                    fake.links = pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
+                    fake.timeline = [{"event": "cross-referenced", "source": {"issue": {
+                        "number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}]
+                if text:
+                    self.check_never_checks(fake, text)
+                else:  # a PR that names no other job, so the note clears it
+                    self.assertEqual(run(fake, "gate", "--pr", "24")[0], 0)
+        titled = self.mentioned_by(note)
+        titled.title = "Add the button (#13)"
+        self.check_never_checks(titled, "the title")
+
+    def check_never_checks(self, fake, what):
+        """Claude's passes don't count, and its seat gets no lease and can't post a pass."""
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 1, what)
+        self.assertIn("duet", out)
+        fake.comments = []
+        self.assertIn("built PR #24", run(fake, *L("critic", "duet", "claude"))[2], what)
+        fake = with_lease(fake, "critic", "duet", "claude")
+        self.assertIn("built PR #24", run(fake, *R("critic", "duet", "claude", "pass"))[2], what)
+        self.assertEqual(fake.posted, [], what)
+
+    def test_no_pr_yet_does_not_answer_the_openrouter_question(self):
+        # That reviewer skips a job only when its note names another PR. "No PR yet" names none.
+        fake = self.mentioned_by("Branch or PR: claude/new-job, no PR yet")
+        pull = {"head": {"ref": "work"}}
+        self.assertTrue(pr.has_no_pr_yet(fake.issue_comments[13], pull))
+        self.assertFalse(pr.builds_other_pr(fake.issue_comments[13], pull, 24))
+
+    def test_no_pr_yet_does_not_speak_for_a_seat_that_claims_later(self):
+        note = "Branch or PR: claude/new-job, no PR yet"
+        claim = "Builder seat: claude-9\nBuilder provider: claude\nBuilder model: claude-opus-5-6"
+        for later, counts in (([claim], 1), ([claim, "Any news?"], 1), ([claim + "\n" + note], 0), ([claim, note], 0)):
+            fake = self.mentioned_by(note)
+            fake.issue_comments[13] += [{"id": 4 + i, "body": b, "author_association": "OWNER"} for i, b in enumerate(later)]
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], counts, later)
+
     def test_outside_comment_cannot_clear_a_builder(self):
-        fake = self.mentioned_by("Branch or PR: PR #25.")
-        fake.issue_comments[13][1]["author_association"] = "NONE"
-        self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
+        for note in ("Branch or PR: PR #25.", "Branch or PR: claude/new-job, no PR yet"):
+            fake = self.mentioned_by(note)
+            fake.issue_comments[13][1]["author_association"] = "NONE"
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1, note)
 
     def test_part_of_the_linked_section_counts_when_it_mentions_the_section_pr(self):
         note = "Branch or PR: posting-duet, PR #20.\nMy part ships in section PR #24."
@@ -1888,6 +2030,141 @@ class Tests(unittest.TestCase):
                            "gate", "--pr", "24")
         self.assertEqual(code, 1, out)
         self.assertIn("full-checks test job did not run and pass", out)
+
+    DECISION = "https://github.com/SkyyPlayz/Questing-Ops/blob/%s/01-goals/DECISIONS.md#L413" % ("c" * 40)
+    LIVE = "\nFixes #12\nPart of #19\nSpeed proof: live, after the dispatcher\nDecision: " + DECISION
+    CLAIM_WAIT = {"number": 19, "state": "open", "labels": [{"name": "speed-fix"}],
+                  "title": "Speed fix: claim_wait_min is over budget (median 95.3 vs 30)"}
+
+    def live_gate(self, extra=None, issue=None, title="A change", messages=("Do it",), links=(12,), comments=None,
+                  checks=None, issues=None, base="section/posting", files=None, github=FakeGitHub):
+        """The gate on a PR that finishes job 12 and is part of speed-fix issue 19."""
+        claim = {"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
+                 "author_association": "OWNER"}
+        fake = github(body=BODY + (self.LIVE if extra is None else extra), base=base, files=files,
+                      issues={12: {"labels": []}, 19: dict(self.CLAIM_WAIT, **(issue or {})), **(issues or {})},
+                      issue_comments={12: [claim]}, comments=comments, checks=self.OK_CHECKS if checks is None else checks)
+        fake.title, fake.messages, fake.links = title, list(messages), list(links)
+        code, out, err = run(fake, "gate", "--pr", "24")
+        return code, out + err
+
+    def test_live_speed_proof_skips_only_the_benchmark(self):
+        code, out = self.live_gate()
+        self.assertEqual(code, 0, out)
+        self.assertIn("speed-fix: live proof line and CI ok", out)
+        code, out = self.live_gate(self.LIVE.replace("Speed proof: live, after the dispatcher\n", ""))
+        self.assertEqual(code, 1, out)
+        self.assertIn("no before and after benchmark", out)
+        for checks in ([], [dict(self.OK_CHECKS[0], conclusion="failure")], [dict(self.OK_CHECKS[0], status="in_progress")]):
+            code, out = self.live_gate(checks=checks)
+            self.assertEqual(code, 1, out)
+            self.assertIn("speed-fix: ", out)
+
+    def test_live_speed_proof_into_main_still_needs_every_review(self):
+        passes = [result_comment(i, role, HEAD, "grok", "grok", "pass") for i, role in enumerate(pr.GATE_ROLES, 1)]
+        self.assertEqual(self.live_gate(base="main", comments=passes)[0], 0)
+        for i, role in enumerate(pr.GATE_ROLES):
+            code, out = self.live_gate(base="main", comments=passes[:i] + passes[i + 1:])
+            self.assertEqual(code, 1, out)
+            self.assertIn("- %s: needs 1 pass" % role, out)
+        code, out = self.live_gate(base="main", comments=passes, files=["tools/post-result/post_result.py"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("- critic: needs 2 pass", out)
+        self.assertEqual(self.live_gate(base="main", comments=passes, checks=[dict(self.OK_CHECKS[0], name="soft-checks")])[0], 1)
+        builder = [result_comment(i, role, HEAD, "claude-2", "claude", "pass") for i, role in enumerate(pr.GATE_ROLES, 1)]
+        self.assertEqual(self.live_gate(base="main", comments=builder)[0], 1)
+
+    def test_live_speed_proof_refused_when_a_command_can_time_it(self):
+        for title in ("Speed fix: ci_min is over budget (median 59 vs 15)", "Speed fix: build_min is over budget",
+                      "Speed fix: review_rounds is over budget", "Speed fix: review_wait_min is over budget",
+                      "Speed fix: queue_wait_min is over budget", "Make claim_wait_min shorter", "", None):
+            code, out = self.live_gate(issue={"title": title})
+            self.assertEqual(code, 1, (title, out))
+            self.assertIn("#19 needs the benchmark", out)
+        ci = dict(self.CLAIM_WAIT, number=20, title="Speed fix: ci_min is over budget (median 59 vs 15)")
+        # One live wait doesn't cover the other issue, wherever the PR names it.
+        for change in ({"extra": self.LIVE + "\nPart of #20"}, {"links": (12, 20)}, {"title": "Part of #20"},
+                       {"messages": ["One", "Two\n\nCloses #20"]}, {"messages": ["Part of #20"]},
+                       {"title": "Speed up CI (#20)"}, {"messages": ["Improve CI for #20"]}, {"messages": ["One\n\nSee GH-20"]},
+                       {"messages": ["See https://github.com/%s/issues/20" % pr.DEFAULT_REPO]}, {"messages": ["Fixes#20"]}, {"messages": ["Part of#20"]}):
+            code, out = self.live_gate(issues={20: ci}, **change)
+            self.assertEqual(code, 1, (change, out))
+            self.assertIn("#20 needs the benchmark", out)
+        code, out = self.live_gate(issues={20: ci}, title="Like other/repo#20", messages=["As in https://github.com/other/repo/issues/20"])
+        self.assertEqual(code, 0, out)  # another repo's issue
+
+    def test_live_speed_proof_keeps_its_issue_open(self):
+        self.assertIn("#19 is not open", self.live_gate(issue={"state": "closed"})[1])
+        url = "https://github.com/%s/issues/19" % pr.DEFAULT_REPO
+        for change in ({"extra": self.LIVE.replace("Part of #19", "Closes #19")}, {"extra": self.LIVE + "\nIt resolves " + url},
+                       {"title": "Fix #19"}, {"messages": ["One"] * 100 + ["Two\n\nFixes: #19"]}, {"links": (12, 19)}):
+            code, out = self.live_gate(**change)
+            self.assertEqual(code, 1, (change, out))
+            self.assertIn("would close #19", out)
+
+    def test_live_speed_proof_needs_its_line_its_decision_and_its_issue(self):
+        line = "Speed proof: live, after the dispatcher"
+        for old, new, want in (
+                (line, "Speed proof: live", "must say what has to be on first"),
+                (line, "Speed proof: live, after", "must say what has to be on first"),
+                (self.DECISION, "Skyy said yes", "needs a link to Skyy's yes"),
+                (self.DECISION, self.DECISION.replace("c" * 40, "main"), "needs a link to Skyy's yes"),
+                (self.DECISION, self.DECISION.split("#")[0], "needs a link to Skyy's yes"),
+                (self.DECISION, "<!-- %s -->" % self.DECISION, "needs a link to Skyy's yes"),
+                (line, "<!-- %s -->" % line, "no before and after benchmark"),
+                (line, "<!--\n%s\n-->" % line, "no before and after benchmark"),
+                (line, "```\n%s\n```" % line, "no before and after benchmark"),
+                (line, "````\n```\n%s\n````" % line, "no before and after benchmark"),
+                (line, "```\n```text\n%s\n```" % line, "no before and after benchmark"),
+                (line, "```\n    ```\n%s\n```" % line, "no before and after benchmark"),
+                (line, "<pre>\n%s\n</pre>" % line, "no before and after benchmark"),
+                (line, "\n    " + line, "no before and after benchmark"),
+                (line, "\n\t" + line, "no before and after benchmark"),
+                (line, "\n-     " + line, "no before and after benchmark"),
+                (line, "> " + line, "no before and after benchmark"),
+                ("Decision: " + self.DECISION, "\n    Decision: " + self.DECISION, "needs a link to Skyy's yes"),
+                ("Decision: " + self.DECISION, "An example is " + self.DECISION, "needs a link to Skyy's yes"),
+                (line, "This has no `%s` line" % line, "no before and after benchmark"),
+                ("Part of #19", "Speed-fix: yes", "must name its speed-fix issue")):
+            code, out = self.live_gate(self.LIVE.replace(old, new))
+            self.assertEqual(code, 1, (new, out))
+            self.assertIn(want, out)
+        code, out = self.live_gate(self.LIVE.replace("Part of #19", "Speed-fix: yes"), messages=["Part of #19"])
+        self.assertEqual(code, 1, out)  # a commit alone doesn't name it
+        self.assertIn("must name its speed-fix issue in the PR body", out)
+        self.assertIn("must name its speed-fix issue in the PR body",
+                      self.live_gate(self.LIVE.replace("Part of #19", "<!-- Part of #19 -->"))[1])
+
+    def test_live_speed_proof_reads_the_lines_the_way_people_write_them(self):
+        for extra in (self.LIVE.replace("\n", "\r\n") + "\r\n", self.LIVE.replace("\nSpeed", "\n- Speed").replace("\nDecision", "\n- Decision"),
+                      "\n```\nnpm test\n```" + self.LIVE + "\n<!-- a note -->"):
+            code, out = self.live_gate(extra)
+            self.assertEqual(code, 0, (extra, out))
+
+    def test_live_speed_proof_is_never_ready_on_an_answer_it_could_not_read(self):
+        class NoCommits(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                return {} if "/pulls/24/commits?" in path else super().__call__(method, path, token, body)
+
+        class BadCommit(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                return [{}] if "/pulls/24/commits?" in path else super().__call__(method, path, token, body)
+        for change in ({"github": NoCommits}, {"github": BadCommit}, {"messages": ["One"] * pr.MAX_PR_COMMITS}):
+            code, out = self.live_gate(**change)
+            self.assertEqual(code, 1, out)
+            self.assertNotIn("Gate: ready", out)
+        self.assertEqual(self.live_gate(messages=["One"] * (pr.MAX_PR_COMMITS - 1))[0], 0)
+
+    def test_speed_issues_have_the_title_the_live_proof_reads(self):
+        path = os.path.join(HERE, "..", "stage-metrics", "stage_metrics.py")
+        found = importlib.util.spec_from_file_location("stage_metrics", path)
+        metrics = importlib.util.module_from_spec(found)
+        found.loader.exec_module(metrics)
+        metrics.api = lambda *call: []
+        self.assertLessEqual(set(pr.LIVE_STAGES), set(metrics.STAGE_HINTS))
+        for stage in metrics.STAGE_HINTS:
+            made = metrics.maybe_open_speed_issue("o/r", "t", {"over_budget": [(2.0, stage, 60, 30, 2)], "window": 10}, dry_run=True)
+            self.assertEqual(pr.SPEED_ISSUE_TITLE.match(made["title"]).group(1), stage)
 
     def test_a_deleted_issue_is_no_speed_fix_link(self):
         for gone, answer in ((404, False), (410, False), (502, "Could not read linked issue #19")):
@@ -3421,6 +3698,75 @@ class WhoBuiltIt(unittest.TestCase):
         self.assertEqual(self.not_covered(self.section(part, comments=own)), [(r, "claude") for r in pr.GATE_ROLES])
         mixed = self.passes(("duet-26", "claude"), ("dot", "gpt"))
         self.assertEqual(self.not_covered(self.section(part, comments=mixed)), [])
+
+
+class SpareTokenForChecks(unittest.TestCase):
+    """GitHub may refuse check results to a fine-grained token. Only that read may use the spare token."""
+
+    CHECKS = "/repos/o/r/commits/abc/check-runs?per_page=100"
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"CHECKS_READ_TOKEN": "spare", "GITHUB_REPOSITORY": "O/r"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.used = []
+
+    def call(self, method="GET", path=CHECKS, token="main", codes=(403,)):
+        codes = list(codes)
+
+        def answer(req, timeout):
+            self.used.append(req.get_header("Authorization"))
+            if codes:
+                raise urllib.error.HTTPError(req.full_url, codes.pop(0), "no", {}, None)
+            return contextlib.closing(io.BytesIO(b'{"check_runs": []}'))
+        with mock.patch("urllib.request.urlopen", side_effect=answer):
+            return REAL_API(method, path, token)
+
+    def test_a_refused_check_read_uses_the_spare_token(self):
+        self.assertEqual(self.call(), {"check_runs": []})
+        self.assertEqual(self.used, ["Bearer main", "Bearer spare"])
+
+    def test_the_query_does_not_matter(self):
+        for path in (self.CHECKS.split("?")[0], self.CHECKS + "&page=2", self.CHECKS.replace("per_page", "filter=all&per_page")):
+            self.used.clear()
+            self.call(path=path)
+            self.assertEqual(self.used, ["Bearer main", "Bearer spare"], path)
+
+    def test_a_check_read_that_works_never_uses_it(self):
+        self.call(codes=())
+        self.assertEqual(self.used, ["Bearer main"])
+
+    def test_nothing_else_uses_it(self):
+        # The later ones end like the check list or carry its path in the query, but are other resources.
+        others = ["issues/1", "check-runs", "check-runs/5?x=1", "commits/abc/check-suites?per_page=100",
+                  "contents/check-runs?ref=main", "contents/commits/abc/check-runs?ref=main",
+                  "commits/abc/check-runs/5?per_page=100",
+                  "contents/a?ref=/repos/o/r/commits/abc/check-runs?per_page=100"]
+        cases = [{"path": "/repos/o/r/" + other} for other in others]
+        cases += [{"path": self.CHECKS.replace("/o/r/", repo)} for repo in ("/o/other/", "/other/r/", "/x/o/r/")]
+        cases += [{"method": "POST"}, {"codes": (404,)}, {"codes": (500,)}, {"token": "spare"}]
+        for case in cases:
+            self.used.clear()
+            with self.assertRaises(pr.Refused):
+                self.call(**case)
+            self.assertEqual(len(self.used), 1, case)
+
+    def test_without_a_spare_token_the_refusal_stands(self):
+        os.environ["CHECKS_READ_TOKEN"] = " "
+        with self.assertRaises(pr.Refused):
+            self.call()
+        self.assertEqual(self.used, ["Bearer main"])
+
+    def test_without_a_repository_name_the_refusal_stands(self):
+        del os.environ["GITHUB_REPOSITORY"]
+        with self.assertRaises(pr.Refused):
+            self.call()
+        self.assertEqual(self.used, ["Bearer main"])
+
+    def test_the_spare_token_can_be_refused_too(self):
+        with self.assertRaises(pr.Refused):
+            self.call(codes=(403, 403))
+        self.assertEqual(len(self.used), 2)
 
 
 if __name__ == "__main__":

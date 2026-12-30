@@ -65,7 +65,6 @@ test.each<Job>([
     hiring: { mode: "apply", counterOffersAllowed },
     audience: { kind: "everyone" },
     repeats: null,
-    idVerifiedOnly: false,
   };
   const { error } = questDetails.safeParse(quest);
   // Only the place is missing. It is asked for in step 1.

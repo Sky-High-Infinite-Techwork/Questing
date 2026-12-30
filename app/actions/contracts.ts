@@ -2,6 +2,7 @@
 import * as accounts from "@questing/shared/actions/accounts";
 import * as admin from "@questing/shared/actions/admin";
 import * as chat from "@questing/shared/actions/chat";
+import * as contact from "@questing/shared/actions/contact";
 import * as disputes from "@questing/shared/actions/disputes";
 import * as files from "@questing/shared/actions/files";
 import * as flags from "@questing/shared/actions/flags";
@@ -15,12 +16,14 @@ import * as repeat from "@questing/shared/actions/repeat";
 import * as safety from "@questing/shared/actions/safety";
 import * as search from "@questing/shared/actions/search";
 import * as settings from "@questing/shared/actions/settings";
+import * as standing from "@questing/shared/actions/standing";
 import type { Action } from "@questing/shared/action";
 
 export const contracts = {
   ...accounts,
   ...admin,
   ...chat,
+  ...contact,
   ...disputes,
   ...files,
   ...flags,
@@ -34,6 +37,7 @@ export const contracts = {
   ...safety,
   ...search,
   ...settings,
+  ...standing,
 };
 
 type Contracts = typeof contracts;

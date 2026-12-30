@@ -15,7 +15,6 @@ const quest: Quest = {
   hiring: { mode: "apply", counterOffersAllowed: true },
   repeats: null,
   proof: { photos: true, video: false, note: false },
-  idVerifiedOnly: false,
   needsCheck: false,
   materials: "none",
   workerMaterialsAllowed: false,

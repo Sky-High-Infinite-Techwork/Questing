@@ -169,10 +169,31 @@ const notFound = "Device none was requested, but it is not connected.";
 
 await test("a Maestro that didn't find a phone that is on starts once more, and only then", async () => {
   assert.equal((await tapsWith(failsUntil(2, notFound))).length, 2);
-  await assert.rejects(tapsWith(failsUntil(3, notFound)), /smoke\/tabs\.yaml failed/);
+  await assert.rejects(
+    tapsWith(failsUntil(3, notFound)),
+    /smoke\/tabs\.yaml failed\. Device none was requested, but it is not connected\.$/,
+  );
   // A phone that stopped, and any failure after that, still end the journey at once.
   await assert.rejects(tapsWith(failsUntil(2, notFound), { isOn: false }), /failed/);
   await assert.rejects(tapsWith(failsUntil(2, "Assertion is false")), /failed/);
+});
+
+await test("taps that had started never run twice, whatever Maestro says", async () => {
+  let starts = "";
+  await assert.rejects(
+    tapsWith(
+      () => `
+        const fs = require("node:fs");
+        const report = process.argv[process.argv.indexOf("--output") + 1];
+        fs.appendFileSync(require("node:path").join(report, "../starts"), "1");
+        fs.writeFileSync(report, "<failure>The phone went away</failure>");
+        console.error("${notFound}");
+        process.exitCode = 1;`,
+      { look: (folder) => (starts = readFileSync(join(folder, "starts"), "utf8")) },
+    ),
+    /smoke\/tabs\.yaml failed\. The phone went away$/,
+  );
+  assert.equal(starts, "1");
 });
 
 /** Everything the run prints to its public log while `work` runs, and what it threw. */

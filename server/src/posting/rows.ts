@@ -48,7 +48,6 @@ export function toSharedFields(quest: Quest & Pick<SavedQuest, "tools"> & { repe
         : { mode: quest.hiringMode, claimRangeMinutes: quest.claimRangeMinutes },
     repeats: repeatRuleOf(quest),
     proof: { photos: quest.asksPhotos, video: quest.asksVideo, note: quest.asksNote },
-    idVerifiedOnly: quest.idVerifiedOnly,
     needsCheck: quest.backgroundCheckRequired,
     materials: quest.materials,
     workerMaterialsAllowed: quest.workerMaterialsAllowed,

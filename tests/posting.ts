@@ -36,7 +36,6 @@ const common = {
   audience: { kind: "everyone" },
   repeats: null,
   proof: { photos: true, video: false, note: true },
-  idVerifiedOnly: true,
   needsCheck: false,
   materials: "none",
   workerMaterialsAllowed: false,

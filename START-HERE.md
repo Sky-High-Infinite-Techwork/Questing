@@ -95,7 +95,7 @@ If you can't open Questing-Ops, treat it as not signed off, build the groundwork
 Skyy, Dec 26, 2026 (step 4 changed later that day). Every section does these four steps, in this order, before it merges into main. Steps 1 and 2 come before the PR into main opens. Steps 3 and 4 happen on that PR.
 
 1. Finished plan. The section plan passed its check, and it matches what was built.
-2. Up to date. Bring the latest main into the section branch through a pull request: make a branch from the section branch, merge main into it, fix what breaks, and open a PR into the section branch. When the soft checks are green, merge it with a merge commit, not a squash, so later updates do not bring back old conflicts. GitHub refuses a direct push to a section branch unless soft-checks already passed on that commit. Creating a new section branch still works by push. The size limit for part PRs does not apply here. Do it before the full test, and whenever a shared piece the section uses lands on main. Never force push.
+2. Up to date. Bring the latest main into the section branch through a pull request: make a branch from the section branch, merge main into it, fix what breaks, and open a PR into the section branch. When the soft checks are green, merge it with a merge commit, not a squash, so later updates do not bring back old conflicts. GitHub refuses a direct push to a section branch unless soft-checks already passed on that commit. Creating a new section branch still works by push. The size limit for part PRs does not apply here. Do it before the full test, and again whenever a shared piece the section uses lands on main before that test. After the test, "When main moves after the checks" below decides. Never force push.
 3. Full test. A seat that did not build the section runs the whole section in the app, start to finish, as part of the big final pass. That includes errors, going back, and no signal. The main paths are also automatic run-through tests that stay in this repo, so later sections run them too.
 4. Simulated phones. GitHub Actions builds the app and runs the section's main paths on a simulated iPhone and a simulated Android, once with a signal and once with none. Both must be green on the exact head that merges. A browser or a web page does not count. It can run at the same time as step 3, and it needs nothing from Skyy. The iPhone simulator has no airplane mode, so cut the app off from the server another way, and say how in the run.
 
@@ -103,6 +103,16 @@ The section issue records the proof: a link to the passed plan check, and a link
 On the PR itself, a seat other than the builder records the plan check with the post-result script and the role `plan-check`, on the exact head. The gate is not ready without it, or without both simulated phones green on that head. The gate sees only that the plan check was recorded, so the merger still opens the link. A PR that changes `phone-journeys.yml` also needs one `phone-check` result, because the phones run the PR's own copy of that file. See `tools/post-result/README.md`.
 If a step cannot be done yet, for example because the simulated phone run is not built, the section waits on its branch. Do not skip the step. Say what is missing on the section issue.
 A small PR that goes straight to main, like a contract change or a tool fix, does not do these steps. It keeps its review by another seat and main's checks. If it changes the app, the server, the shared code or the phone run, both simulated phones run on it too, and must be green on its exact head. That last part is Claude's pick (Dec 27, 2026), not a yes from Skyy.
+
+### When main moves after the checks
+
+These are Skyy's rules from Dec 26, 2026, 9:43 PM MT, and Dec 28, 2026, 6:19 PM MT. Where they differ, the Dec 28 rule wins.
+
+- If main only got notes or team tools, the section merges as it is. The merge queue checks it.
+- If what's new on main could change how the app runs, the section brings main in first. That means anything in the app, the server, the shared code, the phone tests, the packages or the build steps.
+- A checker makes that call and writes it on the PR. The builder never does.
+- Dec 28 rule, for every PR into main: "A merge of main into a PR doesn't reset its passes when the PR's own diff is unchanged. The full tests on the combined version still have to pass." So full-checks, and the simulated phones where the PR needs them, must be green on the new head. If the PR's own diff changed, for example to fix a conflict, it is reviewed again.
+- The gate goes by the Dec 28 rule. A pass from an older commit still counts when every new commit since is a clean merge of main and the PR's own diff is unchanged. After a conflict fixed by hand, any other new commit, or a rebase, the PR needs new passes. A fail also stays through any merge of main, until a commit with the fix. The details are in `tools/post-result/README.md`, under "When main comes in".
 
 ## Real phone test
 
@@ -117,7 +127,7 @@ Skyy, Dec 22, 2026.
 - The merge queue puts each section PR on top of the latest main and the PRs already in the queue. It runs the medium tests on that combined result. That is the step where sections are checked together.
 - If the combined result fails, the queue removes the failing PR. The other PRs keep going.
 - A seat adds a section PR to the queue only after the double-check (see "Reviews and merges") and a passing gate on its exact head. For a section PR, the gate also wants the recorded plan check and both simulated phones green on that head.
-- GitHub also runs the gate on every PR into main and shows it as `review-gate`. It only reports for now, so the seat still checks the gate first. See `tools/post-result/README.md`.
+- GitHub also runs the gate on every PR into main and shows it as `review-gate`. It is a required check on main, so a red one stops the merge. It does not cover section branches. The seat still checks the gate before it queues the PR. See `tools/post-result/README.md`.
 - Auto-merge lets a ready PR merge, or enter the queue, as soon as its requirements pass.
 - Rulesets on main require the medium tests. CODEOWNERS can ask for review on risky paths, like login, payments, the database and workflows.
 - These are admin settings. Only Skyy or a repo admin turns them on. Seats do not change settings.
@@ -128,12 +138,26 @@ Skyy, Dec 22, 2026.
 Skyy, Dec 22, 2026.
 
 A section branch that runs past 2 days is never abandoned. It goes to evaluation.
+So does work where a fix used up its three rounds, passed to the next seat, and that seat failed too. That goes at once, without waiting for the 2 days (Skyy, Dec 29, 2026). See "Who takes stuck work" below.
 
-1. The orchestrator labels the section issue evaluation and posts that it went to evaluation, with the date.
-2. A seat other than the builder uses its top model, for example Fable, to review the whole section branch.
-3. That seat writes a clear fix-or-finish plan in the handoff note: what works, what is broken, and the steps left.
-4. The orchestrator removes claimed and the owner label, and adds ready. Any team may claim it and follow the plan.
+1. The orchestrator labels the section issue evaluation, or the job issue when a fix failed twice. It posts that it went to evaluation, with the date.
+2. A seat other than the builder uses its top model, for example Fable, to review the whole section branch. After two failed fixes, it is neither of the seats that failed.
+3. That seat finds out why it failed and writes a clear fix-or-finish plan in the handoff note: why it failed, what works, what is broken, and the steps left.
+4. The orchestrator removes evaluation, claimed and the owner label, and adds ready. Any team may claim it and follow the plan.
 5. The 2-day count starts again when a team claims it.
+
+## Who takes stuck work
+
+Skyy, Dec 29, 2026: work never just stops, unless it truly needs Skyy.
+
+- One list says who is next: [tools/post-result/seats.json](tools/post-result/seats.json). It has the seats in order, and what each one may do. To add a seat or switch one off, change that file.
+- A claim or a review request that nobody picked up within 2 hours moves to the next seat on the list that didn't build the work and is allowed for its risk. If no seat may take it, it goes to evaluation.
+- A round limit, an ask limit or a refused label doesn't end a review. The PR still waits on review, and `wake.py` names the next seat. It doesn't ask that seat. Whoever runs it does.
+- A fix that used up its three rounds goes to the next seat that builds. If that seat fails too, the work goes to evaluation.
+- If no other company can review it and work isn't paused, the last resort is the builder's own company, on a different model in a fresh session. The seat that built it never reviews it. On a risky PR this fills only the second place, once another company has the first. Until then, a risky PR that no other company can take goes to evaluation.
+- When every seat that builds is out of usage, everything pauses. A seat that only reviews never runs the work alone.
+
+`python3 tools/post-result/seats.py` says who takes a review or a failed fix next. It can't see who is out of usage, so name those seats with `--out`. It only gives advice, and the gate still decides which results count. How to run it is under "Who takes it next" in [tools/post-result/README.md](tools/post-result/README.md).
 
 ## What Questing is
 
@@ -212,20 +236,20 @@ Not tested: Android.
 Skyy, Dec 21, 2026, 5:48 PM to 6:03 PM MT.
 
 - Parallel claims. Whoever is free claims any ready part. A part is one piece of a section, listed in PARTS.md. Each seat builds its part in its own worktree on the section branch (section/<name>). A section has as many parts and PRs as it needs. Seats work on different parts at the same time. Any seat can take over any part, because the workflow, skills and structure live in this repo.
-- No fixed owners. There are no fixed default owners and no fixed backup order. A favorite seat for a job is only a soft preference, never a requirement.
+- No fixed owners. Any free seat may claim ready work. A favorite seat for a job is only a soft preference, never a requirement. Only work that got stuck moves along a set order: see "Who takes stuck work" (Skyy, Dec 29, 2026).
 - Seat and provider. Every claim, lease and result names the seat and the provider (claude, gpt, grok, human, or openrouter for an outside model). Results also name the model used.
 - Takeover. Another seat may take over a part after 30 minutes with no update from the owner. See "Taking over a stale job".
 - Builder lines. Every PR body names the builder, each on its own line: `Builder seat:`, `Builder provider:`, `Builder model:`, and `Risky: yes` or `Risky: no`.
 - No self-checks. A seat never reviews, QAs, security-checks or compliance-checks a PR it built. The checker is a different seat.
 - Normal PRs. Any different seat that uses a different model is enough.
-- One provider is enough. If only Claude or only GPT is working, it builds and does the checks it may do. An outside model on OpenRouter does the check that needs another company. Grok goes first when it is available. See `.agents/skills/openrouter-review/` (Skyy, Dec 26, 2026). Checks on sign-in, payments, the ID check and safety features never go to OpenRouter. They wait for GPT, Grok or Claude, whichever is from another company than the builder, or a human.
+- One provider is enough. If only Claude or only GPT is working, it keeps building, and Grok does the reviews that need another company. OpenRouter is the backup, for small reviews that aren't risky. See `.agents/skills/openrouter-review/`. Checks on sign-in, payments, the ID check, safety features and secrets never go to OpenRouter. They go to GPT, Grok or Claude, whichever is from another company than the builder, or a human. If none of them can take it, the work goes to evaluation. If Claude and GPT are both out, everything pauses (Skyy, Dec 26 and Dec 29, 2026).
 - Risky sections. Risky means the section touches login, payments, the database or workflows. A risky section-to-main PR needs two different checker seats, and neither is the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way.
 - PRs into a section branch. These need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026).
 - Big final pass. It is not per PR. It runs once, on the PR from the section branch into main, when the whole section is done, on the exact tip. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. The result says `Final: yes`.
 - Leases. Before a check, the seat takes a lease on the PR, role and head SHA with the post-result script. If another seat holds it, skip. A risky final pass has two lease slots per role. A lease dies when the head changes or after 30 minutes with no update.
 - Results. Results are PR comments posted by `tools/post-result/post_result.py`. The script refuses a SHA that is not the PR head, and refuses a check from the builder seat. `python3 tools/post-result/post_result.py gate --pr <pr>` says if the current head has its role results, and the plan check and simulated phones where it needs them.
 - Role skills. The roles are in `.agents/skills/`: orchestrator, builder, code-review (Critic), security (Shield), qa (Probe), compliance, fix-round, incident-note and feature-video. Any seat or harness can follow them.
-- If every seat is out of limits, work waits. Nothing merges.
+- If every seat that builds is out of limits, everything pauses, also when a seat that only reviews still has usage (Skyy, Dec 29, 2026). Nothing merges.
 - Videos. Narrated feature videos attach to the PR and the draft release. Skyy picks what gets published.
 
 ## Getting access (for people)
@@ -276,7 +300,7 @@ Most bots post through the owner's GitHub account, so comments can look the same
 - claimed: someone is working on it.
 - needs-skyy: Skyy needs to answer or decide.
 - blocked: waiting on something else. Say what in a comment. The "blocked by" links show the same thing.
-- evaluation: a section branch ran past 2 days or hit 3 failed fix rounds and waits for a fix-or-finish plan.
+- evaluation: a section branch ran past 2 days, a fix failed with two seats, or no seat may take the review. It waits for a fix-or-finish plan, then goes back to ready.
 - risky: touches login, payments, the database, shared contract, or workflows.
 - pause-all: kill switch. While on any open issue or PR, no seat claims, pushes, or merges (enforced by post_result.py). Only Skyy removes it.
 - speed-fix: automatic speedup item opened by tools/stage-metrics/stage_metrics.py when a build stage breaches budget.
@@ -309,6 +333,9 @@ Fixed layout. Rolling lines are overwritten. Only Key facts and Ruled out add li
 - Now: where things stand, in one or two lines. Overwrite.
 - Parts: which parts are merged, open or not started. Overwrite.
 - Branch or PR: the section branch (section/<short-name>), the worker's worktree path, the branch or PR, and the commit it was at. Overwrite.
+  - When a job starts, write only its own branch and "no PR yet", like `Branch or PR: claude/my-branch, no PR yet`. Nothing else goes on the line. Write it after the claim comment.
+  - When the PR opens, put its number there right away, like `Branch or PR: PR #25, claude/my-branch`.
+  - Why: with any other wording, the review tool can count the job as a builder of every PR the job mentions, and that cancels real reviews.
 - Next step: the very next thing to do. Overwrite.
 - Owner and last check-in: who has it, and the time in UTC. Overwrite.
 - Read: each file opened this run, with its commit, like "posting plan @ a1b2c3d". Overwrite at the start of each run.
@@ -421,7 +448,7 @@ Rules for bots and people:
 ## Wake-ups
 
 - Use events where you can: a new issue, a new PR, a PR comment, or a new Discussion post or reply.
-- To ask another seat for a review, use `tools/post-result/wake.py`, after the checks are green. It refuses an ask that would not start a review. See [tools/post-result/README.md](tools/post-result/README.md).
+- To ask another seat for a review, use `tools/post-result/wake.py`, once `soft-checks` and `full-checks` are green on the exact head. The simulated phones may still be running, and merging still waits for them. Only an ask for the probe alone waits for the phones too. It refuses an ask that would not start a review. See [tools/post-result/README.md](tools/post-result/README.md).
 - Fallback: each orchestrator that is running does a light sweep of open issues about every 2 hours. Look for ready jobs, stale claims, and needs-skyy answers.
 
 ## Running low on credit
@@ -443,10 +470,10 @@ Fix the cause, not the symptom. First decide whether it's a bug, a broken check,
 - A PR into main that is ready gets the review label on its job issue.
 - A seat other than the builder reviews it. See "Teams working in parallel".
 - The seat that built a part PR may merge it into its section branch after green soft checks. It needs no review and no okay from Skyy. Any seat may create a section branch from main.
-- A section PR into main needs all four steps in "Section into main" done, green medium tests (full-checks) and the big final pass on its exact head, from seats other than the builder. See "Teams working in parallel".
-- Any seat may add a PR to the merge queue on main once every required check and role result is green on the exact head, after the double-check below. Until the queue is on, any seat may merge it into main the same way. Merging to main only updates the test site.
+- A section PR into main needs all four steps in "Section into main" done, green medium tests (full-checks) on its exact head, and a big final pass that counts there, from seats other than the builder. See "Teams working in parallel".
+- Any seat may add a PR to the merge queue on main once every required check is green on the exact head and every role result counts there, after the double-check below. Until the queue is on, any seat may merge it into main the same way. Merging to main only updates the test site.
 - main into release is Skyy only. That merge is what puts the site live.
-- The double-check before any merge: the tip is the one reviewed, the checks pass, the files changed are the ones expected, and the diff does what the PR says.
+- The double-check before any merge: the tip is the one reviewed, or the gate says that only main came in since, the checks pass, the files changed are the ones expected, and the diff does what the PR says.
 - GO, releases and secrets stay with Skyy only.
 - Never put a secret in the repo. Push protection blocks known keys, but check anyway.
 - Claude Code blocks secret files with the rules in `.claude/settings.json`. Never commit keys.

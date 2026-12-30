@@ -45,7 +45,6 @@ export const listFilters = anyFilters.extend({
   minimumPayCents: cents.nullable(),
   minimumHours: hours.nullable(),
   maximumHours: hours.nullable(),
-  verifiedPostersOnly: z.boolean(),
   topRatedOnly: z.boolean(),
   favoritesOnly: z.boolean(),
 });

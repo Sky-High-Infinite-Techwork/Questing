@@ -33,7 +33,6 @@ export function toColumns(quest: QuestDetails) {
     asksPhotos: proof.photos,
     asksVideo: proof.video,
     asksNote: proof.note,
-    idVerifiedOnly: quest.idVerifiedOnly,
     backgroundCheckRequired: needsBackgroundCheck(quest),
     materials: quest.materials,
     workerMaterialsAllowed: quest.workerMaterialsAllowed,
