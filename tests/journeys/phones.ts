@@ -1,8 +1,10 @@
 // What a run can do to each simulated phone. The rest of the run is the same for both.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { globSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 
 import { relayPort } from "./relay.ts";
 
@@ -27,6 +29,10 @@ export interface Phone {
   readonly setNetwork: (isOn: boolean) => void;
   readonly setLook: (look: "light" | "dark") => void;
   readonly screenshot: (file: string) => void;
+  /** Starts filming the screen. The answer stops it, and the film is then in the file. */
+  readonly film: (file: string) => Promise<() => Promise<void>>;
+  /** Android's own count of slow frames, from zero again after each look. Empty on an iPhone. */
+  readonly frameReport: () => string;
   /**
    * The top share of the screen where the phone draws its own clock and signal, with a little room.
    * It fits the phones in phone-journeys.yml, so check it again when one of those changes.
@@ -82,6 +88,18 @@ export const phones = {
       screenshot: (file) => {
         simctl("io", "screenshot", file);
       },
+      film: async (file) => {
+        const words = ["simctl", "io", device, "recordVideo", "--codec=h264", "--force", file];
+        const filming = spawn("xcrun", words, { stdio: ["ignore", "ignore", "pipe"] });
+        const ended = once(filming, "close");
+        // It says "Recording started" once the first picture is in.
+        await Promise.race([once(filming.stderr, "data"), ended]);
+        return async () => {
+          filming.kill("SIGINT");
+          await ended;
+        };
+      },
+      frameReport: () => "",
       // 62 of the iPhone 17's 874 points.
       statusBar: 0.075,
       smallPicture: (file) => {
@@ -139,6 +157,23 @@ export const phones = {
       },
       screenshot: (file) => {
         writeFileSync(file, adb("exec-out", "screencap", "-p"));
+      },
+      film: async (file) => {
+        const onPhone = "/sdcard/film.mp4";
+        const words = ["shell", "screenrecord", "--bit-rate", "20000000", onPhone];
+        const filming = spawn("adb", ["-s", device, ...words], { stdio: "ignore" });
+        const ended = once(filming, "close");
+        await pause(2000);
+        return async () => {
+          adb("shell", "pkill", "-INT", "screenrecord");
+          await ended;
+          adb("pull", onPhone, file);
+        };
+      },
+      frameReport: () => {
+        const report = adb("shell", "dumpsys", "gfxinfo", appId).toString();
+        adb("shell", "dumpsys", "gfxinfo", appId, "reset");
+        return report;
       },
       // 63 of the Pixel's 1920 pixels.
       statusBar: 0.04,

@@ -1,0 +1,28 @@
+# Every pin and every group is found by its spoken name. Then one of each is opened by it.
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    visible: "Map started.*"
+    timeout: 60000
+- evalScript: ${output.n = 1}
+- repeat:
+    while:
+      true: ${output.n <= 60}
+    commands:
+      - assertVisible: Job ${output.n}
+      - evalScript: ${output.n = output.n + 1}
+- evalScript: ${output.n = 1}
+- repeat:
+    while:
+      true: ${output.n <= 20}
+    commands:
+      - assertVisible: Group ${output.n}
+      - evalScript: ${output.n = output.n + 1}
+- tapOn: Job 27
+- extendedWaitUntil:
+    visible: ".*Opened Job 27 by the .*"
+    timeout: 10000
+- tapOn: Group 9
+- extendedWaitUntil:
+    visible: ".*Opened Group 9 by the .*"
+    timeout: 10000

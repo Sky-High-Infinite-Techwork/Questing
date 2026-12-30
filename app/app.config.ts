@@ -172,6 +172,8 @@ export function appConfig(env: Env): ExpoConfig {
           locationFullAccuracyPermission: false,
         },
       ],
+      // Adds the map library's native parts to the iPhone project.
+      "@maplibre/maplibre-react-native",
       ["expo-notifications", { enableRemoteNotifications: false }],
     ],
     extra: {
