@@ -117,6 +117,6 @@ export async function seed(db: Database): Promise<void> {
 
 ## When a phone check is red
 
-1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" can point to GitHub's machine, but that is a guess until step 3 proves it.
+1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "wasn't listed as available" can point to GitHub's machine, but that is a guess until step 3 proves it.
 2. The pictures, the taps' report, and the server, relay and phone logs are at the bottom of the run's page for 14 days.
 3. Find the cause. A rerun can help find the cause, but it never counts as a pass until the cause is proven. If the cause can't be proven, open a job, and hold the affected change until the cause is proven and the required checks pass. See "Fix the cause, not the symptom" in [START-HERE.md](../../START-HERE.md).

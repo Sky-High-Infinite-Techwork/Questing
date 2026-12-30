@@ -9,6 +9,9 @@ import { ServiceRefusal, type Hold, type RefusalReason } from "../slots.ts";
 import { MaybeSaved, type Ledger } from "./ledger.ts";
 import { createTestPayments, type PaymentControl } from "./stand-in.ts";
 
+// The pretend payments refuse to start anywhere else.
+process.env.QUESTING_SITE = "test";
+
 /** Work on the slow hold takes longer, so calls on other holds overtake it. */
 function setUp(slowHold?: string) {
   const controls: PaymentControl[] = [];
@@ -405,6 +408,30 @@ await test("bad calls are refused before anything is saved", async () => {
   await payments.capture(id);
   await assert.rejects(payments.payout(id, " "), refusal("invalid"));
   assert.deepEqual(history(), ["held", "captured"]);
+});
+
+await test("a ledger whose rounds never match ends the call with a clear error, not a wait", async () => {
+  const saved = newLedger();
+  let tries = 0;
+  let isMixedUp = true;
+  const ledger: Ledger = {
+    change: (id, change) => {
+      if (isMixedUp) tries += 1;
+      // Without a limit this would never end, so the test ends it.
+      if (tries > 50) throw new Error("still trying");
+      return saved.change(id, change);
+    },
+    duringRound: (work) =>
+      isMixedUp ? work("another round " + String(tries)) : saved.duringRound(work),
+  };
+  const payments = createTestPayments(ledger);
+  await assert.rejects(payments.hold("job", 100), /gave up after 5 tries, and nothing changed/);
+  assert.equal(tries, 5);
+  // It doesn't hold up the calls behind it.
+  isMixedUp = false;
+  assert.equal(await payments.findHold("job"), null);
+  const id = await payments.hold("job", 100);
+  assert.equal((await payments.readHold(id))?.state, "held");
 });
 
 for (const isSaved of [true, false]) {
