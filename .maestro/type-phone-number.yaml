@@ -7,7 +7,7 @@ appId: ${APP_ID}
     visible: "${NUMBER}|.${NUMBER.slice(0, 3)}. ${NUMBER.slice(3, 6)}-${NUMBER.slice(6)}"
     timeout: 20000
 # iOS can take the keyboard away when a slow Mac keeps the app busy for about 5 seconds (issue 573). The run
-# reads this label in Maestro's words, and then fails unless the phone's own log says that iOS did it.
+# reads this label in Maestro's log, and then fails unless the phone's own log says that iOS did it.
 - runFlow:
     when:
       notVisible: ${NUMBER}

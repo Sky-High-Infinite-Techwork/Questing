@@ -80,8 +80,16 @@ function keyboardStoryIn(folder: string): string[] {
   );
 }
 
-/** The label in type-phone-number.yaml. Maestro only says it when the box was left too early. */
-const boxWasLeft = /The box was left before the taps left it.*COMPLETED/;
+/**
+ * Whether Maestro came by the label in type-phone-number.yaml, which it only does when the box was left too
+ * early. Only its saved log says so. What it prints leaves out the steps of a file inside a file.
+ */
+const boxWasLeft = (folder: string) =>
+  globSync("**/maestro.log", { cwd: folder }).some((file) =>
+    /The box was left before the taps left it COMPLETED/.test(
+      readFileSync(join(folder, file), "utf8"),
+    ),
+  );
 
 /** Puts the end of Maestro's logs in the run's log, so nobody has to download anything to see them. */
 function printLogs(folder: string): void {
@@ -221,7 +229,7 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
       printWhatHappened(out, relay.seen.slice(askedBefore), phone);
       throw new Error(`The taps in .maestro/${file} failed. ${reasonIn(report, said)}`);
     }
-    if (boxWasLeft.test(said)) {
+    if (boxWasLeft(out)) {
       const story = keyboardStoryIn(out);
       if (!iosTookTheKeyboard(story)) {
         printWhatHappened(out, relay.seen.slice(askedBefore), phone);

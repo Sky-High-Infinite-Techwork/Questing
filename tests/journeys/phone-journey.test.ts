@@ -168,7 +168,9 @@ const boxLeft = (...log: string[]) => `
     (words) => "2026-12-30 01:08:36.510000+0000  localhost QuestingTest[81512]: (UIKitCore) " + words,
   );
   if (lines.length > 0) require("node:fs").writeFileSync(join(out, "device-simulator.log"), lines.join("\\n"));
-  console.log("The box was left before the taps left it... COMPLETED");`;
+  const listener = "01:08:38.026 [ INFO] maestro.cli.runner.CliConsoleListener.onCommandFinished: ";
+  const said = listener + "The box was left before the taps left it COMPLETED\\n";
+  require("node:fs").writeFileSync(join(out, "maestro.log"), said);`;
 
 await test("a box that loses its keyboard passes only when the phone's log says iOS took it", async () => {
   const client = "[com.apple.KeyboardArbiter:Client]";

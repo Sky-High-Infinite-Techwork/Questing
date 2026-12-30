@@ -72,6 +72,15 @@ await test("other apps, other lines and the same box again say nothing", () => {
 
 await test("every file of taps types a phone number through type-phone-number.yaml", () => {
   const folder = join(import.meta.dirname, "../../.maestro");
+  // The run looks for these words in Maestro's log. Changed in one place only, it would never see them.
+  const label = "The box was left before the taps left it";
+  const types = readFileSync(join(folder, "type-phone-number.yaml"), "utf8");
+  assert.ok(types.includes(`label: "${label}"`));
+  assert.ok(
+    readFileSync(join(import.meta.dirname, "phone-journey.ts"), "utf8").includes(
+      label + " COMPLETED",
+    ),
+  );
   for (const file of globSync("**/*.yaml", { cwd: folder })) {
     if (file === "type-phone-number.yaml") continue;
     const typesOne = /inputText: *["']?\$\{(?:PHONE|NOT_MADE_UP|NUMBER)\}/;
