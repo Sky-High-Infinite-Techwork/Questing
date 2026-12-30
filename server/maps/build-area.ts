@@ -6,16 +6,12 @@
 //
 // `--date 20261229` picks a build, else the newest. `--allow-size-change` skips the 20% check, once a person has looked.
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { copyFile, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { pipeline } from "node:stream/promises";
-import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { VectorTile } from "@mapbox/vector-tile";
 import { PbfReader } from "pbf";
-import { openArea, sizeOf, tileAt } from "./area-file.ts";
+import { afton, openArea, sha256Of, sizeOf, tileAt } from "./area-file.ts";
 
 /** The version of the `pmtiles` command line tool. The workflow installs this one. */
 export const toolVersion = "1.31.2";
@@ -24,7 +20,6 @@ const builds = "https://build.protomaps.com";
 const megabyte = 1_000_000;
 /** The deepest level Protomaps has. The default download was 286 MB there on 2026-12-29, under its limit. */
 const deepest = 15;
-const afton = { lon: -110.932, lat: 42.725 };
 
 /** The default download: 150 miles around Afton, as the box the phone saves. */
 const defaultDownload: Edges = [-113.884, 40.553, -107.98, 44.897];
@@ -68,7 +63,7 @@ export interface BuildChoices {
 export async function buildArea(choices: BuildChoices, tools: Tools): Promise<void> {
   const { name, area, out } = choices;
   checkLiveBytes(choices);
-  const date = choices.date ?? (await newestBuild(tools));
+  const date = await chooseBuild(tools, choices.date);
   await mkdir(out, { recursive: true });
   const fresh = join(out, "area.new.pmtiles");
   const freshNote = join(out, "area.build.new.json");
@@ -91,7 +86,7 @@ export async function buildArea(choices: BuildChoices, tools: Tools): Promise<vo
       build: date,
       tool: toolVersion,
       bytes,
-      sha256: await sha256(fresh),
+      sha256: await sha256Of(fresh),
     };
     await writeFile(freshNote, `${JSON.stringify(about, null, 2)}\n`);
     await putInPlace(out, fresh, freshNote);
@@ -102,7 +97,10 @@ export async function buildArea(choices: BuildChoices, tools: Tools): Promise<vo
   }
 }
 
-/** The new map and its note go in together. If either can't, the old two stay. */
+/**
+ * The new map and its note go in together. If either can't, the old two stay. A run killed between the two
+ * renames leaves the old map with the new note, so whoever reads them compares the note's SHA-256 first.
+ */
 async function putInPlace(out: string, fresh: string, freshNote: string): Promise<void> {
   const note = join(out, "area.build.json");
   const oldNote = join(out, "area.build.old.json");
@@ -130,12 +128,19 @@ function checkLiveBytes({ name, liveBytes }: BuildChoices): void {
 
 /** Prints the default download's size at every zoom level, without downloading the map. */
 export async function printSizes(tools: Tools, date?: string): Promise<void> {
-  const build = date ?? (await newestBuild(tools));
+  const build = await chooseBuild(tools, date);
   tools.log(`The default download from the ${build} build:`);
   for (let zoom = 0; zoom <= deepest; zoom++) {
     const bytes = await dryRunSize(`${builds}/${build}.pmtiles`, zoom, tools);
     tools.log(`zoom 0 to ${String(zoom)}: ${inMegabytes(bytes)}`);
   }
+}
+
+/** The date goes into an address and into the map's note, so it must look like one. */
+async function chooseBuild(tools: Tools, date?: string): Promise<string> {
+  if (date === undefined) return newestBuild(tools);
+  if (!/^\d{8}$/.test(date)) throw new Error("Give the date as eight digits, like 20261229.");
+  return date;
 }
 
 /** Protomaps keeps about a week of builds, and today's may not be ready. */
@@ -235,12 +240,6 @@ async function sizeOfRest(folder: string): Promise<number> {
   return bytes;
 }
 
-async function sha256(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  await pipeline(createReadStream(path), hash);
-  return hash.digest("hex");
-}
-
 function inMegabytes(bytes: number): string {
   return `${(bytes / megabyte).toFixed(2)} MB`;
 }
@@ -274,7 +273,8 @@ async function main(): Promise<void> {
     return;
   }
   const live = values["live-bytes"];
-  const liveBytes = live === undefined || live === "none" ? live : Number(live);
+  const liveBytes =
+    live === undefined || live === "none" ? live : /^\d+$/.test(live) ? Number(live) : NaN;
   if ((name !== "full" && name !== "tiny") || !values.out) {
     throw new Error("See the top of server/maps/build-area.ts for how to run it.");
   }
@@ -291,4 +291,4 @@ async function main(): Promise<void> {
   );
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+if (import.meta.main) await main();

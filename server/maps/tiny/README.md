@@ -6,6 +6,6 @@ The middle of Afton, with the letters and icons the map styles use. Tests, local
 - `fonts/`: Noto Sans, under the Open Font License in `fonts/OFL.txt`.
 - `sprites/`: icons made from Mapzen's, under the MIT license in `sprites/LICENSE.md`.
 
-The fonts and icons are copied unchanged from [protomaps/basemaps-assets](https://github.com/protomaps/basemaps-assets) at commit `028c18f713baecad011301ff7a69acc39bcc2ae7`, from `fonts/` and `sprites/v4/`.
+The fonts and icons are copied unchanged from [protomaps/basemaps-assets](https://github.com/protomaps/basemaps-assets) at commit `028c18f713baecad011301ff7a69acc39bcc2ae7`, from `fonts/` and `sprites/v4/`. That folder has no license file for the icons, so `sprites/LICENSE.md` is the one from [tangrams/icons](https://github.com/tangrams/icons), where they began.
 
 To make a new map file, change the build script in a pull request, download `tiny-map` from the workflow's run, and commit both files here.

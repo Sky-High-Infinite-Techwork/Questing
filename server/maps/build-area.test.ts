@@ -1,6 +1,7 @@
 import type { TestContext } from "node:test";
 import type { BuildChoices, Tools } from "./build-area.ts";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFile,
@@ -9,6 +10,7 @@ import {
   readdir,
   readFile,
   rm,
+  symlink,
   truncate,
   writeFile,
 } from "node:fs/promises";
@@ -16,7 +18,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { sizeOf } from "./area-file.ts";
+import { promisify } from "node:util";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { PbfReader, PbfWriter } from "pbf";
+import { sha256Of, sizeOf } from "./area-file.ts";
 import { areas, buildArea, printSizes } from "./build-area.ts";
 
 const tiny = fileURLToPath(new URL("tiny/", import.meta.url));
@@ -62,6 +67,24 @@ function patched(write: (map: Buffer) => void): (map: Buffer) => Buffer {
     write(map);
     return map;
   };
+}
+
+/** Moves the zoom 8 tile one place along in the file's list, so Afton has none there. */
+function withoutZoomEight(map: Buffer): Buffer {
+  const at = Number(map.readBigUInt64LE(8));
+  const length = Number(map.readBigUInt64LE(16));
+  const list = new PbfReader(gunzipSync(map.subarray(at, at + length)));
+  const numbers: number[] = [];
+  while (list.pos < list.length) numbers.push(list.readVarint());
+  // How many tiles, then how far each one's number is from the one before. Afton has one tile a zoom down to 8.
+  numbers[9] = (numbers[9] ?? 0) + 1;
+  numbers[10] = (numbers[10] ?? 0) - 1;
+  const changed = new PbfWriter();
+  for (const number of numbers) changed.writeVarint(number);
+  const packed = gzipSync(changed.finish());
+  map.writeBigUInt64LE(BigInt(packed.length), 16);
+  packed.copy(map, at);
+  return map;
 }
 
 /** The real `full` checks, on the small file. */
@@ -129,6 +152,15 @@ test("a missing zoom level stops it, also when the file claims to have it", asyn
   );
   await lower.stops(/zoom 0 to 14, not 0 to 15/);
 
+  const higher = await setUp(
+    t,
+    patched((map) => map.writeUInt8(1, 100)),
+  );
+  await higher.stops(/zoom 1 to 15, not 0 to 15/);
+
+  const gap = await setUp(t, withoutZoomEight);
+  await gap.stops(/no tile at zoom 8/);
+
   const claims = await setUp(
     t,
     patched((map) => map.writeUInt8(16, 101)),
@@ -173,6 +205,30 @@ test("a live size that can't be a file's stops it before it asks for a map", asy
   assert.deepEqual(asked, []);
 });
 
+test("a date that isn't eight digits stops it before it asks for a map", async (t) => {
+  const { asked, tools, stops } = await setUp(t);
+  for (const date of ["", "2026-12-29", "2026122", "20261229/../x", "newest"]) {
+    await stops(/eight digits/, { date });
+    await assert.rejects(printSizes(tools, date), /eight digits/);
+  }
+  assert.deepEqual(asked, []);
+});
+
+test("started through a link to its folder, it still runs and reads what was typed", async (t) => {
+  const { out } = await setUp(t);
+  const link = join(out, "maps");
+  await symlink(fileURLToPath(new URL(".", import.meta.url)), link);
+  for (const size of ["0x100000", "1e9", " 5", ""]) {
+    const run = promisify(execFile)(process.execPath, [
+      join(link, "build-area.ts"),
+      "full",
+      `--out=${join(out, "new")}`,
+      `--live-bytes=${size}`,
+    ]);
+    await assert.rejects(run, /in whole bytes/);
+  }
+});
+
 test("a note that can't be replaced leaves the old map alone", async (t) => {
   const { out, build } = await setUp(t);
   await mkdir(join(out, "area.build.json"));
@@ -201,7 +257,9 @@ test("a new map and its note replace the old two", async (t) => {
   await build();
   assert.deepEqual((await readdir(out)).sort(), ["area.build.json", "area.pmtiles"]);
   const note = await readFile(join(out, "area.build.json"), "utf8");
-  assert.equal((JSON.parse(note) as { bytes: number }).bytes, await sizeOf(tinyMap));
+  const { bytes, sha256 } = JSON.parse(note) as { bytes: number; sha256: string };
+  assert.equal(bytes, await sizeOf(tinyMap));
+  assert.equal(sha256, await sha256Of(tinyMap));
   assert.equal(await sizeOf(join(out, "area.pmtiles")), await sizeOf(tinyMap));
 });
 
