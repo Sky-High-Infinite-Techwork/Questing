@@ -1,5 +1,4 @@
-// The picture for each kind of work: a small mountain scene in the colors of the theme.
-import type { Palette } from "@questing/shared/choices";
+// The picture for each kind of work: a small mountain scene in light or dark colors.
 import type { JobType } from "@questing/shared/job-types";
 import { memo } from "react";
 import { StyleSheet, View } from "react-native";
@@ -36,11 +35,11 @@ const HALO =
 // Reading a scene takes a moment, and a list shows the same few again and again, so each is read once.
 const read = new Map<string, JsxAST | null>();
 
-function sceneFor(scene: SceneName, palette: Palette, mode: ShownMode): JsxAST | null {
-  const key = `${scene} ${palette} ${mode}`;
+function sceneFor(scene: SceneName, mode: ShownMode): JsxAST | null {
+  const key = `${scene} ${mode}`;
   let ast = read.get(key);
   if (ast === undefined) {
-    const colors: Record<string, string> = jobColors[palette][mode];
+    const colors: Record<string, string> = jobColors[mode];
     const shapes = SCENES[scene].replace(
       /var\(--(\w+)\)/g,
       (_, name: string) => colors[name] ?? "",
@@ -63,9 +62,8 @@ interface Props {
 
 /** Fills its box from the bottom up, so a small one keeps the work in view. It only decorates, so screen readers skip it. */
 export const JobPicture = memo(function JobPicture({ jobType, width, height, radius = 0 }: Props) {
-  const { appearance, colorMode } = useTheme();
-  const { palette } = appearance;
-  const { sk1, sk2, sk3 } = jobColors[palette][colorMode];
+  const { colorMode } = useTheme();
+  const { sk1, sk2, sk3 } = jobColors[colorMode];
   return (
     <View
       testID={`job picture: ${jobType}`}
@@ -82,7 +80,7 @@ export const JobPicture = memo(function JobPicture({ jobType, width, height, rad
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      <SvgAst ast={sceneFor(sceneOf[jobType], palette, colorMode)} override={{ width, height }} />
+      <SvgAst ast={sceneFor(sceneOf[jobType], colorMode)} override={{ width, height }} />
     </View>
   );
 });

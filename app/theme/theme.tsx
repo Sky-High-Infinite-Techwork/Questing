@@ -5,7 +5,7 @@ import { NationalPark_600SemiBold } from "@expo-google-fonts/national-park/600Se
 import { NationalPark_700Bold } from "@expo-google-fonts/national-park/700Bold";
 import { NationalPark_800ExtraBold } from "@expo-google-fonts/national-park/800ExtraBold";
 import { useFonts } from "@expo-google-fonts/national-park/useFonts";
-import type { ColorMode, Palette } from "@questing/shared/choices";
+import type { ColorMode } from "@questing/shared/choices";
 import { createContext, type ReactNode, use, useEffect, useMemo, useState } from "react";
 import {
   Appearance as PhoneAppearance,
@@ -20,7 +20,6 @@ import { ReduceMotionContext, usePhoneReduceMotion } from "./motion";
 
 /** What a person picks in Appearance. */
 export interface Appearance {
-  palette: Palette;
   colorMode: ColorMode;
   largerText: boolean;
 }
@@ -40,7 +39,7 @@ interface Theme {
   textScale: number;
 }
 
-const firstAppearance: Appearance = { palette: "harbor", colorMode: "auto", largerText: false };
+const firstAppearance: Appearance = { colorMode: "auto", largerText: false };
 
 /** How big "Larger" text is. A phone already set to bigger text than this keeps its own size. */
 const LARGER_TEXT = 1.24;
@@ -68,7 +67,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const theme = useMemo<Theme>(() => {
     const colorMode = picked === "auto" ? phoneMode : picked;
-    const colors = themeColors[appearance.palette][colorMode];
+    const colors = themeColors[colorMode];
     return {
       appearance,
       changeAppearance: (change) => {

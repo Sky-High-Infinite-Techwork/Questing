@@ -29,6 +29,9 @@ export type PaymentControl =
 /** Gives the controls that were added since it was last asked. It is never asked twice at once. */
 export type TakeControls = () => readonly PaymentControl[] | Promise<readonly PaymentControl[]>;
 
+/** How often one call starts over. The holds are wiped at most once for each deploy. */
+const mostRounds = 5;
+
 /** The holds were wiped after this call looked, so what it knows is old. Nothing was changed. */
 class NewRound extends Error {}
 
@@ -160,11 +163,17 @@ export function createTestPayments(
 
   /** Starts over when the holds were wiped halfway, as if the call came after the wipe. */
   async function takeTurnInRound<T>(call: keyof Payments, work: () => Promise<T>): Promise<T> {
-    for (;;) {
+    for (let left = mostRounds - 1; ; left -= 1) {
       try {
         return await takeTurn(call, work);
       } catch (error) {
         if (!(error instanceof NewRound)) throw error;
+        if (left <= 0) {
+          const tries = `payments gave up after ${String(mostRounds)} tries, and nothing changed`;
+          throw new Error(`${tries}: the ledger said each time that the holds were just wiped`, {
+            cause: error,
+          });
+        }
       }
     }
   }

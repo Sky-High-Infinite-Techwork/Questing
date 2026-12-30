@@ -18,12 +18,9 @@ jest.mock(
 const colorNames = Object.values(SCENES).flatMap((scene) =>
   [...scene.matchAll(/var\(--(\w+)\)/g)].map(([, name = ""]) => name),
 );
-const everyTheme = (["harbor", "sage"] as const).flatMap((palette) =>
-  (["light", "dark"] as const).map((mode) => ({ palette, mode })),
-);
 
-test.each(everyTheme)("$palette $mode has a color for everything in the scenes", (theme) => {
-  const colors: Record<string, string> = jobColors[theme.palette][theme.mode];
+test.each(["light", "dark"] as const)("%s has a color for everything in the scenes", (mode) => {
+  const colors: Record<string, string> = jobColors[mode];
   expect(
     [...new Set(colorNames)].filter((name) => !/^#[0-9A-F]{6}$/i.test(colors[name] ?? "")),
   ).toEqual([]);
@@ -45,9 +42,9 @@ function Switcher() {
   return (
     <>
       <Button
-        label="Go dark Sage"
+        label="Go dark"
         onPress={() => {
-          changeAppearance({ palette: "sage", colorMode: "dark" });
+          changeAppearance({ colorMode: "dark" });
         }}
       />
       <JobPicture jobType="Fencing" width={390} height={488} />
@@ -55,12 +52,12 @@ function Switcher() {
   );
 }
 
-test("the picture follows the theme", async () => {
+test("the picture follows light and dark", async () => {
   await show(<Switcher />);
   const drawn = () => JSON.stringify(screen.toJSON());
-  expect(drawn()).toContain(jobColors.harbor.light.sk1);
-  await fireEvent.press(screen.getByRole("button", { name: "Go dark Sage" }));
-  expect(drawn()).toContain(jobColors.sage.dark.sk1);
-  expect(drawn()).not.toContain(jobColors.harbor.light.sk1);
+  expect(drawn()).toContain(jobColors.light.sk1);
+  await fireEvent.press(screen.getByRole("button", { name: "Go dark" }));
+  expect(drawn()).toContain(jobColors.dark.sk1);
+  expect(drawn()).not.toContain(jobColors.light.sk1);
   expect(drawn()).not.toContain("var(");
 });
