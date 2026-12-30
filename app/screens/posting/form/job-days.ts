@@ -28,3 +28,22 @@ export function jobDays(now: Date) {
 export function dayKey(date: Date) {
   return date.toISOString().slice(0, 10);
 }
+
+const jobClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: jobTimeZone,
+  hourCycle: "h23",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+// Noon UTC is 5 or 6 AM in Denver, after either clock change. All allowed job
+// hours share that offset, even when the end falls on the next UTC date.
+export function jobInstants({ day, start, end }: { day: string; start: number; end: number }) {
+  const noon = Date.parse(day + "T12:00:00Z");
+  const parts = jobClock.formatToParts(noon);
+  const field = (name: string) => Number(parts.find((part) => part.type === name)?.value);
+  const localMinutes = field("hour") * 60 + field("minute");
+  const instant = (minutes: number) =>
+    new Date(noon + (minutes - localMinutes) * 60_000).toISOString();
+  return { startsAt: instant(start), endsAt: instant(end) };
+}
