@@ -130,7 +130,7 @@ Finished result: a poster can post a paid job or a help request and see it on Qu
 - P9 (#476). Server follow-up from the updated posting plan. A small contract and database change first, merged on its own. Held: Dec 27 design fixes, unless Skyy says yes to the question about it in Questing-Ops. Not at the same time as P8, because both change edit.ts. Blocked by: P1, and main joined into the section (#472). Owns: checks.ts, edit.ts, extra-work.ts, visibility.ts, reads.ts and refusals.ts in server/src/posting/, after P1.
 - P10 (#477). A post nobody was booked for ends by itself after 30 days, and its poster can post it again. A contract and database change first, merged on its own. The section does not go to main without it. Held: Dec 27 design fixes. Blocked by: P3, P6 and P9. Owns: server/src/posting/end.ts, its own lines in server/src/posting/reads.ts and server/app/jobs/run/route.ts, and the ended card and page in P3's and P6's folders, after them.
 - P11 (#478). Posting uses A17's account standing check. It goes in after the section is on main, and posting is not in a release until it is in. Blocked by: posting on main and A17 on main. Owns: one call in server/src/posting/post.ts, one rule in server/src/posting/visibility.ts, and its line in server/app/setup.ts.
-- P12 (#563). Up to 3 photos on a post, the "Allow a hand-off" switch, and the business mark with its rule that a business job can always get a suggested price. The server, and the rows in the empty place P2 leaves. Photos use D5's check, through its pretend version until D5 is in. The hand-off switch stays hidden until H7 is in. Open with Skyy: if a business can post a first come job or a help quest. Both are refused until then. A contract and database change first, merged on its own. The rest of posting does not wait for it. Held: Dec 27 design fixes. Blocked by: P1, P2, and the posting plan's update for it. Owns: server/src/posting/extras/, app/screens/posting/extras/.
+- P12 (#563). Joins all of posting to D5's check: posting, editing and extra work. Also up to 3 photos on a post, the "Allow a hand-off" switch, and the business mark with its rule that a business job can always get a suggested price. The server, and the rows in the empty place P2 leaves. Photos use D5's check, through its pretend version until D5 is in. The hand-off switch stays hidden until H7 is in. Open with Skyy: if a business can post a first come job or a help quest. Both are refused until then. A contract and database change first, merged on its own. The rest of posting does not wait for it. Held: Dec 27 design fixes. Blocked by: P1, P2, P9, D5's first PR, and the posting plan's update for it. Owns: server/src/posting/extras/, app/screens/posting/extras/.
 
 ### payments-services part A
 
@@ -161,13 +161,13 @@ Branch: section/hiring. Risky: yes (payments, database). Blocked by: posting, ac
 
 Finished result: a worker can apply or claim. A poster can pick, counter, or hire.
 
-- H1. Server: apply, offer to help, decline. Also the refusal of a paid job to a worker who hasn't started payout setup, with one server check that every section uses, and the account-lock step that hire, claim, I'm in and Delete account all run inside. A contract change first. Owns: server/src/hiring/offers/.
-- H2. Server: counter-offer, accept, hire, with the card hold at hire. When there is no card or it is declined, the hire is kept and the person tries again. Uses H1's payout check and account-lock step. Blocked by: H1, H5 and A17. Owns: server/src/hiring/hire/.
+- H1. Server: apply, offer to help, decline. What people write goes through D5's check. Also the refusal of a paid job to a worker who hasn't started payout setup, with one server check that every section uses, and the account-lock step that hire, claim, I'm in and Delete account all run inside. A contract change first. Owns: server/src/hiring/offers/.
+- H2. Server: counter-offer, accept, hire, with the card hold at hire. What people write goes through D5's check. When there is no card or it is declined, the hire is kept and the person tries again. Uses H1's payout check and account-lock step. Blocked by: H1, H5 and A17. Owns: server/src/hiring/hire/.
 - H3. Server: on my way, first-come claim inside the poster's range, and release, which opens the quest again and releases the hold. Also the way back after the card fails on a first-come claim: nobody is started, the quest goes private, and a good hold on the fixed card opens it again with nobody on it. Never two live holds for one quest. Uses H1's payout check and account-lock step. Blocked by: H1, H5 and A17. Owns: server/src/hiring/claims/.
 - H4. Screens: offers, counter-offer sheet, quest details actions. Also the hired person's card on the poster's page (P6), with the time of the last update, and the worker's screen when the card fails on a first-come claim. A17's paused or closed step opens at the first tap. Leaves a named empty place for the step that turns on paid jobs, which K3 fills. Blocked by: A17. Owns: app/screens/hiring/.
 - H5. Server: saved cards (list, add, remove, choose the main one), and moving a booked quest to another card, with the new hold placed before the old one ends. Built against the pretend service. Questing never stores the card number. A contract and database change first, merged before H2 and H3. Held: Dec 27 design fixes. Blocked by: payments-services part A and accounts on main. Owns: server/src/pay/cards/.
 - H6. Card pages, no card or a declined card when hiring, the poster's fix after a failed first-come claim, and A6's "Use a different card". Pages waiting for sign-off. Held: Dec 27 design fixes. Blocked by: H5, H2, H3, and shared-base on main. Owns: app/screens/pay/cards/. K3 owns the rest of app/screens/pay/.
-- H7 (#566). Hand a booked job to someone else before the work starts, server and screens: link, accept, confirm, approve, decline and cancel. The last part of hiring, which can go into main without it, with "Hand off" hidden behind its flag. It stays off in a release until D2 is on main. Open with Skyy: if one visit of a regular job can be handed off. It is refused until then. A contract and database change first, merged on its own. Needs its own security check. Pages waiting for sign-off. Held: Dec 27 design fixes. Blocked by: H2, H4, A17, P12, E13, and the hiring plan's update for it. Owns: server/src/hiring/hand-off/, app/screens/hiring/hand-off/, and its own lines for late work in app/outbox/. H4 owns the rest of app/screens/hiring/.
+- H7 (#566). Hand a booked job to someone else before the work starts, server and screens: link, accept, confirm, approve, decline and cancel. The last part of hiring, which can go into main without it, with "Hand off" hidden behind its flag. It stays off in a release until D2 is on main. Open with Skyy: if one visit of a regular job can be handed off. It is refused until then. A contract and database change first, merged on its own. Needs its own security check. Pages waiting for sign-off. Held: Dec 27 design fixes. Blocked by: H2, H4, A17, P12, E13, and the hiring plan's update for it. Owns: server/src/hiring/hand-off/, app/screens/hiring/hand-off/, and its own lines for late work in app/outbox/, after D5's second PR. H4 owns the rest of app/screens/hiring/.
 
 ### chat-and-notifications
 
@@ -185,8 +185,8 @@ Branch: section/settings-help. Risky: yes (database, on delete). Blocked by: acc
 
 Finished result: a person can change theme, service area, help, sign out, or delete the account.
 
-- T1. Settings, appearance and help screens. Also the pages for email, phone number, signed-in phones, permissions, quiet hours, community guidelines, about and licenses, the Terms and Privacy pages, and the sign-out sheet. New pages waiting for sign-off. Owns: app/screens/settings/.
-- T2. Sign out, download my data, and delete account, with the keep rules. Also quiet hours on the server, one server list of booked work, and the steps before a delete, which is refused while work is booked. The copy goes only to the email confirmed through A16, or the person chooses no copy. The delete also waits for section hiring on main, for H1's account-lock step. The rest doesn't. Owns: server/src/settings/, app/screens/settings/delete/.
+- T1. Settings, appearance and help screens. Also the pages for email, phone number, signed-in phones, permissions, quiet hours, community guidelines, about and licenses, the Terms and Privacy pages, and the sign-out sheet. Also the row for the yes to D5's check. New pages waiting for sign-off. Owns: app/screens/settings/.
+- T2. Sign out, download my data, and delete account, with the keep rules. Profile changes and added tools go through D5's check. Also quiet hours on the server, one server list of booked work, and the steps before a delete, which is refused while work is booked. The copy goes only to the email confirmed through A16, or the person chooses no copy. The delete also waits for section hiring on main, for H1's account-lock step. The rest doesn't. Owns: server/src/settings/, app/screens/settings/delete/.
 
 ### safety-sos
 
@@ -207,7 +207,7 @@ Finished result: a hired worker can send an ETA, clock in, add proof, and mark d
 
 - L1. Server: ETA, clock in, pause, resume, end shift. Owns: server/src/live/shifts/.
 - L2. Server: proof and materials, with photo storage. Proof photos use D5's check, through its pretend version until D5 is in. They are not in a release without the real one. Owns: server/src/live/proof/.
-- L3. Server: mark done, ask for a fix, send a fix photo, refuse a fix. Owns: server/src/live/done/.
+- L3. Server: mark done, ask for a fix, send a fix photo, refuse a fix. Its words and photos use D5's check, and mark done is never held up by it, except to wait for proof sent before it. Owns: server/src/live/done/.
 - L4. Live quest screen and its sheets, and the worker's last steps up to "sent". K3 owns them from "confirmed". Owns: app/screens/live/.
 - L5. Cancel, with the free-cancel window. Owns: server/src/live/cancel/.
 
@@ -240,7 +240,7 @@ Branch: section/confirm-pay-rate. Risky: yes (payments). Blocked by: live-work, 
 Finished result: the poster can confirm, pay, tip, and rate. The worker can rate.
 
 - K1. Server: confirm and pay, capturing the hold, with re-authorize, and set up payouts. Also the payout account's states, the payout's own state kept apart from the payment's, the month's and the year's totals for the earnings summary, and the 3-day auto-confirm. Owns: server/src/pay/confirm/, server/src/pay/payouts/.
-- K2. Server: tip and two-way rating. A worker rates the poster of a help quest on four lines, without "Pays promptly", and the score is the average of those four. Every other rating keeps five. A contract change first. Owns: server/src/pay/tip/, server/src/pay/rating/.
+- K2. Server: tip and two-way rating. A worker rates the poster of a help quest on four lines, without "Pays promptly", and the score is the average of those four. Every other rating keeps five. No written words come with a rating. A contract change first. Owns: server/src/pay/tip/, server/src/pay/rating/.
 - K3. Screens: review the work, pay and rate, job complete, payouts, paying for quests, and receipt. Also the step that turns on paid jobs, put into the place H4 leaves, every payout account state, the earnings summary, both people's screens for the 3-day auto-confirm, the four-line rating for a help quest, and the worker's side from "confirmed". Pages waiting for sign-off. Owns: app/screens/pay/, except H6's app/screens/pay/cards/.
 
 ### disputes-and-admin
@@ -249,11 +249,11 @@ Branch: section/disputes-and-admin. Risky: yes (payments, database). Blocked by:
 
 Finished result: a refused fix or a report can open a dispute. An admin decides within 3 days.
 
-- D1. Server: report, dispute, evidence, appeal. Also takes a report about a review, and sends the proof for a chargeback. Owns: server/src/disputes/.
+- D1. Server: report, dispute, evidence, appeal. These are always accepted, and D5's check reads them after. Also takes a report about a review, and sends the proof for a chargeback. Owns: server/src/disputes/.
 - D2. Server: admin decide, ask for evidence, strikes. Also pausing and closing an account with a reason, and deciding its one appeal, by a different admin. Also takes the case H7 opens when the first worker's work arrives after a hand-off was approved. Owns: server/src/admin/.
-- D3. Screens: report, dispute, appeal. Owns: app/screens/disputes/.
-- D4. Screens: admin cases and admin case. Also pausing and closing an account, reading the person's side, and deciding the appeal. Owns: app/screens/admin/.
-- D5 (#564). Server: the one check on words and photos before anyone else sees them, with its reasons, and a pretend version for the parts that call it. Posts, edits, extra work, chat (C1, C2), proof photos (L2), post photos (P12) and profile photos (R4) all go through it. The posting plan's update says which posting parts join it to posts, edits and extra work. Starts early, with a small plan of its own that covers only this part and says how it gets to main ahead of the section. Posting, chat and photos are not in a release without it. Held: Dec 27 design fixes. Blocked by: shared-base on main, and that small plan. Owns: server/src/content-check/.
+- D3. Screens: report, dispute, appeal. Evidence D5's check has flagged is shown behind a warning. Owns: app/screens/disputes/.
+- D4. Screens: admin cases and admin case, with D5's list of things to look at, which a release with posting needs. Also pausing and closing an account, reading the person's side, and deciding the appeal. Owns: app/screens/admin/.
+- D5 (#564). Server: the one check on words and photos before anyone else sees them, with its reasons, and a pretend version for the parts that call it. Posts, edits, extra work, applications, chat, photos and other written notes all go through it. Each part that calls it says so on its own line. Its small plan is merged. Starts early, in four PRs that each go straight to main with the full review: first the contract and database change with the pretend version, then the outbox change, which is app only, then the rest of the check, then the real service. The second and third wait only for the first. The fourth waits for the third and a key. Servers that call it join after the first, and their screens after the second. Posting, chat and photos are not in a release without all four, and without accounts #348, which asks people for their yes to the check and shows a refused name at sign-up. Held: Dec 27 design fixes. Blocked by: shared-base on main. Owns: server/src/content-check/, server/src/services/moderation/, the photo setting in server/src/files/files.ts, its own lines in server/app/setup.ts, server/src/accounts/actions.ts, app/outbox/ and app/store/tables.ts, and one line where the open rules are listed.
 
 ## Wave 5
 
@@ -263,8 +263,8 @@ Branch: section/regulars-and-favorites. Risky: no. Blocked by: hiring, confirm-p
 
 Finished result: a poster can hire again, make a regular, and keep favorites.
 
-- G1. Hire again and favorites. Owns: server/src/regulars/favorites/, app/screens/profile/favorites/.
-- G2. Regulars, repeating jobs, I'm in or Pass, block a date. Adds accepted visits to T2's booked-work list. Blocked by: settings-help on main, for that list. Owns: server/src/regulars/regulars/, app/screens/regulars/.
+- G1. Hire again and favorites. What people write goes through D5's check. Owns: server/src/regulars/favorites/, app/screens/profile/favorites/.
+- G2. Regulars, repeating jobs, I'm in or Pass, block a date. A Pass or a blocked date is saved at once, and only its note waits for D5's check. Adds accepted visits to T2's booked-work list. Blocked by: settings-help on main, for that list. Owns: server/src/regulars/regulars/, app/screens/regulars/.
 
 ## Wave 6
 
