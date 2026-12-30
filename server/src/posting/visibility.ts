@@ -32,7 +32,7 @@ export function maySee(personId: string, now: Date): Prisma.Sql {
   const isPublicForThem = Prisma.sql`CASE q."audience"
     WHEN 'everyone' THEN true
     WHEN 'favorites_first' THEN
-      q."createdAt" + q."favoritesHeadStartHours" * interval '1 hour' <= ${time}
+      q."headStartFrom" + q."favoritesHeadStartHours" * interval '1 hour' <= ${time}
       OR q."directedToId" = ${me}
       OR (q."directedToId" IS NULL AND ${isFavorite})
     WHEN 'regulars' THEN ${isRegular}

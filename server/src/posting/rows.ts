@@ -114,7 +114,9 @@ export function toCard(quest: SavedQuest): PostCard {
     publicAt:
       quest.favoritesHeadStartHours === null
         ? null
-        : new Date(quest.createdAt.getTime() + quest.favoritesHeadStartHours * hour).toISOString(),
+        : new Date(
+            quest.headStartFrom.getTime() + quest.favoritesHeadStartHours * hour,
+          ).toISOString(),
     pickedFirstName: firstPicked ? firstNameOf(firstPicked) : null,
     waitingOffers: quest._count.offers,
     hiredFirstName: quest.hiredWorker ? firstNameOf(quest.hiredWorker) : null,

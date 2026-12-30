@@ -43,6 +43,9 @@ export async function editQuest(
   const isWaiting = saved.status === "open" || saved.status === "private";
   if (!isWaiting || saved.hiredWorkerId !== null) return refusals.alreadyHired;
   if (quest.kind !== saved.kind) return refusals.kindCannotChange;
+  if (saved.hiringMode === "first_come" && quest.hiring.mode !== "first_come") {
+    return refusals.firstComeStays;
+  }
 
   const before = tidy(toDetails(saved));
   const after = tidy(quest);
@@ -69,6 +72,7 @@ export async function editQuest(
     where: { id: saved.id },
     data: {
       ...toColumns(after),
+      ...(startsHeadStart(before, after) && { headStartFrom: now }),
       repeatId,
       tools: { deleteMany: {}, create: after.tools },
     },
@@ -126,10 +130,25 @@ const partOf: Record<QuestPart, (quest: QuestDetails) => unknown> = {
   place: ({ place }) => place,
   startsAt: ({ startsAt }) => startsAt,
   jobType: ({ jobType }) => jobType,
+  hours: startAndEnd,
+  daysAhead: startAndEnd,
+  claimRange: ({ hiring }) => hiring.mode === "first_come" && hiring.claimRangeMinutes,
+  pay: (quest) => quest.kind === "paid" && [quest.payCents, quest.payUnit],
   headStart: ({ audience }) => audience.kind === "favorites_first" && audience.headStartHours,
   video: ({ proof }) => proof.video,
   people: ({ audience }) => [audience.kind, pickedIds(audience)],
 };
+
+function startAndEnd({ startsAt, endsAt }: QuestDetails) {
+  return [startsAt, endsAt];
+}
+
+/** A changed head start counts from the edit. On an older post it could be over before it began. */
+function startsHeadStart(before: QuestDetails, after: QuestDetails): boolean {
+  return (
+    after.audience.kind === "favorites_first" && !isDeepStrictEqual(before.audience, after.audience)
+  );
+}
 
 /** The terms an offer doesn't record, so they can't change under someone who offered. */
 function offeredOn(quest: QuestDetails) {

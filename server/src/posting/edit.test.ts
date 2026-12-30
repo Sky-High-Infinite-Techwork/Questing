@@ -188,9 +188,10 @@ await postingTest(
     const care = jobTypes.find(alwaysNeedsBackgroundCheck) ?? assert.fail();
     const fixed: SentQuest[] = [
       { ...paidJob, payUnit: "hour" },
-      { ...paidJob, hiring: { mode: "first_come", claimRangeMinutes: 10 } },
       { ...paidJob, needsCheck: true },
       { ...paidJob, jobType: care },
+      // Last, because a first come quest can't go back.
+      { ...paidJob, hiring: { mode: "first_come", claimRangeMinutes: 10 } },
     ];
     await staysTheSame(world, questId, async () => {
       for (const quest of fixed) assert.equal(await edit(world, questId, quest), "offers_waiting");
@@ -204,6 +205,31 @@ await postingTest(
     for (const quest of fixed) assert.equal(await edit(world, questId, quest), "ok");
   },
 );
+
+await postingTest("a first come quest stays first come, whoever has offered", async (world) => {
+  const firstCome = (claimRangeMinutes: number | null) =>
+    ({ ...paidJob, hiring: { mode: "first_come", claimRangeMinutes } }) satisfies SentQuest;
+  const questId = await world.post(paidJob);
+  assert.equal(await edit(world, questId, firstCome(10)), "ok");
+  for (const hasOffer of [false, true]) {
+    if (hasOffer) await offer(world, questId);
+    await staysTheSame(world, questId, async () => {
+      const { code, message } = await world.send("editQuest", { questId, quest: pricier });
+      assert.deepEqual(
+        [code, message],
+        [
+          "first_come_stays",
+          "This stays first come, first served. To change it, cancel this quest and post a new one.",
+        ],
+      );
+      // Paid or help is the first thing it can't change.
+      assert.equal(await edit(world, questId, helpRequest), "kind_cannot_change");
+    });
+  }
+  assert.equal(await edit(world, questId, firstCome(null)), "ok");
+  assert.equal(await edit(world, questId, { ...firstCome(15), payCents: 9000 }), "ok");
+  assert.deepEqual(await read(world, questId), { ...firstCome(15), payCents: 9000 });
+});
 
 await postingTest("an edit tells everyone whose offer waits, once", async (world) => {
   const { db, pat, sam } = world;
