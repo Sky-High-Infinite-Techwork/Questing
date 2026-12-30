@@ -306,6 +306,24 @@ class StartGrok(unittest.TestCase):
         self.new_board(checks=[fake.GREEN[0], dict(fake.GREEN[1], conclusion="failure")])
         self.assert_failed("full-checks ended with failure", sent=0)
 
+    def test_a_pull_request_with_no_known_builder_starts_nobody(self):
+        self.new_board(claim=None)
+        self.assert_failed("PR #28 has no linked job issue with a claim", sent=0)
+
+    def test_the_same_builder_check_as_every_review_is_run(self):
+        with mock.patch.object(start_grok.pr, "check_not_builder", side_effect=start_grok.pr.Refused("It built this.")):
+            self.assert_failed("It built this.", sent=0)
+
+    def test_words_from_outside_cannot_start_a_line_in_the_log(self):
+        name = "evil\n::error::made up\r::stop-commands::x\u2028::error::50%"
+        self.new_board(checks=[*fake.GREEN, {**fake.GREEN[1], "name": name, "status": "in_progress", "conclusion": None}])
+        for kind, error in (("notice", None), ("error", start_grok.pr.Refused(name))):
+            with self.subTest(kind), mock.patch.object(wake, "unfinished_checks", side_effect=error, return_value=([name], [])):
+                out = self.run_it()[1]
+                self.assertEqual(1, len(out.splitlines()), out)
+                self.assertTrue(out.startswith("::%s::" % kind), out)
+                self.assertIn("evil ::error::made up ::stop-commands::x ::error::50%25", out)
+
     def test_a_push_or_a_close_while_it_checks_starts_nobody(self):
         for change, why in (({"head": {"sha": "b" * 40, "ref": "work"}}, "older head"), ({"state": "closed"}, "closed")):
             with self.subTest(why):
@@ -317,7 +335,7 @@ class StartGrok(unittest.TestCase):
     def test_the_key_goes_to_no_other_address(self):
         for url in ("http://grok.com/x", "https://grok.com.evil.test/x", "https://evilgrok.com/x", "https://evil.test/grok.com",
                     "https://grok.com@evil.test/x", "https://me:pw@grok.com/x", "https://grok.com:8443/x", "https://grok.com:x/",
-                    "https://evil.test\\.grok.com/x", "https://[grok.com/x", "https:///x", "grok.com/x"):
+                    "https://evil.test\\.grok.com/x", "https://gr\tok.com/x", "https://gro\u212a.com/x", "https://grok.com/\u00e9", "https://[grok.com/x", "https:///x", "grok.com/x"):
             with self.subTest(url):
                 self.assert_failed("is not an https address at grok.com", sent=0, GROK_WAKE_URL=url)
                 self.assertEqual(set(), self.board.rockets)
@@ -367,7 +385,14 @@ class Workflow(unittest.TestCase):
             text = file.read()
         self.assertIn("ref: main\n", text)
         self.assertIn("persist-credentials: false\n", text)
-        self.assertEqual(["  issues: write"], [line for line in text.splitlines() if line.endswith("write")])
+        # The ask is a pull request's comment. Tried on GitHub: `issues: write` gets a 403 for a rocket there.
+        self.assertEqual(["  pull-requests: write"], [line for line in text.splitlines() if "write" in line and "#" not in line])
+        # Only a new comment starts it, and only one from the team on a pull request.
+        self.assertIn("on:\n  issue_comment:\n    types: [created]\n\n", text)
+        condition = " ".join(text.split("    if: >-\n")[1].split("    runs-on:")[0].split())
+        self.assertEqual("github.repository == 'Sky-High-Infinite-Techwork/Questing' && github.event.issue.pull_request && "
+                         "startsWith(github.event.comment.body, '[wake grok]') && contains(fromJSON('[\"OWNER\", \"MEMBER\", "
+                         "\"COLLABORATOR\"]'), github.event.comment.author_association)", condition)
         # A comment's words may only be compared, never put into a command.
         self.assertEqual([], re.findall(r"\$\{\{(?! secrets\.GROK_WAKE_(?:URL|KEY) | github\.token | github\.event\.comment\.id ).*", text))
 

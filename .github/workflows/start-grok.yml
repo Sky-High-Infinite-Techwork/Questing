@@ -6,11 +6,12 @@ on:
   issue_comment:
     types: [created]
 
-# The one write is a rocket on the ask, which keeps one ask from starting Grok twice. The rest reads what wake.py reads.
+# The one write is a rocket on the ask, which keeps one ask from starting Grok twice. A comment on a pull request needs
+# `pull-requests: write` for that. `issues: write` only works on an issue's comments, and gets a 403 here.
 permissions:
   contents: read
-  pull-requests: read
-  issues: write
+  pull-requests: write
+  issues: read
   checks: read
 
 concurrency:

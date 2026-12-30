@@ -44,6 +44,12 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def say(kind, text):
+    """One line in the run's log. A check's name or a pull request's words can be in the text, so a line break in them must
+    not start a line of its own, which GitHub could read as a command."""
+    print("::%s::%s" % (kind, " ".join(str(text).split()).replace("%", "%25")))
+
+
 def read_ask(event, repo):
     """What the comment asks for, or Skip. It must be the exact ask that wake.py writes for this pull request."""
     comment, issue = event["comment"], event["issue"]
@@ -153,7 +159,8 @@ def check_address(url):
         host, port = parts.hostname or "", parts.port
     except ValueError:
         host, parts, port = "", None, None
-    if not (parts and parts.scheme == "https" and port in (None, 443) and "@" not in parts.netloc
+    # Plain characters only, because urlsplit drops tabs and line breaks, and would check another address than is used.
+    if not (parts and re.fullmatch("[!-~]+", url) and parts.scheme == "https" and port in (None, 443) and "@" not in parts.netloc
             and re.fullmatch(r"([a-z0-9-]+\.)*(%s)" % "|".join(map(re.escape, HOSTS)), host)):
         raise pr.Refused("GROK_WAKE_URL is not an https address at %s." % ", ".join(HOSTS))
 
@@ -195,24 +202,24 @@ def main():
         roles = open_roles(a, token)
         rocket = claim(a, token)
     except Skip as why:
-        print("::notice::Nothing was sent. %s" % why)
+        say("notice", "Nothing was sent. %s" % why)
         return 0
     except (pr.Refused,) + wake.LOST as err:
-        print("::error::%s Grok was not started." % err)
+        say("error", "%s Grok was not started." % err)
         return 1
     try:
         send({"event": "review_asked", "repo": a.repo, "pr": a.pr, "head": a.sha, "seat": a.seat, "round": a.round,
               "roles": roles, "ask": "https://github.com/%s/pull/%d#issuecomment-%d" % (a.repo, a.pr, a.comment)}, url, key)
     except NotStarted as err:
-        print("::error::%s Grok was not started. Fix that, then run this again." % err)
+        say("error", "%s Grok was not started. Fix that, then run this again." % err)
         # Nothing started, so the mark comes off and this run can be started again.
         try:
             pr.api("DELETE", "/repos/%s/issues/comments/%d/reactions/%d" % (a.repo, a.comment, rocket), token)
         except (pr.Refused,) + wake.LOST:
-            print("::error::The rocket is still on the ask, so running this again sends nothing. Ask again with wake.py.")
+            say("error", "The rocket is still on the ask, so running this again sends nothing. Ask again with wake.py.")
         return 1
     except pr.Refused as err:
-        print("::error::%s" % err)
+        say("error", err)
         return 1
     print("Grok's routine took the ask on PR #%d for %s. Its lease on the pull request shows when a review starts." % (
         a.pr, ", ".join(roles)))
