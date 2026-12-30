@@ -11,9 +11,11 @@ Automatic build-speed measurement built into the Questing engine (Skyy, Dec 25, 
 - Speed-fix issues open with: "There's a 10x speedup in here, find it, prove it with the benchmark."
 - bench.py times a command several times and writes a before and after proof comment (median of at least 3 runs). The gate (tools/post-result/post_result.py gate) lets a speed-fix PR merge only when that proof is on the current head, the after median is faster, and every CI check on the head passed.
 - The claim wait (claim_wait_min) can't be timed locally, so it uses a live proof instead, and its issue stays open until the live number is under budget. See "Speed proof" in tools/post-result/README.md.
+- lessons.py prints every lesson and says which ones happened often enough to need a guard. The rules are in [LESSONS.md](../../LESSONS.md).
 - Never loosens a test, review, or gate.
 
 Usage:
+  python3 tools/stage-metrics/lessons.py
   python3 tools/stage-metrics/stage_metrics.py measure --pr 24 --report
   python3 tools/stage-metrics/stage_metrics.py report
   python3 tools/stage-metrics/bench.py run --label before --cmd "<command>" --runs 5 --out before.json

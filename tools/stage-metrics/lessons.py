@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Print every lesson, then the ones that are due a guard. The rules are in LESSONS.md.
+
+  python3 tools/stage-metrics/lessons.py
+
+A repeat is its own file that names the first lesson, and this counts them. Nobody writes a running count, because two
+pull requests open at once would both write the same number. It only reads files. It ends with 1 when it can't place a lesson.
+"""
+import os
+import re
+import stat
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DUE = 3
+LINE = re.compile(r"- (\d{4}-\d\d-\d\d) \| what: (.+)")
+NAME = re.compile(r"\d{4}-\d\d-\d\d-\d+-[a-z0-9-]+\.md")
+
+
+def parse(line):
+    """The date, the words after "what:", and the marks at the end of one lesson. None when it isn't a lesson."""
+    found = LINE.fullmatch(line)
+    if not found:
+        return None
+    what, *rest = found[2].split(" | ")
+    marks = {key.strip(): value.strip() for key, _, value in (part.partition(":") for part in rest)}
+    return {"line": line, "date": found[1], "what": what, "again": marks.get("again"), "guarded": "guarded" in marks,
+            "count": int((re.match(r"\d+", marks.get("repeats", "")) or ["1"])[0])}
+
+
+def read(root):
+    """(the older lessons, {file name: lesson}, what could not be read)."""
+    older, files, problems = [], {}, []
+
+    def plain(is_kind, kind, *parts):
+        """True when this is there and is the real thing. A link could show some other file as a lesson."""
+        path = os.path.join(root, *parts)
+        good = os.path.lexists(path) and is_kind(os.lstat(path).st_mode)
+        if not good:
+            problems.append("%s is not a plain %s, so it was not opened" % ("/".join(parts), kind))
+        return good
+
+    if plain(stat.S_ISREG, "file", "LESSONS.md"):
+        with open(os.path.join(root, "LESSONS.md"), encoding="utf-8") as fh:
+            older = [lesson for lesson in map(parse, fh.read().split("\n")) if lesson]
+    folder = os.path.join(root, "metrics", "lessons")
+    opened = plain(stat.S_ISDIR, "folder", "metrics") and plain(stat.S_ISDIR, "folder", "metrics", "lessons")
+    for name in sorted(os.listdir(folder)) if opened else []:
+        path = os.path.join(folder, name)
+        if not plain(stat.S_ISREG, "file", "metrics", "lessons", name):
+            continue
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = [line for line in fh.read().split("\n") if line.strip()]
+        lesson = parse(lines[0]) if len(lines) == 1 else None
+        if not lesson:
+            problems.append("%s does not hold one lesson in the format" % name)
+            continue
+        if not NAME.fullmatch(name):
+            problems.append("%s is not named date, number, short name" % name)
+        files[name] = dict(lesson, count=1)  # one file is one time, whatever it says
+    return older, files, problems
+
+
+def group(older, files):
+    """({first lesson: every lesson about it}, repeats that name no lesson, or more than one)."""
+    groups, problems = {i: [lesson] for i, lesson in enumerate(older)}, []
+
+    def first(name):
+        """The key of the first lesson that this file leads to."""
+        seen = []
+        while True:
+            seen.append(name)
+            again = files[name]["again"]
+            if again is None:
+                return name
+            target = os.path.basename(again.strip("`"))
+            target += "" if target.endswith(".md") else ".md"
+            if target in seen:
+                problems.append("%s leads back to itself" % seen[0])
+                return min(seen[seen.index(target):])
+            if target in files:
+                name = target
+                continue
+            date, _, words = again.partition(" ")
+            hits = [i for i, lesson in enumerate(older) if words and lesson["date"] == date and lesson["what"].startswith(words)]
+            if len(hits) == 1:
+                return hits[0]
+            problems.append("%s: \"again: %s\" fits %s" % (name, again, "%d lessons" % len(hits) if hits else "no lesson"))
+            return again
+
+    for name in files:
+        groups.setdefault(first(name), []).append(files[name])
+    return groups, sorted(set(problems))
+
+
+def due(lessons):
+    """True when it happened often enough and its newest reports are not all covered by a guard."""
+    repeats = [lesson for lesson in lessons if lesson["again"]] or lessons
+    return sum(lesson["count"] for lesson in lessons) >= DUE and not all(lesson["guarded"] for lesson in repeats)
+
+
+def main(root=ROOT):
+    older, files, problems = read(root)
+    groups, lost = group(older, files)
+    for lesson in older:
+        print(lesson["line"])
+    for name, lesson in files.items():
+        print("%s\n  %s" % (name, lesson["line"]))
+    print("\n%d lessons." % (len(older) + len(files)))
+    print("\nDue a guard, because it happened %d times or more:" % DUE)
+    ready = [lessons for lessons in groups.values() if due(lessons)]
+    for lessons in ready:
+        print("- %d times: %s %s" % (sum(x["count"] for x in lessons), lessons[0]["date"], lessons[0]["what"]))
+    if not ready:
+        print("- none")
+    for problem in problems + lost:
+        print("Fix this: " + problem, file=sys.stderr)
+    return 1 if problems + lost else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

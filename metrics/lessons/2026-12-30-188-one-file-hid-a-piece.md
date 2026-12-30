@@ -1,0 +1,1 @@
+- 2026-12-30 | what: one letters file or icon sheet that fails can leave a whole piece of the map without its pins (read in the library's source, not yet seen on a phone) | why: the library waits for all of them before it draws that piece | root cause: the plan treated letters as extra and not as something the pins depend on. Carry them in the app | role: builder
