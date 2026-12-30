@@ -1,4 +1,9 @@
-import { validateStyleMin } from "@maplibre/maplibre-gl-style-spec";
+import type { StylePropertySpecification } from "@maplibre/maplibre-gl-style-spec";
+import {
+  createPropertyExpression,
+  latest,
+  validateStyleMin,
+} from "@maplibre/maplibre-gl-style-spec";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -86,6 +91,28 @@ for (const look of looks) {
       const contrast = (lighter + 0.05) / (darker + 0.05);
       assert.ok(contrast >= 4.5, `${name} on ${behind} is ${contrast.toFixed(2)} to 1`);
     }
+  });
+
+  test(`no words on the ${look} map are small`, () => {
+    let checked = 0;
+    for (const layer of style.layers) {
+      if (layer.type !== "symbol" || !layer.layout?.["text-field"]) continue;
+      const size = createPropertyExpression(
+        layer.layout["text-size"],
+        layer.id,
+        latest.layout_symbol["text-size"] as unknown as StylePropertySpecification,
+      );
+      assert.ok(size.result === "success", layer.id);
+      for (let zoom = 0; zoom <= 20; zoom += 0.5) {
+        for (let rank = 0; rank <= 18; rank++) {
+          const place = { type: "Point", properties: { population_rank: rank } } as const;
+          const points = size.value.evaluate({ zoom }, place) as number;
+          assert.ok(points >= 13, `${layer.id} is ${String(points)} at zoom ${String(zoom)}`);
+          checked++;
+        }
+      }
+    }
+    assert.ok(checked > 0);
   });
 
   test(`the ${look} style has only our colors`, () => {

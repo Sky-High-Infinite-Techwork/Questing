@@ -1,4 +1,5 @@
 import type {
+  DataDrivenPropertyValueSpecification,
   ExpressionSpecification,
   LayerSpecification,
   StyleSpecification,
@@ -42,9 +43,28 @@ function likeTheDesign(layer: LayerSpecification, { land }: MapColors): LayerSpe
   const layout = { ...layer.layout, ...ourWords[layer.id] };
   const words = layout["text-field"];
   if (words && JSON.stringify(words).includes("name:en")) layout["text-field"] = placeName;
+  if (words) layout["text-size"] = bigEnough(layout["text-size"] ?? smallestWords);
   // The package puts the water's own color around its names, which makes them hard to read.
   const paint = words ? { ...layer.paint, "text-halo-color": land } : layer.paint;
   return { ...layer, layout, ...(paint && { paint }) };
+}
+
+type TextSize = DataDrivenPropertyValueSpecification<number>;
+
+/** Labels of 12 and under are too small to read, and the package draws many of them that small. */
+const smallestWords = 13;
+
+/** The same size at every zoom, but never under the smallest. */
+function bigEnough(size: TextSize): TextSize {
+  if (typeof size === "number") return Math.max(size, smallestWords);
+  if (!Array.isArray(size) || size[0] !== "interpolate") {
+    throw new Error(`Can't tell how big these words are: ${JSON.stringify(size)}`);
+  }
+  // ["interpolate", how, ["zoom"], zoom, size, zoom, size, ...]. The zoom has to stay outermost.
+  const parts: unknown[] = size;
+  return parts.map((part, at) =>
+    at > 3 && at % 2 === 0 ? ["max", smallestWords, part] : part,
+  ) as ExpressionSpecification;
 }
 
 /** English, or the name on the sign. A name in other letters is left out: we have only Latin ones. */
@@ -61,7 +81,7 @@ const ourWords: Partial<Record<string, SymbolLayerSpecification["layout"]>> = {
     "text-transform": "uppercase",
     "text-letter-spacing": 0.1,
   },
-  roads_shields: { "text-size": 12, "icon-size": 1.1 },
+  roads_shields: { "text-size": 13, "icon-size": 1.2 },
 };
 
 /** Protomaps' look with every color replaced by one of ours. */
