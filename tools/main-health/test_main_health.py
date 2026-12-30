@@ -18,26 +18,41 @@ ENV = {"GITHUB_REPOSITORY": REPO, "GITHUB_SHA": "a" * 40, "RUN_URL": "https://ex
        "TESTS": "success", "AUDIT": "ok", "LICENSES": "ok"}
 
 
-def audit(critical=0, high=0, moderate=0, low=0, info=0, packages=3, named=None, node="good", **summary):
-    """npm's answer. Its list and its summary agree, unless `named` or `summary` changes one of them."""
+def lock(**licenses):
+    packages = {"": {"workspaces": ["app"]}, "app": {"name": "@questing/app", "version": "0.0.0"},
+                "node_modules/@questing/app": {"resolved": "app", "link": True}}
+    for name, text in licenses.items():
+        packages["node_modules/" + name] = {"version": "1.0.0", "license": text}
+    return json.dumps({"packages": packages})
+
+
+# The lockfile the audit tests ask about: "good", and every package audit() can name.
+LOCK = lock(good="MIT", **{"secret-pkg-%s-%d" % (level, n): "MIT" for level in mh.LEVELS for n in range(3)})
+IN_LOCK = len(json.loads(LOCK)["packages"]) - 1
+
+
+def audit(critical=0, high=0, moderate=0, low=0, info=0, packages=IN_LOCK, named=None, node=None, **summary):
+    """npm's answer about LOCK. Each problem is in the folder with its own name, unless `node` names another folder.
+    Its list and its summary agree, unless `named` or `summary` changes one of them."""
     counts = {"critical": critical, "high": high, "moderate": moderate, "low": low, "info": info}
     if named is None:
         named = {"secret-pkg-%s-%d" % (level, n): level for level, number in counts.items() for n in range(number)}
     counts = dict(counts, total=sum(counts.values()))
     counts.update({name[4:]: number for name, number in summary.items()})  # say_high=2 makes the summary say 2 high.
-    return json.dumps({"vulnerabilities": {name: {"name": name, "severity": level, "nodes": ["node_modules/" + node]}
+    return json.dumps({"vulnerabilities": {name: {"name": name, "severity": level,
+                                                  "nodes": ["node_modules/" + (node or name)]}
                                            for name, level in named.items()},
                        "metadata": {"vulnerabilities": counts, "dependencies": {"total": packages}}})
 
 
 def control(severity="critical", name="minimist", **changes):
     """npm's answer about the package with the known problem."""
-    return audit(**dict({severity: 1, "named": {name: severity}, "packages": 1, "node": "minimist"}, **changes))
+    return audit(**dict({severity: 1, "named": {name: severity}, "packages": 1}, **changes))
 
 
 def read(text, status=None):
     """What the check makes of this answer about the lockfile below. npm ends with 1 when it names a problem."""
-    return mh.audit_result(text, ended(text) if status is None else status, mh.lock_packages(lock(good="MIT")))
+    return mh.audit_result(text, ended(text) if status is None else status, mh.lock_packages(LOCK))
 
 
 def ended(text):
@@ -47,12 +62,25 @@ def ended(text):
         return 1
 
 
-def lock(**licenses):
-    packages = {"": {"workspaces": ["app"]}, "app": {"name": "@questing/app", "version": "0.0.0"},
-                "node_modules/@questing/app": {"resolved": "app", "link": True}}
-    for name, text in licenses.items():
-        packages["node_modules/" + name] = {"version": "1.0.0", "license": text}
-    return json.dumps({"packages": packages})
+def with_one_part_wrong(text):
+    """This JSON again and again, each time with one part, at any depth, swapped for another kind of value."""
+    whole = json.loads(text)
+
+    def spots(value, path=()):
+        yield path
+        for key in value if isinstance(value, dict) else range(len(value)) if isinstance(value, list) else ():
+            yield from spots(value[key], path + (key,))
+
+    for path in spots(whole):
+        for odd in (None, True, -1, 0.5, 7, "", "x", [], ["x"], [None], {}, {"x": True}):
+            changed = {"all": json.loads(text)}
+            *above, last = ("all",) + path
+            part = changed
+            for key in above:
+                part = part[key]
+            if type(part[last]) is not type(odd) or part[last] and not odd:
+                part[last] = odd
+                yield path, json.dumps(changed["all"])
 
 
 class FakeGitHub:
@@ -98,7 +126,7 @@ class AuditTests(unittest.TestCase):
 
     def test_an_answer_that_cannot_be_read_is_never_ok(self):
         for text in ("", "oops", "[]", "null", "{}", '{"error": {"code": "ENOTFOUND"}}', '{"error": "x"}',
-                     audit(packages=0), audit(packages=2), audit(packages=4)):
+                     audit(packages=0), audit(packages=IN_LOCK - 1), audit(packages=IN_LOCK + 1)):
             self.assertEqual(read(text)[0], mh.NOT_RUN, text)
 
     def test_a_count_that_is_not_a_whole_number_from_zero_up_is_never_ok(self):
@@ -111,13 +139,13 @@ class AuditTests(unittest.TestCase):
 
     def test_an_answer_that_is_incomplete_or_contradicts_itself_is_never_ok(self):
         whole = json.loads(audit())
-        texts = [audit(named={"a": "critical"}), audit(named={"a": "critical"}, say_total=1), audit(say_total=1),
-                 audit(named={"a": "low"}, low=1, say_total=2), audit(low=2, named={"a": "low"}),
-                 audit(named={"a": "odd"}, say_total=1), audit(named={"a": None}, say_total=1), audit(say_odd=0),
+        texts = [audit(named={"good": "critical"}), audit(named={"good": "critical"}, say_total=1), audit(say_total=1),
+                 audit(named={"good": "low"}, low=1, say_total=2), audit(low=2, named={"good": "low"}),
+                 audit(named={"good": "odd"}, say_total=1), audit(named={"good": None}, say_total=1), audit(say_odd=0),
                  json.dumps({"metadata": whole["metadata"]}), json.dumps(dict(whole, vulnerabilities=[])),
                  json.dumps(dict(whole, vulnerabilities={"a": {}})), audit(low=1, node="other")]
         for changes in ({"name": "other"}, {"name": None}, {"nodes": []}, {"nodes": None}, {"nodes": [""]},
-                        {"nodes": ["node_modules/good", "node_modules/other"]}):
+                        {"nodes": ["node_modules/secret-pkg-low-0", "node_modules/other"]}):
             part = json.loads(audit(low=1))
             part["vulnerabilities"]["secret-pkg-low-0"].update(changes)
             texts.append(json.dumps(part))
@@ -144,6 +172,68 @@ class AuditTests(unittest.TestCase):
         for text in ("", "[]", "{}", "null"):
             self.assertEqual(self.ask(control(), audit(), ours=text)[0][0], mh.NOT_RUN, text)
 
+    def test_any_part_of_the_wrong_kind_is_never_ok(self):
+        ours = audit(low=1, named={"good": "low"})
+        self.assertEqual(self.ask(control(), ours)[0][0], mh.OK)
+        for path, text in with_one_part_wrong(control()):
+            (state, _), asked = self.ask(text, ours)
+            self.assertEqual((state, len(asked)), (mh.NOT_RUN, 1), (path, text))
+        for path, text in with_one_part_wrong(ours):
+            self.assertEqual(self.ask(control(), text)[0][0], mh.NOT_RUN, (path, text))
+
+    def test_a_list_of_folders_must_be_a_real_list(self):
+        """Text and objects can be looped over too, so each of these once passed as a list (round 4 on PR 607)."""
+        other = {"version": "1.0.0", "license": "GPL-3.0"}
+        for odd in ("x", {"x": True}, None, 5, True, [""], ["x", 5], [["x"]]):
+            text = json.dumps({"packages": {"": {"workspaces": odd}, "x": other,
+                                            "node_modules/a": {"version": "1.0.0", "license": "MIT"}}})
+            self.assertEqual(mh.license_result(text)[0], mh.NOT_RUN, text)
+            (state, _), asked = self.ask(control(), audit(packages=2), ours=text)
+            self.assertEqual((state, len(asked)), (mh.NOT_RUN, 0), text)
+        folder = "node_modules/minimist"
+        for odd in ({folder: False}, folder, None, 5, True, [], {}, [folder, 5], [folder, ""], [[folder]]):
+            first = json.loads(control())
+            first["vulnerabilities"]["minimist"]["nodes"] = odd
+            (state, _), asked = self.ask(json.dumps(first), audit())
+            self.assertEqual((state, len(asked)), (mh.NOT_RUN, 1), odd)
+        for odd in ({"node_modules/good": False}, "node_modules/good"):
+            ours = json.loads(audit(low=1, named={"good": "low"}))
+            ours["vulnerabilities"]["good"]["nodes"] = odd
+            self.assertEqual(self.ask(control(), json.dumps(ours))[0][0], mh.NOT_RUN, odd)
+
+    def test_a_problem_must_be_in_the_package_it_names(self):
+        """The folder being in the lockfile isn't enough: it must hold that package (round 4 on PR 607)."""
+        for name in ("not-installed", "secret-pkg-low-1"):
+            text = audit(low=1, named={name: "low"}, node="good")
+            self.assertEqual(self.ask(control(), text)[0][0], mh.NOT_RUN, name)
+        mixed = json.loads(audit(low=1, named={"good": "low"}))
+        mixed["vulnerabilities"]["good"]["nodes"].append("node_modules/secret-pkg-low-1")
+        self.assertEqual(read(json.dumps(mixed))[0], mh.NOT_RUN)
+
+    def test_a_package_is_known_by_its_real_name_wherever_it_is(self):
+        """The names and folders npm 10.9.9 gives for a plain, nested, scoped, renamed and linked package."""
+        plain = {"version": "1.0.0", "license": "MIT"}
+        packages = {"": {"workspaces": ["app"]}, "app": {"name": "@questing/app"},
+                    "node_modules/@questing/app": {"resolved": "app", "link": True},
+                    "node_modules/bad": plain, "node_modules/a/node_modules/bad": plain, "node_modules/a": plain,
+                    "node_modules/@me/bad": plain, "node_modules/safe": dict(plain, name="bad"),
+                    "node_modules/@me/safe": dict(plain, name="bad")}
+
+        def state(name, *folders):
+            answer = json.loads(audit(high=1, named={name: "high"}, packages=len(packages) - 1))
+            answer["vulnerabilities"][name]["nodes"] = list(folders)
+            return self.ask(control(), json.dumps(answer), ours=json.dumps({"packages": packages}))[0][0]
+
+        for name, folders in (("bad", ("node_modules/bad", "node_modules/a/node_modules/bad", "node_modules/safe",
+                                       "node_modules/@me/safe")),
+                              ("@me/bad", ("node_modules/@me/bad",)),
+                              ("@questing/app", ("node_modules/@questing/app", "app"))):
+            self.assertEqual(state(name, *folders), mh.RED, name)
+        for name, folder in (("safe", "node_modules/safe"), ("@me/safe", "node_modules/@me/safe"),
+                             ("bad", "node_modules/@me/bad"), ("@me/bad", "node_modules/bad"), ("app", "app"),
+                             ("a", "node_modules/a/node_modules/bad")):
+            self.assertEqual(state(name, folder), mh.NOT_RUN, (name, folder))
+
     def test_npm_must_end_the_way_its_answer_says(self):
         self.assertEqual(self.ask(control(), audit(low=1), ends=(1, 1))[0][0], mh.OK)
         self.assertEqual(self.ask(control(), audit(high=1), ends=(1, 1))[0][0], mh.RED)
@@ -159,7 +249,7 @@ class AuditTests(unittest.TestCase):
             with mock.patch.object(mh.subprocess, "run", side_effect=trouble):
                 self.assertEqual(mh.run_audit()[0], mh.NOT_RUN)
 
-    def ask(self, *answers, ours=lock(good="MIT"), ends=(None, None)):
+    def ask(self, *answers, ours=LOCK, ends=(None, None)):
         """Run the audit with npm printing these texts and ending like this. Gives the result and what it got."""
         asked = []
 
@@ -185,7 +275,7 @@ class AuditTests(unittest.TestCase):
     def test_npm_must_find_a_known_problem_before_a_clean_answer_counts(self):
         (state, _), asked = self.ask(control(), audit())
         self.assertEqual(state, mh.OK)
-        self.assertEqual([a[2] for a in asked], [mh.KNOWN_BAD_LOCK, json.loads(lock(good="MIT"))])
+        self.assertEqual([a[2] for a in asked], [mh.KNOWN_BAD_LOCK, json.loads(LOCK)])
         self.assertEqual(self.ask(control(), audit(high=1))[0][0], mh.RED)
         two = {"minimist": "critical", "other": "critical"}
         lying = json.loads(control())
@@ -265,6 +355,11 @@ class LicenseTests(unittest.TestCase):
             address = "%s/-/elkjs-%s.tgz" % (start, version)
             self.assertEqual(self.state(path, "EPL-2.0", "elkjs", resolved=address, version=version)[0], mh.RED,
                              version)
+
+    def test_any_part_of_the_wrong_kind_is_never_ok(self):
+        for path, text in with_one_part_wrong(lock(good="MIT")):
+            if path[-1:] != ("version",):  # Only the exceptions depend on the version.
+                self.assertNotEqual(mh.license_result(text)[0], mh.OK, (path, text))
 
     def test_only_our_own_packages_are_skipped(self):
         def result(extra):

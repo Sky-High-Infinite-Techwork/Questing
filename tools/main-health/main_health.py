@@ -74,13 +74,19 @@ def count(number):
     return number
 
 
+def folders(value):
+    """A list of folders from npm. Text and objects can be looped over too, so only a real list of texts counts."""
+    if not isinstance(value, list) or not all(isinstance(folder, str) and folder for folder in value):
+        raise ValueError("not a list of folders")
+    return value
+
+
 def lock_packages(text):
     """The packages in the text of a package-lock.json, by folder. The first one, "", is the repo itself."""
     packages = json.loads(text)["packages"]
     if not all(isinstance(item, dict) for item in packages.values()):
         raise ValueError("not a list of packages")
-    if not all(isinstance(folder, str) for folder in packages[""].get("workspaces", [])):  # No "" is a KeyError.
-        raise ValueError("not a list of workspace folders")
+    folders(packages[""].get("workspaces", []))  # No "" is a KeyError.
     return packages
 
 
@@ -88,7 +94,8 @@ def named_problems(answer, packages):
     """Each package npm named and how bad it is. npm's own summary must say the same, or we can't read the answer."""
     named = {name: item["severity"] for name, item in answer["vulnerabilities"].items()}
     for name, item in answer["vulnerabilities"].items():
-        if item["name"] != name or not item["nodes"] or not set(item["nodes"]) <= set(packages) - {""}:
+        where = folders(item["nodes"])  # Each must hold that package. A folder we don't have is a KeyError.
+        if item["name"] != name or not where or any(package_name(path, packages[path]) != name for path in where):
             raise ValueError("a problem in a package we didn't ask about")
     counts = {level: list(named.values()).count(level) for level in LEVELS}
     summary = {level: count(number) for level, number in answer["metadata"]["vulnerabilities"].items()}
