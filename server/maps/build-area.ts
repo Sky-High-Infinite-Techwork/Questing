@@ -22,6 +22,7 @@ export const toolVersion = "1.31.2";
 
 const builds = "https://build.protomaps.com";
 const megabyte = 1_000_000;
+/** The deepest level Protomaps has. The default download was 286 MB there on 2026-12-29, under its limit. */
 const deepest = 15;
 const afton = { lon: -110.932, lat: 42.725 };
 

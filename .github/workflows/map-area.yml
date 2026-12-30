@@ -3,8 +3,6 @@ name: Map area
 # Builds the tiny test map and prints how big the real one would be.
 # It publishes nothing. The plan is "Map tiles (M0)" in map-and-search.
 on:
-  push:
-    branches: [claude/project-thread-7fatu0]
   pull_request:
     paths:
       - '.github/workflows/map-area.yml'
@@ -44,8 +42,6 @@ jobs:
         run: node server/maps/build-area.ts sizes
       - name: Build the tiny map
         run: node server/maps/build-area.ts tiny --out server/maps/tiny
-      - name: TEMPORARY, print the file
-        run: cat server/maps/tiny/area.build.json && base64 -w 200 server/maps/tiny/area.pmtiles
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tiny-map
