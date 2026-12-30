@@ -57,7 +57,7 @@ ORDINARY = re.compile(
 
 # A lesson can be about any part of the app, whatever its file is called, so its words are read too.
 LESSON = re.compile(r"LESSONS\.md|metrics/lessons/.+")
-# This is a filter, not a guarantee. It catches the usual shapes of private text, not everything, and never plain words.
+# This is a filter, not a guarantee. It catches the usual shapes of private text, not everything: a name, or a private thing said in other words, gets through.
 # The repo is public, so a lesson is public once it is pushed: whoever writes one keeps private things out of it, and
 # this only stops a slip from going one step further.
 # What looks private in a lesson: an address, a link in any form, a phone number, a set value, a long code, or a character
