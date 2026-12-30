@@ -8,6 +8,7 @@ import {
   isWholeDollarsWithin,
   jobHours,
   jobMonthsAhead,
+  jobTimeZone,
   payLimits,
 } from "./posting-limits.ts";
 
@@ -28,7 +29,8 @@ for (const [name, { limits, least }] of Object.entries(ranges)) {
   });
 }
 
-test("the hours, the days ahead and the claim ranges are the ones in the design", () => {
+test("the clock, the hours, the days ahead and the claim ranges are the ones in the design", () => {
+  assert.equal(jobTimeZone, "America/Denver");
   assert.deepEqual(jobHours, { earliestStart: 5, latestEnd: 23, leastMinutes: 30 });
   assert.equal(jobMonthsAhead, 1);
   assert.deepEqual(claimRanges, [5, 10, 15, 20, 25, 30]);
