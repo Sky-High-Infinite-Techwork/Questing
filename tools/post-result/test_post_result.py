@@ -79,6 +79,13 @@ def other_pr(opened, closed=None, head=None, number=20):
             "closed_at": closed and "2026-12-27T%sZ" % closed}
 
 
+def web_answer(raw, status=200, date=None):
+    """What urlopen gives back."""
+    answer = io.BytesIO(raw)
+    answer.status, answer.headers = status, {"Date": date} if date else {}
+    return answer
+
+
 class FakeGitHub:
     def __init__(self, head=HEAD, state="open", merged=False, comments=None, race=None,
                  body=BODY, issues=None, issue_comments=None,
@@ -3981,7 +3988,7 @@ class SpareTokenForChecks(unittest.TestCase):
             self.used.append(req.get_header("Authorization"))
             if codes:
                 raise urllib.error.HTTPError(req.full_url, codes.pop(0), "no", {}, None)
-            return contextlib.closing(io.BytesIO(b'{"check_runs": []}'))
+            return web_answer(b'{"check_runs": []}')
         with mock.patch("urllib.request.urlopen", side_effect=answer):
             return REAL_API(method, path, token)
 

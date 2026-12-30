@@ -3,7 +3,7 @@
 
 Any seat can call this from a normal terminal: a Grok, Claude or GPT agent, or a person.
 It needs Python 3 and a GitHub login. The login can be GH_TOKEN, or the gh CLI login (gh auth login).
-It uses only the Python standard library, and git when results on an older commit may still count.
+It uses only the Python standard library, and git for a lease and when results on an older commit may still count.
 
 Every lease and result names the seat (one per agent or person, like claude-2 or brother)
 and the provider (claude, gpt, grok, human or openrouter).
@@ -19,6 +19,7 @@ Examples:
       --verdict pass --file findings.md
   python3 tools/post-result/post_result.py gate   --pr 24
   python3 tools/post-result/post_result.py network
+  python3 tools/post-result/post_result.py network --pr 24 --sha <40-char sha> --seat dot --provider gpt
 """
 
 import argparse
@@ -35,6 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
@@ -42,14 +44,19 @@ HISTORY_URL = "https://github.com/%s.git"  # where the history comes from, to te
 GIT_SECONDS, FETCH_TRIES, FETCH_WAIT = 60, 2, 3
 # How git says that it checked GitHub's certificate and did not trust it, or has no list of who to trust. A connection that
 # only broke off, or a check that could not be finished, says something else.
-UNTRUSTED = re.compile(r"certificate problem|certificate verif|certificate file|certificate subject name|peer certificate"
-                       r"|CA cert|SEC_E_UNTRUSTED_ROOT|SEC_E_WRONG_PRINCIPAL|SEC_E_CERT_|CERT_TRUST_IS_(?!OFFLINE)", re.I)
-TRUST_SETTINGS = ("http.sslCAInfo", "http.sslCAPath", "http.sslBackend")  # where git's own settings say who to trust
+UNTRUSTED = re.compile(r"certificate problem|certificate verif|server verification failed|certificate file"
+                       r"|certificate subject name|peer certificate|CA cert|SEC_E_UNTRUSTED_ROOT|SEC_E_WRONG_PRINCIPAL|SEC_E_CERT_|CERT_TRUST_IS_(?!OFFLINE)", re.I)
+# Where git's own settings say who to trust, and the only values that are passed on: a full path, or one of these.
+TRUST_SETTINGS = ("http.sslCAInfo", "http.sslCAPath", "http.sslBackend")
+TLS_BACKENDS = ("openssl", "gnutls", "schannel", "secure-transport", "mbedtls", "wolfssl", "rustls")
 # All that git gets from this computer: where programs are, and how to reach the internet. Never a login. A name that
 # isn't here stays out, so a new kind of login can't slip through.
 GIT_NEEDS = ("PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")
-FETCH_NEEDS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
-               "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE")
+FETCH_NEEDS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
+# Who to trust, also for a download. Only a full path counts, so it can't name a file in the folder that is checked out.
+TRUST_NEEDS = ("GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE")
+CONFIG_NEEDS = ("HOME", "XDG_CONFIG_HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "PROGRAMDATA",
+                "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")  # where git's settings files are
 ROLES = ("orchestrator", "builder", "critic", "shield", "probe", "compliance",
          "plan-check", "phone-check", "fix-round", "incident-note", "feature-video")
 PROVIDERS = ("claude", "gpt", "grok", "human", "openrouter")
@@ -70,6 +77,7 @@ RESULT_MARK = re.compile(r"(<!-- questing-result role=(\S+) sha=)([0-9a-f]{40})(
 SETTLE_SECONDS = 10
 LEASE_MINUTES = 30
 LEASE_LIFE = timedelta(minutes=LEASE_MINUTES)
+CLAIM_MINUTES = 10  # a claim to answer an ask, with no answer after this long, was left behind by a session that stopped
 # Only comments from these author associations count as leases, results or claims.
 # Anyone can comment on a public repo, so comments from outside accounts are ignored.
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
@@ -154,8 +162,18 @@ class NoTrust(Refused):
 
     def __init__(self, where):
         super().__init__("%s can't make a secure connection to GitHub from here (its certificate is not trusted). "
-                         "Take no lease and no new job in this run, show your seat as out on the usage board, and say so in one line there. Fix the "
-                         "cause on this computer. Never turn the certificate check off." % where)
+                         "Take no lease and no new job in this run. On the usage board, show your seat as out for this "
+                         "run only, with the reason \"no secure connection\". That is not the same as out of usage, and "
+                         "your next run starts with this check again. Fix the cause on this computer. Never turn the "
+                         "certificate check off." % where)
+
+
+class Unfinished(Refused):
+    """The connection check has no answer: it proves neither that this computer is fine, nor that it is broken."""
+
+    def __init__(self, why):
+        super().__init__("The check could not finish: %s. This does not show that your seat is broken, so don't show it as "
+                         "out. Take no lease until this check passes. Try again in a few minutes." % why)
 
 
 def utc_now():
@@ -194,6 +212,11 @@ def api(method, path, token, body=None):
 
 
 def api_call(method, path, token, body=None):
+    return api_answer(method, path, token, body)[1]
+
+
+def api_answer(method, path, token, body=None):
+    """(HTTP status, answer, GitHub's own time or None)."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(API + path, data=data, method=method)
     req.add_header("Accept", "application/vnd.github+json")
@@ -206,6 +229,7 @@ def api_call(method, path, token, body=None):
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             raw = resp.read().decode() or "null"
+            status, date = resp.status, resp.headers.get("Date")
     except urllib.error.HTTPError as err:
         raise Refused("GitHub answered %s on %s %s. Nothing was posted." % (err.code, method, path), status=err.code)
     except urllib.error.URLError as err:
@@ -213,12 +237,16 @@ def api_call(method, path, token, body=None):
             raise NoTrust("GitHub's API")
         raise Refused("Could not reach GitHub (%s). Nothing was posted." % err.reason)
     try:
-        return json.loads(raw)
+        answer = json.loads(raw)
     except ValueError:
         if method != "GET":
             raise Refused("GitHub sent an answer that is not valid JSON on %s %s. The post may have gone through. "
                           "Check the PR before you retry." % (method, path))
         raise Refused("GitHub sent an answer that is not valid JSON on %s %s. Nothing was posted." % (method, path))
+    try:
+        return status, answer, parsedate_to_datetime(date)
+    except (TypeError, ValueError):  # no date, or one that can't be read
+        return status, answer, None
 
 
 def claim_history(repo, num, token):
@@ -1023,6 +1051,7 @@ def plain_git(folder, *args, fetching=False, settings=()):
     # Leaving HOME out isn't enough: git's download part then looks up the real home itself and reads its .netrc.
     needs = GIT_NEEDS + (FETCH_NEEDS if fetching else ())
     env = {name: os.environ[name] for name in needs if name in os.environ}
+    env.update((name, os.environ[name]) for name in TRUST_NEEDS if fetching and os.path.isabs(os.environ.get(name, "")))
     # Settings on this computer must not change a merge, a diff or where the history comes from.
     env.update(HOME=folder, GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
                GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
@@ -1417,37 +1446,40 @@ def review_slots(a, comments, builders, risky, posting=False):
     return active, 1
 
 
-def trust_settings():
-    """Who this computer's git trusts, from its own settings. Nothing else in them is used: not a login, not another
-    address for GitHub, and not a certificate check that is turned off."""
+def trust_settings(folder):
+    """Who this computer's git trusts, from its own settings files. Nothing else in them is used: not a login, not another
+    address for GitHub, and not a certificate check that is turned off. Git runs from the empty folder and with a short
+    list of the environment, so a repo's own settings and settings in the environment don't count."""
+    env = {name: os.environ[name] for name in GIT_NEEDS + CONFIG_NEEDS if name in os.environ}
     found = []
     for name in TRUST_SETTINGS:
-        kind = [] if name == "http.sslBackend" else ["--type=path"]
-        ran = subprocess.run(["git", "config"] + kind + ["--get-urlmatch", name, "https://github.com"],
-                             stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_SECONDS)
+        is_path = name != "http.sslBackend"
+        ran = subprocess.run(["git", "--git-dir", folder, "config"] + ["--type=path"] * is_path
+                             + ["--get-urlmatch", name, "https://github.com"],
+                             cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_SECONDS)
         value = os.fsdecode(ran.stdout).rstrip("\n")
-        if ran.returncode == 0 and value:
+        if ran.returncode == 0 and (os.path.isabs(value) if is_path else value.lower() in TLS_BACKENDS):
             found.append("%s=%s" % (name, value))
     return found
 
 
 def check_git_trust(repo):
-    """True when git can reach GitHub. False on trouble that says nothing about this computer, like GitHub being down.
-    Refuses when git finds twice that it can't trust GitHub's certificate. What git said is never shown or passed on,
-    because it can hold a login."""
+    """Returns when git can reach GitHub. Raises NoTrust when git finds twice that it can't trust GitHub's certificate, and
+    Unfinished on trouble that says nothing about this computer, like GitHub being down. What git said is never shown or
+    passed on, because it can hold a login."""
     for left in reversed(range(FETCH_TRIES)):
         try:
             with tempfile.TemporaryDirectory() as folder:
                 ran = plain_git(folder, "ls-remote", HISTORY_URL % repo, "refs/heads/main", fetching=True,
-                                settings=trust_settings())
-        except (OSError, subprocess.SubprocessError):
-            return False
-        if ran.returncode == 0:
-            return True
+                                settings=trust_settings(folder))
+        except (OSError, subprocess.SubprocessError) as err:
+            raise Unfinished("git could not run (%s)" % type(err).__name__)
+        if ran.returncode == 0 and re.search(rb"^[0-9a-f]{40,64}\trefs/heads/main$", ran.stdout, re.M):
+            return
         # Only git's own last word counts, without the address in it, which can hold any word.
         said = re.search(r"^fatal: unable to access '[^']*': (.*)", ran.stderr.decode("utf-8", "replace"), re.M | re.S)
         if not said or not UNTRUSTED.search(said.group(1)):
-            return False
+            raise Unfinished("git got no answer it could use")
         if left:
             time.sleep(FETCH_WAIT)
     raise NoTrust("git")
@@ -1458,61 +1490,137 @@ def base_seat(seat):
     return re.sub(r"-\d+$", "", seat or "")
 
 
-def newest_ask(comments, seat, sha, role):
-    """wake.py's newest ask to this seat for this role on this head, or None. This script also runs without the files
-    beside it, so it can't ask wake.py. A test holds the two together."""
-    mark = "<!-- questing-wake seat=%s sha=%s -->" % (seat, sha)
-    for c in sorted(comments, key=lambda c: c["id"], reverse=True):
-        lines = (c.get("body") or "").splitlines() or [""]
-        roles = re.search(r" for the (.+?) roles?, marked final", lines[0])
-        if (lines[0].startswith("[wake %s]" % seat) and mark in lines and roles
-                and role in re.split(r", | and ", roles.group(1))):
-            return c
-    return None
+# An ask as wake.py writes it. Its first line and its hidden last line have to say the same.
+ASK_LINE = re.compile(r"\[wake (\S+)\] Please review PR #(\d+) as seat (\S+), provider (\S+), for the (.+?) roles?, marked "
+                      r"final\. Head ([0-9a-f]{40})\. Round \d+\.(?!\S)")
+ASK_MARK = re.compile(r"<!-- questing-wake seat=(\S+) sha=(\S+) -->")
+# The last part of the line that says a seat has no secure connection. It answers this one ask, and no other.
+NO_CONNECTION = re.compile(r"\[(\S+)\] .*<!-- questing-no-connection seat=(\S+) sha=([0-9a-f]{40}) ask=(\d+) -->\s*")
 
 
-def hand_on(a, token):
-    """Say on the PR that this seat can't check it. wake.py reads the seat's own comment after an ask as a no, and names
-    the next seat right away. All sessions of a seat give one answer to each ask, whatever roles it names."""
-    seat = base_seat(a.seat)
+def asked_roles(comment, seat, sha, pr=None):
+    """The roles that this comment asks this seat to check on this head, when it is a whole ask from wake.py. Otherwise
+    none. A copy that names another PR, seat or head asks for nothing here. wake.py reads asks with this too."""
+    body = comment.get("body") or ""
+    line = ASK_LINE.match(body)
+    if not line or ASK_MARK.findall(body) != [(seat, sha)]:
+        return []
+    to, number, sign_as, provider, roles, head = line.groups()
+    here = {str(n) for n in (pr, (comment.get("issue_url") or "").rsplit("/", 1)[-1]) if n}
+    roles = re.split(r", | and ", roles)
+    good = (to == seat and base_seat(sign_as) == seat and seat in AI_SEATS.get(provider, ()) and head == sha
+            and here <= {number} and set(roles) <= set(CHECK_ROLES))
+    return roles if good else []
 
-    comments = list_comments(a.repo, a.pr, token)
-    ask = newest_ask(comments, seat, a.sha, a.role)
-    mark = "<!-- questing-no-connection seat=%s sha=%s ask=%s -->" % (seat, a.sha, ask["id"] if ask else "none")
 
-    def notes(listed):
-        return sorted(c["id"] for c in listed if re.match(r"\[%s(-\d+)?\] .*%s$" % (re.escape(seat), re.escape(mark)),
-                                                          c.get("body") or ""))
+def answers_ask(comment, seat, sha, ask_id):
+    """Whether this comment is the seat's line that it has no secure connection, for this one ask."""
+    line = NO_CONNECTION.fullmatch(comment.get("body") or "")
+    return bool(line) and base_seat(line.group(1)) == seat and line.groups()[1:] == (seat, sha, str(ask_id))
 
-    working = live_leases(comments, a.role, a.sha) + results_for(comments, a.role, a.sha)
-    if notes(comments) or any(base_seat(each["seat"]) == seat for each in working):
-        return  # it is said, or another session of this seat does the check
-    check_pause_all(a.repo, token)
-    check_head(a.repo, a.pr, a.sha, token)
-    mine = post_comment(a.repo, a.pr, token, "[%s] I can't check this PR now: git on my computer doesn't trust the "
-                        "connection to GitHub. I took no lease, so the next seat should take it. %s" % (a.seat, mark))
-    # Two sessions can still post at the same moment. The first note stays, like the first lease, and the other goes.
-    if not a.no_settle:
-        time.sleep(SETTLE_SECONDS)
-    if mine != min(notes(list_comments(a.repo, a.pr, token)), default=mine):
-        api("DELETE", "/repos/%s/issues/comments/%d" % (a.repo, mine), token)
+
+def claim_answer(a, ask_id, token):
+    """The id of this session's claim to answer the ask, or None when another session has it. The claim is a reaction on
+    the ask. GitHub takes the same reaction from one login only once, and says 201 to the one session that made it. All
+    sessions of a seat use one login. A claim that led to no answer in CLAIM_MINUTES is given up, by GitHub's clock,
+    because a wrong clock here can be the very reason that the certificate isn't trusted."""
+    path = "/repos/%s/issues/comments/%d/reactions" % (a.repo, ask_id)
+    for again in (False, True):
+        status, held, now = api_answer("POST", path, token, {"content": "confused"})
+        if not isinstance(held, dict) or not held.get("id"):
+            raise Refused("GitHub's answer to the claim on the ask could not be read. Nothing was posted.")
+        if status == 201:
+            return held["id"]
+        made = parse_time(held.get("created_at"))
+        if again or not made or not now or now - made < timedelta(minutes=CLAIM_MINUTES):
+            return None
+        try:
+            api("DELETE", "%s/%d" % (path, held["id"]), token)
+        except Refused as err:
+            if err.status == 404:  # another session gave it up first, and claims it now
+                return None
+            raise
+
+
+def hand_on(a, roles, token):
+    """Say on the PR that this seat can't check it. wake.py reads that line as a no to the ask it names, and names the next
+    seat right away. All sessions of a seat give one line to each ask, whatever roles it names. Without an ask there is
+    nobody to tell. True when every ask for these roles has its line or needs none."""
+    seat, done = base_seat(a.seat), True
+
+    def open_ask(role):
+        """The newest ask for this role, when it still needs an answer."""
+        comments = list_comments(a.repo, a.pr, token)
+        asks = [c["id"] for c in comments if role in asked_roles(c, seat, a.sha, a.pr)]
+        working = live_leases(comments, role, a.sha) + results_for(comments, role, a.sha)
+        if (not asks or any(base_seat(each["seat"]) == seat for each in working)
+                or any(answers_ask(c, seat, a.sha, max(asks)) for c in comments)):
+            return None
+        return max(asks)
+
+    for role in roles:
+        ask_id = open_ask(role)
+        if not ask_id:
+            continue
+        claim, started = claim_answer(a, ask_id, token), time.monotonic()
+        if not claim:
+            done = False
+            continue
+        keep = False
+        try:
+            # Everything is read again, because from here on nobody else can post the line.
+            check_pause_all(a.repo, token)
+            check_not_builder(argparse.Namespace(**dict(vars(a), role=role)), token)
+            still_open = open_ask(role) == ask_id
+            check_head(a.repo, a.pr, a.sha, token)
+            if time.monotonic() - started > CLAIM_MINUTES * 60 / 2:  # soon another session may give this claim up
+                raise Refused("GitHub was too slow. Nothing was posted.")
+            if still_open:
+                keep = True  # also when no answer comes back, because then the line may be there after all
+                try:
+                    post_comment(a.repo, a.pr, token,
+                                 "[%s] I can't check this PR now: git on my computer doesn't trust the connection to GitHub. "
+                                 "I took no lease, so the next seat should take it. <!-- questing-no-connection seat=%s sha=%s "
+                                 "ask=%d -->" % (a.seat, seat, a.sha, ask_id))
+                except Refused as err:
+                    keep = not 400 <= (err.status or 0) < 500  # GitHub said no, so there is no line
+                    raise
+        finally:
+            if not keep:
+                try:
+                    api("DELETE", "/repos/%s/issues/comments/%d/reactions/%d" % (a.repo, ask_id, claim), token)
+                except (Refused, OSError, http.client.HTTPException):
+                    pass  # it runs out by itself
+    return done
+
+
+def tell_the_pr(a, roles, token):
+    """hand_on, for a seat that must hear that it is out whatever happens to the line on the PR."""
+    try:
+        if not hand_on(a, roles, token):
+            print("Another session of this seat is posting the line about this on the PR.", file=sys.stderr)
+    except (Refused, OSError, http.client.HTTPException) as err:  # a new head, a pause or no answer
+        print("The line about this could not be posted on the PR: %s" % err, file=sys.stderr)
 
 
 def do_network(a, token):
-    """The same check without a PR, for the start of a heartbeat. It posts nothing."""
-    works = check_git_trust(a.repo)
-    why = "git got no answer it could use"
-    if works:
-        try:
-            api("GET", "/repos/%s" % a.repo, token)
-        except NoTrust:
-            raise
-        except (Refused, OSError, http.client.HTTPException) as err:
-            works, status = False, getattr(err, "status", None)
-            why = "GitHub's API answered %s" % status if status else "GitHub's API can't be reached"
-    if not works:
-        raise Refused("The check could not finish: %s. This does not show that your seat is broken, so don't show it as "
-                      "out. Take no lease until this check passes. Try again in a few minutes." % why)
+    """The same check without a lease, for the start of a heartbeat. With a PR it can also answer the asks there, which
+    leaves a seat that has to stop without a lease it did not want."""
+    try:
+        check_git_trust(a.repo)
+    except NoTrust:
+        if a.pr is not None:
+            tell_the_pr(a, CHECK_ROLES, token)
+        raise
+    try:
+        answer = api("GET", "/repos/%s" % a.repo, token)
+    except NoTrust:
+        raise
+    except (Refused, OSError, http.client.HTTPException) as err:
+        status = getattr(err, "status", None)
+        raise Unfinished("GitHub's API answered %s" % status if status else "GitHub's API can't be reached")
+    if not isinstance(answer, dict) or str(answer.get("full_name")).lower() != a.repo.lower():
+        raise Unfinished("GitHub's API did not answer with this repo")
     print("The connection to GitHub works. Go on as usual.")
     return 0
 
@@ -1561,10 +1669,7 @@ def do_lease(a, token):
         print("\nDry run. Nothing was posted.")
         return 0
     if broken:
-        try:
-            hand_on(a, token)
-        except Refused as err:  # a new head, a pause or no answer. The seat still has to know that it is out
-            print("The note about this could not be finished: %s" % err, file=sys.stderr)
+        tell_the_pr(a, (a.role,), token)
         raise broken
     mine = post_comment(a.repo, a.pr, token, body)
     if not a.no_settle:
@@ -2336,7 +2441,8 @@ def do_gate(a, token):
 def main(argv=None):
     p = argparse.ArgumentParser(description="Post a lease or a tip-bound role result on a Questing PR, or check a tip.")
     p.add_argument("action", choices=("lease", "result", "gate", "network"))
-    p.add_argument("--pr", type=int, help="required, except for network")
+    p.add_argument("--pr", type=int, help="required, except for network, where it answers the asks to your seat there if the "
+                   "connection is not secure")
     p.add_argument("--role", choices=ROLES)
     p.add_argument("--sha", help="full 40-character head SHA you worked on")
     p.add_argument("--seat", help="your seat name, one per agent or person, like claude-2 or brother")
@@ -2357,13 +2463,16 @@ def main(argv=None):
         p.error("the following arguments are required: --pr")
     try:
         token = get_token()
-        if a.action == "network":
+        if a.action == "network" and a.pr is None:
             return do_network(a, token)
         if a.action == "gate":
             if not token:
                 raise Refused("No GitHub token found (GH_TOKEN or gh login).")
             return do_gate(a, token)
-        if not a.role or not a.sha or not a.seat or not a.provider:
+        if a.action == "network":
+            if not a.sha or not a.seat or not a.provider:
+                raise Refused("network with --pr also needs --sha, --seat and --provider. Nothing was posted.")
+        elif not a.role or not a.sha or not a.seat or not a.provider:
             raise Refused("--role, --sha, --seat and --provider are required. Nothing was posted.")
         a.sha = a.sha.lower()
         a.seat = a.seat.lower()
@@ -2378,6 +2487,8 @@ def main(argv=None):
             raise Refused("--verdict pass or fail is required for a result. Nothing was posted.")
         if not token and not a.dry_run:
             raise Refused("No GitHub token found (GH_TOKEN or gh login). Nothing was posted.")
+        if a.action == "network":
+            return do_network(a, token)
         return do_lease(a, token) if a.action == "lease" else do_result(a, token)
     except Refused as err:
         print("Refused: %s" % err, file=sys.stderr)

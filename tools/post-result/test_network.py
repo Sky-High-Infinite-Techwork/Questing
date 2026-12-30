@@ -15,6 +15,8 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,9 +24,12 @@ import test_post_result as t  # noqa: E402
 import wake  # noqa: E402
 
 pr = t.pr
+REAL_ANSWER = pr.api_answer
 LEASE = t.L("critic", "dot", "gpt")
 BAD = "fatal: unable to access 'https://github.com/a/b.git/': SSL certificate problem: self-signed certificate"
 RISKY = ["src/auth/login.ts"]  # two seats check it
+MAIN = "d" * 40 + "\trefs/heads/main\n"  # git's answer when all is well
+RESET = "fatal: unable to access 'https://github.com/a/b.git/': Connection reset by peer"
 
 
 class Base(unittest.TestCase):
@@ -60,14 +65,17 @@ class Base(unittest.TestCase):
         self.addCleanup(patch.stop)
         return "https://localhost:%d" % server.server_port
 
-    def git_answers(self, said, code=128):
+    def git_answers(self, said, code=128, out=""):
         """Put this in git's place, and count how often it is asked."""
-        git = mock.Mock(return_value=subprocess.CompletedProcess([], code, b"", said.encode()))
+        git = mock.Mock(return_value=subprocess.CompletedProcess([], code, out.encode(), said.encode()))
         self.put(plain_git=git)
         return git
 
+    def git_works(self):
+        return self.git_answers("", 0, MAIN)
+
     def run_tool(self, fake, *args):
-        self.put(api=fake)
+        self.put(api=fake, api_answer=getattr(fake, "answer", REAL_ANSWER))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = pr.main(list(args))
@@ -78,18 +86,37 @@ class Base(unittest.TestCase):
 
 
 class GitHub(t.FakeGitHub):
-    """The stand-in for GitHub, where a comment can also be deleted. first: a comment that lands just before ours."""
-    first = None
+    """The stand-in for GitHub, with reactions on comments. As on GitHub, one login has one reaction of a kind on a comment:
+    the first POST gets 201, and a later one gets 200 and the same reaction. All sessions here use one login."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.claims, self.now, self.lock, self.refuses = {}, datetime.now(timezone.utc).replace(microsecond=0), threading.Lock(), {}
 
     def __call__(self, method, path, token, body=None):
-        if method == "DELETE":
-            gone = int(path.rsplit("/", 1)[1])
-            self.comments = [c for c in self.comments if c["id"] != gone]
-            return None
-        if method == "POST" and path.endswith("/comments") and self.first:
-            self.comments.append(dict(self.first, body=self.first["body"] or body["body"].replace("[dot]", "[dot-2]")))
-            self.first = None
-        return super().__call__(method, path, token, body)
+        with self.lock:
+            for (verb, part), error in list(self.refuses.items()):
+                if method == verb and part in path:
+                    raise error
+            found = re.search(r"/issues/comments/(\d+)/reactions/(\d+)$", path)
+            if found and method == "DELETE":
+                if self.claims.get(int(found.group(1)), {}).get("id") != int(found.group(2)):
+                    raise pr.Refused("GitHub answered 404", status=404)
+                del self.claims[int(found.group(1))]
+                return None
+            if method == "GET" and path == "/repos/" + pr.DEFAULT_REPO:
+                return {"full_name": pr.DEFAULT_REPO}
+            return super().__call__(method, path, token, body)
+
+    def answer(self, method, path, token, body=None):
+        ask_id = int(re.search(r"/issues/comments/(\d+)/reactions$", path).group(1))
+        assert (method, body) == ("POST", {"content": "confused"})
+        with self.lock:
+            new = ask_id not in self.claims
+            if new:
+                self.next_id += 1
+                self.claims[ask_id] = {"id": self.next_id, "created_at": self.now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+            return 201 if new else 200, dict(self.claims[ask_id]), self.now
 
     def notes(self):
         return [c for c in self.comments if "questing-no-connection" in c["body"]]
@@ -158,18 +185,104 @@ class LeaseTests(Base):
         fake.comments += others
         self.assertEqual(self.broken_leases(fake, "dot"), ["1"])
 
-    def test_without_an_ask_it_is_still_said_once(self):
-        fake = GitHub()
-        self.assertEqual(self.broken_leases(fake, "dot", "dot-2"), ["none"])
-        fake.comments.append(ask(5000))
-        self.assertEqual(self.broken_leases(fake, "dot"), ["none", "5000"])
+    def test_a_copied_ask_that_names_something_else_is_no_ask(self):
+        whole = ask(1)["body"]
+        for old, new in (("PR #24", "PR #25"), ("as seat dot", "as seat grok"), ("Head " + t.HEAD, "Head " + "c" * 40),
+                         ("provider gpt", "provider claude"), ("seat=dot", "seat=grok"), ("[wake dot]", "[wake grok]"),
+                         ("for the critic", "for the builder"), ("[wake dot]", "Look: [wake dot]"),
+                         ("<!-- questing-wake", "<!-- questing-wake seat=dot sha=%s -->\n<!-- questing-wake" % t.HEAD)):
+            with self.subTest(new):
+                self.assertIn(old, whole)
+                copy = comment(1, whole.replace(old, new, 1))
+                fake = GitHub(comments=[copy])
+                self.assertEqual(self.broken_leases(fake, "dot"), [])
+                self.assertEqual(fake.claims, {})
+                self.assertEqual(wake.tool_asks([copy], "dot", t.HEAD, 24), [])
+        other_pr = comment(1, whole.replace("PR #24", "PR #25", 1))
+        self.assertEqual(wake.Asks([other_pr], "dot", t.HEAD, {"number": 24, "labels": []}).count, 0)
+        elsewhere = dict(ask(1), issue_url="https://api.github.com/repos/a/b/issues/25")
+        self.assertEqual(self.broken_leases(GitHub(comments=[elsewhere]), "dot"), [])
 
-    def test_of_two_notes_at_the_same_moment_the_first_stays(self):
-        fake = GitHub(comments=[ask(1)])
-        fake.first = comment(900, None)
+    def test_without_an_ask_nothing_is_posted(self):
+        fake = GitHub()
+        self.assertEqual(self.broken_leases(fake, "dot", "dot-2"), [])
+        self.assertEqual((fake.posted, fake.claims), ([], {}))
+
+    def test_an_answer_to_one_ask_leaves_the_other_open(self):
+        fake = GitHub(comments=[ask(1), ask(2, roles=("shield",))])
         self.assertEqual(self.broken_leases(fake, "dot"), ["1"])
-        self.assertEqual([c["id"] for c in fake.notes()], [900])
-        self.assertEqual(len(fake.posted), 1)  # it did post, and took its own back
+        fake.comments[-1]["created_at"] = t.now_iso()  # after both asks
+
+        def declined(role):
+            return wake.Asks(fake.comments, "dot", t.HEAD, {"number": 24, "labels": []}, role=role).declined
+        self.assertEqual((declined("critic"), declined("shield")), (True, False))
+        self.assertEqual(self.broken_leases(fake, "dot", role="shield"), ["1", "2"])
+        self.assertTrue(declined("shield"))
+
+    def test_sessions_at_the_same_moment_post_one_line(self):
+        fake, together = GitHub(comments=[ask(1)]), threading.Barrier(4)
+        real = fake.answer
+
+        def answer(*call):
+            together.wait(10)  # all of them have read the PR and saw no line
+            return real(*call)
+        self.put(api=fake, api_answer=answer)
+        told = []
+
+        def session(seat):
+            told.append(pr.hand_on(pr.argparse.Namespace(repo=pr.DEFAULT_REPO, pr=24, sha=t.HEAD, seat=seat, provider="gpt"),
+                                   ("critic",), "test-token"))
+        sessions = [threading.Thread(target=session, args=(seat,)) for seat in ("dot", "dot-2", "dot-3", "dot-4")]
+        for each in sessions:
+            each.start()
+        for each in sessions:
+            each.join(20)
+        self.assertEqual(sorted(told), [False, False, False, True])
+        self.assertEqual(len(fake.posted), 1)
+
+    def test_a_claim_of_a_session_that_stopped_runs_out(self):
+        for minutes, lines in ((9, []), (10, ["1"])):
+            with self.subTest(minutes):
+                fake = GitHub(comments=[ask(1)])
+                fake.answer("POST", "/issues/comments/1/reactions", "x", {"content": "confused"})
+                fake.now += timedelta(minutes=minutes)
+                self.assertEqual(self.broken_leases(fake, "dot"), lines)
+
+    def test_a_claim_that_another_session_took_over_is_left_alone(self):
+        fake = GitHub(comments=[ask(1)])
+        fake.answer("POST", "/issues/comments/1/reactions", "x", {"content": "confused"})
+        fake.now += timedelta(minutes=10)
+        fake.refuses["DELETE", "/reactions/"] = pr.Refused("GitHub answered 404", status=404)
+        self.git_answers(BAD)
+        self.assertIn("Another session of this seat is posting", self.lease(fake)[2])
+        self.assertEqual(fake.posted, [])
+
+    def test_a_claim_is_given_back_only_when_there_is_surely_no_line(self):
+        for error, kept in ((pr.Refused("GitHub answered 403", status=403), False),
+                            (pr.Refused("GitHub answered 502", status=502), True),
+                            (pr.Refused("Could not reach GitHub"), True), (TimeoutError("slow"), True)):
+            with self.subTest(error):
+                fake = GitHub(comments=[ask(1)])
+                fake.refuses["POST", "/issues/24/comments"] = error
+                self.git_answers(BAD)
+                code, _, err = self.lease(fake)
+                self.assertEqual((code, list(fake.claims)), (1, [1] if kept else []))
+                self.assertIn("show your seat as out", err)
+
+    def test_what_went_wrong_is_told_when_the_claim_can_not_be_given_back(self):
+        fake = GitHub(comments=[ask(1)])
+        fake.refuses["POST", "/issues/24/comments"] = pr.Refused("GitHub answered 403", status=403)
+        fake.refuses["DELETE", "/reactions/"] = pr.Refused("GitHub answered 500", status=500)
+        self.git_answers(BAD)
+        self.assertIn("answered 403", self.lease(fake)[2])
+
+    def test_a_slow_session_does_not_post_after_its_claim(self):
+        fake, clock = GitHub(comments=[ask(1)]), iter((0, pr.CLAIM_MINUTES * 60))
+        self.git_answers(BAD)
+        with mock.patch.object(pr.time, "monotonic", lambda: next(clock)):
+            _, _, err = self.lease(fake)
+        self.assertIn("too slow", err)
+        self.assertEqual((fake.posted, fake.claims), ([], {}))
 
     def test_a_note_is_not_posted_while_another_session_of_the_seat_checks(self):
         fake = GitHub(comments=[ask(1), t.lease_comment(2, "critic", t.HEAD, "dot-2", "gpt")], files=RISKY)
@@ -196,38 +309,68 @@ class LeaseTests(Base):
                     def slow(*_, **__):
                         if git.call_count == 1:
                             change(fake)
-                        return subprocess.CompletedProcess([], 128 if says else 0, b"", says.encode())
+                        return subprocess.CompletedProcess([], 128 if says else 0, b"" if says else MAIN.encode(), says.encode())
                     git.side_effect = slow
                     self.assertEqual(self.lease(fake)[0], 1)
                     self.assertEqual(fake.posted, [])
 
-    def test_a_head_that_changes_just_before_the_note_stops_it(self):
-        fake = GitHub(comments=[ask(1)])
-        self.git_answers(BAD)
-        real = pr.newest_ask
-
-        def late(*args):
+    def test_what_changes_just_before_the_line_stops_it(self):
+        def new_head(fake):
             fake.head = "c" * 40
-            return real(*args)
-        self.put(newest_ask=late)
-        code, _, err = self.lease(fake)
-        self.assertEqual((code, fake.posted), (1, []))
-        self.assertIn("is not the head", err)
-        self.assertIn("show your seat as out", err)
+
+        def paused(fake):
+            fake.paused_issues = [7]
+
+        def built_it(fake):
+            fake.body = fake.body.replace("Builder seat: claude-2", "Builder seat: dot").replace(
+                "Builder provider: claude", "Builder provider: gpt")
+
+        def leased(fake):
+            fake.comments.append(t.lease_comment(900, "critic", t.HEAD, "dot-2", "gpt"))
+
+        def checked(fake):
+            fake.comments.append(t.result_comment(900, "critic", t.HEAD, "dot-2", "gpt", "pass"))
+
+        def asked_again(fake):
+            fake.comments.append(ask(900))
+        for change in (new_head, paused, built_it, leased, checked, asked_again):
+            with self.subTest(change.__name__):
+                fake = GitHub(comments=[ask(1)])
+                self.git_answers(BAD)
+                before, real = fake.body, fake.answer
+
+                def late(*call):
+                    change(fake)
+                    return real(*call)
+                fake.answer = late
+                code, _, err = self.lease(fake)
+                self.assertEqual((code, fake.posted, fake.claims), (1, [], {}))
+                self.assertIn("show your seat as out", err)
+                self.assertEqual(fake.body != before, change is built_it)
+
+    def test_a_check_that_can_not_finish_gives_no_lease_and_no_line(self):
+        for said, code, out in ((RESET, 128, ""), ("", 0, ""), ("", 0, "nothing useful"), ("fatal: bad", 128, MAIN)):
+            with self.subTest(said=said, out=out):
+                fake = GitHub(comments=[ask(1)])
+                self.git_answers(said, code, out)
+                code, _, err = self.lease(fake)
+                self.assertEqual((code, fake.posted, fake.claims), (1, [], {}))
+                self.assertIn("could not finish", err)
+                self.assertNotIn("show your seat as out", err)
 
     def test_a_seat_that_holds_the_lease_is_told_too(self):
         fake = GitHub(comments=[ask(1), t.lease_comment(2, "critic", t.HEAD, "dot", "gpt")])
         self.assertEqual(self.broken_leases(fake, "dot"), [])
 
     def test_no_lease_while_the_api_can_not_be_reached(self):
-        self.git_answers("", code=0)
+        self.git_works()
         code, _, err = self.lease(mock.Mock(side_effect=pr.Refused("Could not reach GitHub (no such host).")))
         self.assertEqual(code, 1)
         self.assertNotIn("seat as out", err)
 
     def test_a_working_network_changes_nothing(self):
-        git = self.git_answers("", code=0)
-        fake = GitHub()
+        git = self.git_works()
+        fake = GitHub(comments=[ask(1)])
         code, out, _ = self.lease(fake)
         self.assertEqual(code, 0)
         self.assertIn("Lease won", out)
@@ -244,6 +387,7 @@ class LeaseTests(Base):
 class GitTests(Base):
     def test_every_way_git_says_it_counts(self):
         for said in ("server certificate verification failed. CAfile: none CRLfile: none",
+                     "server verification failed: certificate signer not trusted. (CAfile: /etc/ca.crt CRLfile: none)",
                      "SSL certificate problem: self-signed certificate in certificate chain",
                      "SSL certificate problem: certificate has expired",
                      "error setting certificate file: /etc/none.crt",
@@ -269,23 +413,26 @@ class GitTests(Base):
             with self.subTest(said):
                 self.git_answers("warning: certificate problem\n"
                                  "fatal: unable to access 'https://github.com/a/certificate problem.git/': " + said)
-                self.assertFalse(pr.check_git_trust("a/b"))
+                with self.assertRaises(pr.Unfinished):
+                    pr.check_git_trust("a/b")
 
     def test_another_fault_that_talks_of_certificates_does_not_count(self):
         self.git_answers("fatal: 'certificate problem' does not appear to be a git repository")
-        self.assertFalse(pr.check_git_trust("a/b"))
+        with self.assertRaises(pr.Unfinished):
+            pr.check_git_trust("a/b")
 
     def test_git_that_can_not_run_says_nothing_about_this_computer(self):
         git = self.git_answers("")
         for error in (FileNotFoundError("git"), subprocess.TimeoutExpired("git", 60)):
             with self.subTest(error):
                 git.side_effect = error
-                self.assertFalse(pr.check_git_trust("a/b"))
+                with self.assertRaises(pr.Unfinished):
+                    pr.check_git_trust("a/b")
 
     def test_one_slip_is_forgiven(self):
         git = self.git_answers("")
-        git.side_effect = [subprocess.CompletedProcess([], 128, b"", BAD.encode()), subprocess.CompletedProcess([], 0, b"", b"")]
-        self.assertTrue(pr.check_git_trust("a/b"))
+        git.side_effect = [subprocess.CompletedProcess([], 128, b"", BAD.encode()), subprocess.CompletedProcess([], 0, MAIN.encode(), b"")]
+        pr.check_git_trust("a/b")
         self.assertEqual(git.call_count, 2)
 
     def test_nothing_git_says_is_shown_or_posted(self):
@@ -320,6 +467,12 @@ class RealGitTests(Base):
         with mock.patch.dict(os.environ, {"GIT_SSL_NO_VERIFY": "1"}), self.assertRaises(pr.NoTrust):
             pr.check_git_trust("a/b")
 
+    def test_a_setting_that_is_no_full_path_or_known_name_is_left_out(self):
+        self.settings(("http.sslCAInfo", "ca.crt"), ("http.sslCAPath", "../certs"), ("http.sslBackend", "x\ny"))
+        self.assertEqual(pr.trust_settings(self.root), [])
+        self.settings(("http.sslCAInfo", "/etc/ca.crt"), ("http.sslBackend", "GnuTLS"))
+        self.assertEqual(pr.trust_settings(self.root), ["http.sslCAInfo=/etc/ca.crt", "http.sslBackend=GnuTLS"])
+
     def test_the_certificates_this_computer_chose_are_used(self):
         address = self.untrusted_server()
         self.put(HISTORY_URL=address + "/%s.git")
@@ -330,25 +483,27 @@ class RealGitTests(Base):
                     self.settings(("http.sslCAInfo", cert))
                 else:
                     os.remove(self.config)
-                self.assertFalse(pr.check_git_trust("a/b"))  # it trusts the server, which holds no repo
+                with self.assertRaises(pr.Unfinished):  # it trusts the server, which holds no repo
+                    pr.check_git_trust("a/b")
 
-    def test_no_login_reaches_git(self):
+    def test_no_login_and_no_setting_from_the_environment_reaches_git(self):
         seen = os.path.join(self.root, "seen")
         fake_git = os.path.join(self.root, "bin", "git")
         os.mkdir(os.path.dirname(fake_git))
         with open(fake_git, "w", encoding="utf-8") as fh:
-            fh.write('#!/bin/sh\ncase "$*" in *ls-remote*) { env; echo "$@"; } > "%s";; *) exec "%s" "$@";; esac\n'
-                     % (seen, shutil.which("git")))
+            fh.write('#!/bin/sh\n{ echo "RUN $*"; env; } >> "%s"\ncase "$*" in *ls-remote*) printf "%s\\trefs/heads/main\\n";; '
+                     '*) exec "%s" "$@";; esac\n' % (seen, "d" * 40, shutil.which("git")))
         os.chmod(fake_git, 0o755)
         self.settings(("http.extraHeader", "Authorization: Basic hunter2"), ("credential.helper", "!echo hunter2"))
-        logins = {name: "hunter2" for name in ("GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "CHECKS_READ_TOKEN")}
-        logins.update(PATH=os.path.dirname(fake_git) + os.pathsep + os.environ["PATH"], GIT_CONFIG_COUNT="1",
-                      GIT_CONFIG_KEY_0="http.extraHeader", GIT_CONFIG_VALUE_0="hunter2")
-        with mock.patch.dict(os.environ, logins):
-            self.assertTrue(pr.check_git_trust("a/b"))
+        secret = {name: "hunter2" for name in ("GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "CHECKS_READ_TOKEN")}
+        secret.update(PATH=os.path.dirname(fake_git) + os.pathsep + os.environ["PATH"], GIT_CONFIG_COUNT="1",
+                      GIT_CONFIG_KEY_0="http.sslCAInfo", GIT_CONFIG_VALUE_0="/hunter2", GIT_SSL_CAINFO="hunter2.crt",
+                      GIT_CONFIG_PARAMETERS="'http.sslcapath'='/hunter2'", GIT_DIR="/hunter2")
+        with mock.patch.dict(os.environ, secret):
+            pr.check_git_trust("a/b")
         with open(seen, encoding="utf-8") as fh:
             found = fh.read()
-        self.assertIn("refs/heads/main", found)
+        self.assertEqual(found.count("RUN "), len(pr.TRUST_SETTINGS) + 1)  # each run of git was looked at
         self.assertNotIn("hunter2", found)
 
 
@@ -365,28 +520,83 @@ class ApiTests(Base):
                 self.assertEqual(isinstance(caught.exception, pr.NoTrust), out)
 
 
+    def test_the_answer_comes_with_its_status_and_githubs_time(self):
+        now = datetime(2026, 12, 30, 5, 0, tzinfo=timezone.utc)
+        for date, time in ((format_datetime(now, usegmt=True), now), (None, None), ("soon", None)):
+            with self.subTest(date), mock.patch.object(pr.urllib.request, "urlopen", return_value=t.web_answer(b"[1]", 201, date)):
+                self.assertEqual(pr.api_answer("POST", "/x", "test-token", {}), (201, [1], time))
+
+
 class NetworkTests(Base):
+    WITH_PR = ("network", "--pr", "24", "--sha", t.HEAD, "--seat", "dot", "--provider", "gpt")
+
     def test_a_good_connection(self):
-        subprocess.run(["git", "init", "-q", "--bare", os.path.join(self.root, "repo.git")], check=True)
+        repo = os.path.join(self.root, "a", "b.git")
+        os.mkdir(os.path.dirname(repo))
+        env = dict(os.environ, **{"GIT_%s_%s" % (who, what): "x" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")})
+
+        def git(*args):
+            return subprocess.run(["git", "--git-dir", repo, *args], env=env, input=b"", check=True, capture_output=True).stdout.decode().strip()
+        git("init", "-q", "--bare")
+        git("update-ref", "refs/heads/main", git("commit-tree", "-m", "x", git("mktree")))
         self.put(HISTORY_URL=os.path.join(self.root, "%s.git"))
         calls = []
-        code, out, _ = self.run_tool(lambda *call: calls.append(call), "network", "--repo", "repo")
-        self.assertEqual((code, calls), (0, [("GET", "/repos/repo", "test-token")]))
+
+        def api(*call):
+            calls.append(call)
+            return {"full_name": "A/b"}
+        code, out, _ = self.run_tool(api, "network", "--repo", "a/b")
+        self.assertEqual((code, calls), (0, [("GET", "/repos/a/b", "test-token")]))
         self.assertIn("Go on as usual", out)
 
+    def unfinished(self, api, *args):
+        code, out, err = self.run_tool(api, *(args or ("network",)))
+        self.assertEqual((code, out), (1, ""))
+        for words in ("could not finish", "Take no lease", "don't show it as out"):
+            self.assertIn(words, err)
+
     def test_a_check_that_can_not_finish_is_no_pass_and_takes_nobody_out(self):
-        for git, api in ((0, pr.Refused("GitHub answered 502", status=502)), (0, pr.Refused("Could not reach GitHub")),
-                         (0, http.client.RemoteDisconnected("gone")), (0, TimeoutError("slow")), (128, None)):
-            with self.subTest(git=git, api=api):
-                self.git_answers("fatal: unable to access 'https://github.com/': Connection reset", code=git)
-                code, out, err = self.run_tool(mock.Mock(side_effect=api), "network")
-                self.assertEqual((code, out), (1, ""))
-                self.assertIn("could not finish", err)
-                self.assertIn("Take no lease", err)
-                self.assertIn("don't show it as out", err)
+        for api in (pr.Refused("GitHub answered 502", status=502), pr.Refused("Could not reach GitHub"),
+                    http.client.RemoteDisconnected("gone"), TimeoutError("slow")):
+            with self.subTest(api=api):
+                self.git_works()
+                self.unfinished(mock.Mock(side_effect=api))
+        self.git_answers(RESET)
+        self.unfinished(mock.Mock(side_effect=AssertionError("no need")))
+        fake = GitHub(comments=[ask(1)])
+        self.unfinished(fake, *self.WITH_PR)
+        self.assertEqual((fake.posted, fake.claims), ([], {}))
+
+    def test_an_answer_that_is_not_this_repo_is_no_pass(self):
+        self.git_works()
+        for answer in (None, [], {}, {"full_name": None}, {"full_name": "other/repo"}):
+            with self.subTest(answer=answer):
+                self.unfinished(mock.Mock(return_value=answer))
+
+    def test_with_a_pr_it_answers_the_asks_there_without_a_lease(self):
+        fake = GitHub(comments=[ask(1), ask(2, roles=("shield", "probe")), ask(3, seat="grok")])
+        self.git_answers(BAD)
+        for _ in range(2):
+            code, _, err = self.run_tool(fake, *self.WITH_PR)
+            self.assertEqual(code, 1)
+            self.assertIn("show your seat as out", err)
+        self.assertEqual([re.search(r"ask=(\d+)", c["body"]).group(1) for c in fake.posted], ["1", "2"])
+        self.git_works()
+        self.assertEqual(self.run_tool(fake, *self.WITH_PR)[0], 0)
+        self.assertEqual(len(fake.posted), 2)
+
+    def test_with_a_pr_it_needs_to_know_who_asks(self):
+        for gone in ("--sha", "--seat", "--provider"):
+            with self.subTest(gone):
+                args = list(self.WITH_PR)
+                del args[args.index(gone):args.index(gone) + 2]
+                fake = GitHub(comments=[ask(1)])
+                code, _, err = self.run_tool(fake, *args)
+                self.assertEqual((code, fake.posted), (1, []))
+                self.assertIn("also needs", err)
 
     def test_an_untrusted_certificate_on_the_api(self):
-        self.git_answers("", code=0)
+        self.git_works()
         self.put(API=self.untrusted_server())
         code, out, err = self.run_tool(t.REAL_API, "network")
         self.assertEqual((code, out), (1, ""))

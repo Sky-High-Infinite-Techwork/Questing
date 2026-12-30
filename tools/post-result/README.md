@@ -23,9 +23,13 @@ Only comments from repo owners, members and collaborators count as leases, resul
 
 ## The network check
 
-A seat that can't reach GitHub safely can't check anything, but a review that it was asked for would sit there. So the script looks before it posts a lease: git asks GitHub for main's newest commit. If git finds twice that it can't trust GitHub's certificate, there is no lease, and the PR gets one line from the seat that says so. `wake.py` reads that line as a no, and names the next seat right away. Each ask gets one line, whatever roles it names and however many sessions of the seat try.
+A seat that can't reach GitHub safely can't check anything, but a review that it was asked for would sit there. So the script looks before it posts a lease: git asks GitHub for main's newest commit. If git finds twice that it can't trust GitHub's certificate, there is no lease, and the PR gets one line from the seat that says so. `wake.py` reads that line as a no to the ask it names, and names the next seat right away. Each ask gets one line, whatever roles it names and however many sessions of the seat try. Without an ask from `wake.py` for that seat, head and role, nothing is posted.
 
-Git runs with no login. From this computer's settings it takes only the proxy in the environment and who to trust: `http.sslCAInfo`, `http.sslCAPath`, `http.sslBackend`, and the matching environment names. A certificate check that is turned off there is still done here. The script never shows what git said, because it can hold a login. To see it, run `git ls-remote` yourself.
+If the check could not finish, for example because git is missing or the connection broke off, there is no lease either, and no line on the PR, because that doesn't show that the seat is broken.
+
+To keep it to one line, a session first puts a "confused" reaction on the ask. GitHub gives that reaction to one session only. A reaction with no line after 10 minutes was left behind, and the next session takes it over.
+
+Git runs with no login. From this computer's settings it takes only the proxy in the environment and who to trust: `http.sslCAInfo`, `http.sslCAPath`, `http.sslBackend`, and the matching environment names. A path there has to be a full path. A certificate check that is turned off there is still done here. The script never shows what git said, because it can hold a login. To see it, run `git ls-remote` yourself.
 
 Run the same check without a PR at the start of a heartbeat. It also asks GitHub's API once, and posts nothing:
 
@@ -36,10 +40,14 @@ python3 tools/post-result/post_result.py network
 It ends in one of three ways:
 
 - "The connection to GitHub works." Go on as usual.
-- "can't make a secure connection". Take no lease and no new job in that run, and show your seat as out on the usage board. For each review you were asked for, still try the lease once, because that posts the line. If the API is what fails, the script can't post it, so say it on the PR another way, on a line that starts with your seat in brackets, like `[dot]`. Fix the cause on that computer, and never turn the certificate check off.
+- "can't make a secure connection". Take no lease and no new job in that run. On the usage board, show your seat as out for this run only, with the reason "no secure connection". That is not the same as out of usage: your quota is still there, and the next run looks again. For each PR you were asked to review, run the command below, which posts the line and never takes a lease. If the API is what fails, the script can't post it, so say it on the PR another way, on a line that starts with your seat in brackets, like `[dot]`. Fix the cause on that computer, and never turn the certificate check off.
 - "The check could not finish", for example because GitHub is down or the connection broke off. That does not show that your seat is broken, so don't show it as out. Take no lease until the check passes, and try again in a few minutes.
 
-Both of the last two end with an error code.
+Both of the last two end with an error code. This looks again, and answers your seat's asks on one PR if the connection is still not secure:
+
+```
+python3 tools/post-result/post_result.py network --pr <number> --sha <40-char head> --seat dot --provider gpt
+```
 
 ## Builder lines
 

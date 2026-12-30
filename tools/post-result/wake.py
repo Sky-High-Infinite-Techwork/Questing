@@ -110,11 +110,11 @@ def build_ask(a, phones=(), again_after=None, sign_as=None):
     return "\n".join(lines)
 
 
-def tool_asks(comments, seat, sha):
+def tool_asks(comments, seat, sha, number=None):
     """This tool's asks to the seat on this head, oldest first, as GitHub lists them. A quote of an ask starts with
-    something else, so it does not count."""
-    return [c for c in comments if (c.get("body") or "").startswith("[wake %s]" % seat)
-            and ask_marker(seat, sha) in c["body"].splitlines()]
+    something else, so it does not count. A copy that names another PR, seat or head doesn't either. number: this PR's,
+    for comments that don't say where they are."""
+    return [c for c in comments if pr.asked_roles(c, seat, sha, number)]
 
 
 def asked_round(comments, seat, sha):
@@ -146,7 +146,7 @@ class Asks:
     def __init__(self, comments, seat, sha, pull, work=None, role=None):
         last = work.last if work else None
         answered_at = work.last_for.get(role) if work and role else last
-        found = [(pr.parse_time(c.get("created_at")), c) for c in tool_asks(comments, seat, sha)
+        found = [(pr.parse_time(c.get("created_at")), c) for c in tool_asks(comments, seat, sha, pull.get("number"))
                  if role is None or role in asked_for(c["body"])]
         found = [(at, c) for at, c in found if at and not (answered_at and at <= answered_at)]
         self.at, self.count, self.declined, self.waiting, self.unlabelled = None, len(found), False, False, None
@@ -154,7 +154,9 @@ class Asks:
             return
         self.at, newest = max(found, key=lambda each: each[0])
         tag = re.compile(r"\[%s(-\d+)?\]" % re.escape(seat), re.I)
-        replies = [pr.parse_time(c.get("created_at")) for c in comments if tag.match(c.get("body") or "")]
+        # A line about a broken connection says which ask it answers. Any other comment answers the newest one before it.
+        replies = [pr.parse_time(c.get("created_at")) for c in comments if tag.match(c.get("body") or "")
+                   and ("<!-- questing-no-connection " not in c["body"] or pr.answers_ask(c, seat, sha, newest.get("id")))]
         replies = [t for t in replies if t and t > self.at]
         self.declined = bool(replies)
         if SEATS[seat]["wake"] == "label" and not self.declined and not label_is_on(pull, seat) and not (
