@@ -5,9 +5,6 @@ import { createDatabaseLedger } from "../server/src/services/payments/database-l
 import { createMemoryLedger, type Ledger } from "../server/src/services/payments/ledger.ts";
 import { startPostgres } from "./journeys/postgres.ts";
 
-// The pretend payments refuse to start anywhere else.
-process.env.QUESTING_SITE = "test";
-
 type Database = ReturnType<typeof connectDatabase>;
 
 let database: Database | undefined;
