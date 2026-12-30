@@ -257,6 +257,7 @@ class Sandbox:
         self._git("fetch", "-q", "--no-tags", "--no-recurse-submodules", url, head, base)
         merge_base = self._git("merge-base", base, head).strip()
         self.diffs, self.stat = self.changes(merge_base, head)
+        self._check_lessons_are_text(head)
         self._keep_two_versions(merge_base, head)
 
     def _keep_two_versions(self, base, head):
@@ -270,7 +271,7 @@ class Sandbox:
         for version, what in ((base, "before the change"), (head, "after the change")):
             found = self._git("ls-tree", "-r", "-z", version, "--", *LESSONS) + self._git("ls-tree", "-z", version, "--", "metrics")
             if not all(re.match(r"100(644|755) blob |040000 tree ", entry) for entry in found.split("\0")[:-1]):
-                raise SandboxError("a lesson, or the folder it is in, is a link, so the lessons can't be left out of the box")
+                raise SandboxError("a lesson, or the folder it is in, is a link or a submodule, so the lessons can't be left out of the box")
             self._git("read-tree", version)
             self._git("rm", "-r", "-f", "-q", "--cached", "--ignore-unmatch", "--", *LESSONS)
             kept = self._git("-c", "user.name=review", "-c", "user.email=review@localhost", "commit-tree", self._git("write-tree").strip(),
@@ -290,7 +291,29 @@ class Sandbox:
     def _file(self, version, path):
         """A file's text in one version, or nothing when it is not there."""
         there = self._git("ls-tree", "-z", version, "--", path)
+        if there.startswith("160000 "):
+            raise SandboxError("%s is a submodule. What it holds is in another repo, so the change can't be read in full" % quoted(path[:200]))
         return self._git("cat-file", "blob", "%s:%s" % (version, path)) if there else ""
+
+    def _check_lessons_are_text(self, head):
+        """Raises when a changed lesson has a fault that tools/stage-metrics/lessons.py reports too.
+
+        The whole file is read here, because a fault can be far from the changed lines, and then no diff shows it. Nothing
+        that is read here is sent. A link or a submodule is left for _keep_two_versions, which stops on every one of them.
+        """
+        for path in sorted(self.diffs):
+            if path != LESSONS[0] and not path.startswith(LESSONS[1] + "/"):
+                continue
+            if not self._git("ls-tree", "-z", head, "--", path).startswith(("100644 ", "100755 ")):
+                continue
+            raw = self._file(head, path).encode("utf-8", "surrogateescape")
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError as bad:
+                raise SandboxError("%s holds a byte that is not text, on line %d, so take it out. Nothing was sent"
+                                   % (quoted(path[:200]), raw.count(b"\n", 0, bad.start) + 1)) from None
+            if raw and not raw.endswith(b"\n"):
+                raise SandboxError("%s has no new line at its end, so add one. Nothing was sent" % quoted(path[:200]))
 
     def changes(self, base, head):
         """({path: its diff} for every changed file, a summary). Git gives the names, so an odd one can't hide a file."""

@@ -1,0 +1,1 @@
+- 2026-12-30 | what: iOS closed a text box by itself in the middle of a phone journey | why: iOS takes the box's focus away when an app stands still for about 5 seconds during a letter | root cause: the phone run typed as if focus always stays, and could not tell iOS from the app | role: builder

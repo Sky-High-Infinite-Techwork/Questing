@@ -1,0 +1,1 @@
+- 2026-12-30 | what: an app that closed its own text box could pass the phone run, blamed on iOS | why: the check looked for the known fault anywhere in the phone's log | root cause: the proof was not tied to the exact box and moment it had to explain | role: builder

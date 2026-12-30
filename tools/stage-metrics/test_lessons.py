@@ -124,6 +124,26 @@ class LessonTests(unittest.TestCase):
         for words in ("10-link.md is not a plain file", "11-two.md does not hold one lesson", "no-date.md is not named"):
             self.assertIn(words, err)
 
+    def test_a_byte_that_is_not_text_or_a_missing_last_line_end_is_said_and_the_rest_is_still_shown(self):
+        good = line("a tab jumped")
+        for path, text in (("LESSONS.md", "# Lessons\n" + OLD), ("metrics/lessons/2026-12-30-10-a.md", good)):
+            for raw, words in ((text.encode().replace(b"a guess", b"a \xff guess", 1), "holds a byte that is not text, on line %d" % (1 + text[:text.index("a guess")].count("\n"))),
+                               (text.encode()[:-1], "has no new line at its end")):
+                with self.subTest(path, words=words):
+                    self.setUp()
+                    self.add("2026-12-30-10-a", "a tab jumped")
+                    self.add("2026-12-30-11-b", "a list was empty")
+                    with open(os.path.join(self.root, path), "wb") as fh:
+                        fh.write(raw)
+                    code, _, out, err = self.show()
+                    self.assertEqual((code, err), (1, "Fix this: %s %s\n" % (path, words)))
+                    for shown in ("a color was wrong", "a map was blank", "a tab jumped", "a list was empty", "\n4 lessons.\n"):
+                        self.assertIn(shown, out)
+
+    def test_an_empty_lesson_file_is_said_once(self):
+        self.write("metrics/lessons/2026-12-30-10-a.md", "")
+        self.assertEqual(self.show()[3], "Fix this: 2026-12-30-10-a.md does not hold one lesson in the format\n")
+
     def test_a_link_in_place_of_the_older_lessons_or_a_folder_is_never_followed(self):
         for place in ("LESSONS.md", "metrics", "metrics/lessons"):
             for target in ("outside", "gone"):
