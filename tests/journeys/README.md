@@ -77,6 +77,7 @@ appId: ${APP_ID}
 | `relay.loseNextReply()` | The server does the work, but the phone never hears back |
 | `relay.loseReplies(isOn)` | The same, for every send until you turn it off. Use this one when it must be a certain send, because the phone may ask again by itself. To turn it off in the middle of a file of taps, see `accounts/lost-answer.yaml` |
 | `relay.passTo(url)` | Sends everything from then on to another server, like the test site in `test-site/3-code-from-the-inbox.phone.ts` |
+| `relay.askForStandIn()` | Call it before `openApp()`. The app then shows a test screen with the signed-in person's saved account where Home would be, until a screen of our own shows saved answers |
 | `relay.seen` | What the app tried to send so far: the method, the path and the app's commit. No bodies and no sign-in tokens. It doesn't prove the server answered |
 | `relay.buildAnswers` | Each good answer the server gave the app about its commit. Use it to prove the app really reached the server |
 | `setReduceMotion(isOn)` | For the next time the app opens. Every journey starts with it on |
@@ -92,7 +93,7 @@ appId: ${APP_ID}
 - Keep the files of taps few. Each one takes about a minute to start on the iPhone, on top of its taps. The iPhone's whole run stops at 75 minutes.
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
-- A clean app opens on the welcome. To start signed in, open the app and call `await logIn(phone, people.sam)` from `phone-log-in.ts`. It ends on Home.
+- A clean app opens on the welcome. To start signed in, open the app and call `await logIn(phone, people.sam)` from `phone-log-in.ts`. It ends on Home, or on the words you give it last.
 - Type with a plain `inputText`. Maestro sends the first letter and then the rest at once, like a very fast person, so it also shows that the app keeps every letter. A missing letter is a fault in the app: don't type slower or type it again.
 - The runs are public. The runner takes every texted code out of the log and the saved files, and drops the pictures Maestro took during taps that were given a code. It can't see a code in a picture you take, so never call `pictures` while a code is on the screen.
 - If your section changes the first screen a new phone shows, change `.maestro/smoke/welcome.yaml`.

@@ -246,3 +246,13 @@ await test("an answer with another commit, or none, fails and names the server",
     });
   }
 });
+
+await test("the app is asked for the test screen only once a journey wants it, and that is not counted", async () => {
+  await withRelay(async ({ relay, url }) => {
+    const ask = async () => (await fetch(`${url}/journey/outbox/1/0/nobody/nothing`)).text();
+    assert.equal(await ask(), "got ");
+    relay.askForStandIn();
+    assert.equal(await ask(), '{"standIn":true}');
+    assert.equal(relay.seen.length, 1);
+  });
+});
