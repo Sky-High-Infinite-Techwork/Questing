@@ -64,6 +64,7 @@ KNOWN_BAD = {"name": "known-bad", "version": "1.0.0", "devDependencies": {"minim
 KNOWN_BAD_LOCK = {"name": "known-bad", "version": "1.0.0", "lockfileVersion": 3, "requires": True, "packages": {
     "": KNOWN_BAD, "node_modules/minimist": {"version": "0.0.8", "dev": True,
                                              "resolved": REGISTRY + "minimist/-/minimist-0.0.8.tgz"}}}
+LEVELS = ("critical", "high", "moderate", "low", "info")  # How bad npm can say a problem is.
 
 
 def count(number):
@@ -73,34 +74,31 @@ def count(number):
     return number
 
 
-def audit_result(text):
-    """The state and one public line, from what `npm audit --json` printed."""
+def named_problems(answer):
+    """Each package npm named and how bad it is. npm's own summary must say the same, or we can't read the answer."""
+    named = {name: item["severity"] for name, item in answer["vulnerabilities"].items()}
+    counts = {level: list(named.values()).count(level) for level in LEVELS}
+    summary = {level: count(number) for level, number in answer["metadata"]["vulnerabilities"].items()}
+    if sum(counts.values()) != len(named) or summary != dict(counts, total=len(named)):
+        raise ValueError("npm's list and its summary don't agree")
+    return named, counts
+
+
+def audit_result(text, packages):
+    """The state and one public line, from what `npm audit --json` printed about this many packages."""
     try:
         answer = json.loads(text)
         if "error" in answer:
             return NOT_RUN, "npm audit answered with an error (%s)." % answer["error"].get("code")
-        meta = answer["metadata"]
-        counts = {level: count(meta["vulnerabilities"][level]) for level in ("critical", "high", "moderate", "low")}
-        checked = count(meta["dependencies"]["total"])
+        counts = named_problems(answer)[1]
+        checked = count(answer["metadata"]["dependencies"]["total"])
     except (ValueError, KeyError, TypeError, AttributeError):
         return NOT_RUN, "npm audit gave no readable answer."
-    if checked == 0:
-        return NOT_RUN, "npm audit looked at no packages."
+    if checked != packages or not checked:
+        return NOT_RUN, "npm audit looked at %d packages, but the lockfile has %d." % (checked, packages)
     line = "%d packages checked. Known problems: %s." % (
-        checked, ", ".join("%d %s" % (number, level) for level, number in counts.items()))
+        checked, ", ".join("%d %s" % (counts[level], level) for level in LEVELS if level != "info"))
     return (RED if counts["critical"] or counts["high"] else OK), line
-
-
-def found_known_bad(text):
-    """True when npm named exactly the known problem, as critical, in the one package it was given."""
-    try:
-        answer = json.loads(text)
-        meta = answer["metadata"]
-        return ({name: item["severity"] for name, item in answer["vulnerabilities"].items()} == {"minimist": "critical"}
-                and audit_result(text)[0] == RED and count(meta["vulnerabilities"]["critical"]) == 1
-                and count(meta["dependencies"]["total"]) == 1)
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return False
 
 
 def ask_npm(package, lock):
@@ -117,12 +115,15 @@ def run_audit():
     try:
         with open("package.json", encoding="utf-8") as package, open("package-lock.json", encoding="utf-8") as lock:
             ours = package.read(), lock.read()
+        packages = len(json.loads(ours[1])["packages"]) - 1  # The first one is the repo itself.
         control = ask_npm(json.dumps(KNOWN_BAD), json.dumps(KNOWN_BAD_LOCK))
-        if found_known_bad(control):
-            return audit_result(ask_npm(*ours))
-        state, line = audit_result(control)
-        return NOT_RUN, line if state == NOT_RUN else "npm audit missed a known problem, so it cannot be trusted."
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        state, line = audit_result(control, 1)
+        if state == NOT_RUN:
+            return state, line
+        if named_problems(json.loads(control))[0] != {"minimist": "critical"}:
+            return NOT_RUN, "npm audit missed a known problem, so it cannot be trusted."
+        return audit_result(ask_npm(*ours), packages)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
         return NOT_RUN, "npm audit did not start or did not finish."
 
 

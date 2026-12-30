@@ -18,16 +18,20 @@ ENV = {"GITHUB_REPOSITORY": REPO, "GITHUB_SHA": "a" * 40, "RUN_URL": "https://ex
        "TESTS": "success", "AUDIT": "ok", "LICENSES": "ok"}
 
 
-def audit(critical=0, high=0, moderate=0, low=0, total=9):
-    return json.dumps({"vulnerabilities": {"secret-pkg": {}}, "metadata": {
-        "vulnerabilities": {"critical": critical, "high": high, "moderate": moderate, "low": low},
-        "dependencies": {"total": total}}})
+def audit(critical=0, high=0, moderate=0, low=0, info=0, packages=3, named=None, **summary):
+    """npm's answer. Its list and its summary agree, unless `named` or `summary` changes one of them."""
+    counts = {"critical": critical, "high": high, "moderate": moderate, "low": low, "info": info}
+    if named is None:
+        named = {"secret-pkg-%s-%d" % (level, n): level for level, number in counts.items() for n in range(number)}
+    counts = dict(counts, total=sum(counts.values()))
+    counts.update({name[4:]: number for name, number in summary.items()})  # say_high=2 makes the summary say 2 high.
+    return json.dumps({"vulnerabilities": {name: {"severity": level} for name, level in named.items()},
+                       "metadata": {"vulnerabilities": counts, "dependencies": {"total": packages}}})
 
 
-def control(severity="critical", name="minimist", **counts):
+def control(severity="critical", name="minimist", **changes):
     """npm's answer about the package with the known problem."""
-    answer = json.loads(audit(**dict({"critical": 1, "total": 1}, **counts)))
-    return json.dumps(dict(answer, vulnerabilities={name: {"severity": severity}}))
+    return audit(**dict({severity: 1, "named": {name: severity}, "packages": 1}, **changes))
 
 
 def lock(**licenses):
@@ -65,38 +69,59 @@ def own_issue(number=5):
 
 class AuditTests(unittest.TestCase):
     def test_no_known_problem_is_ok(self):
-        self.assertEqual(mh.audit_result(audit())[0], mh.OK)
+        self.assertEqual(mh.audit_result(audit(), 3)[0], mh.OK)
 
     def test_high_or_critical_is_red(self):
-        self.assertEqual(mh.audit_result(audit(high=1))[0], mh.RED)
-        self.assertEqual(mh.audit_result(audit(critical=1))[0], mh.RED)
+        self.assertEqual(mh.audit_result(audit(high=1), 3)[0], mh.RED)
+        self.assertEqual(mh.audit_result(audit(critical=1), 3)[0], mh.RED)
 
     def test_moderate_and_low_are_only_counted(self):
-        state, line = mh.audit_result(audit(moderate=2, low=3))
+        state, line = mh.audit_result(audit(moderate=2, low=3), 3)
         self.assertEqual(state, mh.OK)
         self.assertIn("2 moderate, 3 low", line)
 
     def test_the_public_line_never_names_a_package(self):
-        self.assertNotIn("secret-pkg", mh.audit_result(audit(high=1))[1])
+        self.assertNotIn("secret-pkg", mh.audit_result(audit(high=1), 3)[1])
 
     def test_an_answer_that_cannot_be_read_is_never_ok(self):
         for text in ("", "oops", "[]", "null", "{}", '{"error": {"code": "ENOTFOUND"}}', '{"error": "x"}',
-                     audit(total=0)):
-            self.assertEqual(mh.audit_result(text)[0], mh.NOT_RUN, text)
+                     audit(packages=0), audit(packages=2), audit(packages=4)):
+            self.assertEqual(mh.audit_result(text, 3)[0], mh.NOT_RUN, text)
 
     def test_a_count_that_is_not_a_whole_number_from_zero_up_is_never_ok(self):
-        for odd in (-1, 0.5, 9.0, True, False, "9", None, [], float("nan")):
-            for field in ("critical", "high", "moderate", "low", "total"):
+        for odd in (-1, 0.5, 3.0, True, False, "3", None, [], float("nan")):
+            self.assertRaises(ValueError, mh.count, odd)
+            for field in ("say_critical", "say_high", "say_moderate", "say_low", "say_info", "say_total", "packages"):
                 text = audit(**{field: odd})
-                self.assertEqual(mh.audit_result(text)[0], mh.NOT_RUN, text)
+                self.assertEqual(mh.audit_result(text, 3)[0], mh.NOT_RUN, text)
                 self.assertEqual(self.ask(control(), text)[0][0], mh.NOT_RUN, text)
+
+    def test_an_answer_that_is_incomplete_or_contradicts_itself_is_never_ok(self):
+        whole = json.loads(audit())
+        texts = [audit(named={"a": "critical"}), audit(named={"a": "critical"}, say_total=1), audit(say_total=1),
+                 audit(named={"a": "low"}, low=1, say_total=2), audit(low=2, named={"a": "low"}),
+                 audit(named={"a": "odd"}, say_total=1), audit(named={"a": None}, say_total=1), audit(say_odd=0),
+                 json.dumps({"metadata": whole["metadata"]}), json.dumps(dict(whole, vulnerabilities=[])),
+                 json.dumps(dict(whole, vulnerabilities={"a": {}}))]
+        for field in whole["metadata"]["vulnerabilities"]:
+            texts.append(audit(**{"say_" + field: 1}))
+            part = json.loads(audit())
+            del part["metadata"]["vulnerabilities"][field]
+            texts.append(json.dumps(part))
+        for text in texts:
+            self.assertEqual(mh.audit_result(text, 3)[0], mh.NOT_RUN, text)
+            self.assertEqual(self.ask(control(), text)[0][0], mh.NOT_RUN, text)
+
+    def test_a_lockfile_the_audit_cannot_count_could_not_run(self):
+        for text in ("", "[]", "{}", '{"packages": null}', '{"packages": {}}', '{"packages": {"": {}}}'):
+            self.assertEqual(self.ask(control(), audit(packages=0), ours=text)[0][0], mh.NOT_RUN, text)
 
     def test_npm_missing_or_stuck_could_not_run(self):
         for trouble in (FileNotFoundError(), subprocess.TimeoutExpired("npm", 300)):
             with mock.patch.object(mh.subprocess, "run", side_effect=trouble):
                 self.assertEqual(mh.run_audit()[0], mh.NOT_RUN)
 
-    def ask(self, *answers):
+    def ask(self, *answers, ours=lock(good="MIT")):
         """Run the audit with npm answering these texts in turn. Gives the result and what npm was asked."""
         asked = []
 
@@ -107,7 +132,7 @@ class AuditTests(unittest.TestCase):
 
         home = os.getcwd()
         with tempfile.TemporaryDirectory() as repo:
-            for name, text in (("package.json", "{}"), ("package-lock.json", lock(good="MIT")),
+            for name, text in (("package.json", "{}"), ("package-lock.json", ours),
                                (".npmrc", "offline=true")):
                 with open(os.path.join(repo, name), "w", encoding="utf-8") as file:
                     file.write(text)
@@ -123,10 +148,15 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(state, mh.OK)
         self.assertEqual([a[2] for a in asked], [mh.KNOWN_BAD_LOCK, json.loads(lock(good="MIT"))])
         self.assertEqual(self.ask(control(), audit(high=1))[0][0], mh.RED)
-        for first in (audit(), audit(high=1), audit(critical=1), control(name="other"), control(severity="high"),
-                      control(critical=0, high=1), control(critical=2), control(critical=True), control(total=2),
-                      control(high=-1), control(low=0.5), "null", "[]", "{}", '{"error": {"code": "ENOTFOUND"}}'):
-            self.assertEqual(self.ask(first, audit())[0][0], mh.NOT_RUN, first)
+        two = {"minimist": "critical", "other": "critical"}
+        for first in (audit(), audit(packages=1), audit(high=1, packages=1), audit(critical=1, packages=1),
+                      control(name="other"), control(severity="high"), control(severity="low"),
+                      control(critical=2, named=two), control(packages=2), control(high=1), control(low=1),
+                      control(info=1), control(high=1, named={"minimist": "critical", "other": "high"}),
+                      control(say_critical=True), control(say_critical=0), control(say_high=-1), control(say_low=0.5),
+                      control(say_total=2), "null", "[]", "{}", '{"error": {"code": "ENOTFOUND"}}'):
+            (state, _), asked = self.ask(first, audit())
+            self.assertEqual((state, len(asked)), (mh.NOT_RUN, 1), first)
         self.assertEqual(self.ask(control(), "{}")[0][0], mh.NOT_RUN)
 
     def test_every_npm_setting_the_answer_depends_on_is_set_here(self):
@@ -243,7 +273,7 @@ class FinishTests(unittest.TestCase):
     def test_text_from_outside_cannot_give_the_job_log_a_command(self):
         bad = "GPL\n::error::x\r\x1b[31m\u2028##[group]x"
         for result in (mh.license_result(lock(evil=bad)),
-                       mh.audit_result(json.dumps({"error": {"code": bad}}))):
+                       mh.audit_result(json.dumps({"error": {"code": bad}}), 3)):
             out = io.StringIO()
             with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": ""}), redirect_stdout(out):
                 self.assertEqual(mh.finish(result), 1)
