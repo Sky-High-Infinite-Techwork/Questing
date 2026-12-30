@@ -1,0 +1,32 @@
+# Starts Grok when a team comment on a pull request asks it for a review. tools/post-result/start_grok.py does the work.
+# Runs main's copy only, never a pull request's. Does nothing until GROK_WAKE_URL and GROK_WAKE_KEY both exist.
+name: Start Grok
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  start-grok:
+    if: >-
+      github.repository == 'Sky-High-Infinite-Techwork/Questing' && github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '[wake grok]') &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: tools/post-result
+      - name: Start Grok, or say why not
+        env:
+          GROK_WAKE_URL: ${{ secrets.GROK_WAKE_URL }}
+          GROK_WAKE_KEY: ${{ secrets.GROK_WAKE_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/post-result/start_grok.py

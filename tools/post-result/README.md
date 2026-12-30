@@ -300,6 +300,15 @@ python3 tools/post-result/wake.py status --pr 28 --to dot
 
 Exit 0 means it has every role you asked for, is still working, or this tool asked it under 5 minutes ago. An ask written by hand shows only once the seat has a lease. Exit 1 means do not wait for it, also when the seat answered with only a comment. Nothing starts by itself then: another seat that may do the check has to take it, and the last line says which one is next. Add `--roles` if you asked for fewer than three.
 
+## Start Grok
+
+Every `[wake grok]` comment on a PR runs the "Start Grok" workflow, which starts Grok's routine through its web address. It sends the PR number, the full head, the roles and a link to the ask, and never the comment's own words. It uses main's copy of `start_grok.py`, never a PR's.
+
+- It needs two Actions secrets: `GROK_WAKE_URL`, the routine's `https` address, and `GROK_WAKE_KEY`, the key that goes with it. Until both are there, it sends nothing and stays green.
+- It sends nothing, stays green and says why when the comment isn't from an owner, member or collaborator, isn't on a PR into main that is open and ready, or names no full head and known roles, or when the head has moved on. Asks from `wake.py` have the right shape.
+- When Grok's address refuses, the run is red and says that Grok was not started. When the answer is unclear, the run is red and says that Grok may have started. It never sends again by itself. Look for Grok's lease on the PR, and then ask again with `wake.py`.
+- A green run that says "Grok started" means the routine took the ask. Only a lease shows that the review began: `wake.py status`.
+
 ## Who takes it next
 
 `seats.json` is the one list of seats that reviews and fixes move along, in order. To add a seat or switch one off, change that file. A new seat also goes in `AI_SEATS` (see "Seat names"), or its results are refused. Each seat has these settings:
@@ -328,6 +337,7 @@ It only gives advice. The gate still decides which results count. The dispatcher
 ```
 python3 tools/post-result/test_post_result.py
 python3 tools/post-result/test_older_results.py
+python3 tools/post-result/test_start_grok.py
 python3 tools/post-result/test_wake.py
 python3 tools/post-result/test_seats.py
 python3 tools/post-result/test_gate_check.py
