@@ -25,7 +25,6 @@ const shared = {
   audience: { kind: "everyone" },
   repeats: null,
   proof: { photos: true, video: false, note: false },
-  idVerifiedOnly: true,
   materials: "none",
   workerMaterialsAllowed: false,
   tools: [{ name: "Rake", source: "worker_brings" }],
@@ -119,6 +118,12 @@ test("a post from an older app needs no background check and comes from no extra
   const checked = postQuest.input.parse(sent);
   assert.equal(checked.quest.needsCheck, false);
   assert.equal(checked.fromExtraWorkId, null);
+});
+
+test("a post saved by an app that still had the ID-verified switch is taken without it", () => {
+  const old = { ...paid, idVerifiedOnly: true };
+  assert.deepEqual(refusedFor(old), []);
+  assert.equal("idVerifiedOnly" in questDetails.parse(old), false);
 });
 
 test("a post keeps its background check and the extra work it came from", () => {
