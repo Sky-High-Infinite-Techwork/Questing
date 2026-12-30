@@ -409,7 +409,7 @@ class WholeRunTests(unittest.TestCase):
         code, _, out = self.run_tool(fake, model, moved=["metrics/lessons/2026-12-30-605-edge.md"],
                                      line="new file mode 100644\n@@ -0,0 +1 @@\n+- | what: login requires 6 digits")
         self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
-        self.assertIn("touches sign-in (a changed line in metrics/lessons/2026-12-30-605-edge.md)", out)
+        self.assertIn("touches sign-in (a line in the change to metrics/lessons/2026-12-30-605-edge.md)", out)
 
     def test_openrouter_alone_is_not_two_checkers(self):
         code, gate, out = self.run_tool(PullRequest("claude", native_pass=False), Model(*full_review()))
@@ -822,10 +822,10 @@ class LimitTests(unittest.TestCase):
         for area, words in {"sign-in": ("login requires 6 digits", "a session ended"), "payments": ("pay must be positive", "a refund"),
                             "safety features": ("trip sharing must stop immediately",), "the ID check": ("the ID check passed",)}.items():
             for where in (path, "LESSONS.md"):
-                for sign in "+-":
+                for sign in "+- ":
                     with self.subTest(sign + words[0], where=where):
                         for text in words:
-                            self.assertIn("touches %s (a changed line in %s)" % (area, where),
+                            self.assertIn("touches %s (a line in the change to %s)" % (area, where),
                                           limits.lesson_refusal(dict(good, **{where: self.lesson(sign + "- | what: " + text)})))
         for text in ("API_KEY=abc", "the key: abc", "a.person@example.com", "call (307) 555-0120", "call 307 555 0120", "at 12 Main Street",
                      "see https://example.com", "Zx81kQ02mN55pL77vB13", "code 123456", "l\u043egin", "a\u2028b", "a\rb", "a\x0bb"):
@@ -833,6 +833,36 @@ class LimitTests(unittest.TestCase):
                 why = limits.lesson_refusal(dict(good, **{path: self.lesson("+- | what: " + text)}))
                 self.assertIn("may hold something private", why)
                 self.assertNotIn(text, why)
+                for around in (self.lesson(" - | what: " + text, "+" + fine), self.lesson("+" + fine).replace(" @@\n", " @@ what: %s\n" % text)):
+                    self.assertIn("may hold something private", limits.lesson_refusal(dict(good, **{path: around})))
+
+    def test_a_closed_lesson_is_left_out_wherever_it_turns_up(self):
+        fine = "- 2026-12-30 | what: a tab jumped | why: a guess | root cause: no test | role: builder"
+        for bad in ("login requires 6 digits", "a.person@example.com", "API_KEY=abc", "a\rrefund"):
+            lesson = fine.replace("a tab jumped", bad)
+            for start in ("", "+", "12:", "metrics/lessons/2026-12-30-605-edge.md:1:", "\x1b[31m"):
+                with self.subTest(bad, start=start):
+                    shown = limits.hide_lessons("\n".join([start + fine, start + lesson, "the login page", ""]))
+                    self.assertNotIn(bad, shown)
+                    self.assertTrue(shown.startswith(start + fine + "\n" + start), shown)
+                    self.assertTrue(shown.endswith("\nthe login page\n"))  # only lessons are left out
+            self.assertNotIn(bad, limits.hide_lessons("%s | why: a guess | root cause: no test" % bad))  # cut output
+            self.assertNotIn(bad, limits.hide_lessons("only words, " + bad, all_of_it=True))
+
+    def test_the_model_never_gets_a_closed_lesson_from_a_file_or_a_command(self):
+        box, path = FakeBox(), "metrics/lessons/2026-12-29-600-edge.md"
+        os.makedirs(os.path.join(box.repo, "metrics/lessons"))
+        fine, bad = "- 2026-12-29 | what: a tab jumped | why: a guess", "- 2026-12-29 | what: ask a.person@example.com | why: a guess"
+        with open(os.path.join(box.repo, path), "w", encoding="utf-8") as fh:
+            fh.write("%s\n%s\nloose words about login\n" % (fine, bad))
+        os.symlink(path, os.path.join(box.repo, "elsewhere.txt"))
+        box.run = lambda command: (0, "%s:%s\n%s:%s\n" % (path, fine, path, bad))
+        work = tool.Review(box, KIMI, 1, 1, ["critic"], 1)
+        for shown in (work.read_file(path, 1, 9), work.read_file("elsewhere.txt", 1, 9), work.run("grep -r what metrics")):
+            self.assertIn("a tab jumped", shown)
+            self.assertIn("a lesson you can't see", shown)
+            self.assertNotIn("a.person", shown)
+            self.assertNotIn("loose words", shown)
 
     def test_a_lesson_that_is_not_a_plain_file_is_refused(self):
         path = "metrics/lessons/2026-12-30-605-edge.md"
@@ -991,7 +1021,9 @@ class BoxTests(unittest.TestCase):
         fine, path = "- 2026-12-30 | what: a tab jumped | why: a guess | root cause: no test | role: builder\n", "metrics/lessons/2026-12-30-605-edge.md"
         for before, after, why in ((fine, fine.replace("a guess", "no guess"), None), (fine, fine + "login requires 6 digits\n", "touches sign-in"),
                                    (fine + "pay must be positive\n", fine, "touches payments"),
-                                   (fine, fine + "API_KEY=abc\n", "may hold something private")):
+                                   (fine, fine + "API_KEY=abc\n", "may hold something private"),
+                                   ("Ask a.person@example.com\n" + fine, "Ask a.person@example.com\n" + fine.replace("a guess", "no guess"),
+                                    "may hold something private")):
             box, versions = self.git_box({path: before}, {path: after, "metrics/lessons/2026-12-30-606-fine.md": fine})
             with self.subTest(after):
                 diffs = box.changes(*versions)[0]

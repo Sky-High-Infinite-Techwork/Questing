@@ -210,7 +210,9 @@ class Review:
         if os.path.getsize(full) > 5 << 20:  # commands can write huge files, and this reads outside the box's limits
             return "That file is too big to show. Use run to look at part of it."
         with open(full, encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+            text = fh.read()
+        lesson = limits.LESSON.fullmatch(os.path.relpath(full, os.path.realpath(self.box.repo)))
+        lines = limits.hide_lessons(text, all_of_it=bool(lesson)).splitlines()
         first = max(1, first)
         shown = lines[first - 1:min(last, first + 799)]
         return "\n".join("%d  %s" % (first + i, line[:500] + " [cut]" * (len(line) > 500)) for i, line in enumerate(shown)) or "No lines there."
@@ -218,7 +220,7 @@ class Review:
     def run(self, command):
         code, output = self.box.run(command)
         self.commands.append((command, code))
-        return "exit code %d\n%s" % (code, output)
+        return "exit code %d\n%s" % (code, limits.hide_lessons(output))
 
     def submit(self, role, verdict, summary, not_checked, problems, full_checks="", path="", errors_tried=""):
         """Take a result only when the proof behind it is there."""

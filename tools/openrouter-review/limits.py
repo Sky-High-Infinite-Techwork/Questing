@@ -7,6 +7,7 @@ Refusing too much only costs a wait for another checker. There is no option to s
 
 The rule is about what gets checked, not what gets read. While it checks an ordinary change, the model may open any other
 file for context. That is a decision, not a gap: the repo is public, and the tool refuses to run if it stops being public.
+Lessons are the exception. A lesson can quote anything, so hide_lessons leaves out the ones that a change couldn't carry.
 """
 
 import re
@@ -62,6 +63,11 @@ PRIVATE = re.compile(
     r"(?<![\w+/=-])(?!\d{4}-\d\d-\d\d-\d+-[a-z-]+(?![\w+/=-]))(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])[\w+/=-]{20,}|[^\t -~]|"
     r"(?i:\d+ [\w. ]{1,30}\b(street|st|road|rd|lane|ln|avenue|ave|drive|dr|highway|hwy|way|court|ct)\b)")
 
+# One lesson, wherever it turns up: in a file, a search, an old version or a piece of cut output. It starts at its date, or
+# at the start of the line when the date is cut off.
+MARK = r"\|\s*(what|why|root cause|role|again|repeats|guarded)\s*:.*"
+LESSON_LINE = (re.compile(r"\d{4}-\d\d-\d\d\s*" + MARK, re.S), re.compile(r".*" + MARK, re.S))
+
 
 def area_of(text, areas=AREAS):
     """Which of the four areas a name or a line of code hints at, or None."""
@@ -82,7 +88,8 @@ def code_refusal(diffs):
 def lesson_refusal(diffs):
     """Why the changed lessons may not go to an outside model, or None. diffs is {path: its diff}, as git wrote it.
 
-    Lessons are plain words, so they get every word that a description gets. One that can't be read as plain text is refused.
+    Lessons are plain words, so they get every word that a description gets. The unchanged lines that git shows around a
+    change are sent too, so they are read the same way. One that can't be read as plain text is refused.
     """
     for path, diff in sorted(diffs.items()):
         if not LESSON.fullmatch(path):
@@ -90,15 +97,24 @@ def lesson_refusal(diffs):
         head, cut, body = diff.partition("\n@@ ")
         if not cut or re.search(r"(?m)^(new|old|deleted)( file)? mode (?!100644$)|^index \S+ (?!100644$)", head):
             return "%s is not a plain text file. %s. %s" % (path, RULE, WHO)
-        for line in body.split("\n")[1:]:
-            if line[:1] not in ("+", "-"):
-                continue
+        for line in ("@@ " + body).split("\n"):
+            line = re.sub(r"^@@ -\d+(,\d+)? \+\d+(,\d+)? @@", "", line)  # git may repeat an older line after this
             area = area_of(line, AREAS + CODE)
             if area:
-                return "this pull request touches %s (a changed line in %s). %s. %s" % (area, path, RULE, WHO)
+                return "this pull request touches %s (a line in the change to %s). %s. %s" % (area, path, RULE, WHO)
             if PRIVATE.search(line):  # the line itself is not repeated here
-                return "a changed line in %s may hold something private, so read it before anyone else does. %s" % (path, WHO)
+                return "a line in the change to %s may hold something private, so read it before anyone else does. %s" % (path, WHO)
     return None
+
+
+def hide_lessons(text, all_of_it=False):
+    """The text without the lessons an outside model may not see. all_of_it means every line comes from a lesson file."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        lesson = re.search(r".*", line, re.S) if all_of_it else LESSON_LINE[0].search(line) or LESSON_LINE[1].search(line)
+        if lesson and (area_of(lesson.group(), AREAS + CODE) or PRIVATE.search(lesson.group())):
+            lines[i] = line[:lesson.start()] + "[a lesson you can't see, because of what it is about. Say so in not_checked if it matters]"
+    return "\n".join(lines)
 
 
 def text_refusal(texts):
