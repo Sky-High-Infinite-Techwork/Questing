@@ -22,6 +22,7 @@ Examples:
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -39,7 +40,11 @@ DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
 HISTORY_URL = "https://github.com/%s.git"  # where the history comes from, to tell whether an older result still counts
 GIT_SECONDS, FETCH_TRIES, FETCH_WAIT = 60, 2, 3
-CERTIFICATE_WORDS = re.compile(r"certificate|ssl|tls|schannel", re.I)  # how git says that a secure connection failed
+# How git says that it checked GitHub's certificate and did not trust it, or has no list of who to trust. A connection that
+# only broke off, or a check that could not be finished, says something else.
+UNTRUSTED = re.compile(r"certificate problem|certificate verif|certificate file|certificate subject name|peer certificate"
+                       r"|CA cert|SEC_E_UNTRUSTED_ROOT|SEC_E_WRONG_PRINCIPAL|SEC_E_CERT_|CERT_TRUST_IS_(?!OFFLINE)", re.I)
+TRUST_SETTINGS = ("http.sslCAInfo", "http.sslCAPath", "http.sslBackend")  # where git's own settings say who to trust
 # All that git gets from this computer: where programs are, and how to reach the internet. Never a login. A name that
 # isn't here stays out, so a new kind of login can't slip through.
 GIT_NEEDS = ("PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")
@@ -141,10 +146,10 @@ class Refused(Exception):
 class NoTrust(Refused):
     """This computer can't make a connection that proves it is GitHub, so it can't check any pull request now."""
 
-    def __init__(self, where, why):
-        super().__init__("%s can't make a secure connection to GitHub from here (%s). Take no lease and no new job in "
-                         "this run, show your seat as out on the usage board, and say so in one line there. Fix the "
-                         "cause on this computer. Never turn the certificate check off." % (where, why))
+    def __init__(self, where):
+        super().__init__("%s can't make a secure connection to GitHub from here (its certificate is not trusted). "
+                         "Take no lease and no new job in this run, show your seat as out on the usage board, and say so in one line there. Fix the "
+                         "cause on this computer. Never turn the certificate check off." % where)
 
 
 def utc_now():
@@ -198,8 +203,8 @@ def api_call(method, path, token, body=None):
     except urllib.error.HTTPError as err:
         raise Refused("GitHub answered %s on %s %s. Nothing was posted." % (err.code, method, path), status=err.code)
     except urllib.error.URLError as err:
-        if isinstance(err.reason, ssl.SSLError):
-            raise NoTrust("GitHub's API", err.reason)
+        if isinstance(err.reason, ssl.SSLCertVerificationError):
+            raise NoTrust("GitHub's API")
         raise Refused("Could not reach GitHub (%s). Nothing was posted." % err.reason)
     try:
         return json.loads(raw)
@@ -973,6 +978,20 @@ class NoHistory(Exception):
     """The history or a diff could not be read in full. The message says why."""
 
 
+def plain_git(folder, *args, fetching=False, settings=()):
+    """Run git with this throwaway folder as its copy and its home, and with no login and no settings of this computer."""
+    # The history is public, so git needs no login. Its home is the throwaway folder, which holds no saved login.
+    # Leaving HOME out isn't enough: git's download part then looks up the real home itself and reads its .netrc.
+    needs = GIT_NEEDS + (FETCH_NEEDS if fetching else ())
+    env = {name: os.environ[name] for name in needs if name in os.environ}
+    # Settings on this computer must not change a merge, a diff or where the history comes from.
+    env.update(HOME=folder, GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
+    chosen = [part for setting in ("core.attributesFile=" + os.devnull,) + tuple(settings) for part in ("-c", setting)]
+    return subprocess.run(["git"] + chosen + ["--git-dir", folder] + list(args), env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=GIT_SECONDS)
+
+
 class History:
     """A PR's commits and main's, in a throwaway copy with no working files. GitHub's API can't show whether a merge
     commit holds a change of its own, so this asks git. The copy needs no login, and git older than 2.38 can't do it."""
@@ -1004,16 +1023,8 @@ class History:
 
     def git(self, *args, answers=(0,), fetching=False):
         """What git printed. With more than one possible answer: (exit code, what it printed)."""
-        # The history is public, so git needs no login. Its home is the throwaway folder, which holds no saved login.
-        # Leaving HOME out isn't enough: git's download part then looks up the real home itself and reads its .netrc.
-        needs = GIT_NEEDS + (FETCH_NEEDS if fetching else ())
-        env = {name: os.environ[name] for name in needs if name in os.environ}
-        # Settings on this computer must not change a merge, a diff or where the history comes from.
-        env.update(HOME=self.folder.name, GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
-                   GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
         try:
-            ran = subprocess.run(["git", "-c", "core.attributesFile=" + os.devnull, "--git-dir", self.folder.name] + list(args), env=env, stdin=subprocess.DEVNULL,
-                                 capture_output=True, timeout=GIT_SECONDS)
+            ran = plain_git(self.folder.name, *args, fetching=fetching)
         except (OSError, subprocess.SubprocessError) as err:
             raise NoHistory("git could not run (%s)" % type(err).__name__) from err
         if ran.returncode not in answers:
@@ -1367,50 +1378,114 @@ def review_slots(a, comments, builders, risky, posting=False):
     return active, 1
 
 
+def trust_settings():
+    """Who this computer's git trusts, from its own settings. Nothing else in them is used: not a login, not another
+    address for GitHub, and not a certificate check that is turned off."""
+    found = []
+    for name in TRUST_SETTINGS:
+        kind = [] if name == "http.sslBackend" else ["--type=path"]
+        ran = subprocess.run(["git", "config"] + kind + ["--get-urlmatch", name, "https://github.com"],
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_SECONDS)
+        value = os.fsdecode(ran.stdout).rstrip("\n")
+        if ran.returncode == 0 and value:
+            found.append("%s=%s" % (name, value))
+    return found
+
+
 def check_git_trust(repo):
-    """Refuse when git, set up as it is for this seat's own checkout, fails twice to make a secure connection to GitHub.
-    Any other trouble, like no git on this computer, changes nothing here."""
+    """True when git can reach GitHub. False on trouble that says nothing about this computer, like GitHub being down.
+    Refuses when git finds twice that it can't trust GitHub's certificate. What git said is never shown or passed on,
+    because it can hold a login."""
     for left in reversed(range(FETCH_TRIES)):
         try:
-            ran = subprocess.run(["git", "ls-remote", HISTORY_URL % repo, "refs/heads/main"], stdin=subprocess.DEVNULL,
-                                 env=dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C"),
-                                 capture_output=True, timeout=GIT_SECONDS)
+            with tempfile.TemporaryDirectory() as folder:
+                ran = plain_git(folder, "ls-remote", HISTORY_URL % repo, "refs/heads/main", fetching=True,
+                                settings=trust_settings())
         except (OSError, subprocess.SubprocessError):
-            return
-        # A web address can hold a login, so none is printed.
-        said = re.sub(r"\w+://\S+", "GitHub", ran.stderr.decode("utf-8", "replace")).strip()
-        if ran.returncode == 0 or not CERTIFICATE_WORDS.search(said):
-            return
+            return False
+        if ran.returncode == 0:
+            return True
+        # Only git's own last word counts, without the address in it, which can hold any word.
+        said = re.search(r"^fatal: unable to access '[^']*': (.*)", ran.stderr.decode("utf-8", "replace"), re.M | re.S)
+        if not said or not UNTRUSTED.search(said.group(1)):
+            return False
         if left:
             time.sleep(FETCH_WAIT)
-    raise NoTrust("git", said.splitlines()[-1][:160])
+    raise NoTrust("git")
 
 
-def hand_on(a, token, comments):
-    """Say once on the PR that this seat can't check it. wake.py reads the seat's own comment after an ask as a no, and
-    names the next seat right away. A new ask to the seat needs a new answer."""
-    mark = "<!-- questing-no-connection seat=%s sha=%s -->" % (a.seat, a.sha)
-    asked = "[wake %s]" % re.sub(r"-\d+$", "", a.seat)
-    since = comments[max([i for i, c in enumerate(comments) if (c.get("body") or "").startswith(asked)], default=0):]
-    if not any(mark in (c.get("body") or "") for c in since):
-        post_comment(a.repo, a.pr, token, "[%s] I can't check this PR now: git on my computer can't make a secure "
-                     "connection to GitHub. I took no lease, so the next seat should take it. %s" % (a.seat, mark))
+def base_seat(seat):
+    """dot-2 is a second session of seat dot."""
+    return re.sub(r"-\d+$", "", seat or "")
+
+
+def newest_ask(comments, seat, sha, role):
+    """wake.py's newest ask to this seat for this role on this head, or None. This script also runs without the files
+    beside it, so it can't ask wake.py. A test holds the two together."""
+    mark = "<!-- questing-wake seat=%s sha=%s -->" % (seat, sha)
+    for c in sorted(comments, key=lambda c: c["id"], reverse=True):
+        lines = (c.get("body") or "").splitlines() or [""]
+        roles = re.search(r" for the (.+?) roles?, marked final", lines[0])
+        if (lines[0].startswith("[wake %s]" % seat) and mark in lines and roles
+                and role in re.split(r", | and ", roles.group(1))):
+            return c
+    return None
+
+
+def hand_on(a, token):
+    """Say on the PR that this seat can't check it. wake.py reads the seat's own comment after an ask as a no, and names
+    the next seat right away. All sessions of a seat give one answer to each ask, whatever roles it names."""
+    seat = base_seat(a.seat)
+
+    comments = list_comments(a.repo, a.pr, token)
+    ask = newest_ask(comments, seat, a.sha, a.role)
+    mark = "<!-- questing-no-connection seat=%s sha=%s ask=%s -->" % (seat, a.sha, ask["id"] if ask else "none")
+
+    def notes(listed):
+        return sorted(c["id"] for c in listed if re.match(r"\[%s(-\d+)?\] .*%s$" % (re.escape(seat), re.escape(mark)),
+                                                          c.get("body") or ""))
+
+    working = live_leases(comments, a.role, a.sha) + results_for(comments, a.role, a.sha)
+    if notes(comments) or any(base_seat(each["seat"]) == seat for each in working):
+        return  # it is said, or another session of this seat does the check
+    check_pause_all(a.repo, token)
+    check_head(a.repo, a.pr, a.sha, token)
+    mine = post_comment(a.repo, a.pr, token, "[%s] I can't check this PR now: git on my computer doesn't trust the "
+                        "connection to GitHub. I took no lease, so the next seat should take it. %s" % (a.seat, mark))
+    # Two sessions can still post at the same moment. The first note stays, like the first lease, and the other goes.
+    if not a.no_settle:
+        time.sleep(SETTLE_SECONDS)
+    if mine != min(notes(list_comments(a.repo, a.pr, token)), default=mine):
+        api("DELETE", "/repos/%s/issues/comments/%d" % (a.repo, mine), token)
 
 
 def do_network(a, token):
     """The same check without a PR, for the start of a heartbeat. It posts nothing."""
-    check_git_trust(a.repo)
-    try:
-        api("GET", "/repos/%s" % a.repo, token)
-    except NoTrust:
-        raise
-    except Refused as err:
-        print("GitHub's API has other trouble: %s" % err)
-    print("No certificate trouble. Go on as usual.")
+    works = check_git_trust(a.repo)
+    why = "git got no answer it could use"
+    if works:
+        try:
+            api("GET", "/repos/%s" % a.repo, token)
+        except NoTrust:
+            raise
+        except (Refused, OSError, http.client.HTTPException) as err:
+            works, status = False, getattr(err, "status", None)
+            why = "GitHub's API answered %s" % status if status else "GitHub's API can't be reached"
+    if not works:
+        raise Refused("The check could not finish: %s. This does not show that your seat is broken, so don't show it as "
+                      "out. Take no lease until this check passes. Try again in a few minutes." % why)
+    print("The connection to GitHub works. Go on as usual.")
     return 0
 
 
 def do_lease(a, token):
+    # First, because it can take minutes. Everything below is then read after it, so a new head or lease is seen.
+    broken = None
+    if not a.dry_run:
+        try:
+            check_git_trust(a.repo)
+        except NoTrust as err:
+            broken = err
     check_pause_all(a.repo, token)
     check_head(a.repo, a.pr, a.sha, token)
     check_not_builder(a, token)
@@ -1429,6 +1504,8 @@ def do_lease(a, token):
     one_place = into_main and a.role in CHECK_ROLES and not (risky and a.role in GATE_ROLES)
     existing, limit = review_slots(a, comments, builders, risky, posting=one_place)
     if any(l["seat"] == a.seat for l in existing[:limit]):
+        if broken:
+            raise broken
         print("Seat %s already holds a %s lease on %s. Nothing new was posted." % (a.seat, a.role, a.sha[:8]))
         return 0
     done = results_for(comments, a.role, a.sha)
@@ -1444,11 +1521,12 @@ def do_lease(a, token):
         print(body)
         print("\nDry run. Nothing was posted.")
         return 0
-    try:
-        check_git_trust(a.repo)
-    except NoTrust:
-        hand_on(a, token, comments)
-        raise
+    if broken:
+        try:
+            hand_on(a, token)
+        except Refused as err:  # a new head, a pause or no answer. The seat still has to know that it is out
+            print("The note about this could not be finished: %s" % err, file=sys.stderr)
+        raise broken
     mine = post_comment(a.repo, a.pr, token, body)
     if not a.no_settle:
         time.sleep(SETTLE_SECONDS)

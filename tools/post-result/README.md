@@ -23,7 +23,9 @@ Only comments from repo owners, members and collaborators count as leases, resul
 
 ## The network check
 
-A seat that can't reach GitHub safely can't check anything, but a review that it was asked for would sit there. So the script looks before it posts a lease: git asks GitHub for main's newest commit, with this computer's own git settings. If git fails twice on the secure connection, there is no lease, and the seat's PR gets one line that says so. `wake.py` reads that line as a no, and names the next seat right away.
+A seat that can't reach GitHub safely can't check anything, but a review that it was asked for would sit there. So the script looks before it posts a lease: git asks GitHub for main's newest commit. If git finds twice that it can't trust GitHub's certificate, there is no lease, and the PR gets one line from the seat that says so. `wake.py` reads that line as a no, and names the next seat right away. Each ask gets one line, whatever roles it names and however many sessions of the seat try.
+
+Git runs with no login. From this computer's settings it takes only the proxy in the environment and who to trust: `http.sslCAInfo`, `http.sslCAPath`, `http.sslBackend`, and the matching environment names. A certificate check that is turned off there is still done here. The script never shows what git said, because it can hold a login. To see it, run `git ls-remote` yourself.
 
 Run the same check without a PR at the start of a heartbeat. It also asks GitHub's API once, and posts nothing:
 
@@ -31,7 +33,13 @@ Run the same check without a PR at the start of a heartbeat. It also asks GitHub
 python3 tools/post-result/post_result.py network
 ```
 
-If it is refused, take no lease and no new job in that run, and show your seat as out on the usage board. For each review you were asked for, still try the lease once, because that posts the line. If the API is what fails, the script can't post it, so say it on the PR another way, on a line that starts with your seat in brackets, like `[dot]`. Other trouble, like GitHub being down, is not counted here. Fix the cause on that computer, and never turn the certificate check off.
+It ends in one of three ways:
+
+- "The connection to GitHub works." Go on as usual.
+- "can't make a secure connection". Take no lease and no new job in that run, and show your seat as out on the usage board. For each review you were asked for, still try the lease once, because that posts the line. If the API is what fails, the script can't post it, so say it on the PR another way, on a line that starts with your seat in brackets, like `[dot]`. Fix the cause on that computer, and never turn the certificate check off.
+- "The check could not finish", for example because GitHub is down or the connection broke off. That does not show that your seat is broken, so don't show it as out. Take no lease until the check passes, and try again in a few minutes.
+
+Both of the last two end with an error code.
 
 ## Builder lines
 
