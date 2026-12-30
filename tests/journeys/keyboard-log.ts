@@ -85,16 +85,22 @@ export const keyboardStory = (log: string): string[] =>
 /**
  * When the taps found a number's box already left, in seconds since midnight. These are the times Maestro came
  * by the label in type-phone-number.yaml. Only its saved log says so. What it prints leaves out the steps of a
- * file inside a file. A line with no time gives NaN, which matches nothing.
+ * file inside a file. Maestro writes a line when it starts that step and one when it ends it. An end with no
+ * start, or a start with no time, gives NaN, which matches nothing: a box was left, but nothing says when.
  */
 export function boxesLeftAt(maestroLog: string): number[] {
-  return maestroLog
-    .split("\n")
-    .filter((line) => line.includes("The box was left before the taps left it RUNNING"))
-    .map((line) => {
+  const times: number[] = [];
+  let hasStarted = false;
+  for (const line of maestroLog.split("\n")) {
+    if (!line.includes("The box was left before the taps left it")) continue;
+    const isStart = /\bRUNNING\s*$/.test(line);
+    if (isStart) {
       const [, hours, minutes, seconds] = /^(\d\d):(\d\d):(\d\d\.\d+) /.exec(line) ?? [];
-      return Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
-    });
+      times.push(Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds));
+    } else if (!hasStarted) times.push(NaN);
+    hasStarted = isStart;
+  }
+  return times;
 }
 
 const day = 24 * 3600;

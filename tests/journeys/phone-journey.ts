@@ -216,7 +216,13 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
       printWhatHappened(out, relay.seen.slice(askedBefore), phone);
       throw new Error(`The taps in .maestro/${file} failed. ${reasonIn(report, said)}`);
     }
-    const leftAt = savedIn(out, "maestro.log").flatMap(boxesLeftAt);
+    const maestroLogs = savedIn(out, "maestro.log");
+    // Without it, an app that closes its own box would pass, and nobody would know.
+    if (maestroLogs.length === 0)
+      throw new Error(
+        `Maestro saved no log for .maestro/${file}, so nothing says whether a box was left early.`,
+      );
+    const leftAt = maestroLogs.flatMap(boxesLeftAt);
     if (leftAt.length > 0) {
       const log = phoneLogs(out).join("\n");
       if (!iosTookEveryBox(log, leftAt)) {

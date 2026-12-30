@@ -110,6 +110,41 @@ await test("proof that isn't clear counts as no proof", () => {
   assert.ok(iosTookEveryBox(byIos("23:59:59.5").join("\n"), leftAt("00:00:01.0")), "midnight");
 });
 
+await test("a box is counted once, also when Maestro's log misses one of its two lines", () => {
+  const label = "[ INFO] The box was left before the taps left it";
+  const [start, end] = [`10:00:10.0 ${label} RUNNING`, `10:00:10.4 ${label} COMPLETED`];
+  const [nextStart, nextEnd] = [start, end].map((words) => words.replace("10:00:10", "10:00:20"));
+  const [first, next] = [36010, 36020];
+  const cases: readonly (readonly [readonly (string | undefined)[], readonly number[]])[] = [
+    [["10:00:09.0 [ INFO] Another step RUNNING"], []],
+    [[start, end], [first]],
+    [
+      [start, end, nextStart, nextEnd],
+      [first, next],
+    ],
+    [[start], [first]],
+    [
+      [start, nextStart, nextEnd],
+      [first, next],
+    ],
+    // Nothing says when these boxes were left, so nothing can prove that iOS did it.
+    [[end], [NaN]],
+    [
+      [start, end, nextEnd],
+      [first, NaN],
+    ],
+    [
+      [end, nextStart, nextEnd],
+      [NaN, next],
+    ],
+  ];
+  for (const [lines, times] of cases) assert.deepEqual(boxesLeftAt(lines.join("\n")), times);
+
+  const byIosTwice = [...byIos("10:00:08.0"), ...byIos("10:00:18.0")].join("\n");
+  assert.ok(iosTookEveryBox(byIosTwice, boxesLeftAt([start, end, nextStart].join("\n"))));
+  assert.ok(!iosTookEveryBox(byIosTwice, boxesLeftAt([start, end, nextEnd].join("\n"))));
+});
+
 await test("other apps, other lines and the same box again say nothing", () => {
   const log = [
     "a line with no time, before any other",
