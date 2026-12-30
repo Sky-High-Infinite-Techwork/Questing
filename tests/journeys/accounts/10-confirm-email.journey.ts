@@ -18,6 +18,7 @@ import {
 
 const first = "robin@example.com";
 const second = "robin.new@example.com";
+const day = 24 * 60 * 60_000;
 
 type Tools = Parameters<Parameters<typeof serverJourney>[1]>[0];
 
@@ -77,6 +78,45 @@ await serverJourney("an email is confirmed by its link, changed and removed", as
 
   await assertNothingLeaked(tools, [token, linkToken(link), linkToken(next)]);
   assert.doesNotMatch(serverLog(), /@example\.com/, "The server printed an email address.");
+});
+
+await serverJourney("a link works for 24 hours, and three emails go out", async (tools) => {
+  const { send, serverUrl, databaseUrl, textsFile, emailsFile } = tools;
+  const token = await signUp(tools);
+  const db = connectDatabase(databaseUrl);
+  /** As if the newest link had been sent this long ago. The server's own clock can't be moved. */
+  const age = async (ms: number) => {
+    const link = await db.emailLink.findFirstOrThrow({ orderBy: { createdAt: "desc" } });
+    assert.equal(link.expiresAt.getTime() - link.createdAt.getTime(), day);
+    const back = (time: Date) => new Date(time.getTime() - ms);
+    const data = { createdAt: back(link.createdAt), expiresAt: back(link.expiresAt) };
+    await db.emailLink.update({ where: { id: link.id }, data });
+  };
+  try {
+    const late = await askForLink(tools, token, first);
+    await age(day);
+    assertFailed(await send("confirmEmail", { linkToken: linkToken(late) }), "link_expired");
+    const inTime = await askForLink(tools, token, first);
+    await age(day - 60_000);
+    assertWorked(await send("confirmEmail", { linkToken: linkToken(inTime) }));
+  } finally {
+    await db.$disconnect();
+  }
+
+  const phone = "+13075550121";
+  assertWorked(await send("requestNumberCode", { phone }, { token }));
+  const code = newestCode(textsFile, phone);
+  assertWorked(await send("changeNumber", { phone, code }, { token }));
+  assertWorked(await send("removeEmail", {}, { token }));
+  await runJobs(serverUrl);
+  await runJobs(serverUrl);
+  const got = emailsIn(emailsFile).map(({ to, subject }) => `${to}: ${subject}`);
+  assert.deepEqual(got.sort(), [
+    `${first}: Confirm your email for Questing`,
+    `${first}: Confirm your email for Questing`,
+    `${first}: Your Questing email was changed`,
+    `${first}: Your Questing phone number was changed`,
+  ]);
 });
 
 await serverJourney("an account deleted while its link is opened keeps no email", async (tools) => {
