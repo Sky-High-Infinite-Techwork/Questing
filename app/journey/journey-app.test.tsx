@@ -16,7 +16,9 @@ jest.mock("./probe", () => ({}));
 jest.mock("./outbox-check", () => ({
   watchShownReads: () => () => undefined,
   lookAtShownReads: () => null,
+  people: null,
 }));
+jest.mock("./store-check", () => ({ storeIsFree: Promise.resolve() }));
 // Home's own valley, without the sign-in and the server around it.
 jest.mock("../App", () => ({ __esModule: true, default: () => mockValley() }));
 

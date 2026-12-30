@@ -2,7 +2,7 @@
 // January, until the run asks to see someone's account. No screen in the app uses saved answers yet, so this one stands in.
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ScrollView } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -14,8 +14,9 @@ import { ThemeProvider, useTheme } from "../theme/theme";
 import { SkeletonRows } from "../ui/skeleton";
 import { LoadProblem } from "../ui/states";
 import { StatusLine } from "../ui/status-line";
-import { lookAtShownReads, watchShownReads } from "./outbox-check";
+import { lookAtShownReads, people, watchShownReads } from "./outbox-check";
 import "./probe";
+import { storeIsFree } from "./store-check";
 
 /** Snow falls in full, day and night. In some looks only the grass sways, too little to always show in pictures. */
 const EARLY_JANUARY = 0;
@@ -24,10 +25,17 @@ const Stack = createNativeStackNavigator<Record<"Account", undefined>>();
 
 export default function JourneyApp() {
   const reads = useSyncExternalStore(watchShownReads, lookAtShownReads);
+  const [isFree, setIsFree] = useState(false);
+  useEffect(() => {
+    void storeIsFree.then(() => {
+      setIsFree(true);
+    });
+  }, []);
+  if (!isFree) return null;
   if (!reads)
     return (
       <FixedLookContext value={EARLY_JANUARY}>
-        <App />
+        <App phonePeople={people} />
       </FixedLookContext>
     );
   return (

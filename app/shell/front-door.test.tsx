@@ -18,14 +18,24 @@ jest.mock("../permissions/ask-phone", () => ({
   askForLocation: () => Promise.resolve(true),
   askForNotifications: () => Promise.resolve(false),
 }));
+jest.mock("../outbox/while-closed", () => ({ wakeWhileWaiting: () => jest.fn() }));
+jest.mock("expo-network", () => ({ addNetworkStateListener: () => ({ remove: jest.fn() }) }));
+jest.mock("expo-crypto", () => jest.requireActual<object>("../store/fake-crypto"));
+jest.mock("expo-sqlite", () => jest.requireActual<object>("../store/fake-sqlite"));
+jest.mock("expo-file-system", () => jest.requireActual<object>("../store/fake-files"));
 
+/** The kept sign-in. What else the phone's secure store holds is always there. */
 const mockStore = { text: null as string | null, isShut: false, isFull: false };
+const mockOthers = new Map<string, string>();
 jest.mock("expo-secure-store", () => ({
-  getItemAsync: () =>
-    mockStore.isShut ? Promise.reject(new Error("Locked")) : Promise.resolve(mockStore.text),
-  setItemAsync: (_key: string, text: string) => {
-    if (mockStore.isFull) return Promise.reject(new Error("Full"));
-    mockStore.text = text;
+  getItemAsync: (key: string) => {
+    if (key !== "session") return Promise.resolve(mockOthers.get(key) ?? null);
+    return mockStore.isShut ? Promise.reject(new Error("Locked")) : Promise.resolve(mockStore.text);
+  },
+  setItemAsync: (key: string, text: string) => {
+    if (key !== "session") mockOthers.set(key, text);
+    else if (mockStore.isFull) return Promise.reject(new Error("Full"));
+    else mockStore.text = text;
     return Promise.resolve();
   },
   deleteItemAsync: () => {
