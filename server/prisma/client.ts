@@ -12,6 +12,9 @@ const longestConnect = 10_000;
  * How long an open connection may say nothing before it is closed. A database that went silent never
  * answers, so without this the question and everything behind it wait forever. It is longer than
  * inTransaction lets one question run, and than an unused connection is kept.
+ *
+ * That only holds for work inside inTransaction. Outside it nothing ends a slow question sooner, so a
+ * healthy database can still save a write that this reported as failed.
  */
 const longestSilence = 11_000;
 
