@@ -7,13 +7,14 @@ It never changes a claim, an owner or a job's labels. It stays silent while an o
 ## What it does not do
 
 - **The second reviewer on a risky pull request.** It fills one place for each role. The other place is still asked for by hand, with `tools/post-result/wake.py send`. When several companies built it, each reviewer covers what the others built, and the second one covers the rest.
-- **A role that a person left out.** When a person asked for some roles by hand and nobody ever took another one, that one stays theirs to ask for.
+- **A role that a person left out.** When a person asked for some roles by hand and nobody ever took another one, that one stays theirs to ask for. That holds after the dispatcher's own asks too: the first ask on a commit decides whose it is.
+- **A pull request it can't read.** When GitHub refuses a read or sends an answer in an unexpected shape, that one is left out of the run, and the others go on.
 - **A pull request with no reviewer left.** After every seat was asked, or after round 6, it says nothing. Issue #464 covers what happens then.
 - **An error's own words in the log.** They can repeat a public comment, so the log gives a fixed reason and the command that shows the rest.
 
 ## Who built it, and is it risky
 
-It uses the review gate's own answer to both. The builders are everyone named in the pull request, in the claims on its job and in its parts. A pull request is risky when its text says "Risky: yes", when its job has the `risky` label, or when it changes a risky file. When the answer can't be read, the pull request counts as risky.
+It uses the review gate's own answer to both. The builders are everyone named in the pull request, in the claims on its job and in its parts. A pull request is risky when its text says "Risky: yes", when its job has the `risky` label, or when it changes a risky file. When the answer can't be read, nobody is asked on that run: the builder may be named only in a claim, so the pull request's own text is no safe stand-in.
 
 Each run looks at each role again. A place can open after the first ask: a lease runs out, or a job turns out to be risky and the builder's own company no longer counts. That holds for a seat that was asked, too: on a risky pull request the first place needs a reviewer from another company. Then that role is asked for, once, under the same 5-minute rule.
 
@@ -47,7 +48,7 @@ It keeps this low in five ways:
 - Only team comments on pull requests, finished checks and the schedule start a run. A trigger that fires often, like the review gate, would cost thousands of calls a day.
 - A job that was already reported and has not changed skips the full read.
 - A refused ask waits 10 minutes, then 20, 40 and 60, unless the pull request's commit, text or checks change. The waits are kept in the Actions cache. A run that a comment started can read them but not save them, so a new wait can start one scheduled run late.
-- The gate's answer is read last, and not while every ask is under 5 minutes old. When no ask goes out, it is kept for the same waits, until the commit or the text changes, and then the checks aren't read either. A job that gets the `risky` label or a new builder in that time is noticed when the wait ends, at most 60 minutes later. A place that opens is noticed at once.
+- The gate's answer is read last, and not while every ask is under 5 minutes old. When no ask goes out, it is kept for the same waits, until the commit or the text changes, and then the checks aren't read either. A job that gets the `risky` label or a new builder in that time is noticed when the wait ends, at most 60 minutes later. A place that opens is noticed at once. An answer that could not be read waits the same way before it is tried again.
 - When the account has fewer than 1,000 calls left this hour, the run stops before it reads anything.
 
 ## Tests
