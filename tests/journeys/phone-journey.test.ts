@@ -328,20 +328,21 @@ for (const [ending, last] of [
   ["fail", `return "Not there";`],
 ] as const) {
   await test(`a code of one journey stays hidden in the next one, when both ${ending}`, async () => {
-    const code = "482913";
+    // Letters, because the proof also holds a port and folders, and those can have a real code's digits in them.
+    const code = "FIRSTHALFLASTHALF";
     const saved: string[] = [];
     // The first taps say nothing and leave half of the code in the log. The next ones say and log all of it.
     const said = `
       const log = join(logs, "maestro.log");
       if (file.endsWith("tabs.yaml")) {
-        fs.appendFileSync(log, "Typed 482");
+        fs.appendFileSync(log, "Typed FIRSTHALF");
         ${last}
         return;
       }
-      fs.appendFileSync(log, "913\\nTyped 482913\\n");
-      fs.writeFileSync(join(logs, "typed-482913.log"), "482913\\n");
-      console.error("Late words: 482913");
-      console.log("Late answer: 482913");
+      fs.appendFileSync(log, "LASTHALF\\nTyped FIRSTHALFLASTHALF\\n");
+      fs.writeFileSync(join(logs, "typed-FIRSTHALFLASTHALF.log"), "FIRSTHALFLASTHALF\\n");
+      console.error("Late words: FIRSTHALFLASTHALF");
+      console.log("Late answer: FIRSTHALFLASTHALF");
       ${last}`;
     const printed = await printedBy(() =>
       tapsWith(said, {
@@ -371,7 +372,7 @@ for (const [ending, last] of [
     const proof = saved.join("\n");
     assert.match(proof, /maestro\.log: Typed \[code\]\nTyped \[code\]\n/);
     assert.match(proof, /typed-\[code\]\.log: \[code\]/);
-    assert.doesNotMatch(proof, /482|913/);
+    assert.doesNotMatch(proof, /FIRSTHALF|LASTHALF/);
   });
 }
 
@@ -468,9 +469,20 @@ await test("a box that loses its keyboard passes only when the phone's log says 
 await test("an iPhone log that breaks says so, and never makes a left box pass", async () => {
   const kill = `
     const pids = join(__dirname, "phone-logs");
-    while (!fs.existsSync(pids)) await new Promise((resolve) => setTimeout(resolve, 5));
-    process.kill(Number(fs.readFileSync(pids, "utf8")), "SIGKILL");
-    await new Promise((resolve) => setTimeout(resolve, 100));`;
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 5));
+    // Its whole number, because half of one is another program.
+    while (!fs.existsSync(pids) || !fs.readFileSync(pids, "utf8").endsWith("\\n")) await wait();
+    const pid = Number(fs.readFileSync(pids, "utf8"));
+    process.kill(pid, "SIGKILL");
+    // It is there until the run has seen it end.
+    const isThere = () => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    while (isThere()) await wait();`;
   const printed = await printedBy(() => tapsWith(kill, { kind: "iphone" }));
   assert.match(printed, /device-simulator\.log stopped too early: it ended with SIGKILL/);
   assert.doesNotMatch(printed, /Error/);
@@ -497,8 +509,8 @@ await test("a watch on the first start that can't begin leaves nothing running",
   };
   const printed = await printedBy(() => tapsWith("", { kind: "iphone", watchFirstStart }));
   assert.match(printed, /couldn't start or finish[^]*No watch/);
-  // What was closed is gone a moment later.
-  await pause(50);
+  // What was closed is gone a moment later, or much later on a busy machine.
+  for (const end = Date.now() + 10_000; open() > 0 && Date.now() < end;) await pause(10);
   assert.equal(open(), 0);
 });
 
@@ -513,15 +525,27 @@ await test("a box that was left is still known when Maestro had to start again",
   );
 });
 
+/** An older timer can end during a test, so there may be fewer after it, never more. */
 const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
 
 await test("a Maestro that can't start stops the journey, with no timer left behind", async () => {
   const before = timers();
   await assert.rejects(tapsWith("", { runner: "/no/such/program" }), /Maestro couldn't start/);
-  assert.equal(timers(), before);
+  assert.ok(timers() <= before);
 });
 
-const quick = { run: 1500, look: 1500, close: 200 };
+/** Only the first taps have little time. The next ones must work, also on a busy machine. */
+const quick = () => {
+  let runs = 0;
+  return {
+    get run() {
+      runs += 1;
+      return runs === 1 ? 3000 : 60_000;
+    },
+    look: 60_000,
+    close: 200,
+  };
+};
 for (const [what, taps, reason, limits] of [
   ["stops by itself", `if (starts === 1) process.exit(0);`, /stopped by itself/, undefined],
   [
@@ -534,7 +558,7 @@ for (const [what, taps, reason, limits] of [
   [
     "takes too long",
     `if (starts === 1) { setInterval(() => undefined, 1000); await new Promise(() => undefined); }`,
-    /took longer than 1\.5 seconds/,
+    /took longer than 3 seconds/,
     quick,
   ],
 ] as const) {
@@ -543,7 +567,7 @@ for (const [what, taps, reason, limits] of [
     const code = "482913";
     const { starts } = await tapsWith(taps, {
       code,
-      ...(limits && { limits }),
+      ...(limits && { limits: limits() }),
       journey: async (tools) => {
         const printed = await printedBy(() => tools.taps("smoke/tabs.yaml", { CODE: code }));
         assert.match(printed, /couldn't start or finish/);
@@ -553,7 +577,7 @@ for (const [what, taps, reason, limits] of [
       },
     });
     assert.equal(starts, 2);
-    assert.equal(timers(), before);
+    assert.ok(timers() <= before);
   });
 }
 
