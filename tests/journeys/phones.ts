@@ -74,9 +74,7 @@ export function twoFingersOnAndroid(devices: string): string {
     lines.push(`sendevent ${device} ${String(type)} ${String(code)} ${String(Math.round(value))}`);
   const [SLOT, X, Y, ID, PRESSURE] = [0x2f, 0x35, 0x36, 0x39, 0x3a];
   /** `where` gives finger 0 or 1 its place, as shares of the screen's width from the middle. */
-  const move = (where: (side: -1 | 1, part: number) => readonly [number, number]) => {
-    // Few big steps: the map takes a slow spread or turn for a drag.
-    const steps = 6;
+  const move = (where: (side: -1 | 1, part: number) => readonly [number, number], steps = 6) => {
     for (let step = 0; step <= steps; step += 1) {
       for (const [finger, side] of [
         [0, -1],
@@ -108,8 +106,9 @@ export function twoFingersOnAndroid(devices: string): string {
     return [side * 0.25 * Math.cos(angle), side * 0.25 * Math.sin(angle)];
   });
   move((side, part) => [side * 0.15, 0.25 - 0.5 * part]);
-  // A phone can miss the first thing that touches it, so it spreads them once more.
-  move((side, part) => [side * (0.08 + 0.34 * part), 0]);
+  // The map takes a spread slower than 0.6 points a millisecond for a drag. Each step takes this script
+  // about 80 milliseconds, so this one has three big ones.
+  move((side, part) => [side * (0.08 + 0.34 * part), 0], 3);
   return `${lines.join("\n")}\n`;
 }
 

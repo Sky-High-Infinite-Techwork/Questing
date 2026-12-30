@@ -77,22 +77,33 @@ export function patches(frame: Frame, color: Color): Patch[] {
 }
 
 /**
- * How far each pin's tip is from the middle of the nearest dot, in points. Dots and tips partly under
- * another pin are left out, and so are tips at the edge of the screen, whose dot may not be on it.
+ * How far each pin's tip is from the middle of its dot, in points. The dot shows as a red ring around the tip.
+ * A tip with too little red around it is off its dot, and counts as 99.
  */
 export function tipDistances(frame: Frame): number[] {
   const whole = Math.PI * (2 * SCALE) ** 2;
   const edge = 20 * SCALE;
-  // The tip and the stem sit inside the dot, so its edges still show how big it is and where its middle is.
-  const dots = patches(frame, "dot")
-    .filter(({ left, right, top, bottom }) => Math.min(right - left, bottom - top) > 10 * SCALE)
-    .map(({ left, right, top, bottom }) => ({ x: (left + right) / 2, y: (top + bottom) / 2 }));
   return patches(frame, "tip")
     .filter(({ size, x, y }) => {
       const isWhole = size > whole * 0.55 && size < whole * 1.6;
       return isWhole && x > edge && x < frame.width - edge && y < frame.height - edge;
     })
-    .map(({ x, y }) => Math.min(...dots.map((dot) => Math.hypot(dot.x - x, dot.y - y))) / SCALE);
+    .map((tip) => fromDot(frame, tip) / SCALE);
+}
+
+/** Looks from the tip to the left, the right and down for the dot's edge. The stem is above it. */
+function fromDot(frame: Frame, tip: Spot): number {
+  const [x, y] = [Math.round(tip.x), Math.round(tip.y)];
+  const edgeAt = (stepX: number, stepY: number) => {
+    let last = 0;
+    for (let away = 1; away <= 14 * SCALE; away += 1)
+      if (colorAt(frame, x + stepX * away, y + stepY * away) === "dot") last = away;
+      else if (last > 0) break;
+    return last;
+  };
+  const [left, right, down] = [edgeAt(-1, 0), edgeAt(1, 0), edgeAt(0, 1)];
+  if (left === 0 || right === 0 || down === 0) return 99 * SCALE;
+  return Math.hypot((right - left) / 2, down - 6 * SCALE);
 }
 
 /** True when the map looks different, leaving out the bar at the top. */
@@ -162,7 +173,7 @@ export interface FilmReport {
   readonly longestStop: number;
   /** Tips looked at, over all pictures. */
   readonly tips: number;
-  /** Tips more than 6 points from the middle of their dot, so off it. */
+  /** Tips more than 3 points from the middle of their dot. */
   readonly tipsOff: number;
   readonly farthest: number;
   /** Half of the tips, and 99 of 100, were at least this close. */
@@ -190,7 +201,7 @@ export async function readFilm(file: string, points: number): Promise<FilmReport
     last = frame;
     const found = tipDistances(frame);
     distances.push(...found);
-    const off = found.filter((distance) => distance > 6).length;
+    const off = found.filter((distance) => distance > 3).length;
     if (off === 0) return;
     const dots = patches(frame, "dot").length;
     bad.push(`${seconds.toFixed(3)} s: ${[dots, found.length, off].join(" ")}`);
@@ -202,7 +213,7 @@ export async function readFilm(file: string, points: number): Promise<FilmReport
     seconds: lastAt - firstAt,
     longestStop: Math.round(longestStop * 1000),
     tips: sorted.length,
-    tipsOff: sorted.filter((distance) => distance > 6).length,
+    tipsOff: sorted.filter((distance) => distance > 3).length,
     farthest: at(1),
     halfWithin: at(0.5),
     mostWithin: at(0.99),
