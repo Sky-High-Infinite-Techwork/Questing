@@ -576,6 +576,21 @@ class SlowHistoryTests(Base):
                     self.assertEqual(self.lease(fake)[0], 1)
                 self.assert_nothing_written(fake)
 
+    def test_a_lease_that_was_first_is_seen_even_during_the_last_look(self):
+        """After the lease is up, the tool looks who was first. A review that shows up only then makes that look slow too."""
+        self.git_works()
+        fake = self.github(taken)
+        old = fake.comments.pop()
+
+        def api(method, path, token, body=None):
+            said = fake(method, path, token, body)
+            if fake.posted and old not in fake.comments:
+                fake.comments.append(old)
+            return said
+        code, out, _ = self.lease(api)
+        self.assertEqual((code, len(self.looks), len(fake.posted)), (1, 1, 1))
+        self.assertNotIn("Lease won", out)
+
     def test_with_no_change_the_lease_goes_out(self):
         self.git_works()
         fake = self.github(None)
@@ -938,6 +953,16 @@ class ApiTests(Base):
                         self.assertNotIn(lost if sure else "Nothing was posted", str(error))
                     else:
                         self.assertNotIsInstance(error, pr.Uncertain)
+
+    def test_a_question_that_breaks_never_looks_like_a_change(self):
+        """The callers try some questions again, so they must see the error itself. A question to /graphql is a POST."""
+        for error in (http.client.RemoteDisconnected("gone"), ConnectionResetError(104, "reset"), TimeoutError("slow")):
+            for method, path in (("GET", "/x"), ("POST", "/graphql")):
+                with self.subTest(error=error, method=method), mock.patch.object(
+                        pr.urllib.request, "urlopen", side_effect=error):
+                    with self.assertRaises(type(error)) as caught:
+                        t.REAL_API(method, path, "test-token")
+                    self.assertIs(caught.exception, error)
 
     def test_the_answer_comes_with_its_status_and_githubs_time(self):
         now = datetime(2026, 12, 30, 5, 0, tzinfo=timezone.utc)

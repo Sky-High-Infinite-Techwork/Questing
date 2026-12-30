@@ -578,7 +578,10 @@ class TheAsk(unittest.TestCase):
 
         def leased(board):
             board.comments.append(w.lease("dot"))
-        for change in (new_head, paused, leased):
+
+        def built_by_the_asked_seat(board):
+            board.claims.append(w.comment("[claim]\nBuilder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6"))
+        for change in (new_head, paused, leased, built_by_the_asked_seat):
             with self.subTest(change.__name__):
                 old = w.result("dot", role="critic")
                 board = w.Board(comments=[dict(old, body=old["body"].replace(w.HEAD, "b" * 40))])
@@ -587,6 +590,20 @@ class TheAsk(unittest.TestCase):
                     change(board)
                     return {o: ("none", "why") for o in older}
                 with mock.patch.object(w.wake.pr, "judge_older", judge):
+                    self.assertEqual(w.send(board)[0], 1)
+                self.assertEqual(board.changes, [])
+
+    def test_a_push_or_a_pause_right_before_the_ask_stops_it(self):
+        real = w.wake.build_ask
+        for name, change in (("push", lambda board: board.pull["head"].update(sha="c" * 40)),
+                             ("pause", lambda board: setattr(board, "paused", [7]))):
+            with self.subTest(name):
+                board = w.Board()
+
+                def late(*args, **more):
+                    change(board)
+                    return real(*args, **more)
+                with mock.patch.object(w.wake, "build_ask", late):
                     self.assertEqual(w.send(board)[0], 1)
                 self.assertEqual(board.changes, [])
 
