@@ -75,6 +75,12 @@ async function pass(ms: number) {
   await settle();
 }
 
+/** The phone sleeps, so the clock jumps, and then the next try comes. `pass` would make every try. */
+async function sleep(ms: number) {
+  jest.setSystemTime(Date.now() + ms);
+  await pass(5 * 60 * SECOND);
+}
+
 async function save(questId: string, name = "your save") {
   const result = await outbox.enqueue(
     "saveQuest",
@@ -337,9 +343,10 @@ test("anything asks first after 30 days, whatever its limit", async () => {
   server.hasSignal = false;
   await eta(fence, 1);
   await apply(9999);
-  await pass(29 * 24 * HOUR);
+  await settle();
+  await sleep(29 * 24 * HOUR);
   expect(states()).toEqual(["waiting", "held"]);
-  await pass(2 * 24 * HOUR);
+  await sleep(2 * 24 * HOUR);
   expect(states()[0]).toBe("asking");
 });
 
