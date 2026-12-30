@@ -1,4 +1,4 @@
-# Temporary, for issue 573: prints the saved phone logs around the failed taps. Removed before the pull request.
+# Temporary, for issue 573. Removed before the pull request.
 name: Temporary 573 logs
 on:
   push:
@@ -7,27 +7,66 @@ permissions:
   contents: read
   actions: read
 jobs:
-  logs:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [prove, busy]
+    name: ${{ matrix.kind }}
+    runs-on: macos-26
+    timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      MAESTRO_VERSION: 2.14.0
+      MAESTRO_SHA256: 8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500
+      MAESTRO_CLI_NO_ANALYTICS: '1'
+      MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: 'true'
+      MAESTRO_DRIVER_STARTUP_TIMEOUT: '240000'
     steps:
-      - run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18200363623/zip" > a.zip
-          mkdir a && unzip -q a.zip -d a && cd a
-          find . -type f -printf '%s %p\n' | sort -k2 | head -150
-      - name: SPEECH
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Get main's app, Maestro and the watcher
         run: |
-          cd a/proof
-          f=$(find accounts-5* -path '*9-accounts-log-in*' -name device-simulator.log)
-          sed -n '9150,10190p' "$f" | grep -iE 'axassetsd|MacinTalk|MauiAUSP|audio|mediaserver|haptic|sound|AudioComponent|pkd\[|kbd\[|TextInput|swcd|InputUI' | sed -E 's/2026-12-30 01:08://; s/\+0000  localhost//' | cut -c1-330 | head -130
-      - name: WHO
+          echo "JAVA_HOME=$JAVA_HOME_17_arm64" >> "$GITHUB_ENV"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18199315718/zip" > "$RUNNER_TEMP/a.zip"
+          cd "$RUNNER_TEMP" && unzip -q a.zip && tar -xzf phone-app.tar.gz
+          echo "APP_FILE=$(ls -d "$RUNNER_TEMP"/phone-app/*.app)" >> "$GITHUB_ENV"
+          curl -sSfL --retry 3 -o maestro.zip "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
+          echo "$MAESTRO_SHA256  maestro.zip" | shasum -a 256 -c -
+          unzip -q maestro.zip && echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+          xcrun -sdk iphonesimulator clang -arch arm64 -dynamiclib -fobjc-arc -mios-simulator-version-min=16.0 -framework Foundation -framework UIKit -o watch.dylib "$GITHUB_WORKSPACE/.github/tmp573/watch.m"
+          codesign --force --sign - watch.dylib
+      - name: Start the phone
         run: |
-          cd a/proof
-          for f in $(find . -name device-simulator.log | sort); do echo "$(grep -c 'MacinTalkAUSP\[' "$f") $(grep -c 'axassetsd\[' "$f") $(grep -m1 'MacinTalkAUSP\[' "$f" | cut -c12-26) $(grep 'MacinTalkAUSP\[' "$f" | tail -1 | cut -c12-26) ${f:2:75}"; done
-      - name: SLOW1
+          id=$(xcrun simctl create Journey "iPhone 17" com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+          xcrun simctl boot "$id" && xcrun simctl bootstatus "$id" > /dev/null
+          xcrun simctl spawn "$id" launchctl disable user/foreground/com.apple.apsd
+          xcrun simctl spawn "$id" launchctl bootout user/foreground/com.apple.apsd
+          xcrun simctl spawn "$id" defaults write com.apple.Accessibility ReduceMotionEnabled -bool true
+          sudo mdutil -a -i off || true
+          for _ in {1..30}; do [ "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt 12 ] && break; sleep 10; done
+          sysctl -n vm.loadavg
+          xcrun simctl install "$id" "$APP_FILE"
+          echo "PHONE=$id" >> "$GITHUB_ENV"
+      - name: PROVE
+        if: matrix.kind == 'prove'
         run: |
-          cd a/proof
-          f=$(find accounts-5* -path '*1-accounts-sign-up*' -name device-simulator.log)
-          awk '$2>="00:58:10.75" && $2<"00:58:12.47"' "$f" | grep -vE 'KeyboardSceneDelegate|KeyboardTracking|refreshPlaceholder|UIPeripheralHost|InputWindowController|runningboard|RunningBoard' | sed -E 's/2026-12-30 00:58://; s/\+0000  localhost//' | cut -c1-230 | head -130
+          n=0; for a in 'log-in 0' 'log-in 7' 'log-in 3' 'log-in 7' 'log-in 4.5' 'name 0' 'name 7' 'name 3'; do n=$((n+1)); bash .github/tmp573/go.sh $a $n; done
+      - name: BUSY
+        if: matrix.kind == 'busy'
+        run: |
+          bash .github/tmp573/go.sh log-in 0 1
+          for i in $(seq 12); do yes > /dev/null & done
+          for n in $(seq 2 14); do bash .github/tmp573/go.sh log-in 0 $n; done
+          kill $(jobs -p)
+      - name: STACKS
+        if: always()
+        run: for f in "$RUNNER_TEMP"/out/*/watch.txt; do echo "## $f"; grep -A45 STUCK "$f" | cut -c1-170 | head -260; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: out-${{ matrix.kind }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
