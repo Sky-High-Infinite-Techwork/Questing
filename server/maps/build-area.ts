@@ -8,7 +8,6 @@
 import { execFile } from "node:child_process";
 import { copyFile, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { VectorTile } from "@mapbox/vector-tile";
 import { PbfReader } from "pbf";
@@ -64,7 +63,7 @@ export interface BuildChoices {
 export async function buildArea(choices: BuildChoices, tools: Tools): Promise<void> {
   const { name, area, out } = choices;
   checkLiveBytes(choices);
-  const date = choices.date ?? (await newestBuild(tools));
+  const date = await chooseBuild(tools, choices.date);
   await mkdir(out, { recursive: true });
   const fresh = join(out, "area.new.pmtiles");
   const freshNote = join(out, "area.build.new.json");
@@ -98,7 +97,10 @@ export async function buildArea(choices: BuildChoices, tools: Tools): Promise<vo
   }
 }
 
-/** The new map and its note go in together. If either can't, the old two stay. */
+/**
+ * The new map and its note go in together. If either can't, the old two stay. A run killed between the two
+ * renames leaves the old map with the new note, so whoever reads them compares the note's SHA-256 first.
+ */
 async function putInPlace(out: string, fresh: string, freshNote: string): Promise<void> {
   const note = join(out, "area.build.json");
   const oldNote = join(out, "area.build.old.json");
@@ -126,12 +128,19 @@ function checkLiveBytes({ name, liveBytes }: BuildChoices): void {
 
 /** Prints the default download's size at every zoom level, without downloading the map. */
 export async function printSizes(tools: Tools, date?: string): Promise<void> {
-  const build = date ?? (await newestBuild(tools));
+  const build = await chooseBuild(tools, date);
   tools.log(`The default download from the ${build} build:`);
   for (let zoom = 0; zoom <= deepest; zoom++) {
     const bytes = await dryRunSize(`${builds}/${build}.pmtiles`, zoom, tools);
     tools.log(`zoom 0 to ${String(zoom)}: ${inMegabytes(bytes)}`);
   }
+}
+
+/** The date goes into an address and into the map's note, so it must look like one. */
+async function chooseBuild(tools: Tools, date?: string): Promise<string> {
+  if (date === undefined) return newestBuild(tools);
+  if (!/^\d{8}$/.test(date)) throw new Error("Give the date as eight digits, like 20261229.");
+  return date;
 }
 
 /** Protomaps keeps about a week of builds, and today's may not be ready. */
@@ -264,7 +273,8 @@ async function main(): Promise<void> {
     return;
   }
   const live = values["live-bytes"];
-  const liveBytes = live === undefined || live === "none" ? live : Number(live);
+  const liveBytes =
+    live === undefined || live === "none" ? live : /^\d+$/.test(live) ? Number(live) : NaN;
   if ((name !== "full" && name !== "tiny") || !values.out) {
     throw new Error("See the top of server/maps/build-area.ts for how to run it.");
   }
@@ -281,4 +291,4 @@ async function main(): Promise<void> {
   );
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+if (import.meta.main) await main();

@@ -7,7 +7,6 @@
 // for a bucket. A bucket needs the `aws` tool, with its address and key in that tool's own settings.
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import type { Shelf } from "./shelf.ts";
@@ -118,4 +117,4 @@ async function main(): Promise<void> {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+if (import.meta.main) await main();
