@@ -102,6 +102,11 @@ def safe_above(test, root):
         test.addCleanup(patch.stop)
 
 
+def as_sent(comments):
+    """These comments with everything that GitHub always sends. A test names only what it is about."""
+    return [dict({"created_at": now_iso(), "author_association": "NONE"}, **c) for c in comments]
+
+
 class FakeGitHub:
     def __init__(self, head=HEAD, state="open", merged=False, comments=None, race=None,
                  body=BODY, issues=None, issue_comments=None,
@@ -205,10 +210,10 @@ class FakeGitHub:
         if method == "GET" and "/comments" in path:
             num = int(path.split("/issues/")[1].split("/")[0])
             if num != 24 and num in self.issue_comments:
-                return list(self.issue_comments[num]) if "page=1" in path else []
+                return as_sent(self.issue_comments[num]) if "page=1" in path else []
             if num == 1 and 12 not in self.issues and num not in self.issue_comments:
-                return [{"id": 1, "body": self.body, "author_association": "OWNER"}] if "page=1" in path else []
-            return list(self.comments) if "page=1" in path else []
+                return as_sent([{"id": 1, "body": self.body, "author_association": "OWNER"}]) if "page=1" in path else []
+            return as_sent(self.comments) if "page=1" in path else []
         if method == "POST" and "/comments" in path:
             self.next_id += 1
             c = {"id": self.next_id, "body": body["body"], "created_at": now_iso(), "author_association": "OWNER"}
@@ -525,8 +530,8 @@ class Tests(unittest.TestCase):
                     fake = FakeGitHub(body="Builder seat: duet\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes")
                     for role in pr.GATE_ROLES:
                         for seat, provider in (("duet-2", "claude"), ("grok" if company == "grok" else "duet-3", company)):
-                            fake.comments.append(lease_comment(len(fake.comments), role, HEAD, seat, provider, age))
-                            fake.comments.append(result_comment(len(fake.comments), role, HEAD, seat,
+                            fake.comments.append(lease_comment(len(fake.comments) + 1, role, HEAD, seat, provider, age))
+                            fake.comments.append(result_comment(len(fake.comments) + 1, role, HEAD, seat,
                                                                 provider, "pass", final=final or seat == "duet-2"))
                     self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
                     for role in pr.GATE_ROLES:
@@ -545,7 +550,7 @@ class Tests(unittest.TestCase):
 
     def test_repair_lease_loses_to_earlier_qualified_checker(self):
         comments = [result_comment(i, "critic", HEAD, seat, "claude", "pass")
-                    for i, seat in enumerate(("duet-2", "duet-3"))]
+                    for i, seat in enumerate(("duet-2", "duet-3"), 1)]
         race = pr.build_lease("critic", HEAD, "grok", "grok", 24, True)
         fake = FakeGitHub(body="Builder seat: duet\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes",
                           comments=comments, race=race)
@@ -559,7 +564,7 @@ class Tests(unittest.TestCase):
         fake = FakeGitHub(body="Builder seat: duet\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes")
         for role in pr.GATE_ROLES:
             for seat in ("duet-2", "duet-3"):
-                fake.comments.append(result_comment(len(fake.comments), role, HEAD, seat, "claude", "pass"))
+                fake.comments.append(result_comment(len(fake.comments) + 1, role, HEAD, seat, "claude", "pass"))
         self.assertEqual(run(fake, *L("critic", "dot", "gpt"))[0], 0)
         self.assertEqual(run(fake, *R("critic", "dot", "gpt", "fail"))[0], 0)
         self.assertEqual(run(fake, *L("critic", "fourth", "human"))[0], 1)
@@ -693,9 +698,9 @@ class Tests(unittest.TestCase):
             for again in ("dot", "grok"):
                 with self.subTest(risky=risky, again=again):
                     cs = [result_comment(10 + i, role, HEAD, "claude-3", "claude", "pass")
-                          for i, role in enumerate(pr.GATE_ROLES) if risky == "yes"]
+                          for i, role in enumerate(pr.GATE_ROLES, 1) if risky == "yes"]
                     cs += [result_comment(20 + i, role, HEAD, "dot", "gpt", "pass", final=False, notes="All good.")
-                           for i, role in enumerate(pr.GATE_ROLES)]
+                           for i, role in enumerate(pr.GATE_ROLES, 1)]
                     fake = FakeGitHub(comments=cs, body=body)
                     code, out, _ = run(fake, "gate", "--pr", "24")
                     self.assertEqual(code, 1)
@@ -794,9 +799,9 @@ class Tests(unittest.TestCase):
                 seat = self.SEATS[provider]
                 with self.subTest(risky=risky, provider=provider, model=model):
                     cs = [result_comment(10 + i, role, HEAD, "claude-3", "claude", "pass")
-                          for i, role in enumerate(pr.GATE_ROLES) if risky == "yes"]
+                          for i, role in enumerate(pr.GATE_ROLES, 1) if risky == "yes"]
                     cs += [result_comment(20 + i, role, HEAD, seat, provider, "pass", model=model)
-                           for i, role in enumerate(pr.GATE_ROLES)]
+                           for i, role in enumerate(pr.GATE_ROLES, 1)]
                     if provider == "claude" and risky == "yes":
                         continue  # two Claude checkers are never enough there
                     fake = FakeGitHub(comments=cs, body=BODY.replace("Risky: no", "Risky: " + risky))
@@ -812,7 +817,7 @@ class Tests(unittest.TestCase):
                     self.assertEqual(run(fake, "gate", "--pr", "24")[0], 0)
 
     def test_a_weaker_models_fail_still_blocks(self):
-        cs = [result_comment(i, role, HEAD, "dot", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES)]
+        cs = [result_comment(i, role, HEAD, "dot", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES, 1)]
         cs.append(result_comment(9, "critic", HEAD, "grok", "grok", "fail", model="made-up"))
         code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
         self.assertEqual(code, 1)
@@ -833,7 +838,7 @@ class Tests(unittest.TestCase):
                 for hidden in ("<!--\n%s\n-->", "<!-- note\r\n%s\r\n-->", "<!-- note\n%s\n--> "):
                     for shown in ("", line.split(":")[0] + ": no\n") if line == "Final: yes" else ("",):
                         with self.subTest(role, line=line, hidden=hidden, shown=shown):
-                            cs = [result_comment(i, r, HEAD, "dot", "gpt", "pass") for i, r in enumerate(pr.GATE_ROLES)]
+                            cs = [result_comment(i, r, HEAD, "dot", "gpt", "pass") for i, r in enumerate(pr.GATE_ROLES, 1)]
                             bad = cs[pr.GATE_ROLES.index(role)]
                             bad["body"] = bad["body"].replace(line, shown + hidden % line)
                             self.assertEqual(pr.results_for(cs, role, HEAD), [])
@@ -855,7 +860,7 @@ class Tests(unittest.TestCase):
         for role in pr.GATE_ROLES:
             for final in (True, False):
                 with self.subTest(role, final=final):
-                    cs = [result_comment(i, r, HEAD, "dot", "gpt", "pass") for i, r in enumerate(pr.GATE_ROLES)]
+                    cs = [result_comment(i, r, HEAD, "dot", "gpt", "pass") for i, r in enumerate(pr.GATE_ROLES, 1)]
                     cs.append(result_comment(9, role, HEAD, "grok", "grok", "fail", final=final, notes=""))
                     code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
                     self.assertEqual(code, 1)
@@ -887,7 +892,7 @@ class Tests(unittest.TestCase):
         for first, second, ready in ((good, good, 0), (good, thin, 1), (thin, good, 1), (thin, thin, 1)):
             cs = [result_comment(n * 10 + i, role, HEAD, seat, provider, "pass", notes=notes if role == "probe" else None)
                   for n, (seat, provider, notes) in enumerate((("claude-3", "claude", first), ("dot", "gpt", second)))
-                  for i, role in enumerate(("critic", "shield", "probe"))]
+                  for i, role in enumerate(("critic", "shield", "probe"), 1)]
             with self.subTest(first=first, second=second):
                 code, out, _ = run(FakeGitHub(comments=cs, body=BODY.replace("Risky: no", "Risky: yes")), "gate", "--pr", "24")
                 self.assertEqual(code, ready, out)
@@ -2358,7 +2363,7 @@ class SectionIntoMain(unittest.TestCase):
                        "final": False}, **(plan_kw or {}))
         seats = (("dot", "gpt"), ("claude-3", "claude"))[:2 if risky else 1]
         comments = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
-                    for n, (seat, provider) in enumerate(seats) for i, role in enumerate(pr.GATE_ROLES)]
+                    for n, (seat, provider) in enumerate(seats) for i, role in enumerate(pr.GATE_ROLES, 1)]
         if plan is not None:
             comments.append(result_comment(notes=plan, **fields))
         fake = FakeGitHub(**dict({"comments": comments, "checks": checks, "files": ["docs/x.txt"], "branch": "section/x",
@@ -2486,7 +2491,8 @@ class SectionIntoMain(unittest.TestCase):
 
     def test_a_time_that_can_not_be_read_is_refused(self):
         for kw in ({"runs": [dict(phone_run(), created_at=None)]}, {"runs": [phone_run()], "others": [other_pr("x")]},
-                   {"runs": [phone_run()], "events": [{"event": "base_ref_changed"}]}):
+                   {"runs": [phone_run()], "events": [{"event": "base_ref_changed"}]},
+                   {"runs": [phone_run()], "events": [{"created_at": "2026-12-27T10:00:00Z"}]}):
             with self.assertRaises(pr.Refused):
                 self.phones(**kw)
 
@@ -2533,7 +2539,7 @@ class SectionIntoMain(unittest.TestCase):
                         def __call__(self, method, path, token, body=None):
                             return answer if part in path else super().__call__(method, path, token, body)
                     comments = [result_comment(i, role, HEAD, "dot", "gpt", "pass", notes=PLAN if role == "plan-check" else None)
-                                for i, role in enumerate(pr.GATE_ROLES + ("plan-check",))]
+                                for i, role in enumerate(pr.GATE_ROLES + ("plan-check",), 1)]
                     with self.subTest(part, answer=answer, branch=branch):
                         code, out, err = run(Odd(comments=comments, branch=branch, checks=PHONES, files=["docs/x.txt"]),
                                              "gate", "--pr", "24")
@@ -2552,7 +2558,8 @@ class SectionIntoMain(unittest.TestCase):
             with self.subTest(part, answer=answer):
                 code, out, err = run(Odd(branch="section/x"), "gate", "--pr", "24")
                 self.assertEqual(code, 1, out)
-                self.assertIn("Refused: GitHub sent an answer the gate could not read", err)
+                says = "GitHub's answer for PR #24 could not be read" if part == "/pulls/24" else "GitHub sent an answer the gate could not read"
+                self.assertIn("Refused: " + says, err)
 
     def test_a_pr_that_changes_while_it_is_read_is_never_ready(self):
         for later in ({"head": OLD}, {"base": "section/y"}):
@@ -2564,7 +2571,7 @@ class SectionIntoMain(unittest.TestCase):
                             setattr(self, key, value)
                         return answer
                     return super().__call__(method, path, token, body)
-            comments = [result_comment(i, role, HEAD, "dot", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES)]
+            comments = [result_comment(i, role, HEAD, "dot", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES, 1)]
             code, out, err = run(Moving(comments=comments, files=["docs/x.txt"]), "gate", "--pr", "24")
             self.assertEqual(code, 1, out)
             self.assertIn("changed while the gate was reading it", err)
@@ -2585,7 +2592,7 @@ class SectionIntoMain(unittest.TestCase):
                         raise pr.Refused("GitHub answered 502", status=502)
                     return super().__call__(method, path, token, body)
             comments = [result_comment(i, role, HEAD, "dot", "gpt", "pass", notes=PLAN if role == "plan-check" else None)
-                        for i, role in enumerate(pr.GATE_ROLES + ("plan-check",))]
+                        for i, role in enumerate(pr.GATE_ROLES + ("plan-check",), 1)]
             comments += [result_comment(20 + i, role, HEAD, "claude-3", "claude", "pass") for i, role in enumerate(pr.GATE_ROLES)]
             code, out, err = run(Down(comments=comments, branch="section/x", checks=PHONES), "gate", "--pr", "24")
             self.assertEqual(code, 1, out)
@@ -2639,7 +2646,7 @@ class SectionIntoMain(unittest.TestCase):
         """The reviews fill their places, so this check has its own. A PR is never stuck for want of one line."""
         risky = BODY.replace("Risky: no", "Risky: yes")
         done = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
-                for n, (seat, provider) in enumerate((("dot", "gpt"), ("claude-3", "claude"))) for i, role in enumerate(pr.GATE_ROLES)]
+                for n, (seat, provider) in enumerate((("dot", "gpt"), ("claude-3", "claude"))) for i, role in enumerate(pr.GATE_ROLES, 1)]
         fake = FakeGitHub(comments=done, body=risky, files=[".github/workflows/phone-journeys.yml"], checks=PHONES)
         self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
         self.assertEqual(run(fake, *L("phone-check", "dot", "gpt"))[0], 0)
@@ -2663,7 +2670,7 @@ class SectionIntoMain(unittest.TestCase):
                         def github(*more):
                             reviews = [result_comment(10 * n + i, name, HEAD, seat, provider, "pass")
                                        for n, (seat, provider) in enumerate((("dot", "gpt"), ("claude-3", "claude")))
-                                       for i, name in enumerate(pr.GATE_ROLES)]
+                                       for i, name in enumerate(pr.GATE_ROLES, 1)]
                             section = role == "plan-check"
                             return FakeGitHub(comments=reviews + list(more), body=body, checks=PHONES,
                                               branch="section/x" if section else "work",
@@ -2735,7 +2742,7 @@ class OtherPullRequests(unittest.TestCase):
     def gate(self, checks=(), base="main", **kw):
         comments = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
                     for n, (seat, provider) in enumerate((("dot", "gpt"), ("claude-3", "claude")))
-                    for i, role in enumerate(pr.GATE_ROLES)]
+                    for i, role in enumerate(pr.GATE_ROLES, 1)]
         code, out, _ = run(FakeGitHub(comments=comments, checks=list(checks), base=base, **kw), "gate", "--pr", "24")
         return code, out
 
@@ -2917,7 +2924,7 @@ class SeatNames(unittest.TestCase):
     def test_a_pass_under_a_wrong_name_does_not_count_and_a_fail_still_blocks(self):
         def gate(*who):
             fake = FakeGitHub(comments=[result_comment(10 * n + i, role, HEAD, seat, provider, verdict)
-                                        for n, (seat, provider, verdict) in enumerate(who) for i, role in enumerate(pr.GATE_ROLES)])
+                                        for n, (seat, provider, verdict) in enumerate(who) for i, role in enumerate(pr.GATE_ROLES, 1)])
             return fake, run(fake, "gate", "--pr", "24")
         for seat, provider in (("duet-3", "gpt"), ("dot-1", "gpt"), ("dot", "human")):
             with self.subTest(seat=seat, provider=provider):
@@ -2950,8 +2957,8 @@ class SeatNames(unittest.TestCase):
 
     def test_a_result_counts_only_when_its_seat_and_provider_lines_are_read_whole(self):
         def gate(old, new, verdict="pass"):
-            passes = [result_comment(i, role, HEAD, "dot-2", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES)]
-            second = [result_comment(10 + i, role, HEAD, "dot-3", "gpt", verdict) for i, role in enumerate(pr.GATE_ROLES)]
+            passes = [result_comment(i, role, HEAD, "dot-2", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES, 1)]
+            second = [result_comment(10 + i, role, HEAD, "dot-3", "gpt", verdict) for i, role in enumerate(pr.GATE_ROLES, 1)]
             for c in second:
                 self.assertIn(old, c["body"])
                 c["body"] = c["body"].replace(old, new, 1)
@@ -2978,7 +2985,7 @@ class SeatNames(unittest.TestCase):
         self.assertEqual(run(FakeGitHub(body=built_by("Duet-2", "claude") + "\nRisky: no"), *L("critic", "grok", "grok"))[0], 0)
 
     def test_the_gate_shows_which_account_posted_each_result(self):
-        cs = [dict(result_comment(i, role, HEAD, "dot", "gpt", "pass"), user={"login": "someone"}) for i, role in enumerate(pr.GATE_ROLES)]
+        cs = [dict(result_comment(i, role, HEAD, "dot", "gpt", "pass"), user={"login": "someone"}) for i, role in enumerate(pr.GATE_ROLES, 1)]
         code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
         self.assertEqual(code, 0, out)
         for role in pr.GATE_ROLES:
@@ -3068,7 +3075,7 @@ class SameModel(unittest.TestCase):
         def passes(*who):
             return [result_comment(10 * n + i, role, HEAD, seat, provider, "pass",
                                    notes=(PROBE_NOTES if role == "probe" else "") + "\n" + self.ALONE)
-                    for n, (seat, provider) in enumerate(who) for i, role in enumerate(pr.GATE_ROLES)]
+                    for n, (seat, provider) in enumerate(who) for i, role in enumerate(pr.GATE_ROLES, 1)]
         code, out, _ = run(self.built("yes", comments=passes(("dot-2", "gpt"), ("dot-3", "gpt"))), "gate", "--pr", "24")
         self.assertEqual(code, 1)
         self.assertIn("must be from a different company", out)
@@ -3080,7 +3087,7 @@ class SameModel(unittest.TestCase):
     def test_a_checker_on_a_risky_pr_that_others_helped_build_needs_no_reason(self):
         claude = "Builder seat: duet\nBuilder provider: claude\nBuilder model: opus"
         passes = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
-                  for n, (seat, provider) in enumerate((("dot-2", "gpt"), ("claude-3", "claude"))) for i, role in enumerate(pr.GATE_ROLES)]
+                  for n, (seat, provider) in enumerate((("dot-2", "gpt"), ("claude-3", "claude"))) for i, role in enumerate(pr.GATE_ROLES, 1)]
         code, out, _ = run(self.built("yes", claude, comments=passes), "gate", "--pr", "24")
         self.assertEqual(code, 0, out)
         fake = self.built("yes", claude)
@@ -3096,7 +3103,7 @@ class SameModel(unittest.TestCase):
         claude = built_by("duet", "claude")
         def fake(body="", claims=(), part=""):
             made = FakeGitHub(branch="section/x", body="Fixes #12\n%s\n%s\nRisky: yes" % (gpt, body), issues={12: {"labels": []}},
-                              issue_comments={12: [{"id": n, "body": text, "author_association": who} for n, (text, who) in enumerate(claims)]})
+                              issue_comments={12: [{"id": n, "body": text, "author_association": who} for n, (text, who) in enumerate(claims, 1)]})
             made.parts["section/x"] = [part_pr(40, part)] if part else []
             return made
         for name, args, good in (("the PR's own text", dict(body=claude, claims=[(gpt, "OWNER")]), False),
@@ -3161,7 +3168,8 @@ class WhoBuiltIt(unittest.TestCase):
         return fake
 
     def merged_pr(self, body="Fixes #30", into="main", at="2026-12-26T10:00:00Z", home=pr.DEFAULT_REPO):
-        return {"number": 20, "body": body, "merged_at": at, "base": {"ref": into}, "home": home}
+        return {"number": 20, "body": body, "merged_at": at, "base": {"ref": into}, "home": home,
+                "head": {"sha": OLD, "ref": "done"}, "state": "closed", "merged": at is not None, "labels": []}
 
     def refuses_duet(self, fake):
         code, out, err = run(fake, *L("critic", "duet", "claude"))
@@ -3924,7 +3932,7 @@ class WhoBuiltIt(unittest.TestCase):
                 fake, pr.api = broken(end, value)
                 with self.assertRaises(pr.Refused, msg=(end, value)) as err:
                     pr.builder_info(pr.DEFAULT_REPO, 24, "t")
-                self.assertIn("without a branch name", str(err.exception))
+                self.assertRegex(str(err.exception), "without a branch name|PR #24 could not be read")
                 self.assertEqual(fake.posted, [])
 
     def test_unreadable_parts_are_refused(self):

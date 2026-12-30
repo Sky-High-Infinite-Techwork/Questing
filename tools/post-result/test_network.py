@@ -117,7 +117,7 @@ class GitHub(t.FakeGitHub):
             new = ask_id not in self.claims
             if new:
                 self.next_id += 1
-                self.claims[ask_id] = {"id": self.next_id, "created_at": self.now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+                self.claims[ask_id] = {"id": self.next_id, "content": "confused", "created_at": self.now.strftime("%Y-%m-%dT%H:%M:%SZ")}
             return 201 if new else 200, dict(self.claims[ask_id]), self.now
 
     def notes(self):
@@ -277,6 +277,22 @@ class LeaseTests(Base):
         fake.refuses["DELETE", "/reactions/"] = pr.Refused("GitHub answered 500", status=500)
         self.git_answers(BAD)
         self.assertIn("answered 403", self.lease(fake)[2])
+
+    def test_an_odd_answer_to_the_claim_is_no_claim(self):
+        now = datetime.now(timezone.utc)
+        good = {"id": 5, "content": "confused", "created_at": t.now_iso()}
+        self.git_answers(BAD)
+        for status, held in ((202, good), (204, None), (201, None), (201, [good]), (201, {}), (201, dict(good, id="5")),
+                             (201, dict(good, id=True)), (201, dict(good, content="eyes")), (200, dict(good, created_at=None)),
+                             (200, dict(good, created_at=7))):
+            with self.subTest(status=status, held=held):
+                fake = GitHub(comments=[ask(1)])
+                fake.answer = lambda *_: (status, held, now)
+                code, _, err = self.lease(fake)
+                self.assertEqual((code, fake.posted), (1, []))
+                self.assertIn("show your seat as out", err)
+                if status != 200:  # a real 200 says that another session has it
+                    self.assertIn("answer to the claim on the ask could not be read", err)
 
     def test_a_slow_session_does_not_post_after_its_claim(self):
         fake, clock = GitHub(comments=[ask(1)]), iter((0, pr.CLAIM_MINUTES * 60))
@@ -641,7 +657,8 @@ class LostAnswerTests(Base):
                 self.assertNotIn("Nothing was posted", err)
 
     def test_a_lease_that_can_not_be_confirmed_is_said_to_be_there(self):
-        for error in (pr.Refused("GitHub answered 502. Nothing was posted.", 502), http.client.RemoteDisconnected("gone"), new_head):
+        for error in (pr.Refused("GitHub answered 502. Nothing was posted.", 502), http.client.RemoteDisconnected("gone"),
+                      TypeError("an odd answer"), new_head):
             with self.subTest(error):
                 self.git_works()
                 fake = GitHub()
@@ -658,6 +675,14 @@ class LostAnswerTests(Base):
                 self.assertIn("lease comment (id %d) is on the PR" % fake.posted[0]["id"], err)
                 self.assertNotIn("Nothing was posted", err)
                 self.assertNotIn("Lease won", out)
+
+    def test_a_first_look_that_breaks_is_one_plain_line(self):
+        self.git_works()
+        for error in (http.client.RemoteDisconnected("gone"), http.client.IncompleteRead(b""), TimeoutError(), KeyError("head")):
+            with self.subTest(error):
+                code, _, err = self.lease(mock.Mock(side_effect=error))
+                self.assertEqual(code, 1)
+                self.assertRegex(err, r"\ARefused: .*Nothing was posted\.\n\Z")
 
 
 class GitTests(Base):
@@ -966,9 +991,36 @@ class ApiTests(Base):
 
     def test_the_answer_comes_with_its_status_and_githubs_time(self):
         now = datetime(2026, 12, 30, 5, 0, tzinfo=timezone.utc)
-        for date, time in ((format_datetime(now, usegmt=True), now), (None, None), ("soon", None)):
+        for date, time in ((format_datetime(now, usegmt=True), now), (None, None), ("soon", None),
+                           ("Wed, 30 Dec 2026 05:00:00 -0000", None)):  # no time zone, so it can't be compared
             with self.subTest(date), mock.patch.object(pr.urllib.request, "urlopen", return_value=t.web_answer(b"[1]", 201, date)):
                 self.assertEqual(pr.api_answer("POST", "/x", "test-token", {}), (201, [1], time))
+
+    def test_a_question_without_an_answer_is_refused(self):
+        for answer, status in ((b"", 200), (b"null", 200), (b"[]", 202), (b"[]", 204), (b"{}", 304)):
+            with self.subTest(answer=answer, status=status), mock.patch.object(
+                    pr.urllib.request, "urlopen", return_value=t.web_answer(answer, status)):
+                with self.assertRaisesRegex(pr.Refused, "sent no answer on GET /x"):
+                    t.REAL_API("GET", "/x", "test-token")
+
+    def test_githubs_limit_says_when_to_try_again(self):
+        used_up = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1798606800"}
+        for code, headers, says in (
+                (429, {"Retry-After": "60"}, "try again in 60 seconds"), (403, {"Retry-After": "7"}, "try again in 7 seconds"),
+                (403, used_up, "resets at 2026-12-30 05:00 UTC"),
+                (403, dict(used_up, **{"X-RateLimit-Remaining": "5"}), None), (403, {}, None), (404, used_up, None),
+                (429, {"Retry-After": "soon <b>"}, None),
+                (429, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "9" * 40}, None)):
+            with self.subTest(code=code, headers=headers):
+                self.git_works()
+                error = urllib.error.HTTPError("https://api.github.com/x", code, "no", headers, io.BytesIO(b"{}"))
+                with mock.patch.object(pr.urllib.request, "urlopen", side_effect=error):
+                    status, _, err = self.run_tool(t.REAL_API, "network")
+                self.assertEqual(status, 1)
+                self.assertIn("GitHub's API answered %d%s" % (code, ", and" if says else ""), err)
+                self.assertIn(says or "answered %d" % code, err)
+                for words in ("<b>",) if says else ("<b>", "try again in", "resets at"):
+                    self.assertNotIn(words, err)
 
 
 class NetworkTests(Base):

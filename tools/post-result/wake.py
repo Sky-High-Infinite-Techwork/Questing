@@ -208,22 +208,21 @@ def minutes_since(at):
 
 def passed(a, name, token):
     """Whether this check ran and passed on this head."""
-    path = "/repos/%s/commits/%s/check-runs?check_name=%s&per_page=100" % (a.repo, a.sha, name)
-    runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
+    runs = pr.whole_list("/repos/%s/commits/%s/check-runs?check_name=%s" % (a.repo, a.sha, name), "check_runs", token)
     return any(r.get("name") == name and r.get("conclusion") == "success" for r in runs)
 
 
 def read_pull(a, token):
     pull = pr.get_pull(a.repo, a.pr, token)
-    if not pull:
-        raise pr.Refused("GitHub sent an empty answer for PR #%d. Nothing was posted." % a.pr)
+    if not isinstance(pull.get("draft"), bool):
+        raise pr.Refused("GitHub's answer for PR #%d does not say if it is a draft. Nothing was posted. Try again." % a.pr)
     return pull
 
 
 def label_is_on(pull, seat):
     """Grok needs no label, so for Grok this is always true."""
     label = SEATS[seat]["label"]
-    return not label or label in [l.get("name") for l in pull.get("labels") or []]
+    return not label or label in [l["name"] for l in pull["labels"]]
 
 
 def next_for_role(role, risky, provs, section, comments, sha, pull, out, skip):
@@ -308,6 +307,15 @@ def change(what, waits, call, *args):
             waits if sure else "Run the same command again to finish it."))
 
 
+def set_label(a, label, on, token):
+    """Put the label on the PR, or take it off. GitHub answers with the labels the PR has now, so that is checked too."""
+    path = "/repos/%s/issues/%d/labels" % (a.repo, a.pr)
+    now = (pr.api("POST", path, token, {"labels": [label]}) if on
+           else pr.api("DELETE", path + "/" + quote(label, safe=""), token))
+    if not isinstance(now, list) or (label in [l["name"] for l in now]) != on:
+        raise pr.Uncertain("GitHub's answer about the label could not be read")
+
+
 def same_ask(old, body, details):
     """Whether this posted ask already says what the new one would: the same seat, roles, head, round and details."""
     return (old["body"].splitlines()[0] == body.splitlines()[0]
@@ -317,9 +325,9 @@ def same_ask(old, body, details):
 def reviewable_pull(a, token):
     pull = read_pull(a, token)
     pr.check_head(a.repo, a.pr, a.sha, token)
-    if pull.get("draft"):
+    if pull["draft"]:
         raise pr.Refused("PR #%d is a draft. Mark it ready first." % a.pr)
-    if ((pull.get("base") or {}).get("ref") or "") != "main":
+    if pull["base"]["ref"] != "main":
         raise pr.Refused("PR #%d does not go into main. A part PR needs no review, so it wakes nobody." % a.pr)
     pr.check_pause_all(a.repo, token)
     return pull
@@ -339,12 +347,16 @@ def unfinished_checks(a, token, deadline=None):
     required = {"soft-checks", "full-checks"}
     missing = required.copy()
     pending, phones = set(), set()
-    page = 1
+    page, seen = 1, 0
     while True:
         if deadline is not None:
             time_left(deadline)
         path = "/repos/%s/commits/%s/check-runs?per_page=100&page=%d" % (a.repo, a.sha, page)
-        runs = (pr.api("GET", path, token) or {}).get("check_runs") or []
+        data = pr.api("GET", path, token)
+        runs, total = (data.get("check_runs"), data.get("total_count")) if isinstance(data, dict) else (None, None)
+        if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs) or type(total) is not int:
+            raise pr.Refused("GitHub did not give the list of checks on this head. Nothing was posted. Try again.")
+        seen += len(runs)
         for run in runs:
             name, result = run.get("name"), run.get("conclusion")
             if name == pr.GATE_JOB:  # it waits for the reviews this ask starts
@@ -358,6 +370,8 @@ def unfinished_checks(a, token, deadline=None):
             else:
                 missing.discard(name)
         if len(runs) < 100:
+            if seen < total:
+                raise pr.Refused("GitHub gave only %d of %d checks on this head. Nothing was posted. Try again." % (seen, total))
             return sorted(missing | pending), sorted(phones, reverse=True)  # iPhone first
         page += 1
 
@@ -482,14 +496,12 @@ def do_send(a, token):
     reviewable_pull(a, token)  # again, because a push or a pause during the checks above makes the ask stale
     if deadline is not None:
         time_left(deadline)
-    labels = "/repos/%s/issues/%d/labels" % (a.repo, a.pr)
-    add_label = ("Adding the label %s" % label, waits, pr.api, "POST", labels, token, {"labels": [label]})
+    add_label = ("Adding the label %s" % label, waits, set_label, a, label, True, token)
     post_ask = ("Posting the ask", waits, pr.post_comment, a.repo, a.pr, token, body)
     if SEATS[a.to]["wake"] == "label":
         # The label going on starts this seat, so the ask must already be there and an old label must come off first.
         if on:
-            change("Taking the old label %s off" % label, waits, pr.api, "DELETE",
-                   labels + "/" + quote(label, safe=""), token)
+            change("Taking the old label %s off" % label, waits, set_label, a, label, False, token)
         if not finish:
             change(*post_ask)
         change(*add_label)
@@ -587,6 +599,10 @@ def main(argv=None):
         return 1
     except LOST as err:  # change() reports a lost answer to a write, so this one was only a read
         print("Refused: lost the connection to GitHub (%s). Nothing was posted." % err, file=sys.stderr)
+        return 1
+    except pr.UNREADABLE as err:  # also only a read, for the same reason
+        print("Refused: something in the PR or in GitHub's answers could not be read (%s: %s). Nothing was posted."
+              % (type(err).__name__, err), file=sys.stderr)
         return 1
 
 

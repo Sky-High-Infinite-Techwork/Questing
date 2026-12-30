@@ -157,6 +157,7 @@ class Refused(Exception):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+        self.note = ""  # when to try again, when GitHub said so
 
 
 class NoTrust(Refused):
@@ -183,6 +184,10 @@ class Uncertain(Refused):
 
     def __init__(self, what, status=None):
         super().__init__("%s. It may have gone through. Check the PR before you retry." % what, status)
+
+
+# What an answer of the wrong shape sets off, when nothing checked its shape before it was used.
+UNREADABLE = (AttributeError, IndexError, KeyError, TypeError, ValueError)
 
 
 def utc_now():
@@ -227,6 +232,19 @@ def api_call(method, path, token, body=None):
 NEVER_OPENED = (socket.gaierror, ConnectionRefusedError)
 
 
+def limit_note(code, headers):
+    """When to try again, from GitHub's own answer that this login asked too much. Empty for every other no."""
+    if code not in (403, 429) or headers is None:
+        return ""
+    wait, reset = headers.get("Retry-After") or "", headers.get("X-RateLimit-Reset") or ""
+    if re.fullmatch(r"[0-9]{1,6}", wait):
+        return ", and says to try again in %s seconds" % wait
+    if headers.get("X-RateLimit-Remaining") == "0" and re.fullmatch(r"[0-9]{1,10}", reset):
+        return ", and its limit for this login resets at %s" % datetime.fromtimestamp(
+            int(reset), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return ""
+
+
 def api_answer(method, path, token, body=None):
     """(HTTP status, answer, GitHub's own time or None)."""
     data = json.dumps(body).encode() if body is not None else None
@@ -248,7 +266,10 @@ def api_answer(method, path, token, body=None):
         with urllib.request.urlopen(req, timeout=30) as resp:
             raw, status, date = resp.read(), resp.status, resp.headers.get("Date")
     except urllib.error.HTTPError as err:
-        raise failed("GitHub answered %s on %s %s" % (err.code, method, path), 400 <= err.code < 500, err.code)
+        note = limit_note(err.code, err.headers)
+        refused = failed("GitHub answered %s on %s %s%s" % (err.code, method, path, note), 400 <= err.code < 500, err.code)
+        refused.note = note
+        raise refused
     except urllib.error.URLError as err:
         if isinstance(err.reason, ssl.SSLCertVerificationError):
             raise NoTrust("GitHub's API")
@@ -261,10 +282,13 @@ def api_answer(method, path, token, body=None):
         answer = json.loads(raw.decode() or "null")
     except ValueError:
         raise failed("GitHub sent an answer that is not valid JSON on %s %s" % (method, path))
+    if method == "GET" and (status != 200 or answer is None):  # every question this tool asks has an answer
+        raise failed("GitHub sent no answer on %s %s (it said %s)" % (method, path, status))
     try:
-        return status, answer, parsedate_to_datetime(date)
+        now = parsedate_to_datetime(date)
     except (TypeError, ValueError):  # no date, or one that can't be read
-        return status, answer, None
+        now = None
+    return status, answer, now if now and now.tzinfo else None
 
 
 def claim_history(repo, num, token):
@@ -290,27 +314,44 @@ def trusted(comment):
     return (comment.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS
 
 
+def whole_comment(c):
+    """Whether this item has everything that this tool reads from a comment."""
+    return (isinstance(c, dict) and type(c.get("id")) is int and c["id"] > 0 and isinstance(c.get("body"), str)
+            and isinstance(c.get("author_association"), str) and parse_time(c.get("created_at")) is not None)
+
+
 def list_comments(repo, pr, token):
     """Comments on an issue or PR, keeping only those from trusted accounts."""
     comments, page = [], 1
     while True:
         batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, pr, page), token)
-        if not isinstance(batch, list) or not all(isinstance(c, dict) for c in batch):
-            raise Refused("GitHub sent a comment list that could not be read on issue or PR #%d." % pr)
+        # A comment that says nothing about who wrote it can't just be left out: it may hold a fail.
+        if not isinstance(batch, list) or not all(whole_comment(c) for c in batch):
+            raise Refused("GitHub sent a comment list that could not be read on issue or PR #%d. Nothing was posted." % pr)
         comments.extend(c for c in batch if trusted(c))
-        if not batch or len(batch) < 100:
+        if len(batch) < 100:
             return comments
         page += 1
 
 
 def get_pull(repo, pr, token):
-    return api("GET", "/repos/%s/pulls/%d" % (repo, pr), token)
+    """The PR. Refused when a part is missing that decides which rules it gets, because a missing part would read as the
+    easy answer: not into main, no label, not merged."""
+    pull = api("GET", "/repos/%s/pulls/%d" % (repo, pr), token)
+    pull = pull if isinstance(pull, dict) else {}
+    head, base, labels = pull.get("head"), pull.get("base"), pull.get("labels")
+    if not (isinstance(head, dict) and SHA_RE.match(str(head.get("sha")).lower())
+            and isinstance(base, dict) and isinstance(base.get("ref"), str) and base["ref"]
+            and pull.get("state") in ("open", "closed") and isinstance(pull.get("merged"), bool)
+            and isinstance(pull.get("body", 0), (str, type(None)))
+            and isinstance(labels, list) and all(isinstance(l, dict) and isinstance(l.get("name"), str) for l in labels)):
+        raise Refused("GitHub's answer for PR #%d could not be read. Nothing was posted. Try again." % pr)
+    return pull
 
 
 def head_sha(repo, pr, token):
     pull = get_pull(repo, pr, token)
-    return pull["head"]["sha"].lower(), pull.get("state"), pull.get("merged")
-
+    return pull["head"]["sha"].lower(), pull["state"], pull["merged"]
 
 
 def check_head(repo, pr, sha, token):
@@ -323,8 +364,7 @@ def check_head(repo, pr, sha, token):
 
 
 def base_ref(repo, pr, token):
-    pull = get_pull(repo, pr, token)
-    return (pull.get("base") or {}).get("ref") or ""
+    return get_pull(repo, pr, token)["base"]["ref"]
 
 
 BY_A_PERSON = ("human claim", "human claim on a part")  # what builder_info says when a person built some of it
@@ -853,8 +893,10 @@ def list_files(repo, pr, token):
     files, page = [], 1
     while True:
         batch = api("GET", "/repos/%s/pulls/%d/files?per_page=100&page=%d" % (repo, pr, page), token)
-        files.extend(f.get("filename") or "" for f in (batch or []))
-        if not batch or len(batch) < 100:
+        if not isinstance(batch, list) or not all(isinstance(f, dict) and f.get("filename") for f in batch):
+            raise Refused("GitHub did not give the list of changed files. Try again.")
+        files.extend(f["filename"] for f in batch)
+        if len(batch) < 100:
             return files
         page += 1
 
@@ -956,7 +998,7 @@ def parse_time(value):
         return None
     try:
         return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    except ValueError:
+    except (TypeError, ValueError):
         return None
 
 
@@ -1379,7 +1421,9 @@ def pause_all_issues(repo, token):
         items = api("GET", "/repos/%s/issues?labels=pause-all&state=open&per_page=5" % repo, token)
     except Refused as err:
         raise Refused("Could not check the pause-all kill switch (%s). Refusing until it can be checked." % err)
-    return [i.get("number") for i in (items or []) if i.get("number")]
+    if not isinstance(items, list) or not all(isinstance(i, dict) and type(i.get("number")) is int for i in items):
+        raise Refused("GitHub's answer about the pause-all kill switch could not be read. Refusing until it can be checked.")
+    return [i["number"] for i in items]
 
 
 def check_pause_all(repo, token):
@@ -1615,7 +1659,8 @@ def claim_answer(a, ask_id, token):
     path = "/repos/%s/issues/comments/%d/reactions" % (a.repo, ask_id)
     for again in (False, True):
         status, held, now = api_answer("POST", path, token, {"content": "confused"})
-        if not isinstance(held, dict) or type(held.get("id")) is not int:
+        if (status not in (200, 201) or not isinstance(held, dict) or type(held.get("id")) is not int
+                or held.get("content") != "confused"):
             raise Refused("GitHub's answer to the claim on the ask could not be read. The line was not posted.")
         if status == 201:
             return held["id"]
@@ -1726,7 +1771,8 @@ def do_network(a, token):
         raise
     except (Refused, OSError, http.client.HTTPException) as err:
         status = getattr(err, "status", None)
-        raise Unfinished("GitHub's API answered %s" % status if status else "GitHub's API can't be reached")
+        raise Unfinished("GitHub's API answered %s%s" % (status, getattr(err, "note", "")) if status
+                         else "GitHub's API can't be reached")
     if not isinstance(answer, dict) or str(answer.get("full_name")).lower() != a.repo.lower():
         raise Unfinished("GitHub's API did not answer with this repo")
     print("The connection to GitHub works. Go on as usual.")
@@ -1763,7 +1809,7 @@ def do_lease(a, token):
         first = first_lease(a, token, mine, builders, risky, into_main, known)
         if not first:
             check_head(a.repo, a.pr, a.sha, token)
-    except (Refused, OSError, http.client.HTTPException) as err:
+    except (Refused, OSError, http.client.HTTPException) + UNREADABLE as err:
         why = str(err).replace(" Nothing was posted.", "") or type(err).__name__
         raise Refused("Your lease comment (id %d) is on the PR, but this could not make sure that you have the job, so don't "
                       "start: %s" % (mine, why))
@@ -1910,7 +1956,8 @@ GATE_JOB = "review-gate-run"
 
 
 def label_names(item):
-    return set(((l.get("name") if isinstance(l, dict) else str(l)) or "").lower() for l in (item.get("labels") or []))
+    """An item that came without its labels is an error, never an item with none."""
+    return set((l["name"] if isinstance(l, dict) else l).lower() for l in item["labels"])
 
 
 LOCAL_REF_RE = re.compile(
@@ -2042,6 +2089,8 @@ def linked_job_issues_rest(repo, pr, token):
     while True:
         batch = api("GET", "/repos/%s/issues/%d/timeline?per_page=100&page=%d" % (repo, pr, page), token)
         try:
+            if not isinstance(batch, list):
+                raise TypeError("not a list")
             for event in batch:
                 sidebar += {"connected": 1, "disconnected": -1}.get(event["event"], 0)
                 if event["event"] != "cross-referenced":
@@ -2265,9 +2314,10 @@ def whole_list(path, key, token):
     """Every item of one of GitHub's counted lists. A list that is missing or cut short is refused, never taken as empty."""
     items, page = [], 1
     while True:
-        data = api("GET", "%s&per_page=100&page=%d" % (path, page), token) or {}
+        data = api("GET", "%s&per_page=100&page=%d" % (path, page), token)
+        data = data if isinstance(data, dict) else {}
         batch, total = data.get(key), data.get("total_count")
-        if not isinstance(batch, list) or not isinstance(total, int):
+        if not isinstance(batch, list) or not all(isinstance(i, dict) for i in batch) or type(total) is not int:
             raise Refused("GitHub did not give the list of %s. Try again." % key.replace("_", " "))
         items.extend(batch)
         if len(batch) < 100:
@@ -2300,7 +2350,7 @@ def plain_list(path, what, token):
     items, page = [], 1
     while True:
         batch = api("GET", "%sper_page=100&page=%d" % (path, page), token)
-        if not isinstance(batch, list):
+        if not isinstance(batch, list) or not all(isinstance(i, dict) for i in batch):
             raise Refused("GitHub did not give the list of %s. Try again." % what)
         items.extend(batch)
         if len(batch) < 100:
@@ -2336,7 +2386,9 @@ def runs_for_this_pr(repo, pull, number, runs, token):
 
     since = when(pull.get("created_at"))
     for event in plain_list("/repos/%s/issues/%d/events?" % (repo, number), "the PR's events", token):
-        if event.get("event") in ("base_ref_changed", "automatic_base_change_succeeded"):
+        if not isinstance(event.get("event"), str):
+            raise Refused("GitHub gave an event on the PR that could not be read. Try again.")
+        if event["event"] in ("base_ref_changed", "automatic_base_change_succeeded"):
             since = max(since, when(event.get("created_at")) + RUN_STARTS_WITHIN)
     pulls = plain_list("/repos/%s/pulls?state=all&head=%s&" % (repo, urllib.parse.quote(head["label"], safe="")),
                        "PRs from this branch", token)
@@ -2423,7 +2475,7 @@ def read_gate(a, token):
     """Read-only. Print what the gate sees. Return the head it looked at, whether the PR goes into main, and the problems."""
     try:
         return look_at_gate(a, token)
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as err:
+    except UNREADABLE as err:
         raise Refused("GitHub sent an answer the gate could not read (%s: %s). Run the gate again. If it says the same "
                       "twice, the gate itself needs a fix."
                       % (type(err).__name__, err)) from err
@@ -2629,8 +2681,12 @@ def main(argv=None):
     except Refused as err:
         print("Refused: %s" % err, file=sys.stderr)
         return 1
-    except OSError as err:
-        print("Refused: %s. Nothing was posted." % err, file=sys.stderr)
+    except (OSError, http.client.HTTPException) as err:
+        print("Refused: %s. Nothing was posted." % (err or type(err).__name__), file=sys.stderr)
+        return 1
+    except UNREADABLE as err:  # do_lease and post_comment report what goes wrong once something is on the PR
+        print("Refused: something in the PR or in GitHub's answers could not be read (%s: %s). Nothing was posted."
+              % (type(err).__name__, err), file=sys.stderr)
         return 1
 
 
