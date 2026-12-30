@@ -14,6 +14,8 @@ import { readPng } from "./pixels.ts";
 import { createRelay } from "./relay.ts";
 import { freePort } from "./wait.ts";
 
+const notFound = "Device none was requested, but it is not connected.";
+
 /** Runs one file of taps with a stand-in for Maestro, which asks the relay like the app would. */
 async function tapsWith(
   standIn: (relayUrl: string) => string,
@@ -22,7 +24,6 @@ async function tapsWith(
     isOn = true,
     code = "",
     values = {},
-    savesLog = true,
     look = () => undefined,
   }: {
     runner?: string;
@@ -30,8 +31,6 @@ async function tapsWith(
     /** A code that was texted before the taps. */
     code?: string;
     values?: Record<string, string>;
-    /** The real Maestro always saves its own log. */
-    savesLog?: boolean;
     /** Sees the folder for proof once the taps ended, before it goes. */
     look?: (folder: string) => void;
   } = {},
@@ -44,9 +43,7 @@ async function tapsWith(
   const relay = createRelay(serverUrl, port);
   const path = process.env.PATH ?? "";
   try {
-    const log = `require("node:fs").writeFileSync(
-      require("node:path").join(process.argv[process.argv.indexOf("--output") + 1], "../maestro.log"), "");`;
-    const script = `#!${runner}\n${savesLog ? log : ""}\n${standIn(`http://127.0.0.1:${String(port)}/posted`)}`;
+    const script = `#!${runner}\n${standIn(`http://127.0.0.1:${String(port)}/posted`)}`;
     writeFileSync(join(folder, "maestro"), script);
     chmodSync(join(folder, "maestro"), 0o755);
     process.env.PATH = `${folder}${delimiter}${path}`;
@@ -165,17 +162,27 @@ await test("taps that fail on the iPhone say what its keyboard did", async () =>
   assert.match(printed, /what the keyboard did\n01:08:36\.510 iOS TOOK THE KEYBOARD AWAY/);
 });
 
-/** A Maestro whose taps all work, but the number's box lost its keyboard first. */
-const boxLeft = (log: readonly string[], saw = ["RUNNING", "COMPLETED"]) => `
+/**
+ * A Maestro whose taps all work, but a box was left before it did that. It says so like the taps do, and saves
+ * the phone's log. It saves none of its own.
+ */
+const boxLeft = (log: readonly string[], end = "a later line") => `
   const { dirname, join } = require("node:path");
   const out = dirname(process.argv[process.argv.indexOf("--output") + 1]);
-  const lines = ${JSON.stringify(log)}.map(
-    (words) => "2026-12-30 01:08:36.510000+0000  localhost QuestingTest[81512]: (UIKitCore) " + words,
-  );
-  if (lines.length > 0) require("node:fs").writeFileSync(join(out, "device-simulator.log"), lines.join("\\n"));
-  const label = "01:08:38.026 [ INFO] maestro.cli.runner.CliConsoleListener: The box was left before the taps left it ";
-  const said = ${JSON.stringify(saw)}.map((status) => label + status + "\\n");
-  require("node:fs").writeFileSync(join(out, "maestro.log"), said.join(""));`;
+  const line = (time, words) => {
+    const two = (part) => String(part).padStart(2, "0");
+    const clock = [time.getHours(), time.getMinutes(), time.getSeconds()].map(two).join(":");
+    const start = "2026-12-30 " + clock + "." + String(time.getMilliseconds()).padStart(3, "0");
+    return start + "000+0000  localhost QuestingTest[81512]: (UIKitCore) " + words;
+  };
+  const lines = ${JSON.stringify(log)}.map((words) => line(new Date(Date.now() - 1000), words));
+  const url = process.argv.find((word) => word.startsWith("BOX_LEFT=")).slice(9);
+  fetch(url).then(({ status }) => {
+    if (status !== 204) process.exitCode = 1;
+    if (lines.length === 0) return;
+    if (${JSON.stringify(end)}) lines.push(line(new Date(Date.now() + 1000), ${JSON.stringify(end)}));
+    require("node:fs").writeFileSync(join(out, "device-simulator.log"), lines.join("\\n"));
+  });`;
 
 await test("a box that loses its keyboard passes only when the phone's log says iOS took it", async () => {
   const client = "[com.apple.KeyboardArbiter:Client]";
@@ -185,22 +192,27 @@ await test("a box that loses its keyboard passes only when the phone's log says 
   const printed = await printedBy(() => tapsWith(() => boxLeft(byIos)));
   assert.match(printed, /::warning::iOS took the keyboard away/);
   const fault = /was left before the taps left it.* fault in the app/;
-  const faults = [
-    boxLeft([lost]),
-    // Android has no such log.
-    boxLeft([]),
-    // Maestro's log misses the line that says when.
-    boxLeft([lost], ["COMPLETED"]),
-    boxLeft(byIos, ["COMPLETED"]),
-  ];
-  for (const maestro of faults)
+  // The app closed it, Android has no such log, and a log that stops too early.
+  for (const maestro of [boxLeft([lost]), boxLeft([]), boxLeft(byIos, "")])
     await assert.rejects(
       tapsWith(() => maestro),
       fault,
     );
+});
+
+await test("a box that was left is still known when Maestro had to start again", async () => {
   await assert.rejects(
-    tapsWith(() => "", { savesLog: false }),
-    /Maestro saved no log for \.maestro\/smoke\/tabs\.yaml/,
+    tapsWith(
+      () => `
+        const fs = require("node:fs");
+        if (!fs.existsSync(__filename + ".started")) {
+          fs.writeFileSync(__filename + ".started", "");
+          console.error("${notFound}");
+          process.exit(1);
+        }
+        ${boxLeft([])}`,
+    ),
+    /was left before the taps left it/,
   );
 });
 
@@ -225,7 +237,6 @@ const failsUntil = (good: number, words: string) => (url: string) => `
     console.error("${words}");
     process.exitCode = 1;
   });`;
-const notFound = "Device none was requested, but it is not connected.";
 
 await test("a Maestro that didn't find a phone that is on starts once more, and only then", async () => {
   assert.equal((await tapsWith(failsUntil(2, notFound))).length, 2);

@@ -82,27 +82,6 @@ function momentsIn(log: string): Moment[] {
 export const keyboardStory = (log: string): string[] =>
   momentsIn(log).map(({ clock, what }) => `${clock} ${what}`);
 
-/**
- * When the taps found a number's box already left, in seconds since midnight. These are the times Maestro came
- * by the label in type-phone-number.yaml. Only its saved log says so. What it prints leaves out the steps of a
- * file inside a file. Maestro writes a line when it starts that step and one when it ends it. An end with no
- * start, or a start with no time, gives NaN, which matches nothing: a box was left, but nothing says when.
- */
-export function boxesLeftAt(maestroLog: string): number[] {
-  const times: number[] = [];
-  let hasStarted = false;
-  for (const line of maestroLog.split("\n")) {
-    if (!line.includes("The box was left before the taps left it")) continue;
-    const isStart = /\bRUNNING\s*$/.test(line);
-    if (isStart) {
-      const [, hours, minutes, seconds] = /^(\d\d):(\d\d):(\d\d\.\d+) /.exec(line) ?? [];
-      times.push(Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds));
-    } else if (!hasStarted) times.push(NaN);
-    hasStarted = isStart;
-  }
-  return times;
-}
-
 const day = 24 * 3600;
 /** From one time to a later one, also over midnight. */
 const secondsBetween = (from: number, to: number) => (to - from + day) % day;
@@ -110,14 +89,18 @@ const secondsBetween = (from: number, to: number) => (to - from + day) % day;
 /**
  * Whether iOS itself closed the keyboard each time the taps found a box left, because it had lost its link to an
  * app that was too busy. Each time needs its own proof: the last thing that box did was lose focus, right after
- * iOS wrote that it took the keyboard. What iOS did to an earlier box says nothing about this one.
+ * iOS wrote that it took the keyboard. What iOS did to an earlier box says nothing about this one. A log that
+ * stops before the taps found the box left proves nothing, because its missing end can say who closed it.
+ * `leftAt` has the times in seconds since midnight.
  */
 export function iosTookEveryBox(log: string, leftAt: readonly number[]): boolean {
+  const logEnds = entriesIn(log).at(-1)?.at;
   const moments = momentsIn(log).filter(
     ({ what }) => what === gaveUp || what === tookIt || what.includes("focus"),
   );
   const losses = leftAt.map((left) => {
-    // The log and Maestro's own have the same clock. Later things can't have closed this box.
+    if (logEnds === undefined || secondsBetween(left, logEnds) > day / 2) return undefined;
+    // Later things can't have closed this box.
     const before = moments.filter(({ at }) => secondsBetween(at, left) < day / 2);
     const [gave, took, lost] = before.slice(-3);
     const isIos =

@@ -9,7 +9,8 @@ import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
-import { boxesLeftAt, iosTookEveryBox, keyboardStory } from "./keyboard-log.ts";
+import { iosTookEveryBox, keyboardStory } from "./keyboard-log.ts";
+import { listenForLeftBoxes } from "./left-boxes.ts";
 import { appId, type Phone } from "./phones.ts";
 import { differsBelow, type Pixels, readPng } from "./pixels.ts";
 import type { Relay } from "./relay.ts";
@@ -72,10 +73,11 @@ function reasonIn(report: string, said: string): string {
   return reason ?? "Maestro gave no reason.";
 }
 
-const savedIn = (folder: string, name: string) =>
-  globSync(`**/${name}`, { cwd: folder }).map((file) => readFileSync(join(folder, file), "utf8"));
 /** Only the simulated iPhone has this log. */
-const phoneLogs = (folder: string) => savedIn(folder, "device-simulator.log");
+const phoneLogs = (folder: string) =>
+  globSync("**/device-simulator.log", { cwd: folder }).map((file) =>
+    readFileSync(join(folder, file), "utf8"),
+  );
 
 /** Puts the end of Maestro's logs in the run's log, so nobody has to download anything to see them. */
 function printLogs(folder: string): void {
@@ -172,12 +174,11 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     const report = join(out, "report.xml");
     mkdirSync(out, { recursive: true });
     const askedBefore = relay.seen.length;
-    const words = [
+    const words = (boxLeft: string) => [
       ...["--device", device, "test"],
-      ...Object.entries({ ...values, APP_ID: appId }).flatMap(([name, value]) => [
-        "-e",
-        `${name}=${value}`,
-      ]),
+      ...Object.entries({ ...values, APP_ID: appId, BOX_LEFT: boxLeft }).flatMap(
+        ([name, value]) => ["-e", `${name}=${value}`],
+      ),
       ...(hasHelper ? ["--no-reinstall-driver"] : []),
       ...["--format", "junit", "--output", report, "--test-output-dir", out],
       join(flows, file),
@@ -190,25 +191,28 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
         rmSync(join(out, picture));
     };
     const start = async () => {
-      // Ends at once with an error when Maestro can't start or takes too long.
-      const ending = await runMaestro(words, (line) => hideCodes(line, codes())).catch(
-        (cause: unknown) => {
-          hideOwnCodes();
-          printLogs(out);
-          throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
-        },
-      );
-      hideOwnCodes();
-      return ending;
+      const { url, leftAt, stop } = await listenForLeftBoxes();
+      try {
+        // Ends at once with an error when Maestro can't start or takes too long.
+        const ending = await runMaestro(words(url), (line) => hideCodes(line, codes()));
+        hideOwnCodes();
+        return { ...ending, leftAt };
+      } catch (cause) {
+        hideOwnCodes();
+        printLogs(out);
+        throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
+      } finally {
+        stop();
+      }
     };
-    let { status, said } = await start();
+    let { status, said, leftAt } = await start();
     // A report means the taps had started. They never run twice, because that could hide a tap that failed.
     if (status !== 0 && !existsSync(report) && notConnected.test(said) && phone.isOn()) {
       console.error(
         "::warning::Maestro didn't find the phone, which is on. Starting it once more.",
       );
       await pause(2000);
-      ({ status, said } = await start());
+      ({ status, said, leftAt } = await start());
     }
     hasHelper = true;
     if (status !== 0) {
@@ -216,13 +220,6 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
       printWhatHappened(out, relay.seen.slice(askedBefore), phone);
       throw new Error(`The taps in .maestro/${file} failed. ${reasonIn(report, said)}`);
     }
-    const maestroLogs = savedIn(out, "maestro.log");
-    // Without it, an app that closes its own box would pass, and nobody would know.
-    if (maestroLogs.length === 0)
-      throw new Error(
-        `Maestro saved no log for .maestro/${file}, so nothing says whether a box was left early.`,
-      );
-    const leftAt = maestroLogs.flatMap(boxesLeftAt);
     if (leftAt.length > 0) {
       const log = phoneLogs(out).join("\n");
       if (!iosTookEveryBox(log, leftAt)) {
