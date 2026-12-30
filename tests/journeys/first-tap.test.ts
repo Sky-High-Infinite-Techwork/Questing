@@ -16,6 +16,12 @@ type Settings = Record<string, unknown>;
 /** Whether the next tap is the first since the app came to the front, and if Home is known to be the open tab. */
 type State = { isNextTapFirst: boolean; isHomeOpen: boolean };
 
+/** Makes a state also cover another one that the phone could be in instead. */
+function widen(state: State, other: State) {
+  state.isNextTapFirst ||= other.isNextTapFirst;
+  state.isHomeOpen &&= other.isHomeOpen;
+}
+
 const settingsOf = (value: unknown) =>
   (value !== null && typeof value === "object" ? value : {}) as Settings;
 
@@ -31,8 +37,16 @@ function commandsIn(path: string): unknown[] {
   return [onFlowStart, commands, onFlowComplete].flat();
 }
 
-/** Goes through the commands in the order the phone runs them, and lists each first tap that could change something. */
-function riskyFirstTaps(commands: unknown[], from: string, state: State): string[] {
+/**
+ * Goes through the commands in the order the phone runs them, and lists each first tap that could change something.
+ * A retry can start over after any command inside it, so each state in `retries` is widened to cover them all.
+ */
+function riskyFirstTaps(
+  commands: unknown[],
+  from: string,
+  state: State,
+  retries: State[] = [],
+): string[] {
   return commands.flatMap((command) => {
     const [name, value] =
       typeof command === "string"
@@ -47,13 +61,24 @@ function riskyFirstTaps(commands: unknown[], from: string, state: State): string
       state.isNextTapFirst = true;
       state.isHomeOpen = false;
     } else if (["runFlow", "retry", "repeat"].includes(name)) {
-      const file = typeof value === "string" ? value : settings.file;
-      if (typeof file === "string") {
-        const path = join(dirname(from), file);
-        risky.push(...riskyFirstTaps(commandsIn(path), path, state));
-      }
-      if (Array.isArray(settings.commands)) {
-        risky.push(...riskyFirstTaps(settings.commands, from, state));
+      const run = (retries: State[]) => {
+        const file = typeof value === "string" ? value : settings.file;
+        if (typeof file === "string") {
+          const path = join(dirname(from), file);
+          risky.push(...riskyFirstTaps(commandsIn(path), path, state, retries));
+        }
+        if (Array.isArray(settings.commands)) {
+          risky.push(...riskyFirstTaps(settings.commands, from, state, retries));
+        }
+      };
+      const atAnyStep = { ...state };
+      run([...retries, atAnyStep]);
+
+      // The second time starts from what the first one left. A third would start the same way, so two are enough.
+      if (name === "repeat" && Number(settings.times) !== 1) run(retries);
+      if (name === "retry" && Number(settings.maxRetries) !== 0) {
+        Object.assign(state, atAnyStep);
+        run(retries);
       }
     } else if (name === "assertVisible" || name === "extendedWaitUntil") {
       const seen = settingsOf(name === "assertVisible" ? value : settings.visible);
@@ -66,14 +91,14 @@ function riskyFirstTaps(commands: unknown[], from: string, state: State): string
         ((text === "Home" && state.isHomeOpen) || plainWords.some((words) => words === text));
       if (state.isNextTapFirst && !changesNothing) risky.push(`${name}: ${JSON.stringify(value)}`);
       state.isNextTapFirst = false;
+    } else if (!/^(assert|wait|takeScreenshot)/.test(name)) {
+      state.isHomeOpen = false; // A link, a swipe or going back can leave Home.
     }
 
     // The phone may skip this one, so what was true before it can still be true after it.
-    if (settings.when || settings.while || settings.optional) {
-      state.isNextTapFirst ||= before.isNextTapFirst;
-      state.isHomeOpen &&= before.isHomeOpen;
-    }
-    return risky;
+    if (settings.when || settings.while || settings.optional) widen(state, before);
+    for (const retry of retries) widen(retry, state);
+    return [...new Set(risky)];
   });
 }
 
@@ -129,6 +154,12 @@ await describe("the check itself, on made-up files", async () => {
       '- tapOn: { text: "Step . of .", optional: true }\n- tapOn: "Pay"',
     "a tap after a file that may be skipped":
       '- runFlow:\n    when: { visible: "Hi" }\n    commands:\n      - tapOn: "Step . of ."\n- tapOn: "Pay"',
+    "a tap that starts the next round, after the app is opened again": `${harmless}\n- repeat:\n    times: 2\n    commands:\n      - tapOn: "Pay"\n      - launchApp`,
+    "a tap in a loop with no set number of rounds": `${harmless}\n- repeat:\n    while: { visible: "Hi" }\n    commands:\n      - tapOn: "Pay"\n      - launchApp`,
+    "a tap that starts the next try, after the app is opened again": `${harmless}\n- retry:\n    commands:\n      - tapOn: "Pay"\n      - launchApp\n      - assertVisible: "Hi"\n      ${harmless}`,
+    "a tap that starts the next try, after a file opened the app": `${harmless}\n- retry:\n    commands:\n      - tapOn: "Pay"\n      - runFlow: open.yaml\n      ${harmless}`,
+    "Home, when it was open only in the first round": `${homeIsOpen}\n- repeat:\n    times: 2\n    commands:\n      - tapOn: "Home"\n      - launchApp`,
+    "Home, after a link may have left it": `${homeIsOpen}\n- openLink: questing://map\n- tapOn: "Home"`,
     "Home, when no one looked if it is open": '- tapOn: "Home"',
     "Home, when it was open before the app was opened again": `${homeIsOpen}\n- launchApp\n- tapOn: "Home"`,
   };
@@ -150,6 +181,11 @@ await describe("the check itself, on made-up files", async () => {
     "harmless words, then a real tap": `- launchApp\n${harmless}\n- tapOn: "Pay"`,
     "Home when it is open, then a real tap": `- launchApp\n${homeIsOpen}\n- tapOn: "Home"\n- tapOn: "Pay"`,
     "a real tap when the app was not opened": '- tapOn: "Pay"',
+    "a real tap before the app is opened, in a loop of one round":
+      '- repeat:\n    times: 1\n    commands:\n      - tapOn: "Pay"\n      - launchApp',
+    "a real tap before the app is opened, with no tries left":
+      '- retry:\n    maxRetries: 0\n    commands:\n      - tapOn: "Pay"\n      - launchApp',
+    "harmless words that start each round": `- repeat:\n    times: 3\n    commands:\n      - launchApp\n      ${harmless}\n      - tapOn: "Pay"`,
     "no taps": "- launchApp\n- pressKey: Home",
   };
   for (const [name, commands] of Object.entries(passed)) {
