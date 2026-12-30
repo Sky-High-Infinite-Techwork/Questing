@@ -69,7 +69,7 @@ class Board:
         self.parts = parts or []
         self.claims = [comment("[claim]\n" + claim)] if claim else []
         self.comments, self.checks, self.paused, self.changes = list(comments), checks, paused, []
-        self.pull = {"head": {"sha": HEAD, "ref": branch or ("section/x" if parts else "work")}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft,
+        self.pull = {"head": {"sha": HEAD, "ref": branch or ("section/x" if parts else "work")}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft, "changed_files": 0,
                      "body": body + ("\nRisky: yes" if risky else "") + "\n\nFixes #5",
                      "labels": [{"name": n} for n in labels]}
 
