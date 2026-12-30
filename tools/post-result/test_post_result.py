@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("post_result", os.path.join(HERE, "post_result.py"))
 pr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pr)
-REAL_API = pr.api  # most tests here put a fake in its place
+REAL_API, REAL_GIT_TRUST = pr.api, pr.check_git_trust  # most tests here put a fake in their place
 
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -215,6 +215,7 @@ def graphql_response(closing=(), timeline=()):
 def run(fake, *args):
     pr.api = fake
     pr.get_token = lambda: "test-token"
+    pr.check_git_trust = lambda repo: None  # test_network.py tests it
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = pr.main(list(args) + ["--no-settle"])

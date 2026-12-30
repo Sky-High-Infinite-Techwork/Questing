@@ -378,6 +378,7 @@ class WholeRunTests(unittest.TestCase):
         out = io.StringIO()
         ordinary = re.compile(limits.ORDINARY.pattern + r"|app\.py")  # the stand-in box's one ordinary file
         with mock.patch.object(tool.board, "api", fake), mock.patch.object(tool.board, "get_token", lambda: "t"), \
+                mock.patch.object(tool.board, "check_git_trust", lambda repo: None), \
                 mock.patch.object(tool.openrouter, "zdr_list", lambda: self.asked.append("models") or [endpoint(KIMI)]), \
                 mock.patch.object(tool.openrouter, "http_json", model), \
                 mock.patch.object(limits, "ORDINARY", ordinary), \

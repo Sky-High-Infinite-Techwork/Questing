@@ -18,12 +18,14 @@ Examples:
   python3 tools/post-result/post_result.py result --pr 24 --role probe --sha <40-char sha> --seat brother --provider human \
       --verdict pass --file findings.md
   python3 tools/post-result/post_result.py gate   --pr 24
+  python3 tools/post-result/post_result.py network
 """
 
 import argparse
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -37,6 +39,7 @@ DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
 HISTORY_URL = "https://github.com/%s.git"  # where the history comes from, to tell whether an older result still counts
 GIT_SECONDS, FETCH_TRIES, FETCH_WAIT = 60, 2, 3
+CERTIFICATE_WORDS = re.compile(r"certificate|ssl|tls|schannel", re.I)  # how git says that a secure connection failed
 # All that git gets from this computer: where programs are, and how to reach the internet. Never a login. A name that
 # isn't here stays out, so a new kind of login can't slip through.
 GIT_NEEDS = ("PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")
@@ -135,6 +138,15 @@ class Refused(Exception):
         self.status = status
 
 
+class NoTrust(Refused):
+    """This computer can't make a connection that proves it is GitHub, so it can't check any pull request now."""
+
+    def __init__(self, where, why):
+        super().__init__("%s can't make a secure connection to GitHub from here (%s). Take no lease and no new job in "
+                         "this run, show your seat as out on the usage board, and say so in one line there. Fix the "
+                         "cause on this computer. Never turn the certificate check off." % (where, why))
+
+
 def utc_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -186,6 +198,8 @@ def api_call(method, path, token, body=None):
     except urllib.error.HTTPError as err:
         raise Refused("GitHub answered %s on %s %s. Nothing was posted." % (err.code, method, path), status=err.code)
     except urllib.error.URLError as err:
+        if isinstance(err.reason, ssl.SSLError):
+            raise NoTrust("GitHub's API", err.reason)
         raise Refused("Could not reach GitHub (%s). Nothing was posted." % err.reason)
     try:
         return json.loads(raw)
@@ -1353,6 +1367,49 @@ def review_slots(a, comments, builders, risky, posting=False):
     return active, 1
 
 
+def check_git_trust(repo):
+    """Refuse when git, set up as it is for this seat's own checkout, fails twice to make a secure connection to GitHub.
+    Any other trouble, like no git on this computer, changes nothing here."""
+    for left in reversed(range(FETCH_TRIES)):
+        try:
+            ran = subprocess.run(["git", "ls-remote", HISTORY_URL % repo, "refs/heads/main"], stdin=subprocess.DEVNULL,
+                                 env=dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C"),
+                                 capture_output=True, timeout=GIT_SECONDS)
+        except (OSError, subprocess.SubprocessError):
+            return
+        # A web address can hold a login, so none is printed.
+        said = re.sub(r"\w+://\S+", "GitHub", ran.stderr.decode("utf-8", "replace")).strip()
+        if ran.returncode == 0 or not CERTIFICATE_WORDS.search(said):
+            return
+        if left:
+            time.sleep(FETCH_WAIT)
+    raise NoTrust("git", said.splitlines()[-1][:160])
+
+
+def hand_on(a, token, comments):
+    """Say once on the PR that this seat can't check it. wake.py reads the seat's own comment after an ask as a no, and
+    names the next seat right away. A new ask to the seat needs a new answer."""
+    mark = "<!-- questing-no-connection seat=%s sha=%s -->" % (a.seat, a.sha)
+    asked = "[wake %s]" % re.sub(r"-\d+$", "", a.seat)
+    since = comments[max([i for i, c in enumerate(comments) if (c.get("body") or "").startswith(asked)], default=0):]
+    if not any(mark in (c.get("body") or "") for c in since):
+        post_comment(a.repo, a.pr, token, "[%s] I can't check this PR now: git on my computer can't make a secure "
+                     "connection to GitHub. I took no lease, so the next seat should take it. %s" % (a.seat, mark))
+
+
+def do_network(a, token):
+    """The same check without a PR, for the start of a heartbeat. It posts nothing."""
+    check_git_trust(a.repo)
+    try:
+        api("GET", "/repos/%s" % a.repo, token)
+    except NoTrust:
+        raise
+    except Refused as err:
+        print("GitHub's API has other trouble: %s" % err)
+    print("No certificate trouble. Go on as usual.")
+    return 0
+
+
 def do_lease(a, token):
     check_pause_all(a.repo, token)
     check_head(a.repo, a.pr, a.sha, token)
@@ -1387,6 +1444,11 @@ def do_lease(a, token):
         print(body)
         print("\nDry run. Nothing was posted.")
         return 0
+    try:
+        check_git_trust(a.repo)
+    except NoTrust:
+        hand_on(a, token, comments)
+        raise
     mine = post_comment(a.repo, a.pr, token, body)
     if not a.no_settle:
         time.sleep(SETTLE_SECONDS)
@@ -2149,8 +2211,8 @@ def do_gate(a, token):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="Post a lease or a tip-bound role result on a Questing PR, or check a tip.")
-    p.add_argument("action", choices=("lease", "result", "gate"))
-    p.add_argument("--pr", type=int, required=True)
+    p.add_argument("action", choices=("lease", "result", "gate", "network"))
+    p.add_argument("--pr", type=int, help="required, except for network")
     p.add_argument("--role", choices=ROLES)
     p.add_argument("--sha", help="full 40-character head SHA you worked on")
     p.add_argument("--seat", help="your seat name, one per agent or person, like claude-2 or brother")
@@ -2167,8 +2229,12 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="check and print, post nothing")
     p.add_argument("--no-settle", action="store_true", help="skip the short wait after a lease (tests only)")
     a = p.parse_args(argv)
+    if a.pr is None and a.action != "network":
+        p.error("the following arguments are required: --pr")
     try:
         token = get_token()
+        if a.action == "network":
+            return do_network(a, token)
         if a.action == "gate":
             if not token:
                 raise Refused("No GitHub token found (GH_TOKEN or gh login).")

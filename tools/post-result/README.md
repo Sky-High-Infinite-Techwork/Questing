@@ -19,6 +19,19 @@ Only comments from repo owners, members and collaborators count as leases, resul
 - A final critic, shield or probe pass that doesn't name a top model. See "Top models" below. On a PR into main, the lease is refused up front when `--model` is missing, names another model, or is not confirmed with `--proof own` or `--proof setting`. Grok's confirmed model is `grok-4.7` from the owner's setting, the same way GPT's setting counts. A fail still counts from any model once that confirmed lease is held.
 - A lease when another seat already holds it. On a risky section-to-main PR, each check role has two lease slots, except plan-check and phone-check, which have one.
 - A check result (critic, shield, probe, compliance, plan-check, phone-check) when the seat holds no live lease for that role and tip.
+- A lease from a computer that can't make a secure connection to GitHub. See "The network check" below.
+
+## The network check
+
+A seat that can't reach GitHub safely can't check anything, but a review that it was asked for would sit there. So the script looks before it posts a lease: git asks GitHub for main's newest commit, with this computer's own git settings. If git fails twice on the secure connection, there is no lease, and the seat's PR gets one line that says so. `wake.py` reads that line as a no, and names the next seat right away.
+
+Run the same check without a PR at the start of a heartbeat. It also asks GitHub's API once, and posts nothing:
+
+```
+python3 tools/post-result/post_result.py network
+```
+
+If it is refused, take no lease and no new job in that run, and show your seat as out on the usage board. For each review you were asked for, still try the lease once, because that posts the line. If the API is what fails, the script can't post it, so say it on the PR another way, on a line that starts with your seat in brackets, like `[dot]`. Other trouble, like GitHub being down, is not counted here. Fix the cause on that computer, and never turn the certificate check off.
 
 ## Builder lines
 
