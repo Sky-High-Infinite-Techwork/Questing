@@ -20,9 +20,9 @@ import wake  # noqa: E402
 
 ASK = re.compile(r"\[wake grok\] .* as seat (\S+), provider .* Head ([0-9a-f]{40})\. Round ([1-%d])\. " % wake.MAX_ROUND)
 # The one address that a Grok Bot routine has, and the key goes nowhere else. Grok's own page doesn't name it. These do:
-# https://hookdeck.com/webhooks/platforms/using-hookdeck-with-grok-bot-reliable-webhook-triggers
-# https://aiengineerguide.com/til/webhook-trigger-for-grok-bot/ and people's posts in Cursor's own forum, such as
-# https://forum.cursor.com/t/webhook-trigger-endpoint-returns-401/155752, where the id at the end is a UUID.
+# https://forum.cursor.com/t/grok-bot-webhooks-are-failing-with-internal-server-error/169323 (its staff answered there) and
+# https://hookdeck.com/webhooks/platforms/using-hookdeck-with-grok-bot-reliable-webhook-triggers. The id is a UUID in
+# https://forum.cursor.com/t/webhook-trigger-endpoint-returns-401/155752, which is about the same address.
 ADDRESS = re.compile(r"https://api2\.cursor\.sh/automations/webhook/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SEND_SECONDS = 30
 UNCLEAR = "Grok may have started. Look for its lease on the pull request before you ask again."
