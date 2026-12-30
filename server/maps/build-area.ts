@@ -12,6 +12,7 @@ import { parseArgs, promisify } from "node:util";
 import { VectorTile } from "@mapbox/vector-tile";
 import { PbfReader } from "pbf";
 import { afton, openArea, sha256Of, sizeOf, tileAt } from "./area-file.ts";
+import { checkLetters } from "./letters.ts";
 
 /** The version of the `pmtiles` command line tool. The workflow installs this one. */
 export const toolVersion = "1.31.2";
@@ -72,6 +73,7 @@ export async function buildArea(choices: BuildChoices, tools: Tools): Promise<vo
     tools.log(await tools.pmtiles("extract", `${builds}/${date}.pmtiles`, fresh, ...cut));
     tools.log(await tools.pmtiles("verify", fresh));
     await checkMap(fresh, area);
+    await checkLetters(openArea(fresh));
     const bytes = await sizeOf(fresh);
     if (name === "full") {
       await checkDownload(fresh, area, tools);
