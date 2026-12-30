@@ -58,7 +58,7 @@ REGISTRY = "https://registry.npmjs.org/"
 # npm can be told to stay offline, skip the audit, leave packages out or ask another registry, and it then still
 # prints a clean report. So every setting the answer depends on is set here. These win over any other npm setting.
 AUDIT = ["npm", "audit", "--package-lock-only", "--json", "--offline=false", "--audit=true", "--registry=" + REGISTRY,
-         "--include=dev", "--include=optional", "--include=peer"]
+         "--include=dev", "--include=optional", "--include=peer", "--audit-level=info"]
 # A package with a known critical problem, as a development package. npm must find it before we trust a clean answer.
 KNOWN_BAD = {"name": "known-bad", "version": "1.0.0", "devDependencies": {"minimist": "0.0.8"}}
 KNOWN_BAD_LOCK = {"name": "known-bad", "version": "1.0.0", "lockfileVersion": 3, "requires": True, "packages": {
@@ -74,9 +74,22 @@ def count(number):
     return number
 
 
-def named_problems(answer):
+def lock_packages(text):
+    """The packages in the text of a package-lock.json, by folder. The first one, "", is the repo itself."""
+    packages = json.loads(text)["packages"]
+    if not all(isinstance(item, dict) for item in packages.values()):
+        raise ValueError("not a list of packages")
+    if not all(isinstance(folder, str) for folder in packages[""].get("workspaces", [])):  # No "" is a KeyError.
+        raise ValueError("not a list of workspace folders")
+    return packages
+
+
+def named_problems(answer, packages):
     """Each package npm named and how bad it is. npm's own summary must say the same, or we can't read the answer."""
     named = {name: item["severity"] for name, item in answer["vulnerabilities"].items()}
+    for name, item in answer["vulnerabilities"].items():
+        if item["name"] != name or not item["nodes"] or not set(item["nodes"]) <= set(packages) - {""}:
+            raise ValueError("a problem in a package we didn't ask about")
     counts = {level: list(named.values()).count(level) for level in LEVELS}
     summary = {level: count(number) for level, number in answer["metadata"]["vulnerabilities"].items()}
     if sum(counts.values()) != len(named) or summary != dict(counts, total=len(named)):
@@ -84,47 +97,49 @@ def named_problems(answer):
     return named, counts
 
 
-def audit_result(text, packages):
-    """The state and one public line, from what `npm audit --json` printed about this many packages."""
+def audit_result(text, status, packages):
+    """The state and one public line, from what `npm audit --json` printed about these packages and how it ended."""
     try:
         answer = json.loads(text)
         if "error" in answer:
             return NOT_RUN, "npm audit answered with an error (%s)." % answer["error"].get("code")
-        counts = named_problems(answer)[1]
+        named, counts = named_problems(answer, packages)
         checked = count(answer["metadata"]["dependencies"]["total"])
     except (ValueError, KeyError, TypeError, AttributeError):
         return NOT_RUN, "npm audit gave no readable answer."
-    if checked != packages or not checked:
-        return NOT_RUN, "npm audit looked at %d packages, but the lockfile has %d." % (checked, packages)
+    if checked != len(packages) - 1 or not checked:
+        return NOT_RUN, "npm audit looked at %d packages, but the lockfile has %d." % (checked, len(packages) - 1)
+    if status != (1 if named else 0):  # With --audit-level=info, npm ends with 1 when it names any problem.
+        return NOT_RUN, "npm audit did not end the way its answer says (exit %s)." % status
     line = "%d packages checked. Known problems: %s." % (
         checked, ", ".join("%d %s" % (counts[level], level) for level in LEVELS if level != "info"))
     return (RED if counts["critical"] or counts["high"] else OK), line
 
 
 def ask_npm(package, lock):
-    """What npm audit prints for these two files, from an empty folder, so a settings file in the repo has no say."""
+    """What npm audit prints for these two files and how it ends, from a folder with no settings file."""
     with tempfile.TemporaryDirectory() as folder:
         for name, text in (("package.json", package), ("package-lock.json", lock)):
             with open(os.path.join(folder, name), "w", encoding="utf-8") as file:
                 file.write(text)
         done = subprocess.run(AUDIT, cwd=folder, capture_output=True, text=True, timeout=120)
-    return done.stdout
+    return done.stdout, done.returncode
 
 
 def run_audit():
     try:
         with open("package.json", encoding="utf-8") as package, open("package-lock.json", encoding="utf-8") as lock:
             ours = package.read(), lock.read()
-        packages = len(json.loads(ours[1])["packages"]) - 1  # The first one is the repo itself.
+        packages = lock_packages(ours[1])
         control = ask_npm(json.dumps(KNOWN_BAD), json.dumps(KNOWN_BAD_LOCK))
-        state, line = audit_result(control, 1)
+        state, line = audit_result(*control, KNOWN_BAD_LOCK["packages"])
         if state == NOT_RUN:
             return state, line
-        if named_problems(json.loads(control))[0] != {"minimist": "critical"}:
+        if named_problems(json.loads(control[0]), KNOWN_BAD_LOCK["packages"])[0] != {"minimist": "critical"}:
             return NOT_RUN, "npm audit missed a known problem, so it cannot be trusted."
-        return audit_result(ask_npm(*ours), packages)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
-        return NOT_RUN, "npm audit did not start or did not finish."
+        return audit_result(*ask_npm(*ours), packages)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
+        return NOT_RUN, "package-lock.json could not be read, or npm audit did not start or finish."
 
 
 def license_ok(text):
@@ -157,23 +172,27 @@ def reviewed(name, item):
 
 
 def not_ours(packages):
-    """Every entry but our own: the root, its workspace folders, and the links to those folders."""
-    folders = {folder for folder in packages.get("", {}).get("workspaces", []) if "node_modules" not in folder}
+    """Every entry but our own: the root, its workspace folders, and the links that really lead to one of them."""
+    names = {folder: packages[folder].get("name", folder.rpartition("/")[2])
+             for folder in packages[""].get("workspaces", []) if "node_modules" not in folder
+             and folder in packages and "resolved" not in packages[folder] and "link" not in packages[folder]}
     return [(path, item) for path, item in packages.items()
-            if not (path == "" or path in folders and "resolved" not in item
-                    or item.get("link") is True and item.get("resolved") in folders)]
+            if not (path == "" or path in names
+                    or item.get("link") is True and item.get("resolved") in names
+                    and names[item["resolved"]] == package_name(path, item))]
 
 
 def license_result(text):
     """The state and one public line, from the text of package-lock.json."""
     try:
-        others = [(package_name(path, item), item) for path, item in not_ours(json.loads(text)["packages"])]
+        others = [(package_name(path, item), item) for path, item in not_ours(lock_packages(text))]
     except (ValueError, KeyError, TypeError, AttributeError):
         return NOT_RUN, "package-lock.json could not be read."
     if not others:
         return NOT_RUN, "package-lock.json lists no packages."
     bad = sorted({"%s %s (%s)" % (name, item.get("version"), item.get("license") or "no license")
-                  for name, item in others if not license_ok(item.get("license")) and not reviewed(name, item)})
+                  for name, item in others
+                  if "link" in item or not license_ok(item.get("license")) and not reviewed(name, item)})
     if bad:
         return RED, "Licenses that need a decision: %s." % ", ".join(bad)
     return OK, "%d packages checked. Every license is allowed." % len(others)

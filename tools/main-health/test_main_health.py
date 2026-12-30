@@ -18,24 +18,37 @@ ENV = {"GITHUB_REPOSITORY": REPO, "GITHUB_SHA": "a" * 40, "RUN_URL": "https://ex
        "TESTS": "success", "AUDIT": "ok", "LICENSES": "ok"}
 
 
-def audit(critical=0, high=0, moderate=0, low=0, info=0, packages=3, named=None, **summary):
+def audit(critical=0, high=0, moderate=0, low=0, info=0, packages=3, named=None, node="good", **summary):
     """npm's answer. Its list and its summary agree, unless `named` or `summary` changes one of them."""
     counts = {"critical": critical, "high": high, "moderate": moderate, "low": low, "info": info}
     if named is None:
         named = {"secret-pkg-%s-%d" % (level, n): level for level, number in counts.items() for n in range(number)}
     counts = dict(counts, total=sum(counts.values()))
     counts.update({name[4:]: number for name, number in summary.items()})  # say_high=2 makes the summary say 2 high.
-    return json.dumps({"vulnerabilities": {name: {"severity": level} for name, level in named.items()},
+    return json.dumps({"vulnerabilities": {name: {"name": name, "severity": level, "nodes": ["node_modules/" + node]}
+                                           for name, level in named.items()},
                        "metadata": {"vulnerabilities": counts, "dependencies": {"total": packages}}})
 
 
 def control(severity="critical", name="minimist", **changes):
     """npm's answer about the package with the known problem."""
-    return audit(**dict({severity: 1, "named": {name: severity}, "packages": 1}, **changes))
+    return audit(**dict({severity: 1, "named": {name: severity}, "packages": 1, "node": "minimist"}, **changes))
+
+
+def read(text, status=None):
+    """What the check makes of this answer about the lockfile below. npm ends with 1 when it names a problem."""
+    return mh.audit_result(text, ended(text) if status is None else status, mh.lock_packages(lock(good="MIT")))
+
+
+def ended(text):
+    try:
+        return 1 if json.loads(text)["vulnerabilities"] else 0
+    except (ValueError, KeyError, TypeError):
+        return 1
 
 
 def lock(**licenses):
-    packages = {"": {"workspaces": ["app"]}, "app": {"version": "0.0.0"},
+    packages = {"": {"workspaces": ["app"]}, "app": {"name": "@questing/app", "version": "0.0.0"},
                 "node_modules/@questing/app": {"resolved": "app", "link": True}}
     for name, text in licenses.items():
         packages["node_modules/" + name] = {"version": "1.0.0", "license": text}
@@ -69,31 +82,31 @@ def own_issue(number=5):
 
 class AuditTests(unittest.TestCase):
     def test_no_known_problem_is_ok(self):
-        self.assertEqual(mh.audit_result(audit(), 3)[0], mh.OK)
+        self.assertEqual(read(audit())[0], mh.OK)
 
     def test_high_or_critical_is_red(self):
-        self.assertEqual(mh.audit_result(audit(high=1), 3)[0], mh.RED)
-        self.assertEqual(mh.audit_result(audit(critical=1), 3)[0], mh.RED)
+        self.assertEqual(read(audit(high=1))[0], mh.RED)
+        self.assertEqual(read(audit(critical=1))[0], mh.RED)
 
     def test_moderate_and_low_are_only_counted(self):
-        state, line = mh.audit_result(audit(moderate=2, low=3), 3)
+        state, line = read(audit(moderate=2, low=3))
         self.assertEqual(state, mh.OK)
         self.assertIn("2 moderate, 3 low", line)
 
     def test_the_public_line_never_names_a_package(self):
-        self.assertNotIn("secret-pkg", mh.audit_result(audit(high=1), 3)[1])
+        self.assertNotIn("secret-pkg", read(audit(high=1))[1])
 
     def test_an_answer_that_cannot_be_read_is_never_ok(self):
         for text in ("", "oops", "[]", "null", "{}", '{"error": {"code": "ENOTFOUND"}}', '{"error": "x"}',
                      audit(packages=0), audit(packages=2), audit(packages=4)):
-            self.assertEqual(mh.audit_result(text, 3)[0], mh.NOT_RUN, text)
+            self.assertEqual(read(text)[0], mh.NOT_RUN, text)
 
     def test_a_count_that_is_not_a_whole_number_from_zero_up_is_never_ok(self):
         for odd in (-1, 0.5, 3.0, True, False, "3", None, [], float("nan")):
             self.assertRaises(ValueError, mh.count, odd)
             for field in ("say_critical", "say_high", "say_moderate", "say_low", "say_info", "say_total", "packages"):
                 text = audit(**{field: odd})
-                self.assertEqual(mh.audit_result(text, 3)[0], mh.NOT_RUN, text)
+                self.assertEqual(read(text)[0], mh.NOT_RUN, text)
                 self.assertEqual(self.ask(control(), text)[0][0], mh.NOT_RUN, text)
 
     def test_an_answer_that_is_incomplete_or_contradicts_itself_is_never_ok(self):
@@ -102,33 +115,59 @@ class AuditTests(unittest.TestCase):
                  audit(named={"a": "low"}, low=1, say_total=2), audit(low=2, named={"a": "low"}),
                  audit(named={"a": "odd"}, say_total=1), audit(named={"a": None}, say_total=1), audit(say_odd=0),
                  json.dumps({"metadata": whole["metadata"]}), json.dumps(dict(whole, vulnerabilities=[])),
-                 json.dumps(dict(whole, vulnerabilities={"a": {}}))]
+                 json.dumps(dict(whole, vulnerabilities={"a": {}})), audit(low=1, node="other")]
+        for changes in ({"name": "other"}, {"name": None}, {"nodes": []}, {"nodes": None}, {"nodes": [""]},
+                        {"nodes": ["node_modules/good", "node_modules/other"]}):
+            part = json.loads(audit(low=1))
+            part["vulnerabilities"]["secret-pkg-low-0"].update(changes)
+            texts.append(json.dumps(part))
         for field in whole["metadata"]["vulnerabilities"]:
             texts.append(audit(**{"say_" + field: 1}))
             part = json.loads(audit())
             del part["metadata"]["vulnerabilities"][field]
             texts.append(json.dumps(part))
         for text in texts:
-            self.assertEqual(mh.audit_result(text, 3)[0], mh.NOT_RUN, text)
+            self.assertEqual(read(text)[0], mh.NOT_RUN, text)
             self.assertEqual(self.ask(control(), text)[0][0], mh.NOT_RUN, text)
 
-    def test_a_lockfile_the_audit_cannot_count_could_not_run(self):
-        for text in ("", "[]", "{}", '{"packages": null}', '{"packages": {}}', '{"packages": {"": {}}}'):
-            self.assertEqual(self.ask(control(), audit(packages=0), ours=text)[0][0], mh.NOT_RUN, text)
+    def test_a_lockfile_that_is_not_a_list_of_packages_could_not_run(self):
+        good = {"version": "1.0.0", "license": "MIT"}
+        for packages in (None, [], {}, "x", {"": {}}, {"": None, "node_modules/a": good}, [good, good],
+                         {"node_modules/a": good, "node_modules/b": good}, {"": {}, "node_modules/a": None},
+                         {"": {}, "node_modules/a": good, "node_modules/b": "x"}, {"": [], "node_modules/a": good},
+                         {"": {"workspaces": [5]}, "node_modules/a": good},
+                         {"": {"workspaces": 5}, "node_modules/a": good}):
+            text = json.dumps({"packages": packages})
+            for total in (0, 1, 2):
+                self.assertEqual(self.ask(control(), audit(packages=total), ours=text)[0][0], mh.NOT_RUN, text)
+            self.assertEqual(mh.license_result(text)[0], mh.NOT_RUN, text)
+        for text in ("", "[]", "{}", "null"):
+            self.assertEqual(self.ask(control(), audit(), ours=text)[0][0], mh.NOT_RUN, text)
+
+    def test_npm_must_end_the_way_its_answer_says(self):
+        self.assertEqual(self.ask(control(), audit(low=1), ends=(1, 1))[0][0], mh.OK)
+        self.assertEqual(self.ask(control(), audit(high=1), ends=(1, 1))[0][0], mh.RED)
+        for end in (1, 2, -9, 137):
+            self.assertEqual(self.ask(control(), audit(), ends=(1, end))[0][0], mh.NOT_RUN, end)
+        for end in (0, 2, -9, 137):
+            self.assertEqual(self.ask(control(), audit(low=1), ends=(1, end))[0][0], mh.NOT_RUN, end)
+            (state, _), asked = self.ask(control(), audit(), ends=(end, 0))
+            self.assertEqual((state, len(asked)), (mh.NOT_RUN, 1), end)
 
     def test_npm_missing_or_stuck_could_not_run(self):
         for trouble in (FileNotFoundError(), subprocess.TimeoutExpired("npm", 300)):
             with mock.patch.object(mh.subprocess, "run", side_effect=trouble):
                 self.assertEqual(mh.run_audit()[0], mh.NOT_RUN)
 
-    def ask(self, *answers, ours=lock(good="MIT")):
-        """Run the audit with npm answering these texts in turn. Gives the result and what npm was asked."""
+    def ask(self, *answers, ours=lock(good="MIT"), ends=(None, None)):
+        """Run the audit with npm printing these texts and ending like this. Gives the result and what it got."""
         asked = []
 
         def npm(command, cwd, **_):
             with open(os.path.join(cwd, "package-lock.json"), encoding="utf-8") as file:
                 asked.append((command, os.listdir(cwd), json.load(file)))
-            return mock.Mock(stdout=answers[len(asked) - 1])
+            text, end = answers[len(asked) - 1], ends[len(asked) - 1]
+            return mock.Mock(stdout=text, returncode=ended(text) if end is None else end)
 
         home = os.getcwd()
         with tempfile.TemporaryDirectory() as repo:
@@ -149,7 +188,10 @@ class AuditTests(unittest.TestCase):
         self.assertEqual([a[2] for a in asked], [mh.KNOWN_BAD_LOCK, json.loads(lock(good="MIT"))])
         self.assertEqual(self.ask(control(), audit(high=1))[0][0], mh.RED)
         two = {"minimist": "critical", "other": "critical"}
-        for first in (audit(), audit(packages=1), audit(high=1, packages=1), audit(critical=1, packages=1),
+        lying = json.loads(control())
+        lying["vulnerabilities"]["minimist"]["name"] = "other"
+        for first in (json.dumps(lying), control(node="other"), audit(), audit(packages=1),
+                      audit(high=1, packages=1), audit(critical=1, packages=1),
                       control(name="other"), control(severity="high"), control(severity="low"),
                       control(critical=2, named=two), control(packages=2), control(high=1), control(low=1),
                       control(info=1), control(high=1, named={"minimist": "critical", "other": "high"}),
@@ -162,7 +204,8 @@ class AuditTests(unittest.TestCase):
     def test_every_npm_setting_the_answer_depends_on_is_set_here(self):
         for command, files, _ in self.ask(control(), audit())[1]:
             self.assertLessEqual({"--offline=false", "--audit=true", "--registry=https://registry.npmjs.org/",
-                                  "--include=dev", "--include=optional", "--include=peer"}, set(command))
+                                  "--include=dev", "--include=optional", "--include=peer",
+                                  "--audit-level=info"}, set(command))
             self.assertEqual(sorted(files), ["package-lock.json", "package.json"])  # No .npmrc from the repo.
 
 
@@ -179,7 +222,7 @@ class LicenseTests(unittest.TestCase):
     def state(self, path, license, tarball, **more):
         address = "https://registry.npmjs.org/%s/-/%s-1.0.0.tgz" % (tarball, tarball.rpartition("/")[2])
         item = {"version": "1.0.0", "license": license, "resolved": address}
-        return mh.license_result(json.dumps({"packages": {path: dict(item, **more)}}))
+        return mh.license_result(json.dumps({"packages": {"": {}, path: dict(item, **more)}}))
 
     def test_every_reviewed_package_is_fine_only_with_the_license_that_was_reviewed(self):
         for name, text in mh.REVIEWED.items():
@@ -235,10 +278,21 @@ class LicenseTests(unittest.TestCase):
                            ("node_modules/x", {"license": "GPL-3.0", "link": True, "resolved": address}),
                            ("node_modules/x", {"license": "GPL-3.0", "link": True, "resolved": "vendor/x"}),
                            ("node_modules/x", {"license": "GPL-3.0", "link": "yes", "resolved": "app"}),
-                           ("app", {"license": "GPL-3.0", "resolved": address}),
+                           ("app", {"name": "@questing/app", "license": "GPL-3.0", "resolved": address}),
+                           ("app", {"name": "@questing/app", "license": "GPL-3.0", "link": True}),
+                           ("node_modules/@questing/app", {"license": "MIT", "link": "yes", "resolved": "app"}),
+                           ("node_modules/x", {"license": "MIT", "link": True, "resolved": "gone"}),
+                           ("node_modules/x", {"license": "MIT", "link": True, "name": None}),
+                           ("node_modules/x", {"license": "MIT", "link": True, "resolved": "app"}),
+                           ("node_modules/x", {"license": "MIT", "link": True, "resolved": "app/"}),
                            ("", {"workspaces": ["app", "node_modules/x"]})):
             extra = {path: item} if path else {path: item, "node_modules/x": {"license": "GPL-3.0"}}
-            self.assertEqual(result(extra)[0], mh.RED, (path, item))
+            state, line = result(extra)
+            self.assertEqual(state, mh.RED, (path, item))
+            self.assertIn("(%s)" % item.get("license", "GPL-3.0"), line)
+        link = {"license": "GPL-3.0", "link": True, "resolved": "gone"}
+        gone = {"": {"workspaces": ["gone"]}, "node_modules/gone": link}
+        self.assertEqual(mh.license_result(json.dumps({"packages": gone}))[0], mh.RED)
 
     def test_red_names_each_package_and_its_license(self):
         state, line = mh.license_result(lock(good="MIT", bad="GPL-3.0", none=None))
@@ -273,7 +327,7 @@ class FinishTests(unittest.TestCase):
     def test_text_from_outside_cannot_give_the_job_log_a_command(self):
         bad = "GPL\n::error::x\r\x1b[31m\u2028##[group]x"
         for result in (mh.license_result(lock(evil=bad)),
-                       mh.audit_result(json.dumps({"error": {"code": bad}}), 3)):
+                       read(json.dumps({"error": {"code": bad}}))):
             out = io.StringIO()
             with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": ""}), redirect_stdout(out):
                 self.assertEqual(mh.finish(result), 1)
