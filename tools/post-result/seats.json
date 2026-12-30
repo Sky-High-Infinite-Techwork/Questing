@@ -1,0 +1,13 @@
+{
+  "hand_on_minutes": 120,
+  "seats": [
+    {"seat": "duet", "provider": "claude", "wake": "label", "label": "wake:duet",
+     "available": true, "may_build": true, "may_review": true, "may_review_risky": true},
+    {"seat": "dot", "provider": "gpt", "wake": "comment", "label": "wake:dot",
+     "available": true, "may_build": true, "may_review": true, "may_review_risky": true},
+    {"seat": "grok", "provider": "grok", "wake": "comment", "label": null,
+     "available": true, "may_build": false, "may_review": true, "may_review_risky": true},
+    {"seat": "openrouter", "provider": "openrouter", "wake": null, "label": null,
+     "available": true, "may_build": false, "may_review": true, "may_review_risky": false}
+  ]
+}

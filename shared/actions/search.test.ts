@@ -28,7 +28,6 @@ const list: ActionInput<typeof searchQuests> = {
     minimumPayCents: null,
     minimumHours: null,
     maximumHours: null,
-    verifiedPostersOnly: false,
     topRatedOnly: false,
     favoritesOnly: false,
   },
@@ -48,6 +47,11 @@ test("the map and the list keep their own filters", () => {
   assert.equal(accepts({ ...map, filters: { ...map.filters, pay: "help" } }), true);
   assert.equal(accepts({ ...list, filters: map.filters }), false);
   assert.equal(accepts({ ...list, sort: "best_fit" }), false);
+});
+
+test("a search from an app that still had the ID-verified filter runs without it", () => {
+  const old = { ...list, filters: { ...list.filters, verifiedPostersOnly: true } };
+  assert.deepEqual(searchQuests.input.parse(old), searchQuests.input.parse(list));
 });
 
 test("the map on screen must have its corners the right way round", () => {

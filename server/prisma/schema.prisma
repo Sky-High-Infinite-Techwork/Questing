@@ -361,7 +361,6 @@ model Quest {
   asksVideo               Boolean       @default(false)
   asksNote                Boolean       @default(false)
   counterOffersAllowed    Boolean       @default(false)
-  idVerifiedOnly          Boolean       @default(false)
   backgroundCheckRequired Boolean       @default(false)
   materials               MaterialsPlan @default(none)
   workerMaterialsAllowed  Boolean       @default(false)
