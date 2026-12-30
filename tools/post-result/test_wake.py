@@ -523,12 +523,15 @@ class SendTests(unittest.TestCase):
                 self.assertEqual([c[1] for c in board.changes], ["labels", "comments"])
                 body = board.comments[0]["body"]
                 self.assertEqual(body.split("\n")[0], first)
-                self.assertIn("Still running: %s. This PR can't merge until both simulated phones pass on this head."
+                # The whole paragraph, so no part of it can be lost or changed without this test saying so.
+                self.assertIn("\n\nStill running: %s. This PR can't merge until both simulated phones pass on this head. "
+                              "Start now, don't wait for them. Hold only the probe result until both have passed, and take "
+                              "its lease again first if it ran out. Never fail the probe only because a phone is still "
+                              "running or has failed. If a phone fails, a rerun can help find the cause, but it never counts "
+                              'as a pass until the cause is proven: see "Fix the cause, not the symptom" in START-HERE.md. '
+                              "Post no probe result until both phones have passed on this head. The builder finds the cause, "
+                              "then runs the phone again or pushes a fix.\n\n"
                               % " and ".join(r["name"] for r in running), body)
-                self.assertIn("Hold only the probe result until both have passed,", body)
-                self.assertIn('If a phone fails, a rerun can help find the cause, but it never counts as a pass until the '
-                              'cause is proven: see "Fix the cause, not the symptom" in START-HERE.md. Post no probe result '
-                              'until then:', body)
                 self.assertTrue(body.endswith(wake.ask_marker("dot", HEAD)))
                 self.refused_again(board)
 
