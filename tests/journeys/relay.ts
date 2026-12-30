@@ -7,8 +7,8 @@ import { createServer, request, type RequestListener, type Server } from "node:h
 export const relayPort = 4310;
 
 /**
- * Ask this of the relay to turn off `loseReplies` from inside a file of taps. Starting another file takes
- * about a minute on the iPhone, and a sign-in code can be sent again for only two.
+ * Ask this of the relay to turn off `loseReplies` from inside a file of taps. A new Maestro can take
+ * minutes to start on the iPhone, and a sign-in code can be sent again for only two.
  */
 export const stopLosingPath = "/relay/stop-losing-replies";
 

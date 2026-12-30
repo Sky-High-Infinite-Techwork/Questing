@@ -96,7 +96,7 @@ async function tapsWith(
     if (code) writeFileSync(join(folder, "texts"), JSON.stringify({ phone: "+13075550120", code }));
     await relay.open();
     const phone = {
-      ...phones.iphone("none", "none"),
+      ...phones.android("none", "none"),
       commitInApp: () => undefined,
       isOn: () => isOn,
       screenshot: (file: string) => {

@@ -72,7 +72,7 @@ appId: ${APP_ID}
 | --- | --- |
 | `openApp()`, `closeApp()` | Opens the app like a tap on its icon. Closes it fully |
 | `installFresh()` | Puts the app on again with nothing saved, like on a new phone |
-| `await taps(file, values)` | Runs one file of [Maestro](https://docs.maestro.dev) taps on the open app. The file reads each value by its name, like `${CODE}`. The server keeps answering the app while they run. Each file takes a while to start, so use a few longer ones |
+| `await taps(file, values)` | Runs one file of [Maestro](https://docs.maestro.dev) taps on the open app. The file reads each value by its name, like `${CODE}`. The server keeps answering the app while they run. Every file uses the same Maestro, so only the first one waits for it to start |
 | `await cutSignal()`, `await bringSignalBack()` | Nothing reaches the server until it is back |
 | `relay.loseNextReply()` | The server does the work, but the phone never hears back |
 | `relay.loseReplies(isOn)` | The same, for every send until you turn it off. Use this one when it must be a certain send, because the phone may ask again by itself. To turn it off in the middle of a file of taps, see `accounts/lost-answer.yaml` |
@@ -89,7 +89,7 @@ appId: ${APP_ID}
 - `retryTapIfNoChange: true` taps again when the screen stays the same. It misses a lost tap if anything else on the screen changed. Use it only where a second tap is harmless. Never use it on something that sends, because it could hide a button that sends twice.
 - The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey only shows that something moves if it turns that off, like `smoke/1-moves.phone.ts`. Then only look at the screen and don't tap: on Android each check of a moving screen takes about 20 seconds, and one tap took over 7 minutes.
 - The phone run's app always shows early January, with snow falling. The real date's look would make the check of the movement depend on the day: in some weeks only the grass sways a little.
-- Keep the files of taps few. Each one takes about a minute to start on the iPhone, on top of its taps. The iPhone's whole run stops at 75 minutes.
+- The run keeps one Maestro open for all files of taps (`maestro.ts`), because starting it for each one was more than half of the iPhone's run. A journey that fails closes it, so the next one gets a new one. The iPhone's whole run stops at 75 minutes.
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
 - A clean app opens on the welcome. To start signed in, open the app and call `await logIn(phone, people.sam)` from `phone-log-in.ts`. It ends on Home.
@@ -117,5 +117,6 @@ export async function seed(db: Database): Promise<void> {
 ## When a phone check is red
 
 1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "stopped by itself" can point to GitHub's machine, but that is a guess until step 3 proves it.
-2. The pictures, the taps' report, and the server, relay and phone logs are at the bottom of the run's page for 14 days.
+2. The pictures, Maestro's answer to each file of taps (`answer.json`), and the server, relay and phone logs are at the bottom of the run's page for 14 days.
+   If the iPhone never got to its first tap, look in the log for "the phone during Maestro's first start". The run watches that start and writes down what the phone's home screen was doing while Maestro waited for it (issue 373, cause not proven yet). Copy that part to the issue.
 3. Find the cause. A rerun can help find the cause, but it never counts as a pass until the cause is proven. If the cause can't be proven, open a job, and hold the affected change until the cause is proven and the required checks pass. See "Fix the cause, not the symptom" in [START-HERE.md](../../START-HERE.md).

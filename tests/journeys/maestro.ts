@@ -26,6 +26,8 @@ export interface Maestro {
   readonly run: (file: string, values: Readonly<Record<string, string>>) => Promise<Ending>;
   /** Everything on the phone's screen, as JSON. Undefined when Maestro isn't open. */
   readonly look: () => Promise<string | undefined>;
+  /** Where Maestro will write its logs, until it has used the phone once. Undefined after that. */
+  readonly logsOfFirstStart: () => string | undefined;
   /** Saves what Maestro logged since the last time this was called. */
   readonly saveLogs: (folder: string) => void;
   /** Never prints the codes this gives. It remembers them, because Maestro can still say one after its journey. */
@@ -100,6 +102,7 @@ export function createMaestro(
   let open: Open | undefined;
   /** Outside the proof, because Maestro writes down what it types while it is open. */
   let logs: string | undefined;
+  let hasUsedPhone = false;
   const saved = new Map<string, number>();
   const codes = new Set<string>();
   let newCodes: () => readonly string[] = () => [];
@@ -109,16 +112,17 @@ export function createMaestro(
     to.write(`${hideCodes(line, [...codes])}\n`);
   };
 
+  const logFolder = () => (logs ??= mkdtempSync(join(tmpdir(), "maestro-")));
+
   /** Makes the next taps start a new Maestro, unless that happened already. */
   const forget = (program: Open["program"]) => {
     if (open?.program === program) open = undefined;
   };
 
   function start(): Open {
-    logs ??= mkdtempSync(join(tmpdir(), "maestro-"));
     // The relay is in this program, so nothing here may stop it from answering the app.
     const program = spawn("maestro", ["mcp", "--no-viewer"], {
-      env: { ...process.env, XDG_STATE_HOME: logs },
+      env: { ...process.env, XDG_STATE_HOME: logFolder() },
     });
     const waiting = new Map<
       number,
@@ -238,13 +242,18 @@ export function createMaestro(
   }
 
   return {
-    run: async (file, values) =>
-      endingOf(file, await callTool("run", limits.run, { files: [file], env: values })),
+    run: async (file, values) => {
+      const result = await callTool("run", limits.run, { files: [file], env: values });
+      const ending = endingOf(file, result);
+      hasUsedPhone ||= !ending.neverStarted;
+      return ending;
+    },
     look: async () => {
       if (!open) return undefined;
       const { words, isError } = wordsIn(await callTool("inspect_screen", limits.look, {}));
       return isError ? undefined : words;
     },
+    logsOfFirstStart: () => (hasUsedPhone ? undefined : logFolder()),
     saveLogs: (folder) => {
       if (logs === undefined) return;
       mkdirSync(folder, { recursive: true });

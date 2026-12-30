@@ -1,10 +1,11 @@
 // The steps a phone journey is made of. A journey file exports `journey`, and the same file runs on
 // both phones.
-import { globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { firstStartFile } from "./first-start.ts";
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
 import type { Maestro } from "./maestro.ts";
 import { appId, type Phone } from "./phones.ts";
@@ -57,6 +58,16 @@ interface Setup {
 
 /** Puts the end of Maestro's logs in the run's log, so nobody has to download anything to see them. */
 function printLogs(folder: string): void {
+  const firstStart = join(folder, firstStartFile);
+  if (existsSync(firstStart)) {
+    try {
+      const seen = readFileSync(firstStart, "utf8");
+      console.error(`--- the phone during Maestro's first start\n${seen}`);
+    } catch (error) {
+      // Only a help for reading the log. The taps' own error matters more.
+      console.error(`The recording of the first start can't be read: ${String(error)}`);
+    }
+  }
   for (const file of globSync("**/{answer.json,*.log}", { cwd: folder })) {
     const lines = readFileSync(join(folder, file), "utf8").trimEnd().split("\n");
     console.error(`--- the end of ${file}\n${lines.slice(-60).join("\n")}`);
@@ -129,17 +140,31 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
       hideCodesIn(out, codes());
     };
     const start = async () => {
-      try {
-        const ending = await maestro.run(join(flows, file), { ...values, APP_ID: appId });
-        save("answer.json", ending.answer);
-        saveLogs();
-        return ending;
-      } catch (cause) {
-        // Maestro can't start, stopped by itself or took too long.
-        saveLogs();
-        printLogs(out);
-        throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
-      }
+      const logs = maestro.logsOfFirstStart();
+      const watching = logs === undefined ? undefined : phone.watchFirstStart?.(out, logs);
+      /** The recording can hold a code too, so codes are hidden after it. If it breaks, they still are. */
+      const finish = async (isGood: boolean) => {
+        try {
+          if (watching === undefined) return;
+          console.info(await watching.stop());
+          if (!isGood) await watching.addPhoneLog();
+        } catch (error) {
+          console.error(`The recording of the first start broke: ${String(error)}`);
+        } finally {
+          saveLogs();
+        }
+      };
+      const ending = await maestro
+        .run(join(flows, file), { ...values, APP_ID: appId })
+        .catch(async (cause: unknown) => {
+          // Maestro can't start, stopped by itself or took too long.
+          await finish(false);
+          printLogs(out);
+          throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
+        });
+      save("answer.json", ending.answer);
+      await finish(ending.isGood);
+      return ending;
     };
     let ending = await start();
     // Only when no tap was tried, so starting again can't hide a tap that failed.

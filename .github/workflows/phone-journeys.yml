@@ -78,7 +78,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.phones == 'true'
     runs-on: macos-26
-    # Each file of taps takes about a minute to start on the iPhone, so signing up and logging in alone took 26.
+    # A slow Mac can take twice as long as a fast one, for the app's build, the phone's start and the taps.
     timeout-minutes: 75
     permissions:
       contents: read
