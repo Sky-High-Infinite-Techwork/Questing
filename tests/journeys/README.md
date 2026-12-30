@@ -91,6 +91,7 @@ appId: ${APP_ID}
 - The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey only shows that something moves if it turns that off, like `smoke/1-moves.phone.ts`. Then only look at the screen and don't tap: on Android each check of a moving screen takes about 20 seconds, and one tap took over 7 minutes.
 - The phone run's app always shows early January, with snow falling. The real date's look would make the check of the movement depend on the day: in some weeks only the grass sways a little.
 - Keep the files of taps few. Each one takes about a minute to start on the iPhone, on top of its taps. The iPhone's whole run stops at 75 minutes.
+- Before the first journey, the iPhone run starts Maestro once on the phone's own Settings and waits up to 5 minutes. That first start keeps the Mac busy for about 4 minutes, and a log in then got no answer in time (issue 614).
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
 - A clean app opens on the welcome. To start signed in, open the app and call `await logIn(phone, people.sam)` from `phone-log-in.ts`. It ends on Home, or on the words you give it last.
