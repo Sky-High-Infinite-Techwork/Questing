@@ -6,24 +6,38 @@ Every build follows [COMPANY-GOAL.md](COMPANY-GOAL.md) and [QUALITY.md](QUALITY.
 
 ## Finished result
 
-Each finding becomes one line here. When a lesson repeats, or about once a week, it turns into a lasting guard through a normal pull request. The guide stays short, because stale rules get removed.
+Each finding becomes one small file in [metrics/lessons/](metrics/lessons). When a lesson repeats, or about once a week, it turns into a lasting guard through a normal pull request. The guide stays short, because stale rules get removed.
 
 ## Add a lesson
 
-- Every time a check or review finds something, the seat that fixes it adds one line to the list below, in the same PR as the fix.
-- One line has: the date, what was found, why it happened, and the root cause.
+- Every time a check or review finds something, the seat that fixes it adds one new file in `metrics/lessons/`, in the same PR as the fix. Each lesson gets its own file, so two open PRs never clash over a lesson, and neither loses its reviews.
+- Name the file with the date, your pull request's number and a few plain words, like `metrics/lessons/2026-12-30-605-short-name.md`. The number keeps two pull requests from ever picking the same name. No pull request yet? Use the job's number. Two lessons in one pull request get different words.
+- Use small letters, numbers and dashes only. The review gate reads file names, so a word like login, pay or key there makes the whole PR risky. Name the mistake, not the part of the app.
+- The file holds one line: the date, what was found, why it happened, and the root cause.
+- Don't add a line to the list at the bottom of this file. It holds the older lessons, and it doesn't grow any more.
 - Keep it short and general. No secrets, keys or private details from Questing-Ops.
-- Do not add a line for the same finding twice. If it happens again, add the date to the existing line's repeat count instead.
+- If a finding happens again, add a new file for that too, and leave the first lesson as it is. End the line with `again:` and the first lesson's file name. For one in the list below, use its date and its first few words, enough to fit only that one.
+- Never write a count. The command under "Read all lessons" counts every file about the same lesson, and adds the `repeats:` number an older lesson already has. Run it after you add a lesson: it says so when it can't tell which lesson you mean.
 
 Line format:
 
 ```
-- 2026-12-22 | what: paid job accepted zero pay | why: only the happy path was tested | root cause: no edge case list in the plan | role: builder | repeats: 1
+- YYYY-MM-DD | what: paid job accepted zero pay | why: only the happy path was tested | root cause: no edge case list in the plan | role: builder
+- YYYY-MM-DD | what: paid job accepted zero pay after an edit | why: only the first save was checked | root cause: no edge case list in the plan | role: builder | again: 2026-12-30-605-short-name
+- YYYY-MM-DD | what: a mistyped color passed again | why: a new test did not check its input | root cause: the helper was copied | role: builder | again: 2026-12-26 a mistyped color passed
+```
+
+## Read all lessons
+
+One command prints every lesson, the older ones first, and then the ones that are due a guard:
+
+```
+python3 tools/stage-metrics/lessons.py
 ```
 
 ## Turn lessons into guards
 
-- About once a week, or as soon as one lesson has repeated 3 times, any seat may turn it into a lasting guard.
+- About once a week, or as soon as the command says a lesson is due (it happened 3 times or more), any seat may turn it into a lasting guard.
 - Put the guard where it belongs, in this order:
   1. If a machine can catch it, make it a lint rule or a test.
   2. If it needs judgment, add it to the skill of the role that made the mistake. A builder mistake goes in the builder skill. A review miss goes in the code-review skill. The same goes for the other roles.
@@ -31,16 +45,18 @@ Line format:
 - A lesson may add the role that made the mistake, so the guard lands in the right skill.
 - The guard goes in through a normal pull request. It is reviewed like any other change.
 - No seat edits the rules, QUALITY.md or a skill silently, or only for itself.
-- When a lesson becomes a guard, mark its line "guarded" and link the PR.
+- When a lesson becomes a guard, mark its line "guarded" and link the PR. If it happened again, mark every file that repeats it, with ` | guarded: ` and the PR at the end of the line. A repeat that comes later has no mark, so the lesson is due again.
 
 ## Keep it lean
 
-- Remove lessons that are guarded and have not repeated since.
+- Remove lessons that are guarded and have not repeated since: delete the file and its repeats, or the line if it is in the list below.
 - Remove or loosen a guard that never catches anything, or that blocks good code. Removing a guard goes through a normal PR too.
 - Keep QUALITY.md and the skills short. If a new line repeats an old one, merge them.
 - The weekly skills check in [.agents/skills/skills-check/SKILL.md](.agents/skills/skills-check/SKILL.md) also looks at these lessons.
 
-## Lessons list
+## Older lessons
+
+New lessons go in `metrics/lessons/`, not here.
 
 - 2026-12-26 | what: a mistyped color passed the contrast test | why: its ratio was NaN, and NaN is never below the limit | root cause: the test helper did not check its input | role: builder | repeats: 1
 - 2026-12-26 | what: a tab tapped right after opening could animate with Reduce Motion on | why: the setting is read a moment late, and the code assumed it was off until then | root cause: no test for the time before a phone setting is known | role: builder | repeats: 1
@@ -78,6 +94,8 @@ Line format:
 - 2026-12-29 | what: the test reset still waited, and gave a raw database error, when someone else held the row it deletes first | why: the time limit and its clear message covered only the block that locks the tables, and that delete ran before the block | root cause: the limit was put on the steps known to wait, not on every step that can wait, and the tests only held tables | role: builder | repeats: 1 | guarded: ledger tests
 - 2026-12-29 | what: a test of two sides waiting for each other failed on a busy machine, because the database stopped the test's side and not the reset | why: each side looks for a deadlock once, a second after it starts to wait, and both used the same second | root cause: the test counted on being quicker than a timer. Give the sides different timers when a test needs one of them to lose | role: builder | repeats: 1 | guarded: ledger tests
 - 2026-12-29 | what: a stuck-job release kept going after a second owner, a closed issue, a needs-skyy hold, or a same-second check-in | why: the owner check read one label, the issue state was not read, and same-second events were treated as older | root cause: the release compared a partial snapshot, and GitHub times are only whole seconds | role: builder | repeats: 1 | guarded: dispatcher tests
+- 2026-12-30 | what: a build script took a negative number as the live file's size, and any change passed the 20% check | why: only a missing size and one that isn't a number were refused | root cause: a number typed by a person was checked for its kind, not for the values it can really have | role: builder | repeats: 1
+- 2026-12-30 | what: a script replaced a file, then failed to write the note that describes it, so the old file was lost and its note was wrong | why: the note was written straight into place after the swap | root cause: two files that belong together were swapped one at a time, with no way back when the second fails | role: builder | repeats: 1
 - 2026-12-29 | what: five rounds of fixes to the stuck-job release each left another race, the last in jobs whose pull request goes into a section branch | why: every round added one more check before the writes | root cause: the script took a claim away from several separate reads and writes, so work could always land in between | role: builder | repeats: 5 | guarded: dispatcher tests, and the script now only reports a stuck job
 - 2026-12-29 | what: a reviewer that took one role hid the other roles it was asked for, so nobody else was ever asked | why: the dispatcher asked "has this seat started?" once for the whole ask | root cause: work is taken one role at a time, but the script kept one yes or no per seat | role: builder | repeats: 1 | guarded: dispatcher tests
 - 2026-12-30 | what: a result that said "pass or fail" or "pass pending fixes" still counted as a pass | why: the new check for unclear results read only the first word of the line, and its tests had only one-word answers. The first fix then dropped a numbered "1. Verdict: fail", because a line it could not find was not treated as a problem | root cause: a line that must hold one exact answer was read by its first word, a fault fixed the day before for the seat and company lines and not searched for in the others, and a result that could not be read was skipped instead of blocking | role: builder | repeats: 2 (2026-12-30) | guarded: post-result tests, the whole line, and any unreadable result blocks

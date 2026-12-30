@@ -4,6 +4,7 @@ import { globSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { type FirstStart, watchFirstStart } from "./first-start.ts";
 import { relayPort } from "./relay.ts";
 
 /** The test app's id on both phones, from app/app.config.ts. */
@@ -40,6 +41,14 @@ export interface Phone {
   readonly log: () => string;
   /** What the phone says about the app stopping by itself. It never holds more than made-up people. */
   readonly whyAppStopped: () => string;
+  /**
+   * The port Maestro's helper uses on the phone. Left out, Maestro takes one that is free on this
+   * machine. The iPhone shares this machine's ports, but an Android phone has its own, and something on
+   * it can already hold that number. Then the helper ends at once, and Maestro waits for it in vain.
+   */
+  readonly helperPort?: number;
+  /** Writes down what the phone does while Maestro starts on it for the first time. Only the iPhone needs it. */
+  readonly watchFirstStart?: (folder: string) => FirstStart;
 }
 
 /** The first line about a journey that failed. It says only what was seen, never a guess at the cause. */
@@ -112,6 +121,7 @@ export const phones = {
         // A crash report starts with what went wrong, and is far too long to print in full.
         return [...reports.map((report) => report.slice(0, 6000)), ...lines.slice(-100)].join("\n");
       },
+      watchFirstStart: (folder) => watchFirstStart(device, folder),
     };
   },
 
@@ -147,6 +157,8 @@ export const phones = {
       screenshot: (file) => {
         writeFileSync(file, adb("exec-out", "screencap", "-p"));
       },
+      // Android gives its own connections ports from 32768 up, so none of them can get this one.
+      helperPort: 7001,
       // 63 of the Pixel's 1920 pixels.
       statusBar: 0.04,
       smallPicture: () => undefined,
@@ -157,7 +169,11 @@ export const phones = {
         const tags = /\b(AndroidRuntime|DEBUG|ReactNativeJS|WM-\w+|lowmemorykiller|lmkd)\b/;
         const lines = adb("logcat", "-d").toString().split("\n");
         const about = lines.filter((line) => tags.test(line) || line.includes(appId));
-        return `${stops}\n${about.slice(-200).join("\n")}`;
+        // Maestro only says that its helper didn't answer. The helper itself says why.
+        const helper = lines.filter((line) =>
+          /\bTestRunner: (failed: |Caused by: |\S+(Exception|Error)\b)/.test(line),
+        );
+        return [stops, ...about.slice(-200), "Maestro's helper:", ...helper.slice(-20)].join("\n");
       },
     };
   },

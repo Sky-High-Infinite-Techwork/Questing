@@ -1,6 +1,4 @@
-// Works out every color in the scenery for one moment: the season, the hour, the weather and the theme.
-import type { Palette } from "@questing/shared/choices";
-
+// Works out every color in the scenery for one moment: the season, the hour, the weather, and light or dark mode.
 import type { ShownMode } from "../theme/colors";
 import { clamp, ease, hex, mix, rgb, type Rgb } from "./color";
 import type { Season } from "./seasons";
@@ -30,25 +28,15 @@ interface SkyStep {
   colors: Three<string>;
 }
 
-/** The sky as the sun climbs, for each palette. */
-const SKY: Record<Palette, readonly [SkyStep, SkyStep, ...SkyStep[]]> = {
-  harbor: [
-    { sunHeight: -14, colors: ["#050B1D", "#0C1C40", "#1C3565"] },
-    { sunHeight: -7, colors: ["#091735", "#1A3870", "#5A5C92"] },
-    { sunHeight: -1, colors: ["#11295E", "#3B62AC", "#F0A070"] },
-    { sunHeight: 5, colors: ["#17459C", "#5486D8", "#FFCB98"] },
-    { sunHeight: 14, colors: ["#1A57C8", "#5C96EC", "#FFE7C4"] },
-    { sunHeight: 35, colors: ["#1B5ED6", "#649FF2", "#E4EFFF"] },
-  ],
-  sage: [
-    { sunHeight: -14, colors: ["#04120E", "#0B2B22", "#1B4A3D"] },
-    { sunHeight: -7, colors: ["#082219", "#17503E", "#6F7F6C"] },
-    { sunHeight: -1, colors: ["#114537", "#3B846A", "#EBB07C"] },
-    { sunHeight: 5, colors: ["#175A45", "#4C977A", "#FBD6A2"] },
-    { sunHeight: 14, colors: ["#1B6A50", "#559F81", "#FFF0CF"] },
-    { sunHeight: 35, colors: ["#1D7055", "#5BA787", "#E8F4E6"] },
-  ],
-};
+/** The sky as the sun climbs. */
+const SKY: readonly [SkyStep, SkyStep, ...SkyStep[]] = [
+  { sunHeight: -14, colors: ["#050B1D", "#0C1C40", "#1C3565"] },
+  { sunHeight: -7, colors: ["#091735", "#1A3870", "#5A5C92"] },
+  { sunHeight: -1, colors: ["#11295E", "#3B62AC", "#F0A070"] },
+  { sunHeight: 5, colors: ["#17459C", "#5486D8", "#FFCB98"] },
+  { sunHeight: 14, colors: ["#1A57C8", "#5C96EC", "#FFE7C4"] },
+  { sunHeight: 35, colors: ["#1B5ED6", "#649FF2", "#E4EFFF"] },
+];
 
 interface Range {
   middle: string;
@@ -56,7 +44,7 @@ interface Range {
   sunny: string;
 }
 
-/** A theme's own cast over the land. Snow colors run from the far range to the near one. */
+/** The cast of light or dark mode over the land. Snow colors run from the far range to the near one. */
 interface Cast {
   haze: string;
   tint: string;
@@ -66,54 +54,28 @@ interface Cast {
 }
 
 // prettier-ignore
-const CAST: Record<Palette, Record<ShownMode, Cast>> = {
-  harbor: {
-    light: {
-      haze: "#A9C4EE", tint: "#5B86CC", snow: "#FFFFFF", snowShade: "#DCE8FA",
-      rangeSnow: [
-        { middle: "#A9C4EE", shade: "#8CADE0", sunny: "#E3EDFC" },
-        { middle: "#6E95D3", shade: "#5179BB", sunny: "#A9C6F1" },
-        { middle: "#3F68AE", shade: "#2C5092", sunny: "#6C95D8" },
-      ],
-    },
-    dark: {
-      haze: "#5273B0", tint: "#1C3C78", snow: "#D5E2F7", snowShade: "#A5BCE2",
-      rangeSnow: [
-        { middle: "#6C8CC6", shade: "#5273B0", sunny: "#A9C1EA" },
-        { middle: "#3C619F", shade: "#294A84", sunny: "#6E92CF" },
-        { middle: "#21427A", shade: "#173160", sunny: "#3B63A8" },
-      ],
-    },
+const CAST: Record<ShownMode, Cast> = {
+  light: {
+    haze: "#A9C4EE", tint: "#5B86CC", snow: "#FFFFFF", snowShade: "#DCE8FA",
+    rangeSnow: [
+      { middle: "#A9C4EE", shade: "#8CADE0", sunny: "#E3EDFC" },
+      { middle: "#6E95D3", shade: "#5179BB", sunny: "#A9C6F1" },
+      { middle: "#3F68AE", shade: "#2C5092", sunny: "#6C95D8" },
+    ],
   },
-  sage: {
-    light: {
-      haze: "#B5D5C6", tint: "#5E9C82", snow: "#FFFFFF", snowShade: "#E1EFE8",
-      rangeSnow: [
-        { middle: "#B5D5C6", shade: "#98C0AE", sunny: "#EAF5EF" },
-        { middle: "#7FB09B", shade: "#619782", sunny: "#B6D8C8" },
-        { middle: "#4C8470", shade: "#366B58", sunny: "#7DB19D" },
-      ],
-    },
-    dark: {
-      haze: "#548A75", tint: "#123C2E", snow: "#DCEBE2", snowShade: "#AFCDBD",
-      rangeSnow: [
-        { middle: "#6FA590", shade: "#548A75", sunny: "#B0D6C3" },
-        { middle: "#3A735E", shade: "#275846", sunny: "#6CA68F" },
-        { middle: "#1F4D3D", shade: "#15392D", sunny: "#3A7560" },
-      ],
-    },
+  dark: {
+    haze: "#5273B0", tint: "#1C3C78", snow: "#D5E2F7", snowShade: "#A5BCE2",
+    rangeSnow: [
+      { middle: "#6C8CC6", shade: "#5273B0", sunny: "#A9C1EA" },
+      { middle: "#3C619F", shade: "#294A84", sunny: "#6E92CF" },
+      { middle: "#21427A", shade: "#173160", sunny: "#3B63A8" },
+    ],
   },
 };
 
-/** The palettes' skies when the theme is dark, and under full cloud. */
-const DUSKY_SKY: Record<Palette, Three<string>> = {
-  harbor: ["#0A1A3A", "#1F4C96", "#F0B487"],
-  sage: ["#07211A", "#1D6049", "#EBC07F"],
-};
-const CLOUDY_SKY: Record<Palette, Three<string>> = {
-  harbor: ["#38537C", "#6C83A5", "#AEBBCC"],
-  sage: ["#33594C", "#678A7C", "#AFC2B8"],
-};
+/** The skies in dark mode, and under full cloud. */
+const DUSKY_SKY: Three<string> = ["#0A1A3A", "#1F4C96", "#F0B487"];
+const CLOUDY_SKY: Three<string> = ["#38537C", "#6C83A5", "#AEBBCC"];
 
 /** The three mountain ranges, far to near: their feet and peaks in feet, and how much haze they stand in. */
 const RANGES = [
@@ -203,57 +165,51 @@ interface Moment {
   season: Season;
   sky: Pick<Sky, "sunHeight" | "isAfternoon">;
   weather: Weather;
-  palette: Palette;
   colorMode: ShownMode;
 }
 
-export function paint({ season, sky, weather, palette, colorMode }: Moment): Scene {
+export function paint({ season, sky, weather, colorMode }: Moment): Scene {
   const { cloud, gray, rain, snow } = WEATHER[weather];
   const { sunHeight, isAfternoon } = sky;
   const isDark = colorMode === "dark";
-  const isSage = palette === "sage";
-  // The dark themes stay deeper by day. At night both are the same.
+  // Dark mode stays deeper by day. At night both are the same.
   const day = ease(-7, 9, sunHeight);
   const night = 1 - ease(-13, 1, sunHeight);
   const depth = isDark ? 1 - 0.42 * day : 1 - day;
 
-  const { light, dark } = CAST[palette];
-  const cast = (from: (theme: Cast) => string) => mix(from(light), from(dark), depth);
-  const [haze, tint] = [cast((theme) => theme.haze), cast((theme) => theme.tint)];
-  const snowWhite = cast((theme) => theme.snow);
-  const snowShade = cast((theme) => theme.snowShade);
+  const { light, dark } = CAST;
+  const cast = (from: (cast: Cast) => string) => mix(from(light), from(dark), depth);
+  const [haze, tint] = [cast((mode) => mode.haze), cast((mode) => mode.tint)];
+  const snowWhite = cast((mode) => mode.snow);
+  const snowShade = cast((mode) => mode.snowShade);
 
-  /** Casts the theme over a color. Farther things sit in more haze. */
+  /** Casts the mode over a color. Farther things sit in more haze. */
   const tone = (color: Rgb | string, far = 0, share = 1) =>
-    mix(mix(color, tint, (0.16 + 0.24 * depth + (isSage ? -0.04 : 0.05)) * share), haze, far);
+    mix(mix(color, tint, (0.21 + 0.24 * depth) * share), haze, far);
 
   // Moonlight at night, flat gray under cloud, and a warm glow on the sunny side when the sun is low.
   const glow = clamp(1 - Math.abs(sunHeight - 1.5) / 6.5) * (1 - 0.85 * cloud);
-  const rose = isSage ? "#F0B48C" : "#F3A08A";
+  const rose = "#F3A08A";
   const lit = (color: Rgb, sunny = 0) => {
     const [red, green, blue] = color;
-    const moonlit: Rgb = isSage
-      ? [red * 0.4, green * 0.56, blue * 0.6]
-      : [red * 0.4, green * 0.5, blue * 0.74];
+    const moonlit: Rgb = [red * 0.4, green * 0.5, blue * 0.74];
     const shown = mix(color, moonlit, night * (isDark ? 0.8 : 0.86));
     const plain = shown[0] * 0.3 + shown[1] * 0.55 + shown[2] * 0.15;
-    const flat: Rgb = isSage
-      ? [plain * 0.94, plain * 1.03, plain]
-      : [plain * 0.93, plain * 0.98, Math.min(255, plain * 1.07)];
+    const flat: Rgb = [plain * 0.93, plain * 0.98, Math.min(255, plain * 1.07)];
     return hex(
       mix(mix(mix(shown, flat, gray * 0.55), "#000612", gray * 0.16), rose, glow * sunny * 0.55),
     );
   };
 
-  const skyColors = paintSky({ sunHeight, palette, isDark, day, cloud, gray });
+  const skyColors = paintSky({ sunHeight, isDark, day, cloud, gray });
   const [, middleSky, horizon] = skyColors;
 
-  // Fall gold stays bright in the dark themes, so the season reads at a glance.
+  // Fall gold stays bright in dark mode, so the season reads at a glance.
   const { meadow, aspen, snowLine, snowDepth, valleySnow } = season;
   const gold = season.fallingLeaves;
   const mist = mix(
     mix(horizon, middleSky, 0.35),
-    mix(CLOUDY_SKY[palette][2], SKY[palette][0].colors[2], 1 - day * (isDark ? 0.55 : 0.92)),
+    mix(CLOUDY_SKY[2], SKY[0].colors[2], 1 - day * (isDark ? 0.55 : 0.92)),
     0.85 * cloud,
   );
 
@@ -261,11 +217,11 @@ export function paint({ season, sky, weather, palette, colorMode }: Moment): Sce
     const range = RANGES[index];
     const paintSide = (name: keyof typeof SIDES) => {
       const side = SIDES[name];
-      const winter = cast((theme) => theme.rangeSnow[index][name]);
+      const winter = cast((mode) => mode.rangeSnow[index][name]);
       const deeper =
         name === "sunny"
           ? snowWhite
-          : cast((theme) => theme.rangeSnow[index][name === "shade" ? "middle" : "sunny"]);
+          : cast((mode) => mode.rangeSnow[index][name === "shade" ? "middle" : "sunny"]);
       const white = mix(winter, deeper, (snowDepth - 0.15) * side.deepen);
       const sunny = { middle: 0.7, shade: isAfternoon ? 1 : 0.1, sunny: isAfternoon ? 0.15 : 1 }[
         name
@@ -359,29 +315,25 @@ export function paint({ season, sky, weather, palette, colorMode }: Moment): Sce
 
 interface SkyMoment {
   sunHeight: number;
-  palette: Palette;
   isDark: boolean;
   day: number;
   cloud: number;
   gray: number;
 }
 
-function paintSky({ sunHeight, palette, isDark, day, cloud, gray }: SkyMoment): Three<Rgb> {
-  const steps = SKY[palette];
-  const above = steps.findIndex((step) => step.sunHeight > sunHeight);
+function paintSky({ sunHeight, isDark, day, cloud, gray }: SkyMoment): Three<Rgb> {
+  const above = SKY.findIndex((step) => step.sunHeight > sunHeight);
   // Lower than the first step stays at the first, and higher than the last stays at the last.
-  const next = steps[above === -1 ? steps.length - 1 : Math.max(1, above)] ?? steps[1];
-  const last = steps[steps.indexOf(next) - 1] ?? steps[0];
+  const next = SKY[above === -1 ? SKY.length - 1 : Math.max(1, above)] ?? SKY[1];
+  const last = SKY[SKY.indexOf(next) - 1] ?? SKY[0];
   const climbed = ease(last.sunHeight, next.sunHeight, sunHeight);
-  const nightCloud = palette === "sage" ? "#0A1F1A" : "#0A1428";
+  const nightCloud = "#0A1428";
   const paintBand = (band: 0 | 1 | 2) => {
     const open = mix(last.colors[band], next.colors[band], climbed);
-    const themed = isDark
-      ? mix(open, DUSKY_SKY[palette][band], 0.72 * ease(-3, 10, sunHeight))
-      : open;
+    const themed = isDark ? mix(open, DUSKY_SKY[band], 0.72 * ease(-3, 10, sunHeight)) : open;
     const covered = mix(
-      CLOUDY_SKY[palette][band],
-      mix(nightCloud, steps[0].colors[band], 0.6),
+      CLOUDY_SKY[band],
+      mix(nightCloud, SKY[0].colors[band], 0.6),
       1 - day * (isDark ? 0.45 : 0.92),
     );
     return mix(themed, covered, cloud * 0.55 + gray * 0.42);
