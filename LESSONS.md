@@ -6,24 +6,38 @@ Every build follows [COMPANY-GOAL.md](COMPANY-GOAL.md) and [QUALITY.md](QUALITY.
 
 ## Finished result
 
-Each finding becomes one line here. When a lesson repeats, or about once a week, it turns into a lasting guard through a normal pull request. The guide stays short, because stale rules get removed.
+Each finding becomes one small file in [metrics/lessons/](metrics/lessons). When a lesson repeats, or about once a week, it turns into a lasting guard through a normal pull request. The guide stays short, because stale rules get removed.
 
 ## Add a lesson
 
-- Every time a check or review finds something, the seat that fixes it adds one line to the list below, in the same PR as the fix.
-- One line has: the date, what was found, why it happened, and the root cause.
+- Every time a check or review finds something, the seat that fixes it adds one new file in `metrics/lessons/`, in the same PR as the fix. Each lesson gets its own file, so two open PRs never clash over a lesson, and neither loses its reviews.
+- Name the file with the date, your pull request's number and a few plain words, like `metrics/lessons/2026-12-30-605-short-name.md`. The number keeps two pull requests from ever picking the same name. No pull request yet? Use the job's number. Two lessons in one pull request get different words.
+- Use small letters, numbers and dashes only. The review gate reads file names, so a word like login, pay or key there makes the whole PR risky. Name the mistake, not the part of the app.
+- The file holds one line: the date, what was found, why it happened, and the root cause.
+- Don't add a line to the list at the bottom of this file. It holds the older lessons, and it doesn't grow any more.
 - Keep it short and general. No secrets, keys or private details from Questing-Ops.
-- Do not add a line for the same finding twice. If it happens again, add the date to the existing line's repeat count instead.
+- If a finding happens again, add a new file for that too, and leave the first lesson as it is. End the line with `again:` and the first lesson's file name. For one in the list below, use its date and its first few words, enough to fit only that one.
+- Never write a count. The command under "Read all lessons" counts every file about the same lesson, and adds the `repeats:` number an older lesson already has. Run it after you add a lesson: it says so when it can't tell which lesson you mean.
 
 Line format:
 
 ```
-- 2026-12-22 | what: paid job accepted zero pay | why: only the happy path was tested | root cause: no edge case list in the plan | role: builder | repeats: 1
+- YYYY-MM-DD | what: paid job accepted zero pay | why: only the happy path was tested | root cause: no edge case list in the plan | role: builder
+- YYYY-MM-DD | what: paid job accepted zero pay after an edit | why: only the first save was checked | root cause: no edge case list in the plan | role: builder | again: 2026-12-30-605-short-name
+- YYYY-MM-DD | what: a mistyped color passed again | why: a new test did not check its input | root cause: the helper was copied | role: builder | again: 2026-12-26 a mistyped color passed
+```
+
+## Read all lessons
+
+One command prints every lesson, the older ones first, and then the ones that are due a guard:
+
+```
+python3 tools/stage-metrics/lessons.py
 ```
 
 ## Turn lessons into guards
 
-- About once a week, or as soon as one lesson has repeated 3 times, any seat may turn it into a lasting guard.
+- About once a week, or as soon as the command says a lesson is due (it happened 3 times or more), any seat may turn it into a lasting guard.
 - Put the guard where it belongs, in this order:
   1. If a machine can catch it, make it a lint rule or a test.
   2. If it needs judgment, add it to the skill of the role that made the mistake. A builder mistake goes in the builder skill. A review miss goes in the code-review skill. The same goes for the other roles.
@@ -31,16 +45,18 @@ Line format:
 - A lesson may add the role that made the mistake, so the guard lands in the right skill.
 - The guard goes in through a normal pull request. It is reviewed like any other change.
 - No seat edits the rules, QUALITY.md or a skill silently, or only for itself.
-- When a lesson becomes a guard, mark its line "guarded" and link the PR.
+- When a lesson becomes a guard, mark its line "guarded" and link the PR. If it happened again, mark every file that repeats it, with ` | guarded: ` and the PR at the end of the line. A repeat that comes later has no mark, so the lesson is due again.
 
 ## Keep it lean
 
-- Remove lessons that are guarded and have not repeated since.
+- Remove lessons that are guarded and have not repeated since: delete the file and its repeats, or the line if it is in the list below.
 - Remove or loosen a guard that never catches anything, or that blocks good code. Removing a guard goes through a normal PR too.
 - Keep QUALITY.md and the skills short. If a new line repeats an old one, merge them.
 - The weekly skills check in [.agents/skills/skills-check/SKILL.md](.agents/skills/skills-check/SKILL.md) also looks at these lessons.
 
-## Lessons list
+## Older lessons
+
+New lessons go in `metrics/lessons/`, not here.
 
 - 2026-12-26 | what: a mistyped color passed the contrast test | why: its ratio was NaN, and NaN is never below the limit | root cause: the test helper did not check its input | role: builder | repeats: 1
 - 2026-12-26 | what: a tab tapped right after opening could animate with Reduce Motion on | why: the setting is read a moment late, and the code assumed it was off until then | root cause: no test for the time before a phone setting is known | role: builder | repeats: 1

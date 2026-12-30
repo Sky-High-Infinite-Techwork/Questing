@@ -1,0 +1,1 @@
+- 2026-12-30 | what: the script that lists lessons followed a link in place of LESSONS.md or a folder above the lessons | why: only the last file in the path was checked | root cause: the test covered one kind of link and not every step of the path | role: builder
