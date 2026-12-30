@@ -1,0 +1,17 @@
+# Types the ten digits of NUMBER into the box that was tapped, and waits until the app has taken them all in.
+# The box shows plain digits until it is left. Then it shows brackets.
+appId: ${APP_ID}
+---
+- inputText: ${NUMBER}
+- extendedWaitUntil:
+    visible: "${NUMBER}|.${NUMBER.slice(0, 3)}. ${NUMBER.slice(3, 6)}-${NUMBER.slice(6)}"
+    timeout: 20000
+# iOS can take the keyboard away when a slow Mac keeps the app busy for about 5 seconds (issue 573). This tells
+# the run that the box was left, and the run then fails unless the phone's own log says that iOS did it. If the
+# run can't be told, the taps fail here.
+- runFlow:
+    when:
+      notVisible: ${NUMBER}
+    commands:
+      - evalScript: ${http.get(BOX_LEFT)}
+      - assertVisible: ".${NUMBER.slice(0, 3)}. ${NUMBER.slice(3, 6)}-${NUMBER.slice(6)}"

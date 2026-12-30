@@ -15,11 +15,10 @@ appId: ${APP_ID}
 - tapOn: "Last name"
 - inputText: ${LAST_NAME}
 - tapOn: "Mobile number"
-- inputText: ${PHONE}
-# The app can still be taking the numbers in. The brackets come when the box is left.
-- extendedWaitUntil:
-    visible: ${PHONE}
-    timeout: 20000
+- runFlow:
+    file: ../type-phone-number.yaml
+    env:
+      NUMBER: ${PHONE}
 - tapOn: "Continue"
 - extendedWaitUntil:
     visible: "That didn’t send. Nothing was lost. Try again."

@@ -14,6 +14,8 @@ import { readPng } from "./pixels.ts";
 import { createRelay, relayPort } from "./relay.ts";
 import { freePort } from "./wait.ts";
 
+const notFound = "Device none was requested, but it is not connected.";
+
 /** Runs one file of taps with a stand-in for Maestro, which asks the relay like the app would. */
 async function tapsWith(
   standIn: (relayUrl: string) => string,
@@ -212,6 +214,76 @@ await test("taps that fail without a code print the last picture, made small", a
   assert.match(printed, /Maestro didn't save the screen\./);
 });
 
+await test("taps that fail on the iPhone say what its keyboard did", async () => {
+  const printed = await printedBy(() =>
+    tapsWith(
+      () => `
+        const { dirname, join } = require("node:path");
+        const out = dirname(process.argv[process.argv.indexOf("--output") + 1]);
+        const time = "2026-12-30 01:08:36.510000+0000  localhost QuestingTest[81512]: ";
+        const quiet = Array(100).fill(time + "a later line");
+        const log = [time + "handleKeyboardChange: resignFirstResponder", ...quiet].join("\\n");
+        require("node:fs").writeFileSync(join(out, "device-simulator.log"), log);
+        process.exitCode = 1;`,
+    ),
+  );
+  assert.match(printed, /what the keyboard did\n01:08:36\.510 iOS TOOK THE KEYBOARD AWAY/);
+});
+
+/**
+ * A Maestro whose taps all work, but a box was left before it did that. It says so like the taps do, and saves
+ * the phone's log. It saves none of its own.
+ */
+const boxLeft = (log: readonly string[], end = "a later line") => `
+  const { dirname, join } = require("node:path");
+  const out = dirname(process.argv[process.argv.indexOf("--output") + 1]);
+  const line = (time, words) => {
+    const two = (part) => String(part).padStart(2, "0");
+    const clock = [time.getHours(), time.getMinutes(), time.getSeconds()].map(two).join(":");
+    const start = "2026-12-30 " + clock + "." + String(time.getMilliseconds()).padStart(3, "0");
+    return start + "000+0000  localhost QuestingTest[81512]: (UIKitCore) " + words;
+  };
+  const lines = ${JSON.stringify(log)}.map((words) => line(new Date(Date.now() - 1000), words));
+  const url = process.argv.find((word) => word.startsWith("BOX_LEFT=")).slice(9);
+  fetch(url).then(({ status }) => {
+    if (status !== 204) process.exitCode = 1;
+    if (lines.length === 0) return;
+    if (${JSON.stringify(end)}) lines.push(line(new Date(Date.now() + 1000), ${JSON.stringify(end)}));
+    require("node:fs").writeFileSync(join(out, "device-simulator.log"), lines.join("\\n"));
+  });`;
+
+await test("a box that loses its keyboard passes only when the phone's log says iOS took it", async () => {
+  const client = "[com.apple.KeyboardArbiter:Client]";
+  const resigned = `${client} handleKeyboardChange: resignFirstResponder`;
+  const lost = "-_teardownExistingDelegate:<RCTUITextField: 0x10a> forSetDelegate:(nil) force:NO";
+  const byIos = [`${client} failedConnection`, resigned, lost];
+  const printed = await printedBy(() => tapsWith(() => boxLeft(byIos)));
+  assert.match(printed, /::warning::iOS took the keyboard away/);
+  const fault = /was left before the taps left it.* fault in the app/;
+  // The app closed it, Android has no such log, and a log that stops too early.
+  for (const maestro of [boxLeft([lost]), boxLeft([]), boxLeft(byIos, "")])
+    await assert.rejects(
+      tapsWith(() => maestro),
+      fault,
+    );
+});
+
+await test("a box that was left is still known when Maestro had to start again", async () => {
+  await assert.rejects(
+    tapsWith(
+      () => `
+        const fs = require("node:fs");
+        if (!fs.existsSync(__filename + ".started")) {
+          fs.writeFileSync(__filename + ".started", "");
+          console.error("${notFound}");
+          process.exit(1);
+        }
+        ${boxLeft([])}`,
+    ),
+    /was left before the taps left it/,
+  );
+});
+
 await test("a Maestro that can't start stops the journey, with no timer left behind", async () => {
   const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
   const before = timers();
@@ -233,7 +305,6 @@ const failsUntil = (good: number, words: string) => (url: string) => `
     console.error("${words}");
     process.exitCode = 1;
   });`;
-const notFound = "Device none was requested, but it is not connected.";
 
 await test("a Maestro that didn't find a phone that is on starts once more, and only then", async () => {
   assert.equal((await tapsWith(failsUntil(2, notFound))).length, 2);
