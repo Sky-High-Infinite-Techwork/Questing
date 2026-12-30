@@ -1045,7 +1045,7 @@ class BoxTests(unittest.TestCase):
                 "tr '|' '\\n' < LESSONS.md", "base64 LESSONS.md", "cat LESSONS.md > copy.txt; cat copy.txt", "git log -p --all --reflog",
                 "git show review-base:LESSONS.md", "git show HEAD~1:" + lesson, "git diff review-base HEAD", "git show " + versions[0],
                 "git grep zebra $(git rev-list --all)", "git fsck --lost-found; cat .git/lost-found/other/*",
-                "git cat-file --batch-all-objects --batch", "find / -xdev -path '%s*' -name '*edge.md' -exec cat {} +" % box.dir]
+                "git cat-file --batch-all-objects --batch", "find '%s' -name '*edge.md' -exec cat {} +" % box.dir]
         reads = [call("read_file", path=path, first=1, last=99) for path in ("LESSONS.md", lesson, "alias.txt", "copy.txt", "app.py")]
         diffs = [call("read_diff", path=path, page=1) for path in box.diffs]
         model = Model([call("run", command=way) for way in ways], reads, diffs, [verdict("critic")])
