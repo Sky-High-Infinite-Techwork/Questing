@@ -33,14 +33,18 @@ def comment(body, minutes_ago=0, who="MEMBER"):
     return {"id": next(IDS), "body": body, "author_association": who, "created_at": ago(minutes_ago)}
 
 
+def company(seat):
+    return next(name for name, seats in wake.pr.AI_SEATS.items() if re.sub(r"-\d+$", "", seat) in seats)
+
+
 def lease(seat, minutes_ago=0):
-    return comment("%s\nSeat: %s\nProvider: gpt" % (wake.pr.lease_marker("critic", HEAD), seat), minutes_ago)
+    return comment("%s\nSeat: %s\nProvider: %s" % (wake.pr.lease_marker("critic", HEAD), seat, company(seat)), minutes_ago)
 
 
 def result(seat, minutes_ago=60, role="critic"):
-    return comment("%s\nSeat: %s\nProvider: gpt\nModel: gpt-6.3-astra\nVerdict: pass\nFinal: yes\n"
+    return comment("%s\nSeat: %s\nProvider: %s\nModel: %s\nVerdict: pass\nFinal: yes\n"
                    "Full checks: green\nPath: the whole one\nErrors tried: two\nNot tested: nothing" %
-                   (wake.pr.result_marker(role, HEAD, seat), seat), minutes_ago)
+                   (wake.pr.result_marker(role, HEAD, seat), seat, company(seat), wake.pr.FINAL_MODELS[company(seat)][0]), minutes_ago)
 
 
 MODELS = {"claude": "claude-opus-5-6", "gpt": "gpt-6", "grok": "grok-4.7", "human": "human"}
