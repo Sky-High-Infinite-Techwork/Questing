@@ -51,7 +51,7 @@ LOOK_PIECES = r"app/ui/(announce\.ts|(arrive|distance|toast)(\.test)?\.tsx|(butt
 ORDINARY = re.compile(
     LOOK_PIECES + r"|app/(look|theme|offline)/.+|app/screens/(map|offline)/.+|server/maps/.+|"
     r"shared/actions/maps(\.test)?\.ts|shared/(job-suggestions|service-area)(\.test)?\.ts|"
-    r"(tests/journeys|\.maestro)/offline-maps/.+|tools/stage-metrics/.+|LESSONS\.md")
+    r"(tests/journeys|\.maestro)/offline-maps/.+|tools/stage-metrics/.+|LESSONS\.md|metrics/lessons/[a-z0-9-]+\.md")
 
 
 def area_of(text, areas=AREAS):

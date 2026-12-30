@@ -6,19 +6,29 @@ Every build follows [COMPANY-GOAL.md](COMPANY-GOAL.md) and [QUALITY.md](QUALITY.
 
 ## Finished result
 
-Each finding becomes one line here. When a lesson repeats, or about once a week, it turns into a lasting guard through a normal pull request. The guide stays short, because stale rules get removed.
+Each finding becomes one small file in [metrics/lessons/](metrics/lessons). When a lesson repeats, or about once a week, it turns into a lasting guard through a normal pull request. The guide stays short, because stale rules get removed.
 
 ## Add a lesson
 
-- Every time a check or review finds something, the seat that fixes it adds one line to the list below, in the same PR as the fix.
-- One line has: the date, what was found, why it happened, and the root cause.
+- Every time a check or review finds something, the seat that fixes it adds one new file in `metrics/lessons/`, in the same PR as the fix. Each lesson gets its own file, so two open PRs never clash over a lesson, and neither loses its reviews.
+- Name the file with the date and a few plain words, like `metrics/lessons/2026-12-30-short-name.md`. Use small letters, numbers and dashes only. If the name is taken, pick another. The review gate reads file names, so a word like login, pay or key there makes the whole PR risky. Name the mistake, not the part of the app.
+- The file holds one line: the date, what was found, why it happened, and the root cause.
+- Don't add a line to the list at the bottom of this file. It holds the older lessons, and it doesn't grow any more.
 - Keep it short and general. No secrets, keys or private details from Questing-Ops.
-- Do not add a line for the same finding twice. If it happens again, add the date to the existing line's repeat count instead.
+- If a finding happens again, add a new file for that too, and leave the first lesson as it is. Set `repeats:` one higher than the newest lesson about it, and end the line with `again:` and that lesson's file name, or its date if it is in the list below.
 
 Line format:
 
 ```
-- 2026-12-22 | what: paid job accepted zero pay | why: only the happy path was tested | root cause: no edge case list in the plan | role: builder | repeats: 1
+- YYYY-MM-DD | what: paid job accepted zero pay | why: only the happy path was tested | root cause: no edge case list in the plan | role: builder | repeats: 1
+```
+
+## Read all lessons
+
+One command prints every lesson, the older ones first:
+
+```
+grep -h '^- 20' LESSONS.md metrics/lessons/*.md
 ```
 
 ## Turn lessons into guards
@@ -31,16 +41,18 @@ Line format:
 - A lesson may add the role that made the mistake, so the guard lands in the right skill.
 - The guard goes in through a normal pull request. It is reviewed like any other change.
 - No seat edits the rules, QUALITY.md or a skill silently, or only for itself.
-- When a lesson becomes a guard, mark its line "guarded" and link the PR.
+- When a lesson becomes a guard, mark its line "guarded" and link the PR. A lesson about something that happened again is marked in its newest file.
 
 ## Keep it lean
 
-- Remove lessons that are guarded and have not repeated since.
+- Remove lessons that are guarded and have not repeated since: delete the file, or the line if it is in the list below.
 - Remove or loosen a guard that never catches anything, or that blocks good code. Removing a guard goes through a normal PR too.
 - Keep QUALITY.md and the skills short. If a new line repeats an old one, merge them.
 - The weekly skills check in [.agents/skills/skills-check/SKILL.md](.agents/skills/skills-check/SKILL.md) also looks at these lessons.
 
-## Lessons list
+## Older lessons
+
+New lessons go in `metrics/lessons/`, not here.
 
 - 2026-12-26 | what: a mistyped color passed the contrast test | why: its ratio was NaN, and NaN is never below the limit | root cause: the test helper did not check its input | role: builder | repeats: 1
 - 2026-12-26 | what: a tab tapped right after opening could animate with Reduce Motion on | why: the setting is read a moment late, and the code assumed it was off until then | root cause: no test for the time before a phone setting is known | role: builder | repeats: 1

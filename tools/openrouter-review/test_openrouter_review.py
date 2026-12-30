@@ -792,11 +792,17 @@ class LimitTests(unittest.TestCase):
     def test_ordinary_work_still_gets_its_backup_check(self):
         files = ["app/look/sun.ts", "app/theme/colors.test.ts", "app/screens/map/list/list.tsx", "app/offline/refresh.ts",
                  "server/maps/build.ts", "shared/actions/maps.ts", "shared/job-suggestions.ts", "tools/stage-metrics/bench.py",
-                 "tests/journeys/offline-maps/roads.phone.ts", "LESSONS.md"]
+                 "tests/journeys/offline-maps/roads.phone.ts", "LESSONS.md", "metrics/lessons/2026-12-30-short-name.md"]
         names = ["Section offline-maps: saved roads", "section/offline-maps", "main", "offline-maps O1: Download this area"]
         self.assertIsNone(limits.refusal(files, names))
         ordinary = '+  who: "signed_in", pay: pay.nullable(), // a double tap is safe\n+ idVerifiedOnly: false, status: "dispute"\n+Blocked by: Foundation.'
         self.assertIsNone(limits.code_refusal({"server/src/posting/post.ts": ordinary + "\n isIdVerified is not a changed line"}))
+
+    def test_only_a_lesson_file_is_allowed_beside_the_lessons(self):
+        for path in ("metrics/speed-baseline.json", "metrics/lessons/run.py", "metrics/lessons/more/2026-12-30-short-name.md",
+                     "metrics/lessons/2026-12-30-short-name.md.py", "app/metrics/lessons/2026-12-30-short-name.md"):
+            with self.subTest(path):
+                self.assertIn("never go to OpenRouter", limits.refusal(["LESSONS.md", path], ["Change"]))
 
     def test_descriptions_get_every_word_that_titles_and_lines_get(self):
         for area, lines in {"sign-in": ["Keep people logged in", "How people sign in", "An OTP by text", "the login page"],
