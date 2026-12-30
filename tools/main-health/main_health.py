@@ -65,6 +65,24 @@ KNOWN_BAD_LOCK = {"name": "known-bad", "version": "1.0.0", "lockfileVersion": 3,
     "": KNOWN_BAD, "node_modules/minimist": {"version": "0.0.8", "dev": True,
                                              "resolved": REGISTRY + "minimist/-/minimist-0.0.8.tgz"}}}
 LEVELS = ("critical", "high", "moderate", "low", "info")  # How bad npm can say a problem is.
+NAME = re.compile(r"(@[0-9A-Za-z_~-][0-9A-Za-z._~-]*/)?[0-9A-Za-z_~-][0-9A-Za-z._~-]*")
+# A whole version by the rules on semver.org. npm skips any other, such as 01.0.0 or 1.0.0-01.
+NUMBER, PART = r"(0|[1-9][0-9]{0,14})", r"(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+VERSION = re.compile(r"{0}\.{0}\.{0}(-{1}(\.{1})*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?".format(NUMBER, PART))
+
+
+def read_json(text):
+    """The JSON in this text. A field that is there twice is an error, because Python would quietly keep only the last."""
+    def once(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("a field is there twice")
+        return fields
+
+    try:
+        return json.loads(text, object_pairs_hook=once)
+    except RecursionError:
+        raise ValueError("too deep to read")
 
 
 def count(number):
@@ -83,11 +101,40 @@ def folders(value):
 
 def lock_packages(text):
     """The packages in the text of a package-lock.json, by folder. The first one, "", is the repo itself."""
-    packages = json.loads(text)["packages"]
+    packages = read_json(text)["packages"]
     if not all(isinstance(item, dict) for item in packages.values()):
         raise ValueError("not a list of packages")
     folders(packages[""].get("workspaces", []))  # No "" is a KeyError.
     return packages
+
+
+def folder_name(path):
+    """The name a folder gives the package in it, the way npm works it out: its last part, with the scope before it."""
+    *above, last = path.split("/")
+    return "%s/%s" % (above[-1], last) if above and above[-1].startswith("@") else last
+
+
+def package_name(packages, path):
+    """The real name of the package in this folder. This is the only place that says so. A link holds the package it leads
+    to. npm writes "name" when that isn't the folder's name (an alias). An error when we can't tell for sure."""
+    item, said = packages[path], []
+    if "link" in item:
+        said, path = [item["name"]] if "name" in item else [], item["resolved"]
+        item = packages[path]  # A link that leads nowhere is a KeyError.
+    name = item["name"] if "name" in item else folder_name(path)
+    if "link" in item or not isinstance(name, str) or not NAME.fullmatch(name) or said not in ([], [name]):
+        raise ValueError("not a clear name")
+    return name
+
+
+def check_npm_can_look_up(packages):
+    """An error when npm would skip a package without a word, or look up another one. It needs a name and a whole version."""
+    ours = own_folders(packages)
+    for path in filter(None, packages):  # Not the root.
+        package_name(packages, path)
+        version = packages[path].get("version")
+        if path not in ours and "link" not in packages[path] and not (isinstance(version, str) and VERSION.fullmatch(version)):
+            raise ValueError("not a whole version")
 
 
 def named_problems(answer, packages):
@@ -95,7 +142,7 @@ def named_problems(answer, packages):
     named = {name: item["severity"] for name, item in answer["vulnerabilities"].items()}
     for name, item in answer["vulnerabilities"].items():
         where = folders(item["nodes"])  # Each must hold that package. A folder we don't have is a KeyError.
-        if item["name"] != name or not where or any(package_name(path, packages[path]) != name for path in where):
+        if item["name"] != name or not where or any(package_name(packages, path) != name for path in where):
             raise ValueError("a problem in a package we didn't ask about")
     counts = {level: list(named.values()).count(level) for level in LEVELS}
     summary = {level: count(number) for level, number in answer["metadata"]["vulnerabilities"].items()}
@@ -107,7 +154,7 @@ def named_problems(answer, packages):
 def audit_result(text, status, packages):
     """The state and one public line, from what `npm audit --json` printed about these packages and how it ended."""
     try:
-        answer = json.loads(text)
+        answer = read_json(text)
         if "error" in answer:
             return NOT_RUN, "npm audit answered with an error (%s)." % answer["error"].get("code")
         named, counts = named_problems(answer, packages)
@@ -138,11 +185,12 @@ def run_audit():
         with open("package.json", encoding="utf-8") as package, open("package-lock.json", encoding="utf-8") as lock:
             ours = package.read(), lock.read()
         packages = lock_packages(ours[1])
+        check_npm_can_look_up(packages)
         control = ask_npm(json.dumps(KNOWN_BAD), json.dumps(KNOWN_BAD_LOCK))
         state, line = audit_result(*control, KNOWN_BAD_LOCK["packages"])
         if state == NOT_RUN:
             return state, line
-        if named_problems(json.loads(control[0]), KNOWN_BAD_LOCK["packages"])[0] != {"minimist": "critical"}:
+        if named_problems(read_json(control[0]), KNOWN_BAD_LOCK["packages"])[0] != {"minimist": "critical"}:
             return NOT_RUN, "npm audit missed a known problem, so it cannot be trusted."
         return audit_result(*ask_npm(*ours), packages)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
@@ -163,11 +211,6 @@ def license_ok(text):
     return any(part in ALLOWED for part in either) if len(either) > 1 else all(part in ALLOWED for part in both)
 
 
-def package_name(path, item):
-    """The real name. npm writes "name" when a package is installed in a folder with another name (an alias)."""
-    return item["name"] if "name" in item else path.rpartition("node_modules/")[2]
-
-
 def reviewed(name, item):
     """True for a package on the REVIEWED list that is really that package: its whole download address must say so."""
     if not isinstance(name, str) or name not in REVIEWED or item.get("license") != REVIEWED[name]:
@@ -178,21 +221,31 @@ def reviewed(name, item):
     return item.get("resolved") == "%s%s/-/%s-%s.tgz" % (REGISTRY, name, name.rpartition("/")[2], version)
 
 
+def own_folders(packages):
+    """The folders of our own workspaces. An error when one of them has no clear name."""
+    ours = [folder for folder in packages[""].get("workspaces", [])
+            if "node_modules" not in folder and folder in packages
+            and "resolved" not in packages[folder] and "link" not in packages[folder]]
+    for folder in ours:
+        package_name(packages, folder)
+    return ours
+
+
 def not_ours(packages):
     """Every entry but our own: the root, its workspace folders, and the links that really lead to one of them."""
-    names = {folder: packages[folder].get("name", folder.rpartition("/")[2])
-             for folder in packages[""].get("workspaces", []) if "node_modules" not in folder
-             and folder in packages and "resolved" not in packages[folder] and "link" not in packages[folder]}
-    return [(path, item) for path, item in packages.items()
-            if not (path == "" or path in names
-                    or item.get("link") is True and item.get("resolved") in names
-                    and names[item["resolved"]] == package_name(path, item))]
+    ours = own_folders(packages)
+    return [path for path, item in packages.items()
+            if not (path == "" or path in ours
+                    or item.get("link") is True and item.get("resolved") in ours
+                    and package_name(packages, path) == folder_name(path))]
 
 
 def license_result(text):
     """The state and one public line, from the text of package-lock.json."""
     try:
-        others = [(package_name(path, item), item) for path, item in not_ours(lock_packages(text))]
+        packages = lock_packages(text)
+        others = [(folder_name(path) if "link" in packages[path] else package_name(packages, path), packages[path])
+                  for path in not_ours(packages)]
     except (ValueError, KeyError, TypeError, AttributeError):
         return NOT_RUN, "package-lock.json could not be read."
     if not others:

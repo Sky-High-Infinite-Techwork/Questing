@@ -62,16 +62,16 @@ def ended(text):
         return 1
 
 
+def spots(value, path=()):
+    """The way to every part of this JSON, at any depth."""
+    yield path
+    for key in value if isinstance(value, dict) else range(len(value)) if isinstance(value, list) else ():
+        yield from spots(value[key], path + (key,))
+
+
 def with_one_part_wrong(text):
     """This JSON again and again, each time with one part, at any depth, swapped for another kind of value."""
-    whole = json.loads(text)
-
-    def spots(value, path=()):
-        yield path
-        for key in value if isinstance(value, dict) else range(len(value)) if isinstance(value, list) else ():
-            yield from spots(value[key], path + (key,))
-
-    for path in spots(whole):
+    for path in spots(json.loads(text)):
         for odd in (None, True, -1, 0.5, 7, "", "x", [], ["x"], [None], {}, {"x": True}):
             changed = {"all": json.loads(text)}
             *above, last = ("all",) + path
@@ -81,6 +81,22 @@ def with_one_part_wrong(text):
             if type(part[last]) is not type(odd) or part[last] and not odd:
                 part[last] = odd
                 yield path, json.dumps(changed["all"])
+
+
+def with_one_field_twice(text):
+    """This JSON again and again, each time with one field, at any depth, there twice. The last one is the right one, and
+    that is the one Python keeps."""
+    for path in spots(json.loads(text)):
+        whole = {"all": json.loads(text)}
+        *above, last = ("all",) + path
+        part = whole
+        for key in above:
+            part = part[key]
+        if path and isinstance(part, dict):
+            fields = list(part.items())
+            part.clear()
+            part.update([("FIRST", 1)] + fields)
+            yield path, json.dumps(whole["all"]).replace('"FIRST"', json.dumps(last))
 
 
 class FakeGitHub:
@@ -180,6 +196,59 @@ class AuditTests(unittest.TestCase):
             self.assertEqual((state, len(asked)), (mh.NOT_RUN, 1), (path, text))
         for path, text in with_one_part_wrong(ours):
             self.assertEqual(self.ask(control(), text)[0][0], mh.NOT_RUN, (path, text))
+
+    def test_a_field_that_is_there_twice_is_never_ok(self):
+        """Python keeps only the last one, so a high count of 1 and then 0 read as 0 (round 1 on PR 637)."""
+        ours = audit(low=1, named={"good": "low"})
+        for path, text in with_one_field_twice(control()):
+            (state, _), asked = self.ask(text, ours)
+            self.assertEqual((state, len(asked)), (mh.NOT_RUN, 1), text)
+        for path, text in with_one_field_twice(ours):
+            self.assertEqual(self.ask(control(), text)[0][0], mh.NOT_RUN, text)
+        for path, text in with_one_field_twice(LOCK):
+            (state, _), asked = self.ask(control(), ours, ours=text)
+            self.assertEqual((state, len(asked)), (mh.NOT_RUN, 0), path)
+            self.assertEqual(mh.license_result(text)[0], mh.NOT_RUN, path)
+
+    def test_an_answer_too_deep_to_read_is_never_ok(self):
+        deep = "[" * 100000
+        self.assertEqual(self.ask(control(), deep, ends=(None, 1))[0][0], mh.NOT_RUN)
+        self.assertEqual(mh.license_result(deep)[0], mh.NOT_RUN)
+
+    def test_a_link_holds_the_package_it_leads_to(self):
+        """A problem in "x" once passed at a link called x that leads to our own app (round 1 on PR 637)."""
+        plain, link = {"version": "1.0.0", "license": "MIT"}, {"link": True, "resolved": "app"}
+
+        def state(named, **extra):
+            packages = {"": {"workspaces": ["app"]}, "app": {"name": "@questing/app"}, "node_modules/good": plain,
+                        "node_modules/x": dict(link, **extra), "lib": dict(plain, name="real-lib"), "other": link}
+            answer = json.loads(audit(low=1, named={named: "low"}, node="x", packages=len(packages) - 1))
+            return self.ask(control(), json.dumps(answer), ours=json.dumps({"packages": packages}))[0][0]
+
+        self.assertEqual(state("@questing/app"), mh.OK)
+        self.assertEqual(state("@questing/app", name="@questing/app"), mh.OK)
+        self.assertEqual(state("real-lib", resolved="lib"), mh.OK)
+        self.assertEqual(state("x"), mh.NOT_RUN)
+        for name in ("x", "@questing/app"):  # The link's own name can't differ from the package it leads to.
+            self.assertEqual(state(name, name="x"), mh.NOT_RUN)
+        for name, to in (("x", "lib"), ("x", "gone"), ("x", None), ("@questing/app", "other"), ("other", "other")):
+            self.assertEqual(state(name, resolved=to), mh.NOT_RUN, (name, to))
+
+    def test_a_package_npm_cannot_look_up_is_never_ok(self):
+        """npm skips a package with a broken version without a word, but still counts it (seen with npm 10.9.9)."""
+        def asked(**changes):
+            packages = json.loads(lock(good="MIT"))["packages"]
+            packages["node_modules/good"].update(changes)
+            (state, _), asked = self.ask(control(), audit(packages=3), ours=json.dumps({"packages": packages}))
+            return state, len(asked)
+
+        for version in ("1.0.0", "10.20.30-rc.1", "1.0.0+build.5", "1.0.0-0.x-y+b"):
+            self.assertEqual(asked(version=version), (mh.OK, 2), version)
+        for version in (None, "", "1", "1.0", "1.0.0x", "v1.0.0", " 1.0.0", "1.0.0\n", "latest", "^1.0.0", "\u0661.0.0", "01.0.0",
+                        "1.0.0-01", "1.0.0-a..b", "1.0.0-", "1.0.0+", "9" * 17 + ".0.0", 1, ["1.0.0"], {}):
+            self.assertEqual(asked(version=version), (mh.NOT_RUN, 0), version)
+        for name in (None, "", " ", "a b", "@me", "@me/", "a/b", "../x", ".", "..", 5, [], {}):
+            self.assertEqual(asked(name=name), (mh.NOT_RUN, 0), name)
 
     def test_a_list_of_folders_must_be_a_real_list(self):
         """Text and objects can be looped over too, so each of these once passed as a list (round 4 on PR 607)."""
@@ -340,7 +409,8 @@ class LicenseTests(unittest.TestCase):
     def test_an_unclear_identity_never_gets_an_exception(self):
         path = "node_modules/elkjs"
         for name in (None, "", 5, ["elkjs"], {"a": 1}):
-            self.assertEqual(self.state(path, "EPL-2.0", "elkjs", name=name)[0], mh.RED, name)
+            for license in ("EPL-2.0", "MIT"):
+                self.assertEqual(self.state(path, license, "elkjs", name=name)[0], mh.NOT_RUN, name)
         self.assertEqual(self.state(path, "EPL-2.0", "unreviewed-tool")[0], mh.RED)
         self.assertEqual(self.state(path, "EPL-2.0", "unreviewed-tool", name="elkjs")[0], mh.RED)
         for address in (None, "", "git+ssh://git@github.com/x/elkjs.git", "https://example.test/elkjs/-/x.tgz"):
@@ -360,6 +430,38 @@ class LicenseTests(unittest.TestCase):
         for path, text in with_one_part_wrong(lock(good="MIT")):
             if path[-1:] != ("version",):  # Only the exceptions depend on the version.
                 self.assertNotEqual(mh.license_result(text)[0], mh.OK, (path, text))
+
+    def test_two_broken_names_that_agree_prove_nothing(self):
+        """A workspace and its link with the same broken name were both skipped (round 1 on PR 637)."""
+        for name in (None, "", " ", 5, True, [], ["x"], {}, {"x": 1}):
+            for link in ({"name": name}, {}, {"name": "@questing/app"}, None):
+                packages = json.loads(lock(good="MIT"))["packages"]
+                packages["app"]["name"] = name
+                packages["node_modules/@questing/app"].update(link or {})
+                if link is None:
+                    del packages["node_modules/@questing/app"]
+                text = json.dumps({"packages": packages})
+                self.assertEqual(mh.license_result(text)[0], mh.NOT_RUN, text)
+
+    def test_the_same_wrong_value_in_two_places_is_never_ok(self):
+        """One wrong part at a time can't show what happens when two wrong parts agree."""
+        whole = json.loads(lock(good="MIT"))
+        whole["packages"]["node_modules/@questing/app"]["name"] = "@questing/app"
+        places = [path for path in spots(whole) if path[-1:] != ("version",)]
+        for n, first in enumerate(places):
+            for second in places[n + 1:]:
+                if second[:len(first)] == first:
+                    continue  # It is inside the first one.
+                for odd in (None, True, 7, "", "x y", [], {}):
+                    if odd == [] and "workspaces" in first + second:
+                        continue  # No workspaces is fine by itself, and then nothing is skipped.
+                    text = json.loads(json.dumps(whole))
+                    for path in (first, second):
+                        part = text
+                        for key in path[:-1]:
+                            part = part[key]
+                        part[path[-1]] = odd
+                    self.assertNotEqual(mh.license_result(json.dumps(text))[0], mh.OK, text)
 
     def test_only_our_own_packages_are_skipped(self):
         def result(extra):
