@@ -55,6 +55,12 @@ const limits = { maxWait: 5_000, timeout: 12_000 };
  */
 const longestQuestion = "8s";
 
+/**
+ * When we close a silent connection, the database may not hear of it and would keep the locks. This is
+ * how long it waits for our next question before it lets go. By then the timeout above has passed.
+ */
+export const longestPause = "12s";
+
 /** One transaction with a time limit. */
 export function inTransaction<Result>(
   db: PrismaClient,
@@ -62,7 +68,9 @@ export function inTransaction<Result>(
 ): Promise<Result> {
   return db.$transaction(
     async (tx) => {
-      await tx.$queryRaw`SELECT set_config('statement_timeout', ${longestQuestion}, true)`;
+      await tx.$queryRaw`
+        SELECT set_config('statement_timeout', ${longestQuestion}, true),
+          set_config('idle_in_transaction_session_timeout', ${longestPause}, true)`;
       return work(tx);
     },
     { ...limits, isolationLevel: "ReadCommitted" },
