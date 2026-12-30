@@ -816,7 +816,8 @@ class LimitTests(unittest.TestCase):
         return "diff --git a/x b/x\n%s\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n%s\n" % (head, "\n".join(lines))
 
     def test_a_lesson_is_read_whatever_its_file_is_called(self):
-        fine = "- 2026-12-30 | what: a tab jumped | why: a guess | root cause: no test | role: builder | again: 2026-12-29-605-tab-jumped-too"
+        fine = "- 2026-12-30 | what: a tab jumped | why: a guess | root cause: no test | role: builder, in lessons.py:33 and `tools/a_b/x.test.ts`. " \
+               "| again: 2026-12-29-605-tab-jumped-too"
         good, path = {"metrics/lessons/2026-12-30-605-a.md": self.lesson("+" + fine)}, "metrics/lessons/2026-12-30-605-edge.md"
         self.assertIsNone(limits.lesson_refusal(dict(good, **{path: self.lesson("+" + fine, "-" + fine), "app/look/sun.ts": "+login"})))
         for area, words in {"sign-in": ("login requires 6 digits", "a session ended"), "payments": ("pay must be positive", "a refund"),
@@ -828,41 +829,15 @@ class LimitTests(unittest.TestCase):
                             self.assertIn("touches %s (a line in the change to %s)" % (area, where),
                                           limits.lesson_refusal(dict(good, **{where: self.lesson(sign + "- | what: " + text)})))
         for text in ("API_KEY=abc", "the key: abc", "a.person@example.com", "call (307) 555-0120", "call 307 555 0120", "at 12 Main Street",
-                     "see https://example.com", "Zx81kQ02mN55pL77vB13", "code 123456", "l\u043egin", "a\u2028b", "a\rb", "a\x0bb"):
+                     "see https://example.com", "[more](//example.invalid)", "[more](/a)", "[more][a]", "[a]: b", "//example.invalid/a", "/\\example.invalid",
+                     "example.invalid", "www.example.com", "see example.md/a", "a.md.example", "HTTPS:example", "mailto:a", "tel:911", "<a href=x>", "<b", "&#47;",
+                     "&sol;", "%2F%2Fexample", "10.0.0.12", "Zx81kQ02mN55pL77vB13", "code 123456", "l\u043egin", "a\u2028b", "a\rb", "a\x0bb"):
             with self.subTest(text):
                 why = limits.lesson_refusal(dict(good, **{path: self.lesson("+- | what: " + text)}))
                 self.assertIn("may hold something private", why)
                 self.assertNotIn(text, why)
                 for around in (self.lesson(" - | what: " + text, "+" + fine), self.lesson("+" + fine).replace(" @@\n", " @@ what: %s\n" % text)):
                     self.assertIn("may hold something private", limits.lesson_refusal(dict(good, **{path: around})))
-
-    def test_a_closed_lesson_is_left_out_wherever_it_turns_up(self):
-        fine = "- 2026-12-30 | what: a tab jumped | why: a guess | root cause: no test | role: builder"
-        for bad in ("login requires 6 digits", "a.person@example.com", "API_KEY=abc", "a\rrefund"):
-            lesson = fine.replace("a tab jumped", bad)
-            for start in ("", "+", "12:", "metrics/lessons/2026-12-30-605-edge.md:1:", "\x1b[31m"):
-                with self.subTest(bad, start=start):
-                    shown = limits.hide_lessons("\n".join([start + fine, start + lesson, "the login page", ""]))
-                    self.assertNotIn(bad, shown)
-                    self.assertTrue(shown.startswith(start + fine + "\n" + start), shown)
-                    self.assertTrue(shown.endswith("\nthe login page\n"))  # only lessons are left out
-            self.assertNotIn(bad, limits.hide_lessons("%s | why: a guess | root cause: no test" % bad))  # cut output
-            self.assertNotIn(bad, limits.hide_lessons("only words, " + bad, all_of_it=True))
-
-    def test_the_model_never_gets_a_closed_lesson_from_a_file_or_a_command(self):
-        box, path = FakeBox(), "metrics/lessons/2026-12-29-600-edge.md"
-        os.makedirs(os.path.join(box.repo, "metrics/lessons"))
-        fine, bad = "- 2026-12-29 | what: a tab jumped | why: a guess", "- 2026-12-29 | what: ask a.person@example.com | why: a guess"
-        with open(os.path.join(box.repo, path), "w", encoding="utf-8") as fh:
-            fh.write("%s\n%s\nloose words about login\n" % (fine, bad))
-        os.symlink(path, os.path.join(box.repo, "elsewhere.txt"))
-        box.run = lambda command: (0, "%s:%s\n%s:%s\n" % (path, fine, path, bad))
-        work = tool.Review(box, KIMI, 1, 1, ["critic"], 1)
-        for shown in (work.read_file(path, 1, 9), work.read_file("elsewhere.txt", 1, 9), work.run("grep -r what metrics")):
-            self.assertIn("a tab jumped", shown)
-            self.assertIn("a lesson you can't see", shown)
-            self.assertNotIn("a.person", shown)
-            self.assertNotIn("loose words", shown)
 
     def test_a_lesson_that_is_not_a_plain_file_is_refused(self):
         path = "metrics/lessons/2026-12-30-605-edge.md"
@@ -1039,6 +1014,73 @@ class BoxTests(unittest.TestCase):
         diffs = box.changes(versions[1], "HEAD")[0]
         with self.assertRaisesRegex(tool.Stopped, "not a plain text file"):
             tool.check_allowed(diffs, ["Change"], {}, diffs)
+
+    def real_box(self, before, after):
+        """A box made the way a review makes it, from another repo, without the lock around its commands."""
+        source, versions = self.git_box(before, after)
+        box = sandbox.Sandbox.__new__(sandbox.Sandbox)
+        box.dir = tempfile.mkdtemp()
+        self.addCleanup(sandbox.shutil.rmtree, box.dir)
+        box.repo = os.path.join(box.dir, "repo")
+        box._checkout(source.repo, versions[1], versions[0])
+
+        def run(command, *_, **__):
+            done = subprocess.run(["bash", "-c", command], cwd=box.repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            return done.returncode, done.stdout.decode("utf-8", "replace")
+        box.run = run
+        return box, versions
+
+    PRIVATE_WORDS = "zebra.person@example.invalid"
+
+    def test_no_message_can_carry_a_lesson_however_it_is_asked_for(self):
+        fine = "- 2026-12-30 | what: a tab jumped | why: a guess\n"
+        bad = "- 2026-12-30 | what: ask %s about a login | why: a guess\nloose %s\n" % (self.PRIVATE_WORDS, self.PRIVATE_WORDS)
+        old = {"LESSONS.md": bad, "metrics/lessons/2026-12-29-600-edge.md": bad, "metrics/other.json": "{}\n", "app.py": "one\n"}
+        box, versions = self.real_box(old, {"app.py": "two\n", "metrics/lessons/2026-12-30-605-new.md": fine})
+        os.symlink("LESSONS.md", os.path.join(box.repo, "alias.txt"))
+        # Setup runs the change's own scripts, and what they print goes into the first message.
+        setup = box.run("cat LESSONS.md metrics/lessons/*; grep -rhoa zebra . ; echo set up")[1]
+        lesson = "metrics/lessons/2026-12-29-600-edge.md"
+        ways = ["cat LESSONS.md " + lesson, "grep -rn zebra .", "grep -rhoaE 'zebra.{0,9}' .", "cut -c30-60 LESSONS.md", "tail -c 20 " + lesson,
+                "tr '|' '\\n' < LESSONS.md", "base64 LESSONS.md", "cat LESSONS.md > copy.txt; cat copy.txt", "git log -p --all --reflog",
+                "git show review-base:LESSONS.md", "git show HEAD~1:" + lesson, "git diff review-base HEAD", "git show " + versions[0],
+                "git grep zebra $(git rev-list --all)", "git fsck --lost-found; cat .git/lost-found/other/*",
+                "git cat-file --batch-all-objects --batch", "find / -xdev -path '%s*' -name '*edge.md' -exec cat {} +" % box.dir]
+        reads = [call("read_file", path=path, first=1, last=99) for path in ("LESSONS.md", lesson, "alias.txt", "copy.txt", "app.py")]
+        diffs = [call("read_diff", path=path, page=1) for path in box.diffs]
+        model = Model([call("run", command=way) for way in ways], reads, diffs, [verdict("critic")])
+        work = tool.Review(box, KIMI, 1, 1, ["critic"], 1.0, call=model, clock=lambda: 0)
+        work.talk(tool.opening_message({"title": "Change", "body": ""}, [], box, setup, "critic"))
+        self.assertEqual(work.results["critic"]["verdict"], "pass")
+        sent = json.dumps(model.sent)
+        for words in ("example.invalid", "about a login", "loose "):
+            self.assertNotIn(words, sent)
+        for words in ("set up", "a tab jumped", "+two", "-one"):  # the change itself is still shown
+            self.assertIn(words, sent)
+        self.assertEqual(box.run("git show review-base:app.py; cat app.py metrics/other.json; git status --short -uno; git log --format=%P | wc -l"),
+                         (0, "one\ntwo\n{}\n2\n"))
+
+    def test_a_change_to_only_lessons_still_gets_a_box(self):
+        path = "metrics/lessons/2026-12-30-605-new.md"
+        box, _ = self.real_box({"app.py": "one\n"}, {path: "- 2026-12-30 | what: a tab jumped | why: a guess\n"})
+        self.assertEqual(list(box.diffs), [path])
+        self.assertEqual(box.run("ls; git diff review-base HEAD"), (0, "app.py\n"))
+
+    def test_no_box_opens_when_a_lesson_could_be_behind_a_link(self):
+        for place in ("LESSONS.md", "metrics", "metrics/lessons", "metrics/lessons/2026-12-29-600-edge.md"):
+            with self.subTest(place):
+                source, versions = self.git_box({"notes/words.md": "private\n"}, {"app.py": "one\n"})
+                full = os.path.join(source.repo, place)
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                os.symlink(os.path.join(source.repo, "notes"), full)
+                source._git("add", "-A")
+                source._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "link")
+                box = sandbox.Sandbox.__new__(sandbox.Sandbox)
+                box.dir = tempfile.mkdtemp()
+                self.addCleanup(sandbox.shutil.rmtree, box.dir)
+                box.repo = os.path.join(box.dir, "repo")
+                with self.assertRaisesRegex(sandbox.SandboxError, "is a link"):
+                    box._checkout(source.repo, source._git("rev-parse", "HEAD").strip(), versions[1])
 
     def test_characters_a_reader_would_not_see_are_shown(self):
         for code in (0, 0x0d, 0x1b, 0x7f, 0xa0, 0xad, 0x34f, 0x2800, 0x3000, 0x61c, 0x180e, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x3164, 0xfe0f, 0xfeff,

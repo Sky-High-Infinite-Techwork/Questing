@@ -7,7 +7,8 @@ Refusing too much only costs a wait for another checker. There is no option to s
 
 The rule is about what gets checked, not what gets read. While it checks an ordinary change, the model may open any other
 file for context. That is a decision, not a gap: the repo is public, and the tool refuses to run if it stops being public.
-Lessons are the exception. A lesson can quote anything, so hide_lessons leaves out the ones that a change couldn't carry.
+Lessons are the exception. A lesson can quote anything, so sandbox.py keeps every one out of the box. The model sees only
+the lines of a change to them, and only after lesson_refusal has read each one.
 """
 
 import re
@@ -56,17 +57,15 @@ ORDINARY = re.compile(
 
 # A lesson can be about any part of the app, whatever its file is called, so its words are read too.
 LESSON = re.compile(r"LESSONS\.md|metrics/lessons/.+")
-# What looks private in a lesson: an address, a link, a phone number, a set value, a long code, or a character that can hide a word.
-# The name of another lesson file is long too, but fine.
+# What looks private in a lesson: an address, a link in any form, a phone number, a set value, a long code, or a character
+# that can hide a word. A dotted name counts as a link unless it ends like one of our files. The name of another lesson file is long too, but fine.
+OUR_FILES = r"(?:md|py|tsx?|jsx?|mjs|cjs|json|ya?ml|sh|css|html|sql|prisma|png|jpe?g|svg|txt|toml)"
 PRIVATE = re.compile(
-    r"@|://|\+?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}(?!\d)|\d{6}|(?i:key|secret|token|passw(or)?d|pwd|credentials?)[\"'`]?\s*[:=]|"
+    r"@|//|\\|\]\s*[(\[:]|<\S|&#?\w+;|%[0-9A-Fa-f]{2}|(?i:(?<![\w-])[a-z][a-z+.-]*:(?=[a-z/?#])|(?<![a-z])(tel|sms|mailto|data):)|"
+    r"\d+\.\d+\.\d+\.\d+|(?i:(?<![\w.-])(?![\w.-]*\." + OUR_FILES + r"(?![\w/-]|[.?#]\w))[\w.-]*[\w-]\.[a-z][\w-]+)|"
+    r"\+?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}(?!\d)|\d{6}|(?i:key|secret|token|passw(or)?d|pwd|credentials?)[\"'`]?\s*[:=]|"
     r"(?<![\w+/=-])(?!\d{4}-\d\d-\d\d-\d+-[a-z-]+(?![\w+/=-]))(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])[\w+/=-]{20,}|[^\t -~]|"
     r"(?i:\d+ [\w. ]{1,30}\b(street|st|road|rd|lane|ln|avenue|ave|drive|dr|highway|hwy|way|court|ct)\b)")
-
-# One lesson, wherever it turns up: in a file, a search, an old version or a piece of cut output. It starts at its date, or
-# at the start of the line when the date is cut off.
-MARK = r"\|\s*(what|why|root cause|role|again|repeats|guarded)\s*:.*"
-LESSON_LINE = (re.compile(r"\d{4}-\d\d-\d\d\s*" + MARK, re.S), re.compile(r".*" + MARK, re.S))
 
 
 def area_of(text, areas=AREAS):
@@ -105,16 +104,6 @@ def lesson_refusal(diffs):
             if PRIVATE.search(line):  # the line itself is not repeated here
                 return "a line in the change to %s may hold something private, so read it before anyone else does. %s" % (path, WHO)
     return None
-
-
-def hide_lessons(text, all_of_it=False):
-    """The text without the lessons an outside model may not see. all_of_it means every line comes from a lesson file."""
-    lines = text.split("\n")
-    for i, line in enumerate(lines):
-        lesson = re.search(r".*", line, re.S) if all_of_it else LESSON_LINE[0].search(line) or LESSON_LINE[1].search(line)
-        if lesson and (area_of(lesson.group(), AREAS + CODE) or PRIVATE.search(lesson.group())):
-            lines[i] = line[:lesson.start()] + "[a lesson you can't see, because of what it is about. Say so in not_checked if it matters]"
-    return "\n".join(lines)
 
 
 def text_refusal(texts):

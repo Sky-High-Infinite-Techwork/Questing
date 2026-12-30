@@ -30,13 +30,24 @@ def parse(line):
 
 def read(root):
     """(the older lessons, {file name: lesson}, what could not be read)."""
-    with open(os.path.join(root, "LESSONS.md"), encoding="utf-8") as fh:
-        older = [lesson for lesson in map(parse, fh.read().split("\n")) if lesson]
-    files, problems, folder = {}, [], os.path.join(root, "metrics", "lessons")
-    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+    older, files, problems = [], {}, []
+
+    def plain(is_kind, kind, *parts):
+        """True when this is there and is the real thing. A link could show some other file as a lesson."""
+        path = os.path.join(root, *parts)
+        good = os.path.lexists(path) and is_kind(os.lstat(path).st_mode)
+        if not good:
+            problems.append("%s is not a plain %s, so it was not opened" % ("/".join(parts), kind))
+        return good
+
+    if plain(stat.S_ISREG, "file", "LESSONS.md"):
+        with open(os.path.join(root, "LESSONS.md"), encoding="utf-8") as fh:
+            older = [lesson for lesson in map(parse, fh.read().split("\n")) if lesson]
+    folder = os.path.join(root, "metrics", "lessons")
+    opened = plain(stat.S_ISDIR, "folder", "metrics") and plain(stat.S_ISDIR, "folder", "metrics", "lessons")
+    for name in sorted(os.listdir(folder)) if opened else []:
         path = os.path.join(folder, name)
-        if not stat.S_ISREG(os.lstat(path).st_mode):  # a link could show some other file as a lesson
-            problems.append("%s is not a plain file, so it was not opened" % name)
+        if not plain(stat.S_ISREG, "file", "metrics", "lessons", name):
             continue
         with open(path, encoding="utf-8", errors="replace") as fh:
             lines = [line for line in fh.read().split("\n") if line.strip()]

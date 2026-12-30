@@ -124,6 +124,21 @@ class LessonTests(unittest.TestCase):
         for words in ("10-link.md is not a plain file", "11-two.md does not hold one lesson", "no-date.md is not named"):
             self.assertIn(words, err)
 
+    def test_a_link_in_place_of_the_older_lessons_or_a_folder_is_never_followed(self):
+        for place in ("LESSONS.md", "metrics", "metrics/lessons"):
+            for target in ("outside", "gone"):
+                with self.subTest(place, target=target), tempfile.TemporaryDirectory() as outside:
+                    self.setUp()
+                    self.add("2026-12-30-10-a", "a tab jumped")
+                    full, moved = os.path.join(self.root, place), os.path.join(outside, "real")
+                    os.rename(full, moved)
+                    os.symlink(moved if target == "outside" else moved + "-gone", full)
+                    code, _, out, err = self.show()
+                    self.assertEqual(code, 1)
+                    self.assertIn("Fix this: %s is not a plain " % place, err)
+                    self.assertNotIn("a color was wrong" if place == "LESSONS.md" else "a tab jumped", out)
+                    self.assertIn("a tab jumped" if place == "LESSONS.md" else "a color was wrong", out)  # the rest is still shown
+
 
 if __name__ == "__main__":
     unittest.main()

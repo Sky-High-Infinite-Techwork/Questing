@@ -52,7 +52,8 @@ How to work:
 - Run the tests, then try to break the change yourself: write small scripts that hit edge cases and failure paths,
   and follow each changed rule through every other place that applies the same rule.
 - Commands run in a copy of the repo on the exact version under review. There is no internet. `review-base` is the
-  version before the change. You may write scratch files. Ask for several things in one turn when you can.
+  version before the change. There is no older history, and LESSONS.md and metrics/lessons are left out on purpose:
+  read_diff shows any change to them, and a file missing there is not a problem. You may write scratch files. Ask for several things in one turn when you can.
 - Report only problems you confirmed in the code or by running it. Each needs a file, a line, what goes wrong, and
   what must be true to pass. Style opinions and problems that were there before this change are not failures.
 - Fail the role if the change does not do what it says, or breaks something, or leaves a hole it was meant to close.
@@ -210,9 +211,7 @@ class Review:
         if os.path.getsize(full) > 5 << 20:  # commands can write huge files, and this reads outside the box's limits
             return "That file is too big to show. Use run to look at part of it."
         with open(full, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
-        lesson = limits.LESSON.fullmatch(os.path.relpath(full, os.path.realpath(self.box.repo)))
-        lines = limits.hide_lessons(text, all_of_it=bool(lesson)).splitlines()
+            lines = fh.read().splitlines()
         first = max(1, first)
         shown = lines[first - 1:min(last, first + 799)]
         return "\n".join("%d  %s" % (first + i, line[:500] + " [cut]" * (len(line) > 500)) for i, line in enumerate(shown)) or "No lines there."
@@ -220,7 +219,7 @@ class Review:
     def run(self, command):
         code, output = self.box.run(command)
         self.commands.append((command, code))
-        return "exit code %d\n%s" % (code, limits.hide_lessons(output))
+        return "exit code %d\n%s" % (code, output)
 
     def submit(self, role, verdict, summary, not_checked, problems, full_checks="", path="", errors_tried=""):
         """Take a result only when the proof behind it is there."""
