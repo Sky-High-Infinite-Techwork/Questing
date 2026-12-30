@@ -2,12 +2,12 @@
 // `node run-phone-journeys.ts <iphone|android> <device id> <app file> <folder for proof>`.
 // Journeys are tests/journeys/<section>/<number>-<name>.phone.ts. Build the server first.
 import { execFileSync } from "node:child_process";
-import { globSync, mkdirSync, writeFileSync } from "node:fs";
+import { globSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import { basename, join } from "node:path";
 import { inspect, parseArgs } from "node:util";
 
-import { hideCodes, hideCodesIn } from "./hide-codes.ts";
+import { hiddenProof, hideCodes } from "./hide-codes.ts";
 import { createMaestro } from "./maestro.ts";
 import { type PhoneJourney, phoneTools } from "./phone-journey.ts";
 import { failedLine, phones } from "./phones.ts";
@@ -41,8 +41,7 @@ console.info(`Phone journeys on ${kind}:\n${files.map((file) => `- ${file}`).joi
 for (const file of files) {
   console.info(`\n=== ${file}\n${busiest()}`);
   // Each journey gets its own world and a clean app, so their order never matters.
-  const folder = join(proof, file.replaceAll("/", "-"));
-  mkdirSync(folder, { recursive: true });
+  const { folder, save } = hiddenProof(join(proof, file.replaceAll("/", "-")));
   const world = await startWorld();
   const relay = createRelay(world.serverUrl);
   try {
@@ -87,7 +86,7 @@ for (const file of files) {
       // A phone that stopped has no log to give. The journey has already failed by then.
       console.error("The phone gave no log.");
     }
-    hideCodesIn(folder, codes);
+    save(codes);
   }
 }
 // This run can't end while Maestro is open.

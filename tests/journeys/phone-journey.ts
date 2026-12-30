@@ -187,8 +187,9 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
       return { ...ending, leftAt };
     };
     let ending = await start();
-    // Only when no tap was tried, so starting again can't hide a tap that failed.
-    if (ending.neverStarted && phone.isOn()) {
+    // Only when no tap was tried, so starting again can't hide a tap that failed. Taps that found a box left
+    // were tried, whatever Maestro says.
+    if (ending.neverStarted && ending.leftAt.length === 0 && phone.isOn()) {
       console.error(
         "::warning::Maestro didn't find the phone, which is on. Starting it once more.",
       );

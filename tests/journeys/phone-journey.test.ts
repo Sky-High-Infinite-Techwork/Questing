@@ -477,6 +477,18 @@ await test("an iPhone log that breaks says so, and never makes a left box pass",
   await assert.rejects(tapsWith(kill + boxLeft([]), { kind: "iphone" }), appFault);
 });
 
+await test("taps that found a box left are never tried again, even if Maestro says none was tried", async () => {
+  await assert.rejects(
+    tapsWith(
+      `globalThis.tries = (globalThis.tries ?? 0) + 1;
+      if (tries > 1) return;
+      if ((await fetch(env.BOX_LEFT)).status !== 204) return "no answer";
+      return ${notFound};`,
+    ),
+    /failed\. .*is not connected/,
+  );
+});
+
 await test("a watch on the first start that can't begin leaves nothing running", async () => {
   const open = () =>
     process.getActiveResourcesInfo().filter((kind) => /TCPServer|Process/.test(kind)).length;
