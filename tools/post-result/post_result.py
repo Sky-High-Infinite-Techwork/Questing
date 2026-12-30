@@ -1351,11 +1351,17 @@ def read_comments(repo, pr, sha, token, known=None):
 
 def settled(look, known):
     """What look() finds, with nothing slow after its first read. Looking up old reviews can take minutes, and the PR can be
-    paused, pushed to or taken in that time. So whenever a look had to do that, everything is read once more. known: the
-    dict that look() hands to read_comments."""
+    paused, pushed to or taken in that time. So whenever a look had to do that, everything is read once more, a refusal too.
+    So look() must read all that the decision needs, and take nothing that was read before it. known: the dict that look()
+    hands to read_comments."""
     while True:
         before = len(known)
-        found = look()
+        try:
+            found = look()
+        except Refused:
+            if len(known) == before:
+                raise
+            continue
         if len(known) == before:
             return found
 
@@ -1854,9 +1860,18 @@ def first_lease(a, token, mine, builders, risky, into_main, known):
     """The seat whose lease came before this one, comment number mine. None when this one has a place."""
     if not a.no_settle:
         time.sleep(SETTLE_SECONDS)
-    comments, _ = (settled(lambda: read_comments(a.repo, a.pr, a.sha, token, known), known) if into_main
-                   else (list_comments(a.repo, a.pr, token), ()))
-    leases, limit = review_slots(a, comments, builders, risky)
+    before = len(known)
+
+    def look():
+        who, is_risky = builders, risky
+        if len(known) > before:  # the look before this one was slow, so who built it can have changed too
+            check_not_builder(a, token)
+            who = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
+            is_risky = bool(who[3]) and into_main
+        comments = (read_comments(a.repo, a.pr, a.sha, token, known)[0] if into_main
+                    else list_comments(a.repo, a.pr, token))
+        return review_slots(a, comments, who, is_risky)
+    leases, limit = settled(look, known)
     if mine in [l["id"] for l in leases[:limit]]:
         return None
     return leases[0]["seat"] if leases else "another seat"

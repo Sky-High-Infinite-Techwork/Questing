@@ -341,7 +341,7 @@ class LeaseTests(Base):
 
         def built_it(fake):
             fake.body = fake.body.replace("Builder seat: claude-2", "Builder seat: dot").replace(
-                "Builder provider: claude", "Builder provider: gpt")
+                "Builder provider: claude", "Builder provider: gpt").replace("Builder model: sonnet", "Builder model: gpt-6")
 
         def leased(fake):
             fake.comments.append(t.lease_comment(900, "critic", t.HEAD, "dot-2", "gpt"))
@@ -508,7 +508,7 @@ def paused(fake):
 
 def built_it(fake):
     fake.body = fake.body.replace("Builder seat: claude-2", "Builder seat: dot").replace(
-        "Builder provider: claude", "Builder provider: gpt")
+        "Builder provider: claude", "Builder provider: gpt").replace("Builder model: sonnet", "Builder model: gpt-6")
 
 
 def taken(fake):
@@ -605,6 +605,23 @@ class SlowHistoryTests(Base):
             return said
         code, out, _ = self.lease(api)
         self.assertEqual((code, len(self.looks), len(fake.posted)), (1, 1, 1))
+        self.assertNotIn("Lease won", out)
+
+    def test_who_built_it_is_read_again_when_the_last_look_was_slow(self):
+        """The lease is up already then, so the seat is told not to start."""
+        self.git_works()
+        fake = self.github(built_it)
+        old = fake.comments.pop()
+
+        def api(method, path, token, body=None):
+            said = fake(method, path, token, body)
+            if fake.posted and old not in fake.comments:
+                fake.comments.append(old)
+            return said
+        code, out, err = self.lease(api)
+        self.assertEqual((code, len(self.looks), len(fake.posted)), (1, 1, 1))
+        self.assertIn("don't start", err)
+        self.assertIn("Seat dot built PR #24", err)
         self.assertNotIn("Lease won", out)
 
     def test_with_no_change_the_lease_goes_out(self):

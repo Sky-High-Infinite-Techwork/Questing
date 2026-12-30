@@ -29,7 +29,7 @@ If the check could not finish, for example because git is missing or the connect
 
 To keep it to one line, a session first reads everything: the pause, the head, the builder, the ask and the free places. Then it puts a "confused" reaction on the ask. GitHub gives that reaction to one session only. A reaction with no line after 10 minutes was left behind, and the next session takes it over. After the reaction everything is read once more before the line goes out. A dry run writes neither.
 
-Reviews of older commits can take minutes to look up. So that comes first, and then everything is read again until nothing new had to be looked up. A lease, a line, a result and an ask from `wake.py` all go out only on what was read after the slow part. The head and the pause are read last. A pause doesn't stop a result, because work that has begun may end.
+Reviews of older commits can take minutes to look up. So that comes first, and then everything is read again until nothing new had to be looked up. A lease, a line, a result and an ask from `wake.py` all go out only on what was read after the slow part. That is all of it: the builder, the checks and phones, the free places and the newest ask too. A refusal and `wake.py status` go by the same. The head and the pause are read last. A pause doesn't stop a result, because work that has begun may end.
 
 When GitHub's answer to a change is lost, or is a server error, the change may still be there. The script then says that it may have gone through. Look at the PR before you try again. It keeps the reaction in that case, so no other session posts a second line.
 
