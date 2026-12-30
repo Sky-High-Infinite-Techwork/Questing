@@ -104,7 +104,7 @@ Finished result: a new adult can sign up, log in, verify ID, and land on Home.
 - A10. Use the shared list of the kinds of work: onboarding shows it, and the server refuses a kind that is not on it. Blocked by: the shared list of the kinds of work on main and brought into the section branch. Owns: only the kinds-of-work lines in app/screens/accounts/onboarding/work-step.tsx (A4) and in server/src/accounts/onboarding.ts (A1), after A1 and A4 are merged into the section branch and before A8 takes over the screen.
 - A11. Apply the signed-off sign-up changes (S1 and S2), including the distance picker and the next step on Home. Blocked by: the distance contract change for the picker. Owns: only the sign-up changes to the A2, A4 and A5 screens and A9's session and shell files, plus app/ui/distance.tsx and app/ui/arrive.tsx. A11 follows A9 and hands the screens back before A10, A12 and A8.
 - A12. Pick an emergency contact from the phone or type one in. The native package goes in its own PR. Owns: only the picker changes in app/screens/accounts/onboarding/contact-step.tsx and its test, and its own lines in app/package.json, app/app.config.ts and package-lock.json. A12 follows A11 and finishes before A8 takes over the screen.
-- A13. Keep small text readable as the sun or moon passes behind it, show the moon's craters and test that the sky follows the clock in both themes. Owns: app/look/scenery.tsx, app/look/sky-screen.tsx, app/look/sky-text.tsx, and the words over the sky in Home and Welcome. This work is already in the section branch, before A8 takes over the screens.
+- A13. Keep small text readable as the sun or moon passes behind it, show the moon's craters and test that the sky follows the clock in light and dark. Owns: app/look/scenery.tsx, app/look/sky-screen.tsx, app/look/sky-text.tsx, and the words over the sky in Home and Welcome. This work is already in the section branch, before A8 takes over the screens.
 - A16. Server: change the phone number, add and confirm an email, and list and sign out phones. The screens are T1's. A contract and database change first. Needs its own security check. Blocked by: accounts on main, and payments-services part S6 for the email. Owns: server/src/accounts/contact/.
 - A17. Account standing: paused or closed, the one server check that refuses posting, offering, claiming and hiring, the person's side, one appeal, the pages, the red row for Home and Profile, and the shared step at the first tap, which fills the place P2 leaves and which H4 opens. A contract and database change first. Needs its own security check. Pages waiting for sign-off. Blocked by: accounts and shared-base on main. Owns: server/src/accounts/standing/, app/screens/accounts/standing/.
 - A18. Get back in without the old phone number. Needs its own security check. Held: Dec 27 design fixes. Blocked by: A3, A16. Owns: server/src/accounts/recovery/, app/screens/accounts/recovery/.
@@ -150,7 +150,7 @@ Branch: section/map-and-search. Risky: no. Blocked by: posting.
 
 Finished result: a worker can find open quests on the map, in the list, and by search.
 
-- M0. Map tiles: build the area file, host it, and the two map styles, light and dark. Owns: server/maps/.
+- M0. Map tiles: build the area file, host it, and the map style for each theme. Owns: server/maps/.
 - M1. Server: search and map query. Owns: server/src/search/.
 - M2. Map view. Owns: app/screens/map/map/.
 - M3. List view and search. Owns: app/screens/map/list/.
