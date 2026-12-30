@@ -17,27 +17,17 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18200363623/zip" > a.zip
           mkdir a && unzip -q a.zip -d a && cd a
           find . -type f -printf '%s %p\n' | sort -k2 | head -150
-      - name: ARB_RAW
+      - name: SPEECH
         run: |
           cd a/proof
           f=$(find accounts-5* -path '*9-accounts-log-in*' -name device-simulator.log)
-          sed -n '9890,9925p' "$f" | cut -c1-420
-      - name: KBD_ALL
+          sed -n '9150,10190p' "$f" | grep -iE 'axassetsd|MacinTalk|MauiAUSP|audio|mediaserver|haptic|sound|AudioComponent|pkd\[|kbd\[|TextInput|swcd|InputUI' | sed -E 's/2026-12-30 01:08://; s/\+0000  localhost//' | cut -c1-330 | head -130
+      - name: WHO
         run: |
           cd a/proof
-          f=$(find accounts-5* -path '*9-accounts-log-in*' -name device-simulator.log)
-          sed -n '9170,10190p' "$f" | grep -vE 'pkd\[|axassetsd|MacinTalk|MauiAUSP|installd|mobileasset|nsurlsessiond|chronod' | sed -E 's/2026-12-30 01:08://; s/\+0000  localhost//' | cut -c1-230 | head -420
-      - name: COUNT
+          for f in $(find . -name device-simulator.log | sort); do echo "$(grep -c 'MacinTalkAUSP\[' "$f") $(grep -c 'axassetsd\[' "$f") $(grep -m1 'MacinTalkAUSP\[' "$f" | cut -c12-26) $(grep 'MacinTalkAUSP\[' "$f" | tail -1 | cut -c12-26) ${f:2:75}"; done
+      - name: SLOW1
         run: |
           cd a/proof
-          f=$(find accounts-5* -path '*9-accounts-log-in*' -name device-simulator.log)
-          sed -n '9170,10190p' "$f" | awk '{split($4,a,"[");split($2,b,".");print b[1],a[1]}' | sort | uniq -c | sort -k2,2 -k1,1nr | awk '$1>5' | head -80
-      - name: PASS_APP
-        run: |
-          cd a/proof
-          f=$(find smoke-0* -path '*3-accounts-log-in*' -name device-simulator.log)
-          grep -nE 'QuestingTest\[|SpringBoard\[.*(rbiter)|kbd\[' "$f" | grep -E 'adds a string|inserts text|keyEvent type|signalKeyboard|control actions|KeyboardArbiter' | sed -E 's/\+0000  localhost//' | cut -c1-210 | head -150
-      - name: PASS_TIMES
-        run: |
-          cd a/proof
-          for f in $(find . -name device-simulator.log | sort); do grep -E 'QuestingTest\[' "$f" | grep -E 'adds a string|inserts text' | awk -v f="${f:2:60}" '{split($2,t,/[:+]/); s=t[1]*3600+t[2]*60+t[3]; if(/adds a string/){if(!a)a=s} else if(a){printf "%.3f %s %s\n", s-a,$2,f; a=0}}'; done | sort -rn | head -40
+          f=$(find accounts-5* -path '*1-accounts-sign-up*' -name device-simulator.log)
+          awk '$2>="00:58:10.75" && $2<"00:58:12.47"' "$f" | grep -vE 'KeyboardSceneDelegate|KeyboardTracking|refreshPlaceholder|UIPeripheralHost|InputWindowController|runningboard|RunningBoard' | sed -E 's/2026-12-30 00:58://; s/\+0000  localhost//' | cut -c1-230 | head -130
