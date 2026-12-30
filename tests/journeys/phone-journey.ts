@@ -67,7 +67,13 @@ const notConnected = /^.*was requested, but it is not connected.*$/m;
 
 /** Maestro's own words for what went wrong, like: App crashed (SIGABRT). */
 function reasonIn(report: string, said: string): string {
-  if (!existsSync(report)) return notConnected.exec(said)?.[0].trim() ?? "Maestro gave no reason.";
+  if (!existsSync(report)) {
+    // It never got to the taps. Its last line says why, or the one above a list of its own code.
+    const [words = ""] = said.split("The stack trace was:");
+    return (
+      (notConnected.exec(said)?.[0] ?? words).trim().split("\n").at(-1) || "Maestro gave no reason."
+    );
+  }
   const [, reason] = /<failure[^>]*>([^<]*)</.exec(readFileSync(report, "utf8")) ?? [];
   return reason ?? "Maestro gave no reason.";
 }
@@ -176,6 +182,7 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     const askedBefore = relay.seen.length;
     const words = [
       ...["--device", device, "test"],
+      ...(phone.helperPort === undefined ? [] : ["--driver-host-port", String(phone.helperPort)]),
       ...Object.entries({ ...values, APP_ID: appId }).flatMap(([name, value]) => [
         "-e",
         `${name}=${value}`,
