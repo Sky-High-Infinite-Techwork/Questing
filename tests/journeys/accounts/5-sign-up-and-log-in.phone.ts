@@ -64,6 +64,16 @@ export const journey: PhoneJourney = async (phone) => {
   phone.addContacts(join(import.meta.dirname, "maria.vcf"));
   await taps("accounts/emergency-contact.yaml");
   await phone.pictures("emergency-contact");
+  // Maria's contact has a photo. The iPhone's picker saves a copy for the app, which must not stay.
+  const saved = phone.savedByApp();
+  if (saved) {
+    assert.ok(saved.includes("Library/Caches"), "The app's own files weren't found.");
+    assert.deepEqual(
+      saved.filter((path) => path.startsWith("Library/Caches/Contacts")),
+      [],
+      "Something from the picked contact stayed on the phone.",
+    );
+  }
   await taps("accounts/onboarding.yaml", { FIRST_NAME: firstName });
   await phone.pictures("home");
   assert.deepEqual(await robins(), [
