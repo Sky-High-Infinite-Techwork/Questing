@@ -1,0 +1,1 @@
+- 2026-12-30 | what: the map's ready-made styles asked for a font with letters we don't carry | why: the package names a Devanagari font inside its rules for place names | root cause: a package's output was used without listing every file it asks for | role: builder | guarded: map style tests, in the map section
