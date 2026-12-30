@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a script started through a linked folder did nothing and reported success | why: it compared its own address with the one typed, and a link makes them differ | root cause: the usual "was I started directly" test was copied without trying a link. Use Node's own `import.meta.main` | role: builder | guarded: map script tests, in the map section

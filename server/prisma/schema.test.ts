@@ -20,16 +20,23 @@ let db: ReturnType<typeof connectDatabase>;
 
 before(async () => {
   postgres = await PGlite.create();
-  const folders = readdirSync(migrations, { withFileTypes: true }).filter((entry) =>
-    entry.isDirectory(),
-  );
-  for (const { name } of folders.sort((a, b) => a.name.localeCompare(b.name))) {
-    await postgres.exec(readFileSync(new URL(`${name}/migration.sql`, migrations), "utf8"));
-  }
+  for (const name of migrationNames()) await runMigration(postgres, name);
   server = new PGLiteSocketServer({ db: postgres, port: 0, host: "127.0.0.1", maxConnections: 10 });
   await server.start();
   db = connectDatabase(`postgresql://postgres@${server.getServerConn()}/postgres`);
 });
+
+/** Oldest first, the order Prisma runs them in. */
+function migrationNames(): string[] {
+  const folders = readdirSync(migrations, { withFileTypes: true }).filter((entry) =>
+    entry.isDirectory(),
+  );
+  return folders.map(({ name }) => name).sort((a, b) => a.localeCompare(b));
+}
+
+async function runMigration(database: PGlite, name: string) {
+  await database.exec(readFileSync(new URL(`${name}/migration.sql`, migrations), "utf8"));
+}
 
 after(async () => {
   await db.$disconnect();
@@ -75,6 +82,36 @@ test("a new paid quest is open, with its money and times unchanged", async () =>
   assert.equal(saved.status, "open");
   assert.equal(saved.payCents, 4000);
   assert.deepEqual(saved.startsAt, noon);
+});
+
+test("a new quest counts its head start from now", async () => {
+  const { id } = await addQuest();
+  const { createdAt, headStartFrom } = await db.quest.findUniqueOrThrow({ where: { id } });
+  assert.deepEqual(headStartFrom, createdAt);
+});
+
+test("a quest from before the head start column counts from when it was posted", async () => {
+  const older = await PGlite.create();
+  try {
+    const names = migrationNames();
+    const adds = names.findIndex((name) => name.endsWith("_head_start_from"));
+    for (const name of names.slice(0, adds)) await runMigration(older, name);
+    await older.exec(`
+      INSERT INTO "Account" ("id") VALUES ('00000000-0000-4000-8000-000000000001');
+      INSERT INTO "Quest" ("id", "posterId", "postKey", "kind", "title", "jobType", "startsAt",
+        "endsAt", "place", "town", "state", "latitude", "longitude", "hiringMode", "createdAt")
+      VALUES ('00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001',
+        '00000000-0000-4000-8000-000000000003', 'help', 'Rake', 'Yard work', '2027-01-04T19:00Z',
+        '2027-01-04T21:00Z', '1 Main St', 'Afton', 'WY', 42.7, -110.9, 'apply', '2026-12-01T15:00Z');
+    `);
+    for (const name of names.slice(adds)) await runMigration(older, name);
+    const { rows } = await older.query<{ headStartFrom: Date }>(
+      'SELECT "headStartFrom" FROM "Quest"',
+    );
+    assert.deepEqual(rows, [{ headStartFrom: new Date("2026-12-01T15:00:00Z") }]);
+  } finally {
+    await older.close();
+  }
 });
 
 test("many sessions can have no end key, and no two can share one", async () => {

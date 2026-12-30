@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a check that was enough when it was asked for still filled its place after the rules for that pull request changed | why: the tests started from a fixed state and never changed it between runs | root cause: no test for a pull request that changes kind halfway | role: builder

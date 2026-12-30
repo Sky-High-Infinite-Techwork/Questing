@@ -8,6 +8,11 @@ test("a profile change sends only what changed", () => {
   assert.deepEqual(updateProfile.input.parse({ largerText: true }), { largerText: true });
 });
 
+test("a phone that still has Sage saved can save its other changes, and Sage is left out", () => {
+  const sent = { palette: "sage", colorMode: "dark" };
+  assert.deepEqual(updateProfile.input.parse(sent), { colorMode: "dark" });
+});
+
 test("a name cannot be emptied, but a bio can", () => {
   assert.equal(updateProfile.input.safeParse({ firstName: "" }).success, false);
   assert.equal(updateProfile.input.safeParse({ firstName: null }).success, false);

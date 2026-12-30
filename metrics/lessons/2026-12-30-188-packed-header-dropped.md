@@ -1,0 +1,1 @@
+- 2026-12-30 | what: map tiles sent packed could not be read | why: Next removes the header that says an answer is packed | root cause: the header was set in the code and never read back from the running server. Send them unpacked and let the host in front pack them | role: builder | guarded: the map journey, in the map section
