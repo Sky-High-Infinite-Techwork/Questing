@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { firstStartFile } from "./first-start.ts";
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
 import { appId, type Phone } from "./phones.ts";
 import { differsBelow, type Pixels, readPng } from "./pixels.ts";
@@ -70,13 +71,29 @@ const notConnected = /^.*was requested, but it is not connected.*$/m;
 
 /** Maestro's own words for what went wrong, like: App crashed (SIGABRT). */
 function reasonIn(report: string, said: string): string {
-  if (!existsSync(report)) return notConnected.exec(said)?.[0].trim() ?? "Maestro gave no reason.";
+  if (!existsSync(report)) {
+    // It never got to the taps. Its last line says why, or the one above a list of its own code.
+    const [words = ""] = said.split("The stack trace was:");
+    return (
+      (notConnected.exec(said)?.[0] ?? words).trim().split("\n").at(-1) || "Maestro gave no reason."
+    );
+  }
   const [, reason] = /<failure[^>]*>([^<]*)</.exec(readFileSync(report, "utf8")) ?? [];
   return reason ?? "Maestro gave no reason.";
 }
 
 /** Puts the end of Maestro's logs in the run's log, so nobody has to download anything to see them. */
 function printLogs(folder: string): void {
+  const firstStart = join(folder, firstStartFile);
+  if (existsSync(firstStart)) {
+    try {
+      const seen = readFileSync(firstStart, "utf8");
+      console.error(`--- the phone during Maestro's first start\n${seen}`);
+    } catch (error) {
+      // Only a help for reading the log. The taps' own error matters more.
+      console.error(`The recording of the first start can't be read: ${String(error)}`);
+    }
+  }
   for (const file of globSync("**/{report.xml,*.log}", { cwd: folder })) {
     const lines = readFileSync(join(folder, file), "utf8").trimEnd().split("\n");
     console.error(`--- the end of ${file}\n${lines.slice(-60).join("\n")}`);
@@ -169,6 +186,7 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     const askedBefore = relay.seen.length;
     const words = [
       ...["--device", device, "test"],
+      ...(phone.helperPort === undefined ? [] : ["--driver-host-port", String(phone.helperPort)]),
       ...Object.entries({ ...values, APP_ID: appId }).flatMap(([name, value]) => [
         "-e",
         `${name}=${value}`,
@@ -185,15 +203,28 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
         rmSync(join(out, picture));
     };
     const start = async () => {
+      const watching = hasHelper ? undefined : phone.watchFirstStart?.(out);
+      /** The recording can hold a code too, so codes are hidden after it. If it breaks, they still are. */
+      const finish = async (isGood: boolean) => {
+        try {
+          if (watching === undefined) return;
+          console.info(await watching.stop());
+          if (!isGood) await watching.addPhoneLog();
+        } catch (error) {
+          console.error(`The recording of the first start broke: ${String(error)}`);
+        } finally {
+          hideOwnCodes();
+        }
+      };
       // Ends at once with an error when Maestro can't start or takes too long.
       const ending = await runMaestro(words, (line) => hideCodes(line, codes())).catch(
-        (cause: unknown) => {
-          hideOwnCodes();
+        async (cause: unknown) => {
+          await finish(false);
           printLogs(out);
           throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
         },
       );
-      hideOwnCodes();
+      await finish(ending.status === 0);
       return ending;
     };
     let { status, said } = await start();

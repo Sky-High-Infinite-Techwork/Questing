@@ -1,33 +1,24 @@
-import type { Palette } from "@questing/shared/choices";
-
 import type { ShownMode } from "../theme/colors";
 import { rgb } from "./color";
 import { paint, type Weather } from "./paint";
 import { LOOKS_IN_A_YEAR, seasonOf } from "./seasons";
 
-const themes: [Palette, ShownMode][] = [
-  ["harbor", "light"],
-  ["harbor", "dark"],
-  ["sage", "light"],
-  ["sage", "dark"],
-];
+const modes: ShownMode[] = ["light", "dark"];
 const weathers: Weather[] = ["clear", "cloudy", "rain", "snow"];
 
 function scene({
   look = 12,
   sunHeight = 50,
   weather = "clear",
-  palette = "harbor",
   colorMode = "light",
 }: {
   look?: number;
   sunHeight?: number;
   weather?: Weather;
-  palette?: Palette;
   colorMode?: ShownMode;
 } = {}) {
   const sky = { sunHeight, isAfternoon: false };
-  return paint({ season: seasonOf(look), sky, weather, palette, colorMode });
+  return paint({ season: seasonOf(look), sky, weather, colorMode });
 }
 
 function luminance(hex: string): number {
@@ -38,21 +29,16 @@ function luminance(hex: string): number {
   return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
 }
 
-test.each(themes)(
-  "white words stay readable on the top of the %s %s sky, at any hour",
-  (...theme) => {
-    const [palette, colorMode] = theme;
-    for (const weather of weathers) {
-      for (let sunHeight = -70; sunHeight <= 71; sunHeight += 1) {
-        const [top] = scene({ palette, colorMode, weather, sunHeight }).sky;
-        expect(1.05 / (luminance(top) + 0.05)).toBeGreaterThanOrEqual(4.5);
-      }
+test.each(modes)("white words stay readable on the top of the %s sky, at any hour", (colorMode) => {
+  for (const weather of weathers) {
+    for (let sunHeight = -70; sunHeight <= 71; sunHeight += 1) {
+      const [top] = scene({ colorMode, weather, sunHeight }).sky;
+      expect(1.05 / (luminance(top) + 0.05)).toBeGreaterThanOrEqual(4.5);
     }
-  },
-);
+  }
+});
 
-test.each(themes)("every color is whole in every look, hour and weather in %s %s", (...theme) => {
-  const [palette, colorMode] = theme;
+test.each(modes)("every color is whole in every look, hour and weather in %s", (colorMode) => {
   for (let look = 0; look < LOOKS_IN_A_YEAR; look += 1) {
     for (const weather of weathers) {
       for (const sunHeight of [-40, -5, 1, 60]) {
@@ -60,7 +46,6 @@ test.each(themes)("every color is whole in every look, hour and weather in %s %s
           look,
           sunHeight,
           weather,
-          palette,
           colorMode,
         });
         const colors = [
@@ -111,7 +96,6 @@ test("in June the peaks are still under snow and the slopes below are bare", () 
       season: { ...seasonOf(11), snowLine },
       sky: { sunHeight: 50, isAfternoon: false },
       weather: "clear",
-      palette: "harbor",
       colorMode: "light",
     }).ranges[1].sunny;
   const [june, allSnow, noSnow] = [seasonOf(11).snowLine, 0, 20_000].map(highRange);
@@ -120,9 +104,9 @@ test("in June the peaks are still under snow and the slopes below are bare", () 
   expect(luminance(allSnow?.at(-1) ?? "")).toBeGreaterThan(luminance(noSnow?.at(-1) ?? "") + 0.1);
 });
 
-test.each(themes)("a covered %s %s sky is grayer than a clear one", (palette, colorMode) => {
+test.each(modes)("a covered %s sky is grayer than a clear one", (colorMode) => {
   const colorfulness = (weather: Weather) => {
-    const channels = rgb(scene({ weather, palette, colorMode }).sky[0]);
+    const channels = rgb(scene({ weather, colorMode }).sky[0]);
     return Math.max(...channels) - Math.min(...channels);
   };
   expect(colorfulness("rain")).toBeLessThan(colorfulness("clear"));
