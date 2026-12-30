@@ -17,7 +17,7 @@ Plans and decisions live in the private repo SkyyPlayz/Questing-Ops: 06-plans/bu
 - Each part owns its own files, so parallel sessions do not edit the same files.
 - When one part owns a folder and another part owns a folder inside it, the part with the most exact path owns it, and the outer part leaves it alone. For example, A1 owns server/src/accounts/ but not server/src/accounts/id/ (A3), background/ (A6) or end-key/ (A7), and S5 owns server/deploy/ but not server/deploy/test/ (E12) or server/deploy/demo/ (A20).
 - Section 0, Foundation, merges first and alone. Nothing else starts before it is on main.
-- Risky: yes means the part touches login, payments, the database or workflows.
+- Risky: yes means the part touches login, permissions, safety, payments, the database, the shared contract, workflows, the tools, or the rule and skill files.
 - "Held: Dec 27 design fixes" means the part is not built until the hold at the top of the whole app plan is taken off. The plan was revised and passed its check on Dec 29, 2026, but the hold stays until Nix has checked two last fixes in the design. The list of what is held is there too. Some parts it names have no mark here, so check it before you mark any part ready or claim it.
 - "Waiting for sign-off" means only the groundwork is built until the exact pages are signed off.
 - The parts inside each section are a draft. The builder may change them when writing the detailed plan, as long as the files each part owns stay separate.
