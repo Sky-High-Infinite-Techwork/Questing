@@ -61,7 +61,7 @@ for (const file of files) {
     console.error(
       phone.isOn()
         ? hide(`::error::${file} failed on ${kind}. ${error instanceof Error ? error.message : ""}`)
-        : `::error::The simulated ${kind} stopped by itself during ${file}. That is most likely the machine, not the app.`,
+        : `::error::The simulated ${kind} stopped by itself during ${file}. That doesn't say why. See "Fix the cause, not the symptom" in START-HERE.md.`,
     );
     console.error(hide(inspect(error)));
     try {
