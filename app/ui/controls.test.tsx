@@ -33,7 +33,7 @@ const styleOf = (name: string) =>
 
 test("a button that is missing something looks dim and still answers a tap", async () => {
   await show(<Button label="Post it" onPress={onPress} isReady={false} />);
-  expect(styleOf("Post it")).toMatchObject({ backgroundColor: themeColors.harbor.light.disabled });
+  expect(styleOf("Post it")).toMatchObject({ backgroundColor: themeColors.light.disabled });
   await fireEvent.press(screen.getByRole("button", { name: "Post it" }));
   expect(onPress).toHaveBeenCalledTimes(1);
 });
@@ -110,9 +110,9 @@ test("a field shows that a person is typing in it, and still tells the screen", 
   const edge = () =>
     screen.getByText("Title").parent?.props.style as { borderColor: string } | undefined;
   await fireEvent(screen.getByLabelText("Title"), "focus", {});
-  expect(StyleSheet.flatten(edge())?.borderColor).toBe(themeColors.harbor.light.accent);
+  expect(StyleSheet.flatten(edge())?.borderColor).toBe(themeColors.light.accent);
   await fireEvent(screen.getByLabelText("Title"), "blur", {});
-  expect(StyleSheet.flatten(edge())?.borderColor).toBe(themeColors.harbor.light.line);
+  expect(StyleSheet.flatten(edge())?.borderColor).toBe(themeColors.light.line);
   expect([onFocus, onBlur].map((heard) => heard.mock.calls.length)).toEqual([1, 1]);
   await act(async () => Promise.resolve());
 });

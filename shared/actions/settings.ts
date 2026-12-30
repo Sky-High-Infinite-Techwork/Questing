@@ -2,7 +2,7 @@
 import { z } from "zod";
 
 import { defineAction } from "../action.ts";
-import { checkStatus, colorMode, exportKind, palette } from "../choices.ts";
+import { checkStatus, colorMode, exportKind } from "../choices.ts";
 import { cents, emergencyContact, endKey, id, travelRadius, words } from "../fields.ts";
 
 /** Send only what changed. Null clears a field that can be empty. */
@@ -19,7 +19,6 @@ export const updateProfile = defineAction({
       postsQuests: z.boolean(),
       jobTypes: z.array(words(60)).max(50),
       emergencyContact: emergencyContact.nullable(),
-      palette,
       colorMode,
       largerText: z.boolean(),
       notifyNearby: z.boolean(),
