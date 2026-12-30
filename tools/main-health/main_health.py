@@ -67,6 +67,7 @@ KEEP = {"PATH", "HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_
 # a development package, because npm can leave out either kind and still count it. The root uses a fixed version of it,
 # because npm never leaves a workspace's packages out when the root has none.
 KNOWN_BAD = {"name": "known-bad", "version": "1.0.0", "workspaces": ["app"], "dependencies": {"minimist": "1.2.8"}}
+KNOWN_BAD_AT = {"minimist": ["app/node_modules/minimist"]}  # Not the root's copy: that proves nothing about workspaces.
 KNOWN_BAD_LOCK = {"name": "known-bad", "version": "1.0.0", "lockfileVersion": 3, "requires": True, "packages": {
     "": KNOWN_BAD, "app": {"name": "known-bad-app", "version": "1.0.0", "devDependencies": {"minimist": "0.0.8"}},
     "node_modules/known-bad-app": {"resolved": "app", "link": True},
@@ -218,7 +219,8 @@ def run_audit():
         state, line = audit_result(*control, KNOWN_BAD_LOCK["packages"])
         if state == NOT_RUN:
             return state, line
-        if named_problems(read_json(control[0]), KNOWN_BAD_LOCK["packages"])[0] != {"minimist": "critical"}:
+        named = read_json(control[0])["vulnerabilities"]
+        if {name: item["nodes"] for name, item in named.items()} != KNOWN_BAD_AT or named["minimist"]["severity"] != "critical":
             return NOT_RUN, "npm audit missed a known problem, so it cannot be trusted."
         return audit_result(*ask_npm(*ours), packages)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):

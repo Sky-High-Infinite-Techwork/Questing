@@ -45,9 +45,12 @@ def audit(critical=0, high=0, moderate=0, low=0, info=0, packages=IN_LOCK, named
                        "metadata": {"vulnerabilities": counts, "dependencies": {"total": packages}}})
 
 
-def control(severity="critical", name="minimist", **changes):
-    """npm's answer about the package with the known problem."""
-    return audit(**dict({severity: 1, "named": {name: severity}, "packages": 4}, **changes))
+def control(severity="critical", name="minimist", at=("app/node_modules/minimist",), **changes):
+    """npm's answer about the package with the known problem, in the workspace that uses it."""
+    answer = json.loads(audit(**dict({severity: 1, "named": {name: severity}, "packages": 4}, **changes)))
+    for item in answer["vulnerabilities"].values():
+        item["nodes"] = list(at)
+    return json.dumps(answer)
 
 
 def read(text, status=None):
@@ -384,7 +387,7 @@ class AuditTests(unittest.TestCase):
         two = {"minimist": "critical", "other": "critical"}
         lying = json.loads(control())
         lying["vulnerabilities"]["minimist"]["name"] = "other"
-        for first in (json.dumps(lying), control(node="other"), audit(), audit(packages=4),
+        for first in (json.dumps(lying), control(at=["node_modules/other"]), audit(), audit(packages=4),
                       audit(high=1, packages=4), audit(critical=1, packages=4),
                       control(name="other"), control(severity="high"), control(severity="low"),
                       control(critical=2, named=two), control(packages=2), control(high=1), control(low=1),
@@ -394,6 +397,21 @@ class AuditTests(unittest.TestCase):
             (state, _), asked = self.ask(first, audit())
             self.assertEqual((state, len(asked)), (mh.NOT_RUN, 1), first)
         self.assertEqual(self.ask(control(), "{}")[0][0], mh.NOT_RUN)
+
+    def test_the_known_problem_must_be_found_in_the_workspace(self):
+        """The root has a fixed copy of the same package, so its name alone doesn't show npm looked at the workspace."""
+        packages = mh.KNOWN_BAD_LOCK["packages"]
+        at, root = "app/node_modules/minimist", "node_modules/minimist"
+        self.assertEqual([path for path, item in packages.items() if item.get("version") == "0.0.8"], [at])
+        self.assertEqual(self.ask(control(at=[at]), audit())[0][0], mh.OK)
+        for where in ([root], [root, at], [at, root], [at, at], [], ["app"], ["node_modules/known-bad-app"], [at + "/"],
+                      ["app/node_modules/x/node_modules/minimist"]):
+            (state, _), asked = self.ask(control(at=where), audit())
+            self.assertEqual((state, len(asked)), (mh.NOT_RUN, 1), where)
+        extra = json.loads(control(low=1, named={"minimist": "critical", "known-bad-app": "low"}))
+        extra["vulnerabilities"]["known-bad-app"]["nodes"] = ["app"]  # Really there, but it has no known problem.
+        (state, _), asked = self.ask(json.dumps(extra), audit())
+        self.assertEqual((state, len(asked)), (mh.NOT_RUN, 1))
 
     def test_every_npm_setting_the_answer_depends_on_is_set_here(self):
         for command, files, _, _ in self.ask(control(), audit())[1]:
