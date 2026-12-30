@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import Svg, { Path } from "react-native-svg";
 
 import { useLink } from "../../store/screens/message";
 import { Logo } from "../../theme/logo";
@@ -8,7 +9,6 @@ import { Text } from "../../theme/text";
 import { useTheme } from "../../theme/theme";
 import { useAnnounce } from "../../ui/announce";
 import { Button } from "../../ui/button";
-import { Icon } from "../home/icons";
 
 type OutageProps = ({ at: "down" } | { at: "planned"; endsAt: string }) & {
   /** Probe availability only. The outbox alone owns pending sends. */
@@ -124,7 +124,17 @@ function Help({ onSafety }: Pick<OutageProps, "onSafety">) {
           onPress={onSafety}
           style={[styles.help, { backgroundColor: colors.surface, borderColor: colors.line }]}
         >
-          <Icon name="shield" color={colors.ink} size={18} />
+          <Svg width={18} height={18} viewBox="0 0 24 24" accessible={false}>
+            <Path
+              d="M12.7 1.9c-.4-.2-.9-.2-1.4 0L4.6 4.4c-.8.3-1.3 1-1.3 1.8v5.6c0 5 3.8 8.7 8.1 10.4.4.1.8.1 1.2 0 4.3-1.7 8.1-5.4 8.1-10.4V6.2c0-.8-.5-1.5-1.3-1.8z"
+              fill={colors.ink}
+              opacity={0.42}
+            />
+            <Path
+              d="M12 1.7c-.2 0-.5.1-.7.2L4.6 4.4c-.8.3-1.3 1-1.3 1.8v5.6c0 5 3.8 8.7 8.1 10.4.2.1.4.1.6.1z"
+              fill={colors.ink}
+            />
+          </Svg>
           <Text kind="button" weight="bold">
             Safety
           </Text>
