@@ -26,7 +26,7 @@ When you think the work is done, run this before you call the PR ready. Full ste
 1. Rerun the same checks the merge or merge queue will run, on your own machine, on the exact commit.
 2. Reread your own diff against the part's finished result and acceptance list. Confirm it is really done.
 3. Do a quick bug hunt on edge cases, error paths and the common AI mistakes list in QUALITY.md.
-   If you changed a tool or a workflow, also try to break it the way a checker will. List everything it reads from outside: GitHub answers, files, settings and command output. For each one, try it missing, empty, the wrong type, with extra text, and changed between the read and the write. Then run the tool twice, and stop it halfway. Anything it can't read must stop the action, never count as fine. Add a test for each case that matters.
+   If you changed a tool or a workflow, also try to break it the way a checker will. List everything it reads from outside: GitHub answers, files, settings and command output. For each one, try it missing, empty, the wrong type, with extra text, and changed between the read and the write. Then run it twice, and stop it halfway. Use made-up answers and a scratch folder for all of this, never the live service. When an action needs something the tool can't read, the action must stop. When the tool can do without it, it says it couldn't read it, or follows its written fallback. Either way, never report that a check passed when it couldn't be read. Add a test for each case that matters, and keep the tests that are there.
 4. Mark the PR ready only when all of it is clean. Record the proof in the PR: the full commit SHA, the commands and results, and what you found and fixed.
 
 ## Build habits

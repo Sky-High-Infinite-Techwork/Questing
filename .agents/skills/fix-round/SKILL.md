@@ -18,7 +18,7 @@ Every must-fix finding is fixed in one push, or after three rounds the fix has p
    Fix the kind of mistake, not only the example the checker gave:
    - Name the kind in one plain line, like "a missing value is read as fine".
    - Before you change code, list every place in the changed files, and in the code they call, where that kind can happen. Search for it. Don't go from memory.
-   - Fix every place on the list that needs it, in one shared spot if you can. Test each place, not only the one from the example.
+   - Fix every place on the list that needs it, in one shared spot if you can. Test each place you fix, not only the one from the example.
    - Put the list in the PR: each place, and either "fixed" or why it is safe.
    If a review finds the same kind again, the list was too short. Before you fix that finding, reread each changed file from top to bottom and write the list again. Don't patch only the new example.
    If a failed GitHub Actions check is the finding, follow [ci-failure-triage](../ci-failure-triage/SKILL.md) first, so a broken runner is not "fixed" in the code.
