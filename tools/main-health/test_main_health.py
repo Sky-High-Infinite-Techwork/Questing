@@ -47,7 +47,7 @@ def audit(critical=0, high=0, moderate=0, low=0, info=0, packages=IN_LOCK, named
 
 def control(severity="critical", name="minimist", **changes):
     """npm's answer about the package with the known problem."""
-    return audit(**dict({severity: 1, "named": {name: severity}, "packages": 1}, **changes))
+    return audit(**dict({severity: 1, "named": {name: severity}, "packages": 4}, **changes))
 
 
 def read(text, status=None):
@@ -344,17 +344,23 @@ class AuditTests(unittest.TestCase):
 
     def test_npm_missing_or_stuck_could_not_run(self):
         for trouble in (FileNotFoundError(), subprocess.TimeoutExpired("npm", 300)):
-            with mock.patch.object(mh.subprocess, "run", side_effect=trouble):
-                self.assertEqual(mh.run_audit()[0], mh.NOT_RUN)
+            for answers in ((trouble,), (control(), trouble)):
+                (state, _), asked = self.ask(*answers)
+                self.assertEqual((state, len(asked)), (mh.NOT_RUN, len(answers)), trouble)
 
     def ask(self, *answers, ours=LOCK, ends=(None, None)):
         """Run the audit with npm printing these texts and ending like this. Gives the result and what it got."""
         asked = []
 
-        def npm(command, cwd, **_):
-            with open(os.path.join(cwd, "package-lock.json"), encoding="utf-8") as file:
-                asked.append((command, os.listdir(cwd), json.load(file)))
+        def npm(command, cwd, env, **_):
+            files = {}
+            for name in os.listdir(cwd):
+                with open(os.path.join(cwd, name), encoding="utf-8") as file:
+                    files[os.path.join(cwd, name)] = file.read()
+            asked.append((command, files, json.loads(files[os.path.join(cwd, "package-lock.json")]), env))
             text, end = answers[len(asked) - 1], ends[len(asked) - 1]
+            if isinstance(text, Exception):
+                raise text
             return mock.Mock(stdout=text, returncode=ended(text) if end is None else end)
 
         home = os.getcwd()
@@ -378,8 +384,8 @@ class AuditTests(unittest.TestCase):
         two = {"minimist": "critical", "other": "critical"}
         lying = json.loads(control())
         lying["vulnerabilities"]["minimist"]["name"] = "other"
-        for first in (json.dumps(lying), control(node="other"), audit(), audit(packages=1),
-                      audit(high=1, packages=1), audit(critical=1, packages=1),
+        for first in (json.dumps(lying), control(node="other"), audit(), audit(packages=4),
+                      audit(high=1, packages=4), audit(critical=1, packages=4),
                       control(name="other"), control(severity="high"), control(severity="low"),
                       control(critical=2, named=two), control(packages=2), control(high=1), control(low=1),
                       control(info=1), control(high=1, named={"minimist": "critical", "other": "high"}),
@@ -390,11 +396,43 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(self.ask(control(), "{}")[0][0], mh.NOT_RUN)
 
     def test_every_npm_setting_the_answer_depends_on_is_set_here(self):
-        for command, files, _ in self.ask(control(), audit())[1]:
-            self.assertLessEqual({"--offline=false", "--audit=true", "--registry=https://registry.npmjs.org/",
-                                  "--include=dev", "--include=optional", "--include=peer",
-                                  "--audit-level=info"}, set(command))
-            self.assertEqual(sorted(files), ["package-lock.json", "package.json"])  # No .npmrc from the repo.
+        for command, files, _, _ in self.ask(control(), audit())[1]:
+            self.assertEqual(command[:2], ["npm", "audit"])
+            self.assertLessEqual({"--package-lock-only", "--json", "--offline=false", "--audit=true",
+                                  "--registry=https://registry.npmjs.org/", "--include=dev", "--include=optional",
+                                  "--include=peer", "--audit-level=info"}, set(command))
+            # No .npmrc from the repo.
+            self.assertEqual(sorted(os.path.basename(path) for path in files),
+                             ["global-settings", "package-lock.json", "package.json", "user-settings"])
+
+    def test_npm_gets_no_setting_from_outside(self):
+        """workspaces=false made npm leave out what only a workspace uses, and still count it."""
+        needed = {"PATH": "/bin", "HOME": "/home/x", "https_proxy": "http://p", "HTTPS_PROXY": "http://p",
+                  "HTTP_PROXY": "http://p", "NO_PROXY": "localhost", "NODE_EXTRA_CA_CERTS": "/ca.crt",
+                  "SSL_CERT_FILE": "/ca.crt", "SSL_CERT_DIR": "/certs"}
+        hostile = {"npm_config_workspaces": "false", "NPM_CONFIG_WORKSPACES": "false", "Npm_Config_Offline": "true",
+                   "npm_config_userconfig": "/rc", "NPM_CONFIG_GLOBALCONFIG": "/rc", "NODE_ENV": "production",
+                   "NODE_OPTIONS": "--require=/x.js", "PREFIX": "/x", "GH_TOKEN": "t"}
+        with mock.patch.dict(os.environ, dict(needed, **hostile), clear=True):
+            asked = self.ask(control(), audit())[1]
+        self.assertEqual(len(asked), 2)
+        for command, files, _, env in asked:
+            self.assertEqual(env, needed)
+            theirs = [option.partition("=")[2] for name in ("--userconfig=", "--globalconfig=") for option in command
+                      if option.startswith(name)]
+            self.assertEqual(len(set(theirs)), 2)  # npm refuses one file for both.
+            self.assertEqual([files[path] for path in theirs], ["", ""])
+
+    def test_only_a_workspace_uses_the_known_problem(self):
+        packages = mh.KNOWN_BAD_LOCK["packages"]
+        self.assertEqual(mh.KNOWN_BAD["workspaces"], ["app"])
+        self.assertEqual(packages["app"]["devDependencies"], {"minimist": "0.0.8"})
+        bad = packages["app/node_modules/minimist"]
+        self.assertEqual((bad["version"], bad["dev"]), ("0.0.8", True))
+        # With nothing under the root, npm ignores workspaces=false, and the known problem would prove nothing about it.
+        self.assertEqual(mh.KNOWN_BAD["dependencies"], {"minimist": packages["node_modules/minimist"]["version"]})
+        self.assertNotEqual(mh.KNOWN_BAD["dependencies"], {"minimist": "0.0.8"})
+        mh.check_npm_can_look_up(packages)  # It holds to our own rules, so it is a fair test of the real lockfile.
 
 
 class LicenseTests(unittest.TestCase):
@@ -450,6 +488,10 @@ class LicenseTests(unittest.TestCase):
         for address in ("-extra/-/elkjs-1.0.0.tgz", "/elkjs-1.0.0.tgz", "/-/elkjs-1.0.1.tgz", "/-/other-1.0.0.tgz",
                         "/-/elkjs-1.0.0.tgz?x", "/-/../../other/-/elkjs-1.0.0.tgz"):
             self.assertEqual(self.state(path, "EPL-2.0", "elkjs", resolved=start + address)[0], mh.RED, address)
+        for host in ("https://example.test/", "http://registry.npmjs.org/", "https://registry.npmjs.org.example.test/",
+                     "https://example.test/https://registry.npmjs.org/"):
+            self.assertEqual(self.state(path, "EPL-2.0", "elkjs", resolved=host + "elkjs/-/elkjs-1.0.0.tgz")[0], mh.RED,
+                             host)
         for version in ("1.0.0/../../../other/-/other-1.0.0", "1.0.0\n", "", None, 1):
             address = "%s/-/elkjs-%s.tgz" % (start, version)
             self.assertEqual(self.state(path, "EPL-2.0", "elkjs", resolved=address, version=version)[0], mh.RED,
@@ -563,7 +605,7 @@ class FinishTests(unittest.TestCase):
 
 
     def test_text_from_outside_cannot_give_the_job_log_a_command(self):
-        bad = "GPL\n::error::x\r\x1b[31m\u2028##[group]x"
+        bad = "GPL\n::error::x\r\x1b[31m\u2028##[group]%0Ax"
         for result in (mh.license_result(lock(evil=bad)),
                        read(json.dumps({"error": {"code": bad}}))):
             out = io.StringIO()
@@ -572,6 +614,7 @@ class FinishTests(unittest.TestCase):
             self.assertIn("GPL?::error::x??", out.getvalue())
             self.assertEqual(len(out.getvalue().splitlines()), 1)
             self.assertNotIn("##[", out.getvalue())
+            self.assertNotIn("%", out.getvalue())  # GitHub reads %0A as a new line.
 
 
 class ReportTests(unittest.TestCase):

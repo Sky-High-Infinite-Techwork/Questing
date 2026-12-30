@@ -56,14 +56,23 @@ REVIEWED = {
 }
 REGISTRY = "https://registry.npmjs.org/"
 # npm can be told to stay offline, skip the audit, leave packages out or ask another registry, and it then still
-# prints a clean report. So every setting the answer depends on is set here. These win over any other npm setting.
+# prints a clean report. So the settings the answer depends on are set here, and npm gets no others: ask_npm() gives it
+# an empty settings file in place of each of its own, and only the KEEP part of our environment.
 AUDIT = ["npm", "audit", "--package-lock-only", "--json", "--offline=false", "--audit=true", "--registry=" + REGISTRY,
          "--include=dev", "--include=optional", "--include=peer", "--audit-level=info"]
-# A package with a known critical problem, as a development package. npm must find it before we trust a clean answer.
-KNOWN_BAD = {"name": "known-bad", "version": "1.0.0", "devDependencies": {"minimist": "0.0.8"}}
+SETTINGS = {"--userconfig": "user-settings", "--globalconfig": "global-settings"}  # npm refuses one file for both.
+# What npm needs to start and to reach the registry. No npm_config_ name, because each of those is a setting.
+KEEP = {"PATH", "HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+# A package with a known critical problem. npm must find it before we trust a clean answer. Only a workspace uses it, as
+# a development package, because npm can leave out either kind and still count it. The root uses a fixed version of it,
+# because npm never leaves a workspace's packages out when the root has none.
+KNOWN_BAD = {"name": "known-bad", "version": "1.0.0", "workspaces": ["app"], "dependencies": {"minimist": "1.2.8"}}
 KNOWN_BAD_LOCK = {"name": "known-bad", "version": "1.0.0", "lockfileVersion": 3, "requires": True, "packages": {
-    "": KNOWN_BAD, "node_modules/minimist": {"version": "0.0.8", "dev": True,
-                                             "resolved": REGISTRY + "minimist/-/minimist-0.0.8.tgz"}}}
+    "": KNOWN_BAD, "app": {"name": "known-bad-app", "version": "1.0.0", "devDependencies": {"minimist": "0.0.8"}},
+    "node_modules/known-bad-app": {"resolved": "app", "link": True},
+    "node_modules/minimist": {"version": "1.2.8", "resolved": REGISTRY + "minimist/-/minimist-1.2.8.tgz"},
+    "app/node_modules/minimist": {"version": "0.0.8", "dev": True,
+                                  "resolved": REGISTRY + "minimist/-/minimist-0.0.8.tgz"}}}
 LEVELS = ("critical", "high", "moderate", "low", "info")  # How bad npm can say a problem is.
 # A name npm can have in its registry. Only after a scope may it start with "_" or "-", and two names are never a package.
 NAME = re.compile(r"(@[0-9A-Za-z_~-][0-9A-Za-z._~-]*/[0-9A-Za-z_~-]|[0-9A-Za-z~])[0-9A-Za-z._~-]*")
@@ -188,12 +197,14 @@ def audit_result(text, status, packages):
 
 
 def ask_npm(package, lock):
-    """What npm audit prints for these two files and how it ends, from a folder with no settings file."""
+    """What npm audit prints for these two files and how it ends, with no settings but ours."""
     with tempfile.TemporaryDirectory() as folder:
-        for name, text in (("package.json", package), ("package-lock.json", lock)):
+        for name, text in [("package.json", package), ("package-lock.json", lock)] + [(n, "") for n in SETTINGS.values()]:
             with open(os.path.join(folder, name), "w", encoding="utf-8") as file:
                 file.write(text)
-        done = subprocess.run(AUDIT, cwd=folder, capture_output=True, text=True, timeout=120)
+        command = AUDIT + ["%s=%s" % (option, os.path.join(folder, name)) for option, name in SETTINGS.items()]
+        env = {name: value for name, value in os.environ.items() if name.upper() in KEEP}
+        done = subprocess.run(command, cwd=folder, env=env, capture_output=True, text=True, timeout=120)
     return done.stdout, done.returncode
 
 
