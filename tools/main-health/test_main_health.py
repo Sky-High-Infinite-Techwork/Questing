@@ -86,18 +86,49 @@ class AuditTests(unittest.TestCase):
 class LicenseTests(unittest.TestCase):
     def test_allowed_and_dual_licenses(self):
         for text in ("MIT", "MPL-2.0", "(MIT OR GPL-2.0)", "GPL-2.0 OR MIT", "MIT and ISC"):
-            self.assertTrue(mh.license_ok("x", text), text)
+            self.assertTrue(mh.license_ok(text), text)
 
     def test_licenses_that_need_a_decision(self):
         for text in ("GPL-3.0", "AGPL-3.0", "LGPL-3.0-or-later", "MIT AND GPL-2.0", "MIT OR ISC AND GPL-2.0",
                      "SEE LICENSE IN x", "", None, {"type": "MIT"}):
-            self.assertFalse(mh.license_ok("x", text), text)
+            self.assertFalse(mh.license_ok(text), text)
 
-    def test_a_reviewed_package_is_fine_only_with_the_license_that_was_reviewed(self):
-        name = "@img/sharp-libvips-linux-x64"
-        self.assertTrue(mh.license_ok(name, "LGPL-3.0-or-later"))
-        self.assertFalse(mh.license_ok(name, "GPL-3.0"))
-        self.assertFalse(mh.license_ok("elkjs-extra", "EPL-2.0"))
+    def state(self, path, license, tarball, **more):
+        address = "https://registry.npmjs.org/%s/-/x-1.0.0.tgz" % tarball
+        item = {"version": "1.0.0", "license": license, "resolved": address}
+        return mh.license_result(json.dumps({"packages": {path: dict(item, **more)}}))
+
+    def test_every_reviewed_package_is_fine_only_with_the_license_that_was_reviewed(self):
+        for name, text in mh.REVIEWED.items():
+            self.assertEqual(self.state("node_modules/" + name, text, name)[0], mh.OK, name)
+            for other in ("GPL-3.0", text + " AND GPL-3.0", text + " OR GPL-3.0"):
+                self.assertEqual(self.state("node_modules/" + name, other, name)[0], mh.RED, (name, other))
+
+    def test_a_name_that_only_looks_like_a_reviewed_one_is_red(self):
+        for name, text in (("@img/sharp-libvips-newplatform", "LGPL-3.0-or-later"),
+                           ("@img/sharp-win32-newplatform", "LGPL-3.0-or-later"),
+                           ("@img/sharp-win32-newplatform", "Apache-2.0 AND LGPL-3.0-or-later"),
+                           ("elkjs-extra", "EPL-2.0"), ("@other/elkjs", "EPL-2.0")):
+            self.assertEqual(self.state("node_modules/" + name, text, name)[0], mh.RED, name)
+
+    def test_another_package_in_a_reviewed_folder_is_red_and_named_for_real(self):
+        for path in ("node_modules/elkjs", "node_modules/a/node_modules/elkjs"):
+            state, line = self.state(path, "EPL-2.0", "unreviewed-tool", name="unreviewed-tool")
+            self.assertEqual(state, mh.RED, path)
+            self.assertIn("unreviewed-tool 1.0.0 (EPL-2.0)", line)
+
+    def test_a_reviewed_package_in_another_folder_is_still_itself(self):
+        for path in ("node_modules/layout", "node_modules/a/node_modules/layout"):
+            self.assertEqual(self.state(path, "EPL-2.0", "elkjs", name="elkjs")[0], mh.OK, path)
+
+    def test_an_unclear_identity_never_gets_an_exception(self):
+        path = "node_modules/elkjs"
+        for name in (None, "", 5, ["elkjs"], {"a": 1}):
+            self.assertEqual(self.state(path, "EPL-2.0", "elkjs", name=name)[0], mh.RED, name)
+        self.assertEqual(self.state(path, "EPL-2.0", "unreviewed-tool")[0], mh.RED)
+        self.assertEqual(self.state(path, "EPL-2.0", "unreviewed-tool", name="elkjs")[0], mh.RED)
+        for address in (None, "", "git+ssh://git@github.com/x/elkjs.git", "https://example.test/elkjs/-/x.tgz"):
+            self.assertEqual(self.state(path, "EPL-2.0", "elkjs", resolved=address)[0], mh.RED, address)
 
     def test_red_names_each_package_and_its_license(self):
         state, line = mh.license_result(lock(good="MIT", bad="GPL-3.0", none=None))
@@ -106,8 +137,7 @@ class LicenseTests(unittest.TestCase):
         self.assertNotIn("good", line)
 
     def test_a_nested_package_is_read_by_its_own_name(self):
-        text = json.dumps({"packages": {"node_modules/a/node_modules/elkjs": {"version": "1", "license": "EPL-2.0"}}})
-        self.assertEqual(mh.license_result(text)[0], mh.OK)
+        self.assertEqual(self.state("node_modules/a/node_modules/elkjs", "EPL-2.0", "elkjs")[0], mh.OK)
 
     def test_a_lockfile_that_cannot_be_read_is_never_ok(self):
         for text in ("", "[]", "{}", '{"packages": []}', '{"packages": {"": {}}}'):

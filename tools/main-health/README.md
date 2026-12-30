@@ -6,7 +6,7 @@ It runs three checks:
 
 - Tests: the same full checks the merge queue runs, on main.
 - npm audit: red on any known high or critical problem. It prints counts only, because the log is public.
-- License check: red on any license that is not allowed in [dependency-check](../../.agents/skills/dependency-check/SKILL.md) and not in the `REVIEWED` list in `main_health.py`. Add a package there only after its license was looked at.
+- License check: red on any license that is not allowed in [dependency-check](../../.agents/skills/dependency-check/SKILL.md) and not in the `REVIEWED` list in `main_health.py`. Each line there is one exact package and license, and it counts only when the package's real name and download address match. Add a package only after its license was looked at.
 
 If a check fails or could not run, it opens one issue called "Main health" that names each one and links the run. While that issue is open, later runs update it. When everything is green, it closes the issue. It only touches an issue it made itself.
 

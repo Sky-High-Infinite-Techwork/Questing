@@ -29,16 +29,31 @@ BOT = "github-actions[bot]"
 ALLOWED = {"MIT", "ISC", "BSD", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "0BSD", "CC0-1.0", "Unlicense",
            "BlueOak-1.0.0", "MPL-2.0"}
 # Packages whose license is not on the list above, but was looked at and accepted for how we use it.
-# The review is in Questing-Ops, 08-legal/drafts/OSS-LICENSE-VERDICT.md. A new license on one of these is red again.
-REVIEWED = (
-    (r"@img/sharp-libvips-[a-z0-9-]+", {"LGPL-3.0-or-later"}),  # Server only, never in the phone app.
-    (r"@img/sharp-(win32-[a-z0-9]+|wasm32)", {"LGPL-3.0-or-later"}),  # The same library, for other machines.
-    (r"@expo-google-fonts/national-park", {"OFL-1.1"}),  # The app's font.
-    (r"caniuse-lite", {"CC-BY-4.0"}),  # Build tool data.
-    (r"elkjs", {"EPL-2.0"}),  # Part of a developer tool.
-    (r"argparse", {"Python-2.0"}),  # Build tool.
-    (r"@csstools/color-helpers", {"MIT-0"}),  # Test tool.
-)
+# The review is in Questing-Ops, 08-legal/drafts/OSS-LICENSE-VERDICT.md. Each line is one exact package with the exact
+# license text that was reviewed. No patterns: a new name or a new license text is red until someone reviews it.
+LIBVIPS = "@img/sharp-libvips-"  # Image library. Server only, never in the phone app.
+REVIEWED = {
+    LIBVIPS + "darwin-arm64": "LGPL-3.0-or-later",
+    LIBVIPS + "darwin-x64": "LGPL-3.0-or-later",
+    LIBVIPS + "linux-arm": "LGPL-3.0-or-later",
+    LIBVIPS + "linux-arm64": "LGPL-3.0-or-later",
+    LIBVIPS + "linux-ppc64": "LGPL-3.0-or-later",
+    LIBVIPS + "linux-riscv64": "LGPL-3.0-or-later",
+    LIBVIPS + "linux-s390x": "LGPL-3.0-or-later",
+    LIBVIPS + "linux-x64": "LGPL-3.0-or-later",
+    LIBVIPS + "linuxmusl-arm64": "LGPL-3.0-or-later",
+    LIBVIPS + "linuxmusl-x64": "LGPL-3.0-or-later",
+    # The same library, built into the package for other machines.
+    "@img/sharp-win32-arm64": "Apache-2.0 AND LGPL-3.0-or-later",
+    "@img/sharp-win32-ia32": "Apache-2.0 AND LGPL-3.0-or-later",
+    "@img/sharp-win32-x64": "Apache-2.0 AND LGPL-3.0-or-later",
+    "@img/sharp-wasm32": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
+    "@expo-google-fonts/national-park": "MIT AND OFL-1.1",  # The app's font.
+    "caniuse-lite": "CC-BY-4.0",  # Build tool data.
+    "elkjs": "EPL-2.0",  # Part of a developer tool.
+    "argparse": "Python-2.0",  # Build tool.
+    "@csstools/color-helpers": "MIT-0",  # Test tool.
+}
 
 
 def audit_result(text):
@@ -68,14 +83,10 @@ def run_audit():
     return audit_result(done.stdout)
 
 
-def license_ok(name, text):
+def license_ok(text):
     """True when the license is allowed. "A OR B" needs one allowed part, "A AND B" needs all of them."""
     if not isinstance(text, str):
         return False
-    accepted = set(ALLOWED)
-    for pattern, extra in REVIEWED:
-        if re.fullmatch(pattern, name):
-            accepted |= extra
     text = text.strip()
     if text.startswith("(") and text.endswith(")"):
         text = text[1:-1]
@@ -83,7 +94,18 @@ def license_ok(name, text):
     both = re.split(r"\s+and\s+", text, flags=re.I)
     if len(either) > 1 and len(both) > 1:
         return False  # A mix of the two needs a person to read it.
-    return any(part in accepted for part in either) if len(either) > 1 else all(part in accepted for part in both)
+    return any(part in ALLOWED for part in either) if len(either) > 1 else all(part in ALLOWED for part in both)
+
+
+def package_name(path, item):
+    """The real name. npm writes "name" when a package is installed in a folder with another name (an alias)."""
+    return item["name"] if "name" in item else path.rpartition("node_modules/")[2]
+
+
+def reviewed(name, item):
+    """True for a package on the REVIEWED list that is really that package: its download address must say so too."""
+    return (isinstance(name, str) and name in REVIEWED and item.get("license") == REVIEWED[name]
+            and str(item.get("resolved")).startswith("https://registry.npmjs.org/%s/-/" % name))
 
 
 def license_result(text):
@@ -91,14 +113,14 @@ def license_result(text):
     try:
         packages = json.loads(text)["packages"].items()
         # Our own packages sit outside node_modules, or are links to there.
-        others = [(path.rpartition("node_modules/")[2], item) for path, item in packages
+        others = [(package_name(path, item), item) for path, item in packages
                   if "node_modules/" in path and not item.get("link")]
     except (ValueError, KeyError, TypeError, AttributeError):
         return NOT_RUN, "package-lock.json could not be read."
     if not others:
         return NOT_RUN, "package-lock.json lists no packages."
     bad = sorted({"%s %s (%s)" % (name, item.get("version"), item.get("license") or "no license")
-                  for name, item in others if not license_ok(name, item.get("license"))})
+                  for name, item in others if not license_ok(item.get("license")) and not reviewed(name, item)})
     if bad:
         return RED, "Licenses that need a decision: %s." % ", ".join(bad)
     return OK, "%d packages checked. Every license is allowed." % len(others)
