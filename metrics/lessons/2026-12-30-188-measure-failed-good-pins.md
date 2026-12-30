@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a test counted 936 good pins as off their dots | why: with the map zoomed out, each row of pins covered the dots of the row above, and the test could not see them | root cause: the measure was never tried on pins known to be right. Try a new measure on a known good case first | role: builder

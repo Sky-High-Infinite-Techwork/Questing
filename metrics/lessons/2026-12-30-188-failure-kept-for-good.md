@@ -1,0 +1,1 @@
+- 2026-12-30 | what: one failed read of the map file made every later request fail until a restart | why: the map package's own cache keeps a failed answer like a good one | root cause: only a first failure was thought of, not what happens after storage comes back | role: builder | guarded: map route tests, in the map section

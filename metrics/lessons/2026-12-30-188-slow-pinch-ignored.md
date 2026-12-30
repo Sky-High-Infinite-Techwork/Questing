@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a two-finger zoom in a test did nothing on Android | why: Android ignores fingers that spread too slowly | root cause: the test's gesture was timed for the iPhone. Check that a test gesture really moves something before trusting a "nothing moved" result | role: builder
