@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a stored answer with an empty field was read as "no" | why: only the names in it were checked, not each field type | root cause: the broken-data test tried a few shapes instead of every field with every wrong type | role: builder
