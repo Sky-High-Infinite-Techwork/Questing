@@ -1,8 +1,6 @@
 import { type Colors, themeColors } from "./colors";
 
-const themes = Object.entries(themeColors).flatMap(([palette, modes]) =>
-  Object.entries(modes).map(([mode, colors]) => ({ name: `${palette} ${mode}`, colors })),
-);
+const modes = Object.entries(themeColors).map(([mode, colors]) => ({ mode, colors }));
 
 /** The WCAG contrast ratio of two solid colors, from 1 to 21. */
 function contrast(one: string, other: string): number {
@@ -41,7 +39,7 @@ const readableOn: [text: keyof Colors, behind: (keyof Colors)[]][] = [
   ["dockIcon", ["dock"]],
 ];
 
-describe.each(themes)("$name", ({ colors }) => {
+describe.each(modes)("$mode", ({ colors }) => {
   test.each(readableOn)("%s text is readable on %j", (text, behind) => {
     const tooFaint = behind.filter(
       (name) => contrast(colors[text] ?? "", colors[name] ?? "") < 4.5,
