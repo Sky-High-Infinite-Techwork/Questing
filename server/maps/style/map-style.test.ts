@@ -15,6 +15,15 @@ const ask = async (address: string) => {
   return createMapAnswers({ folder: tiny }, server)(new Request(address), path);
 };
 
+/** How light a "#RRGGBB" color is, the way WCAG counts it. */
+function lightness(color: string): number {
+  const [red = 0, green = 0, blue = 0] = [1, 3, 5].map((at) => {
+    const part = parseInt(color.slice(at, at + 2), 16) / 255;
+    return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
 /** Every piece of text in part of a style. */
 function textsIn(part: unknown): string[] {
   if (typeof part === "string") return [part];
@@ -63,6 +72,20 @@ for (const look of looks) {
     assert.ok(signs.includes("generic_shield-"));
     const wanted = signs.flatMap((sign) => [1, 2, 3, 4, 5].map((n) => `${sign}${String(n)}char`));
     for (const icon of ["arrow", "capital", "townspot", ...wanted]) assert.ok(icon in icons, icon);
+  });
+
+  test(`names on the ${look} map are easy to read`, () => {
+    const { land, mountainsAndWoods, smallNames, waterNames } = mapColors[look];
+    // Water names have an edge in the land's color, so that is what they are read against.
+    for (const [name, behind] of [
+      [smallNames, land],
+      [smallNames, mountainsAndWoods],
+      [waterNames, land],
+    ] as const) {
+      const [darker = 0, lighter = 0] = [lightness(name), lightness(behind)].sort((a, b) => a - b);
+      const contrast = (lighter + 0.05) / (darker + 0.05);
+      assert.ok(contrast >= 4.5, `${name} on ${behind} is ${contrast.toFixed(2)} to 1`);
+    }
   });
 
   test(`the ${look} style has only our colors`, () => {

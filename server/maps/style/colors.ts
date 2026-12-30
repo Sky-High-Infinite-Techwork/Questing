@@ -26,7 +26,8 @@ export const mapColors: Readonly<Record<MapLook, MapColors>> = {
     roadEdges: "#B8C6D8",
     dirtTracks: "rgba(11,31,58,0.30)",
     thinLines: "rgba(11,31,58,0.07)",
-    smallNames: "#6B7A90",
+    // The design's #6B7A90 is only 3.8 to 1 on the land. This is the same color, dark enough to read.
+    smallNames: "#56647A",
   },
   dark: {
     land: "#0B1626",
