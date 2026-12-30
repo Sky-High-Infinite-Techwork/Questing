@@ -217,7 +217,7 @@ Branch: section/profile-and-portfolio. Risky: yes (database, for R4). Blocked by
 
 Finished result: a profile shows the public score, the job types graph, and proven work.
 
-- R1. Profile screens, yours and someone else's, built with empty places that regulars, confirm-pay-rate, safety-sos, accounts (A17's paused or closed row) and disputes-and-admin (Report on a review) fill. Owns: app/screens/profile/.
+- R1. Profile screens, yours and someone else's, built with empty places that regulars, confirm-pay-rate, safety-sos, accounts (A17's paused or closed row) and disputes-and-admin (Report on a photo) fill. Owns: app/screens/profile/.
 - R2. Public score and job types graph. Owns: server/src/profile/score/, app/screens/profile/graph/.
 - R3. Proven work, portfolio and export. Owns: server/src/profile/portfolio/.
 - R4. Profile photo, server and sheet: take, choose, use and remove, with initials when there is none. The photo uses D5's check, through its pretend version until D5 is in. A contract and database change first. Risky: yes (database). Pages waiting for sign-off. Blocked by: accounts and shared-base on main. Owns: server/src/profile/photo/, app/screens/profile/photo/. R1 owns the rest of app/screens/profile/.
@@ -249,7 +249,7 @@ Branch: section/disputes-and-admin. Risky: yes (payments, database). Blocked by:
 
 Finished result: a refused fix or a report can open a dispute. An admin decides within 3 days.
 
-- D1. Server: report, dispute, evidence, appeal. These are always accepted, and D5's check reads them after. Also takes a report about a review, and sends the proof for a chargeback. Owns: server/src/disputes/.
+- D1. Server: report, dispute, evidence, appeal. These are always accepted, and D5's check reads them after. Also sends the proof for a chargeback. Owns: server/src/disputes/.
 - D2. Server: admin decide, ask for evidence, strikes. Also pausing and closing an account with a reason, and deciding its one appeal, by a different admin. Also takes the case H7 opens when the first worker's work arrives after a hand-off was approved. Owns: server/src/admin/.
 - D3. Screens: report, dispute, appeal. Evidence D5's check has flagged is shown behind a warning. Owns: app/screens/disputes/.
 - D4. Screens: admin cases and admin case, with D5's list of things to look at, which a release with posting needs. Also pausing and closing an account, reading the person's side, and deciding the appeal. Owns: app/screens/admin/.
