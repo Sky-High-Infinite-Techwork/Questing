@@ -31,7 +31,7 @@ Cost: Claude, GPT and Grok checks use subscription limits. There is no per-check
 6. The security skill did not name payments safety, rate limits, or private data in logs.
 7. Nothing checks main after a merge, except the phone build. Full checks do not run on a push to main.
 8. Nothing re-checks the rules that must never break on a schedule.
-9. Risky detection by file path does not list ID check or safety files by name. It does list shared code, login, payments, the database and workflows. A PR marked "Risky: yes" is still risky.
+9. Risky detection by file path did not list ID check or safety files by name. Fixed since, in issue #269. The gate now also counts sign-in, ID check, permission, safety and money files, the tools, and the rule and skill files. It also counts a job labelled `risky`, whatever the PR says. The list is `RISKY_PATHS` in `tools/post-result/post_result.py`.
 
 ## Changes in this PR
 
