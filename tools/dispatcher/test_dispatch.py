@@ -324,7 +324,7 @@ class FakeGitHub:
         if "/events?" in path:
             return self.events.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if "/files?" in path:
-            return [{"filename": name} for name in self.files] if self.files is not None else {}
+            return [{"filename": name, "status": "modified"} for name in self.files] if self.files is not None else {}
         if "/pulls/" in path and path.rsplit("/", 1)[-1].isdigit():
             pull = next((p for p in self.pulls if p["number"] == int(path.rsplit("/", 1)[-1])), {})
             head = dict(pull.get("head") or {"sha": HEAD})
@@ -336,7 +336,7 @@ class FakeGitHub:
             return self.comments.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if path.endswith("/issues/389"):
             return {"number": 389, "body": "", "labels": [{"name": n} for n in self.job_labels],
-                    "state": "open"}
+                    "state": "open", "state_reason": None}
         if "/issues/" in path and path.rsplit("/", 1)[-1].isdigit():
             number = int(path.rsplit("/", 1)[-1])
             return next(item for item in self.issues if item["number"] == number)
@@ -1511,6 +1511,77 @@ class MainTests(unittest.TestCase):
                     self.assertEqual(sending, [29] if where == "list" else [28, 29])
                 else:  # another reader of the same pull request doesn't use this piece
                     self.assertIn(29, wrote)
+
+    def test_a_job_with_a_piece_missing_or_odd_gets_no_ask_for_its_pull_request(self):
+        """28 and 29 are for the same job, and only the reads for 28 are odd. The job says who built it and if it is risky."""
+        self.two_asks()
+        gone = object()
+        claim = [{"name": n} for n in self.fake.job_labels]
+        fine = [("labels", claim + more) for more in ([], [{"name": "risky"}], ["risky"], [{"name": "orch:duet"}], ["orch:duet"])]
+        fine += [("labels", self.fake.job_labels), ("state_reason", "reopened"), ("body", None), ("parent_issue_url", None)]
+        odd_names = ("risky ", " risky", "risky\n", "risky\u200b", "orch:duet ", "", " ", None, 0, True)
+        odd = [("labels", claim + [as_item(n)]) for n in odd_names for as_item in (lambda n: n, lambda n: {"name": n})]
+        odd += [("labels", bad) for bad in (gone, None, {}, "risky", claim + [{}], claim + [["risky"]])]
+        odd += [(key, bad) for key in ("state", "state_reason", "body", "number") for bad in (gone, 0, "Open ", ["x"])
+                if (key, bad) != ("body", "Open ")] + [("parent_issue_url", "words"), ("pull_request", None)]
+        real_send = dispatch.wake.do_send
+        for key, value, step in [(k, v, "gate") for k, v in fine + odd] + [(k, v, "send") for k, v in fine[:1] + odd]:
+            with self.subTest(key=key, value="missing" if value is gone else value, step=step):
+                handled, sending = [None], []
+
+                def send(args, token):
+                    sending.append(args.pr)
+                    return real_send(args, token)
+
+                def change(path, answer):
+                    if path.endswith(("/pulls/28", "/pulls/29")):
+                        handled[0] = path[-2:]
+                    if path.endswith("/issues/389") and handled[0] == "28" and (step == "gate" or sending[-1:] == [28]):
+                        if value is gone:
+                            del answer[key]
+                        else:
+                            answer[key] = value
+                    return answer
+
+                with mock.patch.object(dispatch.wake, "do_send", send):
+                    wrote, said = self.run_with(change)
+                self.assertEqual(wrote, {28, 29} if (key, value) in fine else {29}, said)
+
+    def test_a_label_of_the_job_counts_in_either_form(self):
+        self.two_asks()
+        self.fake.pulls[0]["body"] = self.fake.pulls[0]["body"].replace("Risky: yes", "Risky: no")
+        for name, risky, seats in (("risky", True, {"grok"}), ("orch:duet", False, {"grok", "duet"})):
+            for item in (name, {"name": name}):
+                with self.subTest(item=item):
+                    real = self.fake.answer
+
+                    def answer(method, path, body):
+                        got = real(method, path, body)
+                        return dict(got, labels=got["labels"] + [item]) if path.endswith("/issues/389") else got
+                    with mock.patch.object(self.fake, "answer", answer):
+                        who = dispatch.gate_answer(dispatch.pr.DEFAULT_REPO, 28, "t")
+                    self.assertEqual((who[3], set(who[0])), (risky, seats))
+
+    def test_changed_files_that_cannot_be_read_count_as_risky(self):
+        """A risky file, or a moved one that was risky before, must not look like an ordinary one."""
+        self.two_asks()
+        self.fake.pulls[0]["body"] = self.fake.pulls[0]["body"].replace("Risky: yes", "Risky: no")
+        self.fake.files = ["docs/a.md"]
+        fine = {"filename": "docs/a.md", "status": "modified"}
+        moved = {"filename": "docs/a.md", "status": "renamed", "previous_filename": "docs/b.md"}
+        cases = [(fine, True), (moved, True)]
+        cases += [(dict(fine, filename=bad), False) for bad in (None, "", " ", 0, ["supabase/a.sql"])]
+        cases += [(dict(fine, status=bad), False) for bad in (None, 0, "renamed ", "")]
+        cases += [(dict(moved, previous_filename=bad), False) for bad in (None, "", 0)]
+        cases += [({k: v for k, v in moved.items() if k != key}, False) for key in moved]
+        for item, good in cases:
+            with self.subTest(item=item):
+                real = self.fake.answer
+
+                def answer(method, path, body):
+                    return [item] if "/files" in path else real(method, path, body)
+                with mock.patch.object(self.fake, "answer", answer):
+                    self.assertEqual(dispatch.gate_answer(dispatch.pr.DEFAULT_REPO, 28, "t")[3], not good)
 
     def test_a_number_that_cannot_be_used_never_reaches_the_log(self):
         """In the list of pull requests, and in the list of claimed jobs. The next one is handled as always."""

@@ -38,8 +38,23 @@ def words(value):
 
 
 def label(value):
-    """GitHub trims a label's name, so one with a space around it is odd, and would not be found by its name."""
-    return words(value) and value == value.strip()
+    """GitHub trims a label's name, so one with a space around it is odd, and would not be found by its name. The same
+    goes for one with a character that can't be seen."""
+    return words(value) and value == value.strip() and value.isprintable()
+
+
+def label_item(value):
+    """GitHub documents an issue's label as an object with a name, or as only the name."""
+    return label(value) or has({"name": label})(value)
+
+
+def reason(value):
+    """Why an issue has its state, like reopened. GitHub adds kinds, but never in another shape."""
+    return isinstance(value, str) and bool(re.fullmatch(r"[a-z]+(?:_[a-z]+)*", value))
+
+
+def issue_url(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"\S+/issues/[1-9]\d*", value))
 
 
 def base64_text(value):
@@ -92,6 +107,11 @@ def has(fields):
     return lambda value: not problem(value, fields)
 
 
+def problem_if_there(item, fields):
+    """The same as problem(), for fields that GitHub leaves out when they don't apply."""
+    return problem(item, {key: check for key, check in fields.items() if key in item})
+
+
 def list_of(fields, least=0):
     return lambda value: isinstance(value, list) and len(value) >= least and all(not problem(i, fields) for i in value)
 
@@ -109,6 +129,16 @@ CLAIM = {"author_association": association, "body": text}
 COMMENT = dict(CLAIM, id=number, created_at=time)
 FILE = {"content": base64_text}
 CHECK_RUN = {"name": words, "status": words, "conclusion": or_null(text)}
+# A job that a pull request links or names, read alone. It says who built the work and if it is risky.
+JOB = {"number": number, "state": state, "state_reason": or_null(reason), "body": or_null(text),
+       "labels": lambda value: isinstance(value, list) and all(label_item(item) for item in value)}
+# GitHub leaves both of these out of most issues: the first unless it is a pull request, the second unless it is a part.
+JOB_MAY_HAVE = {"pull_request": lambda value: isinstance(value, dict), "parent_issue_url": or_null(issue_url)}
+SUB_ISSUE = {"number": number, "state": state, "state_reason": or_null(reason),
+             "repository_url": lambda value: isinstance(value, str) and bool(re.fullmatch(r"\S+/repos/[^/\s]+/[^/\s]+", value))}
+LINKED = {"number": number, "repository": has({"nameWithOwner": full_name})}
+CHANGED_FILE = {"filename": words, "status": reason}
+MOVED_FILE = {"previous_filename": words}
 ISSUE = {"number": number, "state": state, "labels": LABELS, "created_at": time, "updated_at": time}
 # One pull request, read alone.
 PULL = {"number": number, "state": state, "draft": yes_or_no, "merged": yes_or_no, "merged_at": or_null(time),

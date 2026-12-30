@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wake  # noqa: E402
+from test_post_result import whole_job  # noqa: E402
 
 HEAD = "a" * 40
 
@@ -90,7 +91,7 @@ class Board:
         if "/issues/5/comments" in path:
             return self.claims
         if path.endswith("/issues/5"):
-            return {"number": 5, "body": "", "labels": []}
+            return whole_job(5)
         if "/pulls?state=closed&base=%s&" % self.pull["head"]["ref"].replace("/", "%2F") in path:
             return self.parts
         if "/pulls?state=closed&base=" in path:
@@ -758,7 +759,7 @@ class SendTests(unittest.TestCase):
         class Two(Board):
             def __call__(self, method, path, token, body=None):
                 if path.endswith("/issues/7"):
-                    return {"number": 7, "body": "", "labels": []}
+                    return whole_job(7)
                 if "/issues/7/comments" in path:
                     return claim if "page=1" in path else []
                 return super().__call__(method, path, token, body)
@@ -774,7 +775,7 @@ class SendTests(unittest.TestCase):
         class Nested(Board):
             def __call__(self, method, path, token, body=None):
                 if re.search("/issues/[789]$", path):
-                    return {"number": int(path[-1]), "body": "", "labels": [], "state": "closed", "closed_at": ago(9000)}
+                    return dict(whole_job(int(path[-1])), state="closed", closed_at=ago(9000))
                 if "/issues/7/sub_issues" in path:
                     return [dict(sub, number=9, **middle)]
                 if "/issues/9/sub_issues" in path:

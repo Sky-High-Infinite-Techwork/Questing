@@ -139,7 +139,8 @@ class FakeGitHub:
             return [{"number": n} for n in self.paused_issues]
         if method == "GET" and "/files" in path:
             # A moved file is written as (new place, old place).
-            files = [{"filename": f} if isinstance(f, str) else {"filename": f[0], "previous_filename": f[1]} for f in self.files]
+            files = [{"filename": f, "status": "modified"} if isinstance(f, str) else
+                     {"filename": f[0], "status": "renamed", "previous_filename": f[1]} for f in self.files]
             return files if "page=1" in path else []
         if method == "GET" and "/compare/" in path:
             return {"merge_base_commit": {"sha": getattr(self, "merge_base", "b" * 40)}}
@@ -184,9 +185,9 @@ class FakeGitHub:
         if method == "GET" and "/issues/" in path and "/comments" not in path:
             num = int(path.rsplit("/", 1)[1])
             if num in self.issues:
-                return dict({"number": num}, **self.issues[num])
+                return dict(whole_job(num), **self.issues[num])
             if num == 1 and 12 not in self.issues:
-                return {"number": 1, "body": self.body, "labels": [], "author_association": "OWNER"}
+                return dict(whole_job(1), body=self.body, author_association="OWNER")
             raise pr.Refused("404")
         if method == "GET" and "/comments" in path:
             num = int(path.split("/issues/")[1].split("/")[0])
@@ -206,6 +207,11 @@ class FakeGitHub:
             return c
         raise AssertionError("unexpected call %s %s" % (method, path))
 
+
+
+def whole_job(number):
+    """One issue, with every piece of GitHub's answer that the tool reads."""
+    return {"number": number, "state": "open", "state_reason": None, "body": None, "labels": []}
 
 
 def graphql_response(closing=(), timeline=()):
@@ -1148,7 +1154,7 @@ class Tests(unittest.TestCase):
     def test_unreadable_issue_labels_or_body_refuse(self):
         for bad in ({"labels": "orch:duet", "body": None}, {"labels": [{"noname": 1}], "body": ""},
                     {"labels": [], "body": ["x"]}):
-            issue = dict({"number": 12}, **bad)
+            issue = dict(whole_job(12), **bad)
 
             class Bad(FakeGitHub):
                 def __call__(self, method, path, token, body=None):
@@ -1160,6 +1166,78 @@ class Tests(unittest.TestCase):
             self.assertEqual(code, 1, repr(bad))
             self.assertIn("Retry later", err, repr(bad))
             self.assertEqual(fake.posted, [], repr(bad))
+
+    def test_an_odd_piece_of_a_linked_job_refuses(self):
+        """Any of these can hide who built it, that it is risky, or that its work is already here."""
+        gone = object()
+        cases = [("labels", [item]) for name in ("orch:duet ", " risky", "", " ", "risky\u200b", None, 3)
+                 for item in (name, {"name": name})]
+        cases += [(key, odd) for key in ("state", "state_reason", "body", "number") for odd in (gone, 0, ["x"])]
+        cases += [("state", None), ("state", "Closed"), ("state_reason", "reopened "), ("parent_issue_url", 0),
+                  ("parent_issue_url", "https://api.github.com/repos/a/b/issues/12 ")]
+
+        class Odd(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                answer = super().__call__(method, path, token, body)
+                if method == "GET" and path.endswith("/issues/12"):
+                    if value is gone:
+                        del answer[key]
+                    else:
+                        answer[key] = value
+                return answer
+        for key, value in cases + [("labels", ["feature", {"name": "risky"}])]:
+            with self.subTest(key=key, value="missing" if value is gone else value):
+                fake = Odd(body="Fixes #12\nBuilder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
+                           issues={12: {"labels": []}}, issue_comments={12: [{"id": 1, "author_association": "OWNER",
+                               "body": "Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6"}]})
+                code, out, err = run(fake, *L("critic", "duet", "claude"))
+                if (key, value) in cases:
+                    self.assertEqual((code, fake.posted), (1, []), out)
+                    self.assertIn("Retry later", err)
+                else:
+                    self.assertEqual(code, 0, err)
+
+    def test_an_odd_job_link_refuses(self):
+        """A link that can't be read may be the job that names the builder."""
+        good = {"number": 12, "repository": {"nameWithOwner": pr.DEFAULT_REPO}}
+        bad = [dict(good, number=n) for n in (True, 0, "12", None)]
+        bad += [dict(good, repository={"nameWithOwner": n}) for n in (pr.DEFAULT_REPO + " ", " " + pr.DEFAULT_REPO, "words", "", None)]
+        for item in bad + [good]:
+            for graphql in (True, False):
+                with self.subTest(item=item, graphql=graphql):
+                    answer = graphql_response()
+                    answer["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"] = [item]
+                    fake = ExplicitGraphQL(answer if graphql else None, body=BODY, issues={12: {"labels": []}})
+                    if not graphql:
+                        fake.links = pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
+                        fake.timeline = [{"event": "cross-referenced", "source": {"issue": {
+                            "number": item["number"], "repository": {"full_name": item["repository"]["nameWithOwner"]}}}}]
+                    with mock.patch.object(pr, "api", fake):
+                        if item is good:
+                            self.assertIn([12], pr.linked_job_issues(pr.DEFAULT_REPO, 24, "t"))
+                        else:
+                            self.assertRaises(pr.Refused, pr.linked_job_issues, pr.DEFAULT_REPO, 24, "t")
+
+    def test_an_odd_sub_issue_refuses(self):
+        good = {"number": 13, "state": "closed", "state_reason": "completed",
+                "repository_url": "https://api.github.com/repos/" + pr.DEFAULT_REPO}
+        self.assertEqual(pr.sub_issue_repo(good), pr.DEFAULT_REPO.lower())
+        bad = [{k: v for k, v in good.items() if k != key} for key in good] + [None, dict(good, number=True)]
+        bad += [dict(good, repository_url=good["repository_url"] + " "), dict(good, state="Closed"), dict(good, state_reason="reopened ")]
+        for item in bad:
+            with self.subTest(item=item):
+                self.assertRaises(pr.Refused, pr.sub_issue_repo, item)
+
+    def test_an_odd_label_on_the_named_job_never_hides_a_speed_fix(self):
+        pull = {"body": "Fixes #12", "labels": []}
+        for label, want in (("speed-fix", True), ({"name": "speed-fix"}, True), ("feature", False), ("speed-fix ", None), ({}, None)):
+            with self.subTest(label=label):
+                fake = FakeGitHub(body=BODY, issues={12: {"labels": [label]}})
+                with mock.patch.object(pr, "api", fake):
+                    if want is None:
+                        self.assertRaises(pr.Refused, pr.is_speed_fix, pr.DEFAULT_REPO, pull, "t")
+                    else:
+                        self.assertEqual(bool(pr.is_speed_fix(pr.DEFAULT_REPO, pull, "t")), want)
 
     def test_graphql_linked_issue_finds_builder(self):
         fake = FakeGitHub(body="Builder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
@@ -1497,7 +1575,7 @@ class Tests(unittest.TestCase):
             fake.comments = []
             self.assertEqual(run(fake, *L("critic", "duet", "claude"))[0], 1)
         no_state = self.mentioned_by(note)
-        del no_state.issues[13]["state"]
+        no_state.issues[13]["state"] = None
         self.assertEqual(run(no_state, "gate", "--pr", "24")[0], 1)
 
     def test_no_pr_yet_never_clears_a_job_that_this_prs_own_text_names(self):
@@ -2520,7 +2598,7 @@ class SectionIntoMain(unittest.TestCase):
         self.assertEqual(pr.phone_problems("a/b", fake("GET", "/pulls/24", "t"), 24, "t", True), ["a phone run on this head is not finished"])
 
     def test_a_list_that_is_missing_or_cut_short_is_never_ready(self):
-        whole = {"/files": [{"filename": "docs/x.txt"}], "/check-runs": {"total_count": 2, "check_runs": PHONES},
+        whole = {"/files": [{"filename": "docs/x.txt", "status": "modified"}], "/check-runs": {"total_count": 2, "check_runs": PHONES},
                  "/workflows/": {"total_count": 1, "workflow_runs": [phone_run()]},
                  "/pulls?state=all": [other_pr("10:00:00", number=24)], "/issues/24/events": []}
         bad = {"/files": (None, [], {}, [{}], [{"filename": ""}]),

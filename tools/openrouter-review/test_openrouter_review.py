@@ -352,7 +352,7 @@ class PullRequest(github.FakeGitHub):
         if path == "/repos/" + tool.board.DEFAULT_REPO:
             return {"private": self.private}
         if path.endswith("/issues/%d" % SECTION):
-            section = {"number": SECTION, "title": self.section_title, "body": self.section_text, "labels": []}
+            section = dict(github.whole_job(SECTION), title=self.section_title, body=self.section_text)
             return dict(section, parent_issue_url=self.section_parent) if self.section_parent else section
         try:
             answer = super().__call__(method, path, token, body)
