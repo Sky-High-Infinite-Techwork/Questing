@@ -84,7 +84,7 @@ appId: ${APP_ID}
 | `await pictures(name)` | Saves the screen in light and in dark |
 
 - Start each file of taps with `launchApp` and `stopApp: false`, as above. It brings the app back in front of Maestro's own helper without starting it again.
-- The iPhone can cancel the first tap after that: the app feels it start, but the button never gets its press (issue 427). So make the first tap one that changes nothing, like the tab that is already open. `first-tap.test.ts` checks this and lists the taps it accepts.
+- The iPhone can cancel the first tap after that: the app feels it start, but the button never gets its press (issue 427). So make the first tap one that changes nothing, like the tab that is already open. `first-tap.test.ts` checks this and lists the words it accepts. It takes "Home" only after the file waited for that tab to be `selected`.
 - To open a tab, run `open-tab.yaml` with the tab's name in `TAB`, like `smoke/tabs.yaml` does. It taps again until the tab is open, and fails if it never opens.
 - `retryTapIfNoChange: true` taps again when the screen stays the same. It misses a lost tap if anything else on the screen changed. Use it only where a second tap is harmless. Never use it on something that sends, because it could hide a button that sends twice.
 - The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey only shows that something moves if it turns that off, like `smoke/1-moves.phone.ts`. Then only look at the screen and don't tap: on Android each check of a moving screen takes about 20 seconds, and one tap took over 7 minutes.
@@ -94,6 +94,8 @@ appId: ${APP_ID}
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.
 - A clean app opens on the welcome. To start signed in, open the app and call `await logIn(phone, people.sam)` from `phone-log-in.ts`. It ends on Home.
 - Type with a plain `inputText`. Maestro sends the first letter and then the rest at once, like a very fast person, so it also shows that the app keeps every letter. A missing letter is a fault in the app: don't type slower or type it again.
+- Type a phone number with `type-phone-number.yaml`, as `accounts/log-in.yaml` does. When a slow Mac keeps the app busy for about 5 seconds in the middle of a letter, iOS closes the keyboard by itself (issue 573). No number is lost, but the box shows brackets early. The taps tell the run so, by asking `BOX_LEFT`, which every file of taps is given. That passes only when the phone's own log says iOS closed that very box. Each box needs its own proof. If the log doesn't say so, the run fails, because then the app may have closed its own box. A missing log, or one that stops too early, counts as no proof.
+- When taps fail on the iPhone, the job log has "what the keyboard did": when each box got and lost focus, how long each letter took, and whether iOS took the keyboard away. It never shows a letter.
 - The runs are public. The runner takes every texted code out of the log and the saved files, and drops the pictures Maestro took during taps that were given a code. It can't see a code in a picture you take, so never call `pictures` while a code is on the screen.
 - If your section changes the first screen a new phone shows, change `.maestro/smoke/welcome.yaml`.
 

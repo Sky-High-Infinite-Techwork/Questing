@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { globSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { iosTookEveryBox, keyboardStory } from "./keyboard-log.ts";
+
+const line = (time: string, from: string, words: string) =>
+  `2026-12-30 ${time}+0000  localhost ${from}: ${words}`;
+const app = "QuestingTest[81512]";
+const home = "SpringBoard[27189]";
+const testApp = "com.skyhighinfinitetechwork.questing.test";
+const arbiter = "(KeyboardArbiter) [com.apple.KeyboardArbiter:Handle] RX";
+const adds = "(UIKitCore) [com.apple.UIKit:KeyboardUI] Keyboard adds a string";
+const inserts = "(UIKitCore) [com.apple.UIKit:KeyboardUI] Keyboard inserts text";
+const focus = (from: string, to: string) =>
+  `(UIKitCore) [com.apple.UIKit:InputSessionChange] -_teardownExistingDelegate:${from} forSetDelegate:${to} force:NO`;
+const phoneBox = "<RCTUITextField: 0x10a>";
+
+/** A time in the log, in seconds since midnight. */
+const secondsAt = (time: string) => {
+  const [hours, minutes, seconds] = time.split(":").map(Number) as [number, number, number];
+  return hours * 3600 + minutes * 60 + seconds;
+};
+
+await test("the log of a box that lost its keyboard says who took it, and when (issue 573)", () => {
+  // Shapes and times from the run that failed, 52645564904.
+  const log = [
+    line("01:08:30.100000", app, focus("(nil)", phoneBox)),
+    line("01:08:31.120000", home, `${arbiter} ${testApp}(81512) signalKeyboardChanged`),
+    line("01:08:31.160000", app, adds),
+    line(
+      "01:08:36.372767",
+      home,
+      `(KeyboardArbiter) [<Handle: 0x1; [app<${testApp}((null))>:81512] <<Focus`,
+    ),
+    ")}; level 5.000000; active YES>] timed out with 1 assertions remaining, disconnecting",
+    line("01:08:36.440000", app, inserts),
+    line("01:08:36.509000", app, "(UIKitCore) [com.apple.KeyboardArbiter:Client] failedConnection"),
+    line(
+      "01:08:36.510000",
+      app,
+      "[com.apple.KeyboardArbiter:Client] handleKeyboardChange: resignFirstResponder",
+    ),
+    line("01:08:36.520000", app, focus(phoneBox, "(nil)")),
+    line("01:08:40.000000", app, "a later line"),
+  ].join("\n");
+  assert.ok(iosTookEveryBox(log, [secondsAt("01:08:38.026")]));
+  assert.deepEqual(keyboardStory(log), [
+    "01:08:30.100 a box got focus",
+    "01:08:31.120 the keyboard starts to change",
+    "01:08:36.373 iOS STOPPED WAITING for the app, which was too busy to finish its keyboard change",
+    "01:08:36.440 a letter went in after 5.280 s",
+    "01:08:36.509 iOS LOST ITS LINK to the app's keyboard",
+    "01:08:36.510 iOS TOOK THE KEYBOARD AWAY. The app didn't ask for that",
+    "01:08:36.520 a box lost focus",
+  ]);
+});
+
+const client = "(UIKitCore) [com.apple.KeyboardArbiter:Client]";
+const gained = (time: string) => line(time, app, focus("(nil)", phoneBox));
+const lost = (time: string) => line(time, app, focus(phoneBox, "(nil)"));
+const linkLost = (time: string) => line(time, app, `${client} failedConnection`);
+const taken = (time: string) =>
+  line(time, app, `${client} handleKeyboardChange: resignFirstResponder`);
+const byIos = (time: string) => [linkLost(time), taken(time), lost(time)];
+
+const later = line("10:00:30.0", app, "a later line");
+/** Whether iOS closed each box, going by a log that was saved until after the last one. */
+const proven = (log: readonly string[], ...times: string[]) =>
+  iosTookEveryBox([...log, later].join("\n"), times.map(secondsAt));
+
+await test("each box that was left needs its own proof that iOS closed it", () => {
+  const first = [gained("10:00:01.0"), ...byIos("10:00:08.0")];
+
+  // iOS closed the first box, and the app closed the second.
+  const thenTheApp = [...first, gained("10:00:12.0"), lost("10:00:14.0")];
+  assert.ok(proven(thenTheApp, "10:00:10.0"));
+  assert.ok(!proven(thenTheApp, "10:00:16.0"));
+  assert.ok(!proven(thenTheApp, "10:00:10.0", "10:00:16.0"));
+
+  // The app closed the first box, and iOS the second.
+  const thenIos = [gained("10:00:01.0"), lost("10:00:08.0"), gained("10:00:12.0")];
+  thenIos.push(...byIos("10:00:18.0"));
+  assert.ok(!proven(thenIos, "10:00:10.0", "10:00:20.0"));
+
+  // iOS closed both.
+  const both = [...first, gained("10:00:12.0"), ...byIos("10:00:18.0")];
+  assert.ok(proven(both, "10:00:10.0", "10:00:20.0"));
+});
+
+await test("proof that isn't clear counts as no proof", () => {
+  const first = [gained("10:00:01.0"), ...byIos("10:00:08.0")];
+  const unclear: Readonly<Record<string, readonly [readonly string[], readonly string[]]>> = {
+    "no word about the box": [[], ["10:00:10.0"]],
+    "the app closed it": [[gained("10:00:01.0"), lost("10:00:08.0")], ["10:00:10.0"]],
+    // Three things in the right second, with one of them wrong each time.
+    "iOS kept its link": [
+      [gained("10:00:07.9"), taken("10:00:08.0"), lost("10:00:08.0")],
+      ["10:00:10.0"],
+    ],
+    "iOS left the keyboard alone": [
+      [linkLost("10:00:08.0"), gained("10:00:08.0"), lost("10:00:08.0")],
+      ["10:00:10.0"],
+    ],
+    "no box lost focus": [
+      [linkLost("10:00:08.0"), taken("10:00:08.0"), gained("10:00:08.0")],
+      ["10:00:10.0"],
+    ],
+    "iOS only did it later": [first, ["10:00:07.0"]],
+    "the box has focus again": [[...first, gained("10:00:09.0")], ["10:00:10.0"]],
+    "one loss for two boxes": [first, ["10:00:10.0", "10:00:20.0"]],
+    "the app closed it long after": [
+      [linkLost("10:00:01.0"), taken("10:00:01.0"), lost("10:00:08.0")],
+      ["10:00:10.0"],
+    ],
+  };
+  for (const [why, [log, times]] of Object.entries(unclear)) assert.ok(!proven(log, ...times), why);
+
+  // Its missing end could say that the box got focus again, and that the app closed it.
+  assert.ok(!iosTookEveryBox(first.join("\n"), [secondsAt("10:00:10.0")]), "a log cut short");
+  assert.ok(!iosTookEveryBox("", [secondsAt("10:00:10.0")]), "an empty log");
+  const overMidnight = [...byIos("23:59:59.5"), line("00:00:02.0", app, "a later line")];
+  assert.ok(iosTookEveryBox(overMidnight.join("\n"), [secondsAt("00:00:01.0")]), "midnight");
+});
+
+await test("other apps, other lines and the same box again say nothing", () => {
+  const log = [
+    "a line with no time, before any other",
+    line("01:08:31.000000", home, `${arbiter} com.apple.other(12) signalKeyboardChanged`),
+    line("01:08:31.000000", "Other[12]", focus("(nil)", phoneBox)),
+    line("01:08:31.000000", app, focus(phoneBox, phoneBox)),
+    line("01:08:31.000000", app, inserts),
+    line("01:08:32.000000", app, focus(phoneBox, "<RCTUITextField: 0x20b>")),
+    line("01:08:33.000000", home, `${arbiter} ${testApp}(81512) signalKeyboardChangeComplete`),
+  ].join("\n");
+  assert.deepEqual(keyboardStory(log), [
+    "01:08:32.000 focus went from one box to another",
+    "01:08:33.000 the keyboard is done changing",
+  ]);
+});
+
+await test("every file of taps types a phone number through type-phone-number.yaml", () => {
+  const folder = join(import.meta.dirname, "../../.maestro");
+  // Without this the run would never hear that a box was left.
+  const types = readFileSync(join(folder, "type-phone-number.yaml"), "utf8");
+  assert.match(
+    types,
+    /notVisible: \$\{NUMBER\}\n +commands:\n +- evalScript: \$\{http\.get\(BOX_LEFT\)\}/,
+  );
+  for (const file of globSync("**/*.yaml", { cwd: folder })) {
+    if (file === "type-phone-number.yaml") continue;
+    const typesOne = /inputText: *["']?\$\{(?:PHONE|NOT_MADE_UP|NUMBER)\}/;
+    assert.doesNotMatch(readFileSync(join(folder, file), "utf8"), typesOne, file);
+  }
+});

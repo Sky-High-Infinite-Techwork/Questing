@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  existsSync,
   globSync,
   mkdtempSync,
   readFileSync,
@@ -14,12 +15,13 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { mock, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
 import { inspect } from "node:util";
 import { crc32, deflateSync } from "node:zlib";
 
 import { createMaestro, type Maestro } from "./maestro.ts";
 import { phoneTools, type PhoneTools } from "./phone-journey.ts";
-import { phones } from "./phones.ts";
+import { type Phone, phones } from "./phones.ts";
 import { readPng } from "./pixels.ts";
 import { createRelay } from "./relay.ts";
 import { freePort } from "./wait.ts";
@@ -32,6 +34,7 @@ const standIn = (runner: string, relayUrl: string, taps: string) => `#!${runner}
 const fs = require("node:fs");
 const { join } = require("node:path");
 const relay = "${relayUrl}/posted";
+const phoneSays = join(__dirname, "phone-says");
 const logs = join(process.env.XDG_STATE_HOME, "maestro", "tests", "2026-12-27");
 fs.mkdirSync(logs, { recursive: true });
 fs.appendFileSync(__filename + ".starts", "x");
@@ -54,11 +57,34 @@ require("node:readline").createInterface(process.stdin).on("line", async (line) 
   console.log(JSON.stringify({ jsonrpc: "2.0", id, ...part }));
 });`;
 
+/** A stand-in for the iPhone's log. It says what the taps put in "phone-says", until it is stopped. */
+const phoneLogStandIn = `#!${process.execPath}
+const fs = require("node:fs");
+const { join } = require("node:path");
+if (process.argv.slice(2).join(" ") !== "simctl spawn none log stream --style syslog") process.exit(1);
+fs.appendFileSync(join(__dirname, "phone-logs"), process.pid + "\\n");
+const says = join(__dirname, "phone-says");
+setInterval(() => {
+  if (!fs.existsSync(says)) return;
+  fs.writeSync(1, fs.readFileSync(says));
+  fs.rmSync(says);
+}, 5);`;
+
+const notFound = `text("Failed to run flow: Device with id none is not connected", true)`;
+
+/** For taps: lets the phone log these words, and waits until it did. */
+const phoneLogs = (words: string) => `
+  fs.writeFileSync(phoneSays + "-soon", ${words});
+  fs.renameSync(phoneSays + "-soon", phoneSays);
+  while (fs.existsSync(phoneSays)) await new Promise((resolve) => setTimeout(resolve, 5));`;
+
 interface Seen {
   /** What the app asked for. */
   readonly asked: string[];
   /** How often Maestro was started. */
   readonly starts: number;
+  /** The process of each iPhone log that was started. */
+  readonly logs: number[];
 }
 
 /** Runs taps with a stand-in for Maestro. `journey` is one file of taps, unless the test says more. */
@@ -66,6 +92,12 @@ async function tapsWith(
   taps: string,
   {
     runner = process.execPath,
+    kind = "android",
+    watchFirstStart = () => ({
+      // Its own tests are in first-start.test.ts.
+      stop: () => Promise.resolve("The first start wasn't watched."),
+      addPhoneLog: () => Promise.resolve(),
+    }),
     isOn = true,
     code = "",
     values = {},
@@ -76,6 +108,8 @@ async function tapsWith(
     },
   }: {
     runner?: string;
+    kind?: keyof typeof phones;
+    watchFirstStart?: NonNullable<Phone["watchFirstStart"]>;
     isOn?: boolean;
     /** A code that was texted before the taps. */
     code?: string;
@@ -100,17 +134,20 @@ async function tapsWith(
   const path = process.env.PATH ?? "";
   const maestro = createMaestro("none", limits);
   const startsFile = join(folder, "maestro.starts");
+  const logsFile = join(folder, "phone-logs");
   try {
     writeFileSync(
       join(folder, "maestro"),
       standIn(runner, `http://127.0.0.1:${String(port)}`, taps),
     );
     chmodSync(join(folder, "maestro"), 0o755);
+    writeFileSync(join(folder, "xcrun"), phoneLogStandIn, { mode: 0o755 });
     process.env.PATH = `${folder}${delimiter}${path}`;
     if (code) writeFileSync(join(folder, "texts"), JSON.stringify({ phone: "+13075550120", code }));
     await relay.open();
     const phone = {
-      ...phones.android("none", "none"),
+      ...phones[kind]("none", "none"),
+      watchFirstStart,
       commitInApp: () => undefined,
       isOn: () => isOn,
       screenshot: (file: string) => {
@@ -139,6 +176,9 @@ async function tapsWith(
     return {
       asked: relay.seen.map(({ path: asked }) => asked),
       starts: readFileSync(startsFile, "utf8").length,
+      logs: existsSync(logsFile)
+        ? readFileSync(logsFile, "utf8").trim().split("\n").map(Number)
+        : [],
     };
   } finally {
     process.env.PATH = path;
@@ -355,6 +395,112 @@ await test("taps that fail without a code print a picture, made small", async ()
   assert.match(printed, /Maestro's copy of the screen can't be read\./);
 });
 
+await test("taps that fail on the iPhone say what its keyboard did", async () => {
+  const printed = await printedBy(() =>
+    tapsWith(
+      `const time = "2026-12-30 01:08:36.510000+0000  localhost QuestingTest[81512]: ";
+      const quiet = Array(100).fill(time + "a later line\\n");
+      ${phoneLogs(`time + "handleKeyboardChange: resignFirstResponder\\n" + quiet.join("")`)}
+      return "Not there";`,
+      { kind: "iphone" },
+    ),
+  );
+  assert.match(printed, /what the keyboard did\n01:08:36\.510 iOS TOOK THE KEYBOARD AWAY/);
+});
+
+await test("the iPhone's log is saved for each file of taps, without the code, and then stopped", async () => {
+  const code = "482913";
+  const saved: string[] = [];
+  const { logs } = await tapsWith(phoneLogs(`"Typed 482913 in " + file + "\\nTyped 482"`), {
+    kind: "iphone",
+    code,
+    journey: async ({ taps }) => {
+      await taps("smoke/tabs.yaml");
+      await taps("smoke/home.yaml");
+    },
+    look: (first) => {
+      for (const name of ["1-smoke-tabs", "2-smoke-home"])
+        saved.push(readFileSync(join(first, "..", `${name}.yaml`, "device-simulator.log"), "utf8"));
+    },
+  });
+  assert.deepEqual(
+    saved.map((words) => words.replace(/ in .*\.maestro\//, " in ")),
+    ["Typed [code] in smoke/tabs.yaml\n", "Typed [code] in smoke/home.yaml\n"],
+  );
+  assert.equal(logs.length, 2);
+  for (const log of logs) assert.throws(() => process.kill(log, 0), /ESRCH/);
+});
+
+/** Taps that all work, but a box was left before they did that. They say so, and the phone logs these lines. */
+const boxLeft = (log: readonly string[], end = "a later line") => `
+  const line = (time, words) => {
+    const two = (part) => String(part).padStart(2, "0");
+    const clock = [time.getHours(), time.getMinutes(), time.getSeconds()].map(two).join(":");
+    const start = "2026-12-30 " + clock + "." + String(time.getMilliseconds()).padStart(3, "0");
+    return start + "000+0000  localhost QuestingTest[81512]: (UIKitCore) " + words + "\\n";
+  };
+  const lines = ${JSON.stringify(log)}.map((words) => line(new Date(Date.now() - 1000), words));
+  if ((await fetch(env.BOX_LEFT)).status !== 204) return "no answer";
+  if (lines.length === 0) return;
+  if (${JSON.stringify(end)}) lines.push(line(new Date(Date.now() + 1000), ${JSON.stringify(end)}));
+  ${phoneLogs(`lines.join("")`)}`;
+
+const client = "[com.apple.KeyboardArbiter:Client]";
+const lost = "-_teardownExistingDelegate:<RCTUITextField: 0x10a> forSetDelegate:(nil) force:NO";
+const byIos = [
+  `${client} failedConnection`,
+  `${client} handleKeyboardChange: resignFirstResponder`,
+  lost,
+];
+const appFault = /was left before the taps left it.* fault in the app/;
+
+await test("a box that loses its keyboard passes only when the phone's log says iOS took it", async () => {
+  const printed = await printedBy(() => tapsWith(boxLeft(byIos), { kind: "iphone" }));
+  assert.match(printed, /::warning::iOS took the keyboard away/);
+  assert.doesNotMatch(printed, /was left before/);
+  // The app closed it, a phone that logged nothing, and a log that stops too early.
+  for (const taps of [boxLeft([lost]), boxLeft([]), boxLeft(byIos, "")])
+    await assert.rejects(tapsWith(taps, { kind: "iphone" }), appFault);
+  // Android has no such log.
+  await assert.rejects(tapsWith(boxLeft([])), appFault);
+});
+
+await test("an iPhone log that breaks says so, and never makes a left box pass", async () => {
+  const kill = `
+    const pids = join(__dirname, "phone-logs");
+    while (!fs.existsSync(pids)) await new Promise((resolve) => setTimeout(resolve, 5));
+    process.kill(Number(fs.readFileSync(pids, "utf8")), "SIGKILL");
+    await new Promise((resolve) => setTimeout(resolve, 100));`;
+  const printed = await printedBy(() => tapsWith(kill, { kind: "iphone" }));
+  assert.match(printed, /device-simulator\.log stopped too early: it ended with SIGKILL/);
+  assert.doesNotMatch(printed, /Error/);
+  await assert.rejects(tapsWith(kill + boxLeft([]), { kind: "iphone" }), appFault);
+});
+
+await test("a watch on the first start that can't begin leaves nothing running", async () => {
+  const open = () =>
+    process.getActiveResourcesInfo().filter((kind) => /TCPServer|Process/.test(kind)).length;
+  const watchFirstStart = () => {
+    throw new Error("No watch");
+  };
+  const printed = await printedBy(() => tapsWith("", { kind: "iphone", watchFirstStart }));
+  assert.match(printed, /couldn't start or finish[^]*No watch/);
+  // What was closed is gone a moment later.
+  await pause(50);
+  assert.equal(open(), 0);
+});
+
+await test("a box that was left is still known when Maestro had to start again", async () => {
+  await assert.rejects(
+    tapsWith(
+      `globalThis.tries = (globalThis.tries ?? 0) + 1;
+      if (tries === 1) return ${notFound};
+      ${boxLeft([])}`,
+    ),
+    appFault,
+  );
+});
+
 const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
 
 await test("a Maestro that can't start stops the journey, with no timer left behind", async () => {
@@ -404,7 +550,6 @@ const failsUntil = (good: number, words: string) => `
   globalThis.tries = (globalThis.tries ?? 0) + 1;
   await fetch(relay + "?" + tries);
   if (tries < ${String(good)}) return ${words};`;
-const notFound = `text("Failed to run flow: Device with id none is not connected", true)`;
 
 await test("taps are tried once more when Maestro didn't find a phone that is on, and only then", async () => {
   assert.equal((await tapsWith(failsUntil(2, notFound))).asked.length, 2);

@@ -31,10 +31,10 @@ Each downloaded skill folder has a short `SOURCE.md` with:
 ## Steps
 
 1. List every skill in `.agents/skills/` and `.agents/vendor-skills/`.
-2. Read [LESSONS.md](../../../LESSONS.md). Note lessons that point at a skill.
+2. Read all the lessons with the command in [LESSONS.md](../../../LESSONS.md). Note lessons that point at a skill.
 3. Trim bloat. Cut lines that repeat, lines nobody uses, and long explanations.
 4. Merge duplicates. If two skills do the same job, keep one and point the other to it.
-5. Remove rules that never fire. Check LESSONS.md and recent PRs. If a rule never caught anything, propose removing it.
+5. Remove rules that never fire. Check the lessons and recent PRs. If a rule never caught anything, propose removing it.
 6. Improve unclear wording. Make each step short and plain.
 7. Check each downloaded skill's SOURCE.md is complete.
 8. Check each downloaded skill for a newer version upstream. Before updating, run the security intake scan on the new version. Record the new commit, date and result in SOURCE.md.

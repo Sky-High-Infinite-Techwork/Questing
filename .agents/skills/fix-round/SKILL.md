@@ -17,7 +17,7 @@ Every must-fix finding is fixed in one push, or after three rounds the fix has p
 4. For each finding, follow "Fix the cause, not the symptom" in START-HERE.md. Add or restore a test that fails before the fix and passes after.
    If a failed GitHub Actions check is the finding, follow [ci-failure-triage](../ci-failure-triage/SKILL.md) first, so a broken runner is not "fixed" in the code.
 5. Never weaken or skip a test to get green.
-   For each finding, add one lesson line to [LESSONS.md](../../../LESSONS.md) in the same PR: date, what, why it happened, root cause. See that file for the format.
+   For each finding, add one lesson in the same PR, as a new file in `metrics/lessons/`: date, what, why it happened, root cause. [LESSONS.md](../../../LESSONS.md) has the format. Never add it to the list in LESSONS.md, because that makes open PRs clash.
 6. Before you push, run the pre-flight check in QUALITY.md again on the new commit.
 7. Push, then update the handoff note with what changed. Keep the builder lines in the PR body.
    For a PR into main, run this immediately after pushing to ask an eligible checker as soon as checks pass.
@@ -68,7 +68,7 @@ The checker must be a different seat from the builder.
 - Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, permissions, safety, payments, the database, the shared contract, workflows, the tools, or the rule and skill files, or its job has the `risky` label. The risky rule applies to the section-to-main PR.
 
-The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
+The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section is risky, the risky rule above applies.
 PRs into a section branch need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026). Earlier checks and fix rounds may use cheaper models. A person checks by hand.
 
 ## Name the builder on every PR

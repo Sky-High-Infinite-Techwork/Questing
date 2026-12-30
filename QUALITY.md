@@ -271,7 +271,7 @@ Hooks:
 
 ## Lessons loop
 
-When a check or review does find something, we learn from it once, so it does not happen again. See [LESSONS.md](LESSONS.md).
+When a check or review does find something, we learn from it once, so it does not happen again. Each lesson is its own small file in `metrics/lessons/`. [LESSONS.md](LESSONS.md) says how to add one and how to read them all.
 
 A lesson becomes a guard in this order:
 

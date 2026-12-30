@@ -107,6 +107,10 @@ test("a post needs its key, and an edit is checked by the same rules", () => {
   );
 });
 
+test("an edit can say that a first come quest stays first come", () => {
+  assert.ok(editQuest.failures.includes("first_come_stays"));
+});
+
 test("extra work may add no pay, but must say what it is", () => {
   const extra = { questId: randomUUID(), description: "Fix the latch", addedPayCents: 0 };
   assert.equal(addExtraWork.input.safeParse(extra).success, true);

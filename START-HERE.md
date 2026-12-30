@@ -172,7 +172,7 @@ In this public repo:
 - [COMPANY-GOAL.md](COMPANY-GOAL.md) is the goal every build follows.
 - [QUALITY.md](QUALITY.md) is the code quality guide: build steps, self-review and definition of done.
 - [FIX-THE-CAUSE.md](FIX-THE-CAUSE.md) is the playbook for serious, recurring or unclear failures. The short rule is under "Fix the cause, not the symptom" below.
-- [LESSONS.md](LESSONS.md) lists what checks and reviews found, and the guards made from them.
+- [LESSONS.md](LESSONS.md) says how to write down what checks and reviews found, and how lessons become guards. Each new lesson is its own file in [metrics/lessons/](metrics/lessons).
 - [PRE-BUILD.md](PRE-BUILD.md) has the safeguards in place before the first real build part: safe claiming, contract changes, test keys, usage limits and more.
 - [.agents/skills/README.md](.agents/skills/README.md) says where our own skills and downloaded skills live. The weekly [skills check](.agents/skills/skills-check/SKILL.md) keeps them short and current.
 - The Issues tab is the job board. Each issue is one whole section of the app, and keeps that job's handoff note.
