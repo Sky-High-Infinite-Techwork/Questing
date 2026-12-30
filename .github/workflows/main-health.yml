@@ -3,8 +3,6 @@
 name: Main health
 
 on:
-  push:
-    branches: [claude/project-thread-854yzu]
   schedule:
     - cron: "23 12 * * *"
   workflow_dispatch:
@@ -20,11 +18,11 @@ concurrency:
 jobs:
   # The same checks the merge queue runs, so there is no second list of tests to keep up to date.
   tests:
-    if: github.repository == 'Sky-High-Infinite-Techwork/Questing'
+    if: github.repository == 'Sky-High-Infinite-Techwork/Questing' && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/full-checks.yml
 
   packages:
-    if: github.repository == 'Sky-High-Infinite-Techwork/Questing'
+    if: github.repository == 'Sky-High-Infinite-Techwork/Questing' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -45,7 +43,7 @@ jobs:
   # Apart from the jobs above, so no package code ever runs next to the right to write issues.
   report:
     needs: [tests, packages]
-    if: always() && github.repository == 'Sky-High-Infinite-Techwork/Questing'
+    if: always() && github.repository == 'Sky-High-Infinite-Techwork/Questing' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
