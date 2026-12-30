@@ -1,6 +1,6 @@
 // What a run can do to each simulated phone. The rest of the run is the same for both.
 import { execFileSync } from "node:child_process";
-import { globSync, readFileSync, writeFileSync } from "node:fs";
+import { globSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -27,6 +27,8 @@ export interface Phone {
   readonly setNetwork: (isOn: boolean) => void;
   /** Puts the people in a .vcf file in the phone's own contacts, where the app has a button to pick one. */
   readonly addContacts: (file: string) => void;
+  /** Every file and folder the app has saved, by its path. Undefined where the phone won't show them. */
+  readonly savedByApp: () => string[] | undefined;
   readonly setLook: (look: "light" | "dark") => void;
   readonly screenshot: (file: string) => void;
   /**
@@ -88,6 +90,10 @@ export const phones = {
       addContacts: (file) => {
         simctl("addmedia", file);
       },
+      savedByApp: () => {
+        const folder = simctl("get_app_container", appId, "data").toString().trim();
+        return readdirSync(folder, { recursive: true, encoding: "utf8" });
+      },
       setLook: (look) => {
         simctl("ui", "appearance", look);
       },
@@ -148,6 +154,7 @@ export const phones = {
       },
       // The app has no such button on Android yet, so there a person types.
       addContacts: () => undefined,
+      savedByApp: () => undefined,
       setLook: (look) => {
         adb("shell", "cmd", "uimode", "night", look === "dark" ? "yes" : "no");
       },

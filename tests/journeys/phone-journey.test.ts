@@ -126,7 +126,10 @@ await test("taps that fail say what the screen showed and what the app asked for
     ),
   );
   assert.match(printed, /on the screen\nThat didn’t send\.\nCode \[code\]\n/);
-  assert.match(printed, /during these taps\nGET \/posted\/actions\/send-code\n/);
+  assert.match(
+    printed,
+    /during these taps\nGET \/posted\/actions\/send-code at \S+Z, answered 200 after \d+ ms\n/,
+  );
   assert.ok(!printed.includes(code));
   assert.ok(!printed.includes("base64"), "A picture taken with a code on hand was printed.");
 });

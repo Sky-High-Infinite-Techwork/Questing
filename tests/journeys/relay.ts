@@ -17,6 +17,9 @@ interface Seen {
   readonly method: string;
   readonly path: string;
   readonly appCommit: string | undefined;
+  readonly cameAt: string;
+  /** How it ended. A slow server and an app that stopped waiting look the same on the screen. */
+  ended: string;
 }
 
 /** A whole, good answer to the app's question about which commit the server is. */
@@ -82,7 +85,18 @@ export function createRelay(firstServer: string, port = relayPort): Relay {
     }
     const header = incoming.headers["x-questing-app-commit"];
     const appCommit = typeof header === "string" ? header : undefined;
-    seen.push({ method, path, appCommit });
+    const came = Date.now();
+    const asked: Seen = {
+      ...{ method, path, appCommit },
+      ...{ cameAt: new Date(came).toISOString(), ended: "no answer yet" },
+    };
+    seen.push(asked);
+    reply.on("close", () => {
+      const how = reply.writableFinished
+        ? `answered ${String(reply.statusCode)}`
+        : "cut off with no whole answer";
+      asked.ended = `${how} after ${String(Date.now() - came)} ms`;
+    });
     const losesReply = losesNextReply || losesReplies;
     losesNextReply = false;
 

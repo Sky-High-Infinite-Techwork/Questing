@@ -1,5 +1,6 @@
 import { finishOnboarding as contract } from "@questing/shared/actions/accounts";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { Directory, File, Paths } from "expo-file-system";
 import { AccessibilityInfo, Platform } from "react-native";
 
 import { ThemeProvider } from "../../../theme/theme";
@@ -16,6 +17,7 @@ jest.mock("expo", () => {
       name === "ExpoContacts" ? mockLoadPicker() : expo.requireNativeModule<unknown>(name),
   };
 });
+jest.mock("expo-file-system", () => jest.requireActual<object>("../../../store/fake-files"));
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
 jest.mock(
   "react-native-safe-area-context",
@@ -333,6 +335,44 @@ test("cancelling or declining leaves both fields alone and typing still works", 
   expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
   await type("Name", "Alex");
   expect(screen.queryByText(/Couldn’t open that contact/)).toBeNull();
+});
+
+const photos = new Directory(Paths.cache, "Contacts");
+const withNumber = { ...person, phoneNumbers: [{ label: "mobile", number: "3075550142" }] };
+
+/** What the iPhone's picker does with the photo of the person it hands over. */
+async function savePhoto() {
+  photos.create();
+  await new File(photos, "fake-imageData.png").write(new Uint8Array([1]));
+}
+
+test.each([
+  ["picked", () => Promise.resolve(withNumber)],
+  ["picked without a US number", () => Promise.resolve(person)],
+  ["left half read", () => Promise.reject(new Error("Unreadable"))],
+])("the photo of someone %s doesn't stay on the phone", async (_, answer) => {
+  await openContact();
+  mockPickContact.mockImplementationOnce(async () => {
+    await savePhoto();
+    return answer();
+  });
+  await tap(picker);
+  expect(mockPickContact).toHaveBeenCalled();
+  expect(photos.exists).toBe(false);
+});
+
+test("a photo that can't be deleted never loses the contact, and goes after the next pick", async () => {
+  await openContact();
+  await savePhoto();
+  jest.spyOn(Directory.prototype, "delete").mockImplementationOnce(() => {
+    throw new Error("The phone said no.");
+  });
+  mockPickContact.mockResolvedValueOnce(withNumber).mockResolvedValueOnce(null);
+  await tap(picker);
+  expect(screen.getByDisplayValue("Alex Example")).toBeVisible();
+  expect(photos.exists).toBe(true);
+  await tap(picker);
+  expect(photos.exists).toBe(false);
 });
 
 test("missing and non-US numbers never pair a new name with an old phone", async () => {
