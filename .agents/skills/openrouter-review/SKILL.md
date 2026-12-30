@@ -22,7 +22,7 @@ It does one of the two seats. The other seat is a fresh session of a provider th
 
 Checks on sign-in, payments, the ID check and safety features never go to OpenRouter. They wait for GPT, Grok or Claude, whichever is from another company than the builder, or a human.
 
-The script refuses such a PR before it sends anything. It lets through only a short list of places that are clearly ordinary, like the app's look and the map, and refuses everything else. There is no way to skip this. Ask one of the checkers above, and never reword or split a PR to get past it.
+The script refuses such a PR before it sends anything. It lets through only a short list of places that are clearly ordinary, like the app's look, the shared look pieces that hold no rule from those areas, and the map, and refuses everything else. A whole section's PR gets through only when every file in it is on that list and no job under the section names one of the four areas. There is no way to skip this. Ask one of the checkers above, and never reword or split a PR to get past it.
 
 ## Steps
 

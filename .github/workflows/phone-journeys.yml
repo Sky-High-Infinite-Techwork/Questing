@@ -80,6 +80,10 @@ jobs:
     runs-on: macos-26
     # Each file of taps takes about a minute to start on the iPhone, so signing up and logging in alone took 26.
     timeout-minutes: 75
+    permissions:
+      contents: read
+      # To find the native parts an earlier run kept.
+      actions: read
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       PHONE_MODEL: iPhone 17
@@ -99,14 +103,67 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - name: Save the CocoaPods downloads
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: ~/Library/Caches/CocoaPods
-          key: phone-pods-${{ hashFiles('package-lock.json') }}
-          restore-keys: phone-pods-
       - name: Install packages
         run: npm ci --no-audit --no-fund
+      # Everything the app's native parts are made from. The commit and the run number are left out, because
+      # they are put in fresh each time.
+      - name: Work out which native parts this app needs
+        id: native
+        working-directory: app
+        env:
+          QUESTING_COMMIT: ''
+          GITHUB_RUN_NUMBER: ''
+        run: |
+          fingerprint=$(npx --no-install fingerprint fingerprint:generate --platform ios | node --print "JSON.parse(fs.readFileSync(0, 'utf8')).hash")
+          [[ "$fingerprint" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Could not work out the native parts.'; exit 1; }
+          echo "fingerprint=$fingerprint" | tee -a "$GITHUB_OUTPUT"
+      # Kept only when this whole iPhone job passed, and only this branch's own runs can use it. So every section's first run
+      # is a full build. The code, pictures and settings are never reused: see tests/journeys/refresh-iphone-app.sh.
+      # It isn't in the cache, because each run fills that with about 3 GB and GitHub drops the oldest past 10 GB.
+      - name: Look for the same native parts, already built and passed
+        id: built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          BRANCH_REPO: ${{ github.event.pull_request.head.repo.id }}
+          PARTS: phone-app-${{ steps.native.outputs.fingerprint }}-${{ hashFiles('package.json', 'package-lock.json', '.github/workflows/phone-journeys.yml', 'tests/journeys/refresh-iphone-app.sh') }}
+        run: |
+          # GitHub runs main's newest copy of this file on the branch's own files. So the copy that is really running counts too.
+          running=$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/phone-journeys.yml?ref=$GITHUB_WORKFLOW_SHA" --jq .sha) || running="run-$GITHUB_RUN_ID"
+          NAME="$PARTS-$running"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          if [ ! -f tests/journeys/refresh-iphone-app.sh ]; then
+            echo "::notice::This branch doesn't have main's refresh-iphone-app.sh yet, so this is a full build and nothing is kept."
+            exit 0
+          fi
+          if [ "$BRANCH_REPO" != "$GITHUB_REPOSITORY_ID" ]; then echo 'A fork never reuses parts, so this is a full build.'; exit 0; fi
+          # Any trouble or doubt here means a full build, never a failed run.
+          kept=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=100" | jq --raw-output --arg branch "$BRANCH" --argjson repo "$BRANCH_REPO" \
+            '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == $branch and .workflow_run.head_repository_id == $repo)] | max_by(.created_at) // empty | "\(.id) \(.digest) \(.workflow_run.id) \(.workflow_run.head_sha) \(.created_at)"') || kept=''
+          if [ -z "$kept" ]; then echo 'None yet, so this is a full build.'; exit 0; fi
+          read -r id digest run commit made <<< "$kept"
+          # GitHub, not the parts, says which run and commit they came from.
+          proven() {
+            local file
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .path)" = .github/workflows/phone-journeys.yml ] || return 1
+            # The very iPhone job that kept these parts must have finished and passed. One stopped just after keeping them doesn't count.
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100" | jq --exit-status --arg made "$made" \
+              'any(.jobs[]; .name == "phone-journeys-iphone" and .conclusion == "success" and .started_at <= $made and $made <= .completed_at)' > /dev/null || return 1
+            for file in package.json package-lock.json .github/workflows/phone-journeys.yml tests/journeys/refresh-iphone-app.sh; do
+              [ "$(gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=$commit" --jq .sha)" = "$(git rev-parse "HEAD:$file")" ] || return 1
+            done
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/phone-app.zip" || return 1
+            [ "sha256:$(shasum -a 256 "$RUNNER_TEMP/phone-app.zip" | cut -d ' ' -f 1)" = "$digest" ] || return 1
+            unzip -q "$RUNNER_TEMP/phone-app.zip" -d "$RUNNER_TEMP" && tar -xzf "$RUNNER_TEMP/phone-app.tar.gz" -C "$RUNNER_TEMP" || return 1
+            [ -x "$RUNNER_TEMP/phone-app/hermesc" ] && ls -d "$RUNNER_TEMP"/phone-app/*.app
+          }
+          if proven; then
+            echo "Using the native parts run $run built from commit $commit (artifact $id, $digest)." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo 'REUSED=yes' >> "$GITHUB_ENV"
+          else
+            echo "::warning::Could not prove where artifact $id came from, so this is a full build."
+            rm -rf "$RUNNER_TEMP/phone-app"
+          fi
       - name: Install Postgres 16
         run: brew install --quiet postgresql@16
         env:
@@ -114,21 +171,61 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
       - name: Build the server, and check it on its own
         run: npm run test:full
+      - name: Save the CocoaPods downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: phone-pods-${{ hashFiles('package-lock.json') }}
+          restore-keys: phone-pods-
+      # No step before the journeys has a condition of its own, so none can be skipped unseen. These say so in the log.
       - name: Make the iPhone project
         working-directory: app
         run: |
+          if [ -n "${REUSED:-}" ]; then echo 'Not needed: this run reuses the native parts.'; exit 0; fi
           npx expo prebuild --platform ios --no-install
           cd ios && pod install
       - name: Build the iPhone app
-        working-directory: app/ios
+        id: made
+        working-directory: app
         # Signed for this Mac only, which needs no account. The phone's secure store refuses an unsigned app.
         run: |
+          if [ -n "${REUSED:-}" ]; then echo 'Not needed: this run reuses the native parts.'; exit 0; fi
+          cd ios
           workspace=$(ls -d ./*.xcworkspace)
           xcodebuild -workspace "$workspace" -scheme "$(basename "$workspace" .xcworkspace)" \
             -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO \
             build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { grep -E 'error:|\*\* BUILD' "$RUNNER_TEMP/xcodebuild.log" | head -50; tail -60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
-          echo "APP_FILE=$(ls -d "$RUNNER_TEMP"/build/Build/Products/Release-iphonesimulator/*.app)" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/phone-app"
+          cp -R "$RUNNER_TEMP"/build/Build/Products/Release-iphonesimulator/*.app Pods/hermes-engine/destroot/bin/hermesc "$RUNNER_TEMP/phone-app"
+          tar -czf "$RUNNER_TEMP/phone-app.tar.gz" -C "$RUNNER_TEMP" phone-app
+          echo "parts=$(shasum -a 256 "$RUNNER_TEMP/phone-app.tar.gz" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      # If an update ever changes how the app is built, this fails before anything is saved.
+      - name: Check that a refreshed app is the same as a full build
+        run: |
+          if [ -n "${REUSED:-}" ]; then echo 'Checked by the run that built the native parts.'; exit 0; fi
+          if [ ! -f tests/journeys/refresh-iphone-app.sh ]; then echo "Not needed: this branch can't refresh an app yet, so nothing is kept."; exit 0; fi
+          # In the folder Xcode built in, because the compiled code holds that folder's name.
+          built="$RUNNER_TEMP/build/Build/Products/Release-iphonesimulator"
+          cp "$RUNNER_TEMP/phone-app/hermesc" "$built"
+          tests/journeys/refresh-iphone-app.sh "$built"
+          full=$(ls -d "$RUNNER_TEMP"/phone-app/*.app)
+          refreshed="$built/$(basename "$full")"
+          # The build number's file is saved in another layout, so its contents are compared.
+          plutil -convert xml1 -o "$RUNNER_TEMP/full.plist" "$full/Info.plist"
+          plutil -convert xml1 -o "$RUNNER_TEMP/refreshed.plist" "$refreshed/Info.plist"
+          diff "$RUNNER_TEMP/full.plist" "$RUNNER_TEMP/refreshed.plist"
+          cp "$full/Info.plist" "$refreshed/Info.plist"
+          # The signature covers that file, so both get a new one. Each keeps the rights it was signed with, so a
+          # lost one still shows. The full build is signed as a copy, because the phone tests the real one.
+          cp -R "$full" "$RUNNER_TEMP/full.app"
+          codesign --force --sign - --preserve-metadata=identifier,entitlements,flags "$RUNNER_TEMP/full.app"
+          codesign --force --sign - --preserve-metadata=identifier,entitlements,flags "$refreshed"
+          diff -r "$RUNNER_TEMP/full.app" "$refreshed" && echo 'The refreshed app is the same as the full build, file for file.'
+      - name: Put this commit into the app
+        run: |
+          if [ -n "${REUSED:-}" ]; then tests/journeys/refresh-iphone-app.sh "$RUNNER_TEMP/phone-app"; else echo 'Not needed: the full build has it.'; fi
+          echo "APP_FILE=$(ls -d "$RUNNER_TEMP"/phone-app/*.app)" >> "$GITHUB_ENV"
       - name: Install Maestro
         run: &maestro |
           curl -sSfL --retry 3 -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
@@ -150,8 +247,9 @@ jobs:
           # of a processor busy. No journey gets a real push message.
           xcrun simctl spawn "$id" launchctl disable user/foreground/com.apple.apsd
           xcrun simctl spawn "$id" launchctl bootout user/foreground/com.apple.apsd
-          # The Mac doesn't need to index the files it just built.
-          sudo mdutil -a -i off
+          # The Mac doesn't need to index the files it just built. If a slow Mac can't turn that off, the
+          # journeys start anyway, because their own checks decide.
+          sudo mdutil -a -i off || echo '::notice::This Mac could not turn indexing off, so it may be slower.'
           # A new phone starts everything it comes with, about 25 widgets too, and a busy Mac loses taps. It calms
           # down by itself. The journeys start anyway after 5 minutes, because their own checks decide.
           for _ in {1..30}; do
@@ -162,6 +260,25 @@ jobs:
           echo "PHONE=$id" >> "$GITHUB_ENV"
       - name: Run the journeys
         run: npm run journeys:phone --workspace tests -- iphone "$PHONE" "$APP_FILE" "$RUNNER_TEMP/proof"
+      - name: Pick out the native parts, if this run built them and every step passed
+        if: ${{ !cancelled() }}
+        env:
+          SO_FAR: ${{ job.status }}
+          PARTS: ${{ steps.made.outputs.parts }}
+        run: |
+          mkdir "$RUNNER_TEMP/keep"
+          if [ "$SO_FAR" != success ] || [ -n "${REUSED:-}" ] || [ ! -f tests/journeys/refresh-iphone-app.sh ]; then echo 'Nothing to keep.'; exit 0; fi
+          echo "$PARTS  $RUNNER_TEMP/phone-app.tar.gz" | shasum -a 256 -c - || { echo '::error::The native parts changed after they were built.'; exit 1; }
+          mv "$RUNNER_TEMP/phone-app.tar.gz" "$RUNNER_TEMP/keep"
+      - name: Keep the native parts for this branch's next run
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.built.outputs.name }}
+          path: ${{ runner.temp }}/keep/phone-app.tar.gz
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
       - name: Save the pictures and logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

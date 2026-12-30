@@ -12,6 +12,10 @@ A journey is one thing a person does from start to end, like posting a job and h
 
 **A skipped phone check is not a pass.** Whoever merges a section looks for both checks in green on the exact head.
 
+The first iPhone run on a branch builds the whole app. Later runs reuse its native parts, but only when nothing they are made from has changed and that iPhone job passed. The code, pictures and settings are always made fresh from the exact commit, by `refresh-iphone-app.sh`. Each full build also checks that a refreshed app matches it, file for file.
+
+To see which kind a run was, open its `phone-journeys-iphone` job. If "Build the iPhone app" says "Not needed", it reused the parts, and the run's summary names the run and the commit they were built from. If that can't be proven, the run does a full build. A branch that hasn't brought in main's `refresh-iphone-app.sh` always gets a full build. So does a pull request from a fork. To force a full build, delete the run's `phone-app-` artifact, or change `refresh-iphone-app.sh`.
+
 Every journey starts with an empty Postgres 16, the real migrations, the made-up people, the real built server and a clean app. So their order never matters. The runner finds the files by itself, and finding none is a failure.
 
 It uses the Postgres 16 on your machine. On a Mac you must install it: `brew install postgresql@16`. On Linux, a machine without one uses a pinned copy that `npm ci` brings, so there is nothing to install. The run says so when it does. To use your own: `sudo apt install postgresql-16`.
@@ -84,6 +88,7 @@ appId: ${APP_ID}
 - To open a tab, run `open-tab.yaml` with the tab's name in `TAB`, like `smoke/tabs.yaml` does. It taps again until the tab is open, and fails if it never opens.
 - `retryTapIfNoChange: true` taps again when the screen stays the same. It misses a lost tap if anything else on the screen changed. Use it only where a second tap is harmless. Never use it on something that sends, because it could hide a button that sends twice.
 - The phones have Reduce Motion on, because the taps wait for the screen to stop moving. So a journey only shows that something moves if it turns that off, like `smoke/1-moves.phone.ts`. Then only look at the screen and don't tap: on Android each check of a moving screen takes about 20 seconds, and one tap took over 7 minutes.
+- The phone run's app always shows early January, with snow falling. The real date's look would make the check of the movement depend on the day: in some weeks only the grass sways a little.
 - Keep the files of taps few. Each one takes about a minute to start on the iPhone, on top of its taps. The iPhone's whole run stops at 75 minutes.
 - Find things by the words or labels a person or a screen reader gets, never by hidden test names.
 - The iPhone simulator has no airplane mode, so there the phone still thinks it has a network. The app must decide "no signal" from a send that got no answer.

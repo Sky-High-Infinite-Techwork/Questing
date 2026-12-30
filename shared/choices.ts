@@ -11,6 +11,15 @@ export type ColorMode = z.infer<typeof colorMode>;
 export const checkStatus = z.enum(["running", "passed", "adverse_action"]);
 export type CheckStatus = z.infer<typeof checkStatus>;
 
+export const standingReason = z.enum([
+  "abusing_disputes",
+  "scamming",
+  "crime",
+  "safety_threat",
+  "copyright",
+]);
+export type StandingReason = z.infer<typeof standingReason>;
+
 export const questKind = z.enum(["paid", "help"]);
 export type QuestKind = z.infer<typeof questKind>;
 

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import { withTestDatabase } from "../../../tests/database.ts";
@@ -31,7 +33,7 @@ await test("there is an inbox only on a test site with a password", async () => 
       assert.equal(inboxPassword({ ...settings, ...changes }), undefined);
       assert.equal(deliverToInbox({ ...settings, ...changes }, db), undefined);
     }
-    const toFile = { ...settings, QUESTING_TEXTS_FILE: "texts.jsonl" };
+    const toFile = { ...settings, QUESTING_TEXTS_FILE: join(tmpdir(), "texts.jsonl") };
     assert.equal(deliverToInbox(toFile, db), undefined, "a journey's file comes first");
     return Promise.resolve();
   });
@@ -46,6 +48,15 @@ await test("a code for a made-up number shows, newest first, and any other numbe
       await assert.rejects(texts.sendCode(phone, "333333"), /only texts made-up numbers/, phone);
     }
     assert.deepEqual(await words(db), ["222222", "111111"]);
+  });
+});
+
+await test("a notice shows its words, and follows the same rule about numbers", async () => {
+  await withInbox(async (db) => {
+    const texts = chooseTexts(settings, deliverToInbox(settings, db));
+    await texts.sendNotice("+13075550142", "Something changed.");
+    await assert.rejects(texts.sendNotice("+13075550200", "No."), /only texts made-up numbers/);
+    assert.deepEqual(await words(db), ["Something changed."]);
   });
 });
 

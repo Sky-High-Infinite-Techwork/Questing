@@ -3,7 +3,7 @@
 
 Any seat can call this from a normal terminal: a Grok, Claude or GPT agent, or a person.
 It needs Python 3 and a GitHub login. The login can be GH_TOKEN, or the gh CLI login (gh auth login).
-It uses only the Python standard library.
+It uses only the Python standard library, and git when results on an older commit may still count.
 
 Every lease and result names the seat (one per agent or person, like claude-2 or brother)
 and the provider (claude, gpt, grok, human or openrouter).
@@ -14,7 +14,7 @@ built the PR, or when it cannot tell which seat built it.
 It never prints the token.
 
 Examples:
-  python3 tools/post-result/post_result.py lease  --pr 24 --role probe --sha <40-char sha> --seat grok --provider grok
+  python3 tools/post-result/post_result.py lease  --pr 24 --role probe --sha <40-char sha> --seat grok --provider grok --model grok-4.7 --proof setting
   python3 tools/post-result/post_result.py result --pr 24 --role probe --sha <40-char sha> --seat brother --provider human \
       --verdict pass --file findings.md
   python3 tools/post-result/post_result.py gate   --pr 24
@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -34,6 +35,13 @@ from datetime import datetime, timedelta, timezone
 
 DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
+HISTORY_URL = "https://github.com/%s.git"  # where the history comes from, to tell whether an older result still counts
+GIT_SECONDS, FETCH_TRIES, FETCH_WAIT = 60, 2, 3
+# All that git gets from this computer: where programs are, and how to reach the internet. Never a login. A name that
+# isn't here stays out, so a new kind of login can't slip through.
+GIT_NEEDS = ("PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")
+FETCH_NEEDS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+               "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE")
 ROLES = ("orchestrator", "builder", "critic", "shield", "probe", "compliance",
          "plan-check", "phone-check", "fix-round", "incident-note", "feature-video")
 PROVIDERS = ("claude", "gpt", "grok", "human", "openrouter")
@@ -42,8 +50,15 @@ PROVIDERS = ("claude", "gpt", "grok", "human", "openrouter")
 # "openrouter/auto", which can pass the job to any of them.
 OUTSIDE_MAKERS = ("moonshotai", "minimax", "z-ai")
 SEAT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
+# Whose seat each AI seat name is. A second session of a seat adds a number from 2 up: dot-2, duet-14. Add a new seat here
+# before its first job. OpenRouter seats are named after the maker of their model.
+AI_SEATS = {"claude": ("duet", "claude"), "gpt": ("dot", "gpt"), "grok": ("grok", "nix", "ranger"),
+            "openrouter": tuple("openrouter-" + maker for maker in OUTSIDE_MAKERS)}
+# A name that reads as an AI's seat, which no person may use: one of those names, or openrouter, with no letter after it.
+AI_SEAT_NAME = re.compile(r"(?:%s)(?![a-z])" % "|".join(["openrouter"] + [seat for seats in AI_SEATS.values() for seat in seats]))
 VERDICTS = ("pass", "fail")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+RESULT_MARK = re.compile(r"(<!-- questing-result role=(\S+) sha=)([0-9a-f]{40})(?= seat=)")
 SETTLE_SECONDS = 10
 LEASE_MINUTES = 30
 LEASE_LIFE = timedelta(minutes=LEASE_MINUTES)
@@ -64,6 +79,10 @@ RISKY_LINE = re.compile(r"^[ \t]*(?:[-*][ \t]*)?risky[ \t]*:[ \t]*\**[ \t]*(yes|
 NOTE_PR_LINE = re.compile(r"^[\s>#*-]*branch(?: or pr)?[\s*]*:.*", re.I | re.M)
 NOTE_WAITS_FOR = re.compile(r"\b(?:depends on|blocked by|waits? for|after|before)\s+(?:PR\s*)?#?\d+", re.I)
 NOTE_PR_NAME = re.compile(r"/pull/\d+|\bPRs?\s*#?\d+", re.I)
+# The whole line of a job that just started: "Branch or PR: claude/my-branch, no PR yet". Any other word on it could mean
+# that the work goes in through someone else's PR. A branch needs a slash here, so "none" or "n/a" is not taken for one.
+NOTE_NO_PR_YET = re.compile(
+    r"[\s>#*-]*branch(?: or pr)?[\s*]*:[\s*]*(`?)[a-z0-9][\w.-]+(?:/[a-z0-9][\w.-]*)+\1, no PR(?: yet)?\.?\s*", re.I)
 FINAL_ROLES = ("critic", "shield", "probe")
 # The top models. A final critic, shield or probe pass counts only when it names one of its provider's, in full. This
 # proves the name, not which model really ran. Change a line here when a provider's top model changes.
@@ -73,6 +92,12 @@ FINAL_MODELS = {
     "grok": ("grok-4.7",),
     "human": ("human",),
     "openrouter": ("moonshotai/kimi-k3.1-pro", "minimax/minimax-m4", "z-ai/glm-5.4"),  # as in openrouter_review.py
+}
+# Owner settings that count as model proof when a run has no record of its own.
+# GPT: Vin's task setting, accepted by Skyy, Dec 27, 2026. Grok: Skyy's Grok setting, accepted Dec 28, 2026, 6:29 AM MT.
+SETTING_PROOF = {
+    "gpt": "gpt-6.3-astra",
+    "grok": "grok-4.7",
 }
 # Every model a builder or a checker may name: one id each, and the other ways it is written. Case, spaces, dots and a
 # leading "claude-" make no difference. Add a new model before its first job. Never remove one, and never move a short name
@@ -129,6 +154,23 @@ def get_token():
 
 
 def api(method, path, token, body=None):
+    """Call GitHub. A refused read of this repo's check results is tried once more with the spare token, if there is one.
+
+    GitHub has no "Checks" permission for fine-grained tokens, so the dispatcher's own token may not read them.
+    """
+    try:
+        return api_call(method, path, token, body)
+    except Refused as err:
+        spare = os.environ.get("CHECKS_READ_TOKEN", "").strip()
+        # The whole address, so a file that is named check-runs is not mistaken for the list.
+        repo = re.escape(os.environ.get("GITHUB_REPOSITORY", ""))
+        is_checks = re.fullmatch("/repos/%s/commits/[^/]+/check-runs" % repo, path.split("?", 1)[0], re.I)
+        if err.status != 403 or method != "GET" or not is_checks or spare in ("", token):
+            raise
+    return api_call(method, path, spare)
+
+
+def api_call(method, path, token, body=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(API + path, data=data, method=method)
     req.add_header("Accept", "application/vnd.github+json")
@@ -217,14 +259,22 @@ def base_ref(repo, pr, token):
 BY_A_PERSON = ("human claim", "human claim on a part")  # what builder_info says when a person built some of it
 
 
+class Builders(tuple):
+    """What builder_info says: (seats, providers, where, risky, models).
+
+    proven holds the providers that a merged part PR, or a trusted claim on a job of this PR, names with all three lines.
+    """
+    proven = frozenset()
+
+
 def builder_info(repo, pr, token, fail_closed=True):
-    """(seats, providers, where) that built this PR.
+    """The Builders of this PR: (seats, providers, where, risky, models).
 
     The exclusion set is every seat named in a claim on a job this PR did: GitHub's closing and
     connected issues, and the ones the PR body says it finishes or is part of. Any other issue of this
     repo that the body names, or that mentions the PR, counts too, unless it is clearly another job:
-    not a part (sub-issue) of a linked job, and its handoff note names a different PR or another merged
-    PR finished it. A 'Builder seat:' line in the PR body can add a builder,
+    not a part (sub-issue) of a linked job, and its handoff note names a different PR, or says that it is still open on
+    another branch with no PR yet, or another merged PR finished it. A 'Builder seat:' line in the PR body can add a builder,
     but it is never proof on its own.
     A PR that takes other PRs' work into main, like a section, also counts everyone who built one of
     its parts, and every issue that its body names. See brings_parts and section_parts.
@@ -239,7 +289,7 @@ def builder_info(repo, pr, token, fail_closed=True):
     if m:
         risky = m.group(1).lower() == "yes"
     where = "PR body" if seats else "linked issue claim"
-    models_found = set(models)
+    models_found, proven = set(models), set()
     try:
         strict_linked, loose_linked = linked_job_issues(repo, pr, token)
     except Refused:
@@ -249,6 +299,7 @@ def builder_info(repo, pr, token, fail_closed=True):
     strict = set(strict_linked or []) | set(strict_body_refs(repo, body))
     jobs = strict | set(job_refs(repo, body))
     named = set(issue_refs(repo, body))
+    in_text = named | set(issue_refs(repo, pull.get("title")))
     parts, part_jobs, finished_parts, tree = [], set(), set(), set()
     texts, claim_texts = [("the text of PR #%d" % pr, body)], []
     # A part can be finished long before its section's PR opens, and get there without a PR of its own. So every issue
@@ -268,6 +319,7 @@ def builder_info(repo, pr, token, fail_closed=True):
         part_jobs |= part["jobs"] | part["named"]
         seats |= part["seats"]
         provs |= part["provs"]
+        proven |= named_in_full(part["body"])
         texts.append(("the text of PR #%d" % part["number"], part["body"]))
         models_found |= part["models"]
     roots |= part_jobs
@@ -306,9 +358,12 @@ def builder_info(repo, pr, token, fail_closed=True):
             raise Refused("Could not read linked issue #%d or its claim history (%s). Cannot prove who built "
                           "PR #%d, so the builder check fails closed. Nothing was posted. Retry later." % (num, err, pr))
         if num not in ours and not is_part_of(issue, roots | tree):
-            # Another job that only talks about this PR, or that this PR only talks about, did not build it.
+            # Another job that only talks about this PR, or that this PR only talks about, did not build it. "No PR yet"
+            # clears only the first kind. Work can get into a PR without one of its own, and then this PR's text says so.
+            # A reopened job was finished once, so its work may already be here.
             names_other, noted = other_prs_in_notes(claim_comments, pull, pr)
-            if names_other:
+            if names_other or (num not in in_text and issue.get("state") == "open"
+                               and issue.get("state_reason") != "reopened" and has_no_pr_yet(claim_comments, pull)):
                 continue
             if issue.get("state") == "closed":
                 try:
@@ -341,6 +396,7 @@ def builder_info(repo, pr, token, fail_closed=True):
                 claim_texts.append(("a claim on issue #%d" % num, text))
                 real = real or is_strict and bool(found)
                 provs |= claim_provs
+                proven |= named_in_full(text)
                 models_found |= claim_models
         found = builder_names(issue.get("body") or "")[0]
         claimed |= found
@@ -369,7 +425,9 @@ def builder_info(repo, pr, token, fail_closed=True):
             risky = True  # cannot read the files: fail safe
         elif any(RISKY_PATHS.search(f) for f in files):
             risky = True
-    return seats, provs, where, risky, models_found
+    builders = Builders((seats, provs, where, risky, models_found))
+    builders.proven = frozenset(proven)
+    return builders
 
 
 def is_part_of(issue, jobs):
@@ -403,6 +461,23 @@ def other_prs_in_notes(comments, pull, pr):
 def builds_other_pr(comments, pull, pr):
     """True when a trusted handoff note says that this job is another PR's. The OpenRouter reviewer asks this too."""
     return other_prs_in_notes(comments, pull, pr)[0]
+
+
+def has_no_pr_yet(comments, pull):
+    """True when every 'Branch or PR:' line that the team wrote on a job names another branch and says "no PR yet".
+
+    Such a job only just started, so it did not build this PR. One line that says anything else, or that has this PR's
+    branch anywhere in it, like origin/<branch>, gives False, so the job still counts as a builder. So does a claim made
+    after the last line, because that builder has not said where its work goes.
+    """
+    branch = ((pull.get("head") or {}).get("ref") or "").lower()
+    lines, unsaid = [], False
+    for c in comments:
+        found = NOTE_PR_LINE.findall(c["body"]) if trusted(c) else []
+        lines += found
+        unsaid = not found and (unsaid or bool(builder_names(c["body"])[0]))
+    return bool(branch and lines) and not unsaid and all(
+        NOTE_NO_PR_YET.fullmatch(line) and branch not in line.lower() for line in lines)
 
 
 def done_by_other_pr(repo, num, pull, noted, token):
@@ -570,6 +645,11 @@ def builders_in(text):
     return groups if all(len(group) == 3 for group in groups) else None
 
 
+def named_in_full(text):
+    """The providers that a text names with all three builder lines."""
+    return set(builder["provider"].lower() for builder in builders_in(text) or [])
+
+
 def builder_names(text):
     """(seats, providers, models) that a text names, in lower case.
 
@@ -599,6 +679,23 @@ def known_model(name, providers=PROVIDERS):
             if key(name, provider) in [key(known, provider) for known in (model,) + others]:
                 return model
     return ""
+
+
+def seat_problem(seat, provider):
+    """Why this can't be the name of a seat of this provider, or "" when it can. One session must not pass for two, or for
+    another company, so an AI's seat has one spelling. A person picks a name that is no AI's."""
+    seat = seat or ""
+    if provider not in PROVIDERS:
+        return "%s is not a company this tool knows" % ((provider or "")[:60] or "none")
+    if not SEAT_RE.fullmatch(seat):
+        return "a seat name is lowercase letters, digits and dashes, like dot-2"
+    if provider == "human":
+        return "%s reads as an AI's seat, and the company is human" % seat if AI_SEAT_NAME.match(seat) else ""
+    names = AI_SEATS[provider]
+    if seat in names or provider != "openrouter" and re.sub(r"-(?:[2-9]|[1-9][0-9]+)$", "", seat) in names:
+        return ""
+    return "%s is not a seat of %s. Its seats are %s%s" % (
+        seat, provider, ", ".join(names), "" if provider == "openrouter" else ", and for a second session %s-2 and up" % names[0])
 
 
 def models_known(providers):
@@ -644,6 +741,10 @@ def check_builder_lines(texts, claims):
                           "seat, provider and model line together. Nothing was posted." % where)
         for builder in builders:
             value, provider = builder["model"], builder["provider"].lower()
+            wrong = seat_problem(builder["seat"].lower(), provider)
+            if wrong:
+                raise Refused("'Builder seat: %s' in %s does not fit 'Builder provider: %s': %s. Nothing was posted."
+                              % (builder["seat"][:60], where, builder["provider"], wrong))
             if not known_model(value, (provider,)):
                 raise Refused("'Builder model: %s' in %s is not a model this tool knows for %s. Write one model's full name on "
                               "the line, and nothing after it. It knows: %s. Nothing was posted."
@@ -695,6 +796,17 @@ def field(body, name):
     return m.group(1).lower() if m else None
 
 
+def whole_line(body, name):
+    """All that a line says, so nothing after the first word goes unseen."""
+    m = re.search(r"^%s:[ \t]*(.*)" % name, body, re.M)
+    return m.group(1).strip().lower() if m else ""
+
+
+def signed_wrong(body):
+    """Why a lease or result is not signed by a seat of its company, or "". Both lines must hold one name and nothing else."""
+    return seat_problem(whole_line(body, "Seat"), whole_line(body, "Provider"))
+
+
 def result_text(body):
     """What a result says to the people who read it. A hidden comment proves nothing, so it is taken out. What follows one
     that spans lines stays on its own line. A fail is read as it is, because it blocks wherever it stands."""
@@ -704,11 +816,12 @@ def result_text(body):
 
 
 def leases_for(comments, role, sha):
+    """The leases for this role on this head. One whose seat is not a seat of its company holds no place."""
     marker = lease_marker(role, sha)
     found = []
     for c in comments:
         body = c.get("body") or ""
-        if marker in body:
+        if marker in body and not signed_wrong(body):
             found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
                           "at": c.get("created_at")})
     return found
@@ -787,9 +900,7 @@ def filled_in(name, body):
 
 
 def model_line(body):
-    """The whole Model line of a result, so nothing after the name goes unseen."""
-    named = re.search(r"^Model:[ \t]*(.*)", body, re.M)
-    return named.group(1).strip().lower() if named else ""
+    return whole_line(body, "Model")
 
 
 def result_prefix(role, sha):
@@ -809,6 +920,9 @@ def why_incomplete(role, body):
             return weak
     if role in CHECK_ROLES and field(body, "Verdict") == "pass" and not known_model(model_line(body), (field(body, "Provider"),)):
         return "it names no model this tool knows for %s: %s" % (field(body, "Provider"), model_line(body)[:60] or "none")
+    wrong = signed_wrong(body) if field(body, "Verdict") == "pass" else ""
+    if wrong:
+        return wrong
     missing = left_out(role, body)
     return "it leaves out: " + ", ".join(missing) if missing else ""
 
@@ -832,15 +946,195 @@ def results_for(comments, role, sha):
                 continue  # a pass that does not prove who made the model counts for nothing
             if why_incomplete(role, body):
                 continue  # nor does a pass that is not final, or hides or leaves out a line. It holds no place, and its seat may post again
-            found.append({"id": c["id"], "seat": field(body, "Seat"), "provider": field(body, "Provider"),
-                          "verdict": field(body, "Verdict"),
+            found.append({"id": c["id"], "from": c.get("carried_from"),  # the older commit it was posted on, if any
+                          "account": (c.get("user") or {}).get("login"),  # who posted it
+                          "seat": field(body, "Seat"), "provider": field(body, "Provider"), "verdict": field(body, "Verdict"),
                           "model": known_model(model_line(body), (field(body, "Provider"),)) or field(body, "Model"),
                           "alone": filled_in(ALONE_LINE, body),
                           "final": (field(body, "Final") or "no") == "yes"})
     return found
 
 
-def build_lease(role, sha, seat, provider, pr, risky, model=None):
+class NoHistory(Exception):
+    """The history or a diff could not be read in full. The message says why."""
+
+
+class History:
+    """A PR's commits and main's, in a throwaway copy with no working files. GitHub's API can't show whether a merge
+    commit holds a change of its own, so this asks git. The copy needs no login, and git older than 2.38 can't do it."""
+
+    def __init__(self, repo, head):
+        self.head, self.folder = head, tempfile.TemporaryDirectory()
+        try:
+            self.git("init", "--quiet", "--bare", "--template=", self.folder.name)
+            self.fetch(HISTORY_URL % repo)
+            rows = [row.split() for row in self.git("rev-list", "--parents", head, "refs/heads/main").decode().splitlines()]
+            self.parents = {row[0]: row[1:] for row in rows}
+            commit = self.git("rev-parse", "--verify", "refs/heads/main^{commit}").decode().strip()
+            self.main_line = []  # main's own commits, newest first, without what a merge into main brought along
+            while commit:
+                self.main_line.append(commit)
+                commit = (self.parents[commit] or [None])[0]
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        self.folder.cleanup()
+
+    def git(self, *args, answers=(0,), fetching=False):
+        """What git printed. With more than one possible answer: (exit code, what it printed)."""
+        # The history is public, so git needs no login. Its home is the throwaway folder, which holds no saved login.
+        # Leaving HOME out isn't enough: git's download part then looks up the real home itself and reads its .netrc.
+        needs = GIT_NEEDS + (FETCH_NEEDS if fetching else ())
+        env = {name: os.environ[name] for name in needs if name in os.environ}
+        # Settings on this computer must not change a merge, a diff or where the history comes from.
+        env.update(HOME=self.folder.name, GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
+        try:
+            ran = subprocess.run(["git", "-c", "core.attributesFile=" + os.devnull, "--git-dir", self.folder.name] + list(args), env=env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, timeout=GIT_SECONDS)
+        except (OSError, subprocess.SubprocessError) as err:
+            raise NoHistory("git could not run (%s)" % type(err).__name__) from err
+        if ran.returncode not in answers:
+            said = (ran.stderr.decode("utf-8", "replace").strip().splitlines() or ["no reason given"])[0]
+            raise NoHistory("git %s failed: %s" % (args[0], said[:160]))
+        return ran.stdout if answers == (0,) else (ran.returncode, ran.stdout)
+
+    def fetch(self, url):
+        for left in reversed(range(FETCH_TRIES)):
+            try:
+                self.git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", url, self.head + ":refs/pr/head",
+                         "+refs/heads/main:refs/heads/main", fetching=True)
+                return
+            except NoHistory:
+                if not left:
+                    raise
+                time.sleep(FETCH_WAIT)
+
+    def reach(self, commit):
+        """The commit and everything before it."""
+        seen, todo = set(), [commit]
+        while todo:
+            commit = todo.pop()
+            if commit not in seen:
+                seen.add(commit)
+                todo.extend(self.parents[commit])
+        return seen
+
+    def own_diff(self, commit):
+        """What the PR changes at this commit, against the newest main it holds. Line numbers and file ids are left out,
+        because main moves those by itself. The lines around each change stay in."""
+        before = self.reach(commit)
+        base = next((c for c in self.main_line if c in before), None)
+        if not base:
+            raise NoHistory("%s shares no history with main" % commit[:8])
+        diff = self.git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--binary", "--full-index",
+                        "--unified=3", "--ignore-submodules=none", base, commit)
+        return re.sub(rb"^(?:index [0-9a-f]+\.\.[0-9a-f]+|@@ .*)", lambda m: m.group()[:2], diff, flags=re.M)
+
+    def since(self, old):
+        """(which results of the old commit still count: "all", "fails" or "none", and why not all)"""
+        if old not in self.reach(self.head):
+            return "none", "the branch was rewritten, so this head is not built on that commit"
+        before, new, todo = self.reach(old), set(), [self.head]
+        while todo:  # back to the old commit, or to one of main's own. Anything else on the way came in since
+            commit = todo.pop()
+            if commit in before or commit in new or commit in self.main_line:
+                continue
+            if len(self.parents[commit]) != 2:
+                return "none", "%s is a new commit" % commit[:8]
+            new.add(commit)
+            todo.extend(self.parents[commit])
+        for commit in sorted(new):
+            conflict, tree = self.git("merge-tree", "--write-tree", "--no-messages", *self.parents[commit], answers=(0, 1))
+            if conflict:
+                return "fails", "bringing main in with %s had a conflict that was fixed by hand" % commit[:8]
+            if tree.split()[0] != self.git("rev-parse", "--verify", commit + "^{tree}").strip():
+                return "fails", "the merge commit %s holds a change of its own" % commit[:8]
+        if self.own_diff(old) != self.own_diff(self.head):
+            return "fails", "this PR's own changes are not the same since main came in"
+        return "all", ""
+
+
+def judge_older(repo, head, older, token):
+    """For each older commit that has results: (what still counts on this head, why). "unknown" when nobody can tell."""
+    commit = api("GET", "/repos/%s/commits/%s" % (repo, head), token)
+    if not isinstance(commit, dict) or not isinstance(commit.get("parents"), list):
+        raise Refused("GitHub did not show the newest commit of this PR. Try again.")
+    if len(commit["parents"]) != 2:
+        return {old: ("none", "the newest commit, %s, is not a merge of main" % head[:8]) for old in older}
+    try:
+        with History(repo, head) as history:
+            answers = {}
+            for old in older:
+                try:
+                    answers[old] = history.since(old)
+                except NoHistory as err:
+                    answers[old] = "unknown", str(err)
+            return answers
+    except NoHistory as err:
+        return {old: ("unknown", str(err)) for old in older}
+
+
+def read_comments(repo, pr, sha, token, known=None):
+    """(the PR's comments, what could not be told). Bringing main into a PR doesn't reset its reviews (Skyy, Dec 28, 2026),
+    so a check result from an older commit reads as one on this head when only clean merges of main came since and the PR's
+    own changes are the same. A fail stays through any merge of main. Leases, asks, benchmark proofs and GitHub's own checks
+    never move. known: answers from an earlier read of the same head, so a second read needs no second look."""
+    comments = list_comments(repo, pr, token)
+    known = {} if known is None else known
+    results = []  # (older commit, "critic pass by dot", is it a fail)
+    for c in comments:
+        body = c.get("body") or ""
+        verdict = field(result_text(body), "Verdict")
+        results += [(old, "%s %s by %s" % (role, verdict or "result", field(body, "Seat")), verdict == "fail")
+                    for _, role, old in RESULT_MARK.findall(body) if role in CHECK_ROLES and old != sha]
+    older = list(dict.fromkeys(old for old, _, _ in results))
+    new = [old for old in older if old not in known]
+    if new:
+        known.update(judge_older(repo, sha, new, token))
+
+    def still_counts(old, fail):
+        return known[old][0] == "all" or (known[old][0] == "fails" and fail)
+
+    def moved(c):
+        body = c.get("body") or ""
+        fail, came_from = field(result_text(body), "Verdict") == "fail", []
+
+        def mark(m):
+            start, role, old = m.groups()
+            if role not in CHECK_ROLES or old == sha or not still_counts(old, fail):
+                return m.group()
+            came_from.append(old)
+            return start + sha
+        body = RESULT_MARK.sub(mark, body)
+        return dict(c, body=body, carried_from=came_from[0]) if came_from else c
+
+    unsure = []
+    for old in older if new else ():
+        answer, why = known[old]
+        here = [(who, fail) for commit, who, fail in results if commit == old]
+        kept = ", ".join(dict.fromkeys(who for who, fail in here if still_counts(old, fail)))
+        lost = ", ".join(dict.fromkeys(who for who, fail in here if not still_counts(old, fail)))
+        if kept and answer == "all":
+            print("From %s, still counts: %s. Only main came in since, and this PR's own changes are the same." % (old[:8], kept))
+        elif kept:
+            print("From %s, still blocks: %s. Bringing main in can't clear a fail. Push the fix as its own commit." % (old[:8], kept))
+        if lost:
+            print("From %s, does not count here: %s. Why: %s." % (old[:8], lost, why))
+        if answer == "unknown":
+            unsure.append(("could not tell whether the reviews of %s still count (%s)" % (old[:8], why), any(f for _, f in here)))
+    return [moved(c) for c in comments], unsure
+
+
+def build_lease(role, sha, seat, provider, pr, risky, model=None, proof=None):
     lines = [
         lease_marker(role, sha),
         "### Lease: %s on PR #%d" % (role, pr),
@@ -851,6 +1145,8 @@ def build_lease(role, sha, seat, provider, pr, risky, model=None):
     ]
     if model:
         lines.append("Model: %s" % model)
+    if proof:
+        lines.append("Proof: %s" % proof)
     lines += [
         "Taken: %s" % utc_now(),
         "",
@@ -927,9 +1223,10 @@ def on_builders_model(role, provider, model, builders, risky):
 
     On a risky PR that several companies built, a checker is there for what the others built, and unchecked_companies sees
     to it that someone else covers its own company's part. The single checks have no second checker, so they get no such pass.
+    Only proven builders count here. A caller that has read no claims or parts goes by the providers it has.
     """
     _, provs, _, _, models = builders
-    if risky and role not in SINGLE_ROLES and provs - {provider}:
+    if risky and role not in SINGLE_ROLES and getattr(builders, "proven", provs) - {provider}:
         return False
     return model in models
 
@@ -954,7 +1251,8 @@ def why_not_counted(role, result, builders, risky):
 def check_model(a, builders, risky):
     """Refuse a check by a model the gate would not count: one it doesn't know, or the one that built the PR.
 
-    A fail counts from any model, so it always posts. Its lease is taken without --model.
+    A fail counts from any model, so it always posts once the seat holds the lease. A final lease into main always
+    needs --model (check_confirmed_model). Any other check's lease can be taken without it.
     """
     _, _, where, _, models = builders
     if a.role not in CHECK_ROLES or getattr(a, "verdict", None) == "fail":  # a lease has no verdict
@@ -980,6 +1278,25 @@ def check_top_model(a):
                       "must be done again on one. Nothing was posted." % (a.role, weak))
 
 
+def check_confirmed_model(a):
+    """Refuse a final review lease when the seat's model is not confirmed, before any review work starts."""
+    if a.role not in FINAL_ROLES:
+        return
+    if not a.model:
+        raise Refused("A final %s lease needs --model, so an unconfirmed model is refused before the review. "
+                      "Nothing was posted." % a.role)
+    proof = (getattr(a, "proof", None) or "").strip().lower()
+    if proof not in ("own", "setting"):
+        raise Refused("A final %s lease needs --proof own (this run's record) or --proof setting (the owner's "
+                      "setting). Nothing was posted." % a.role)
+    if proof == "setting":
+        allowed = SETTING_PROOF.get(a.provider)
+        if a.model != allowed:
+            raise Refused("The owner's setting counts as proof only for GPT (%s) and Grok (%s). This %s lease "
+                          "names %s. Nothing was posted."
+                          % (SETTING_PROOF["gpt"], SETTING_PROOF["grok"], a.provider, a.model))
+
+
 def review_slots(a, comments, builders, risky, posting=False):
     """Return competing leases and capacity for this role on this exact tip."""
     providers = builders[1]
@@ -999,7 +1316,8 @@ def review_slots(a, comments, builders, risky, posting=False):
     for r in done:
         if r["seat"] == a.seat:
             raise Refused("Seat %s already posted a %s result (%s) on %s. Nothing was posted."
-                          % (a.seat, a.role, r["verdict"], a.sha[:8]))
+                          % (a.seat, a.role, r["verdict"],
+                             "%s, and it still counts" % r["from"][:8] if r["from"] else a.sha[:8]))
     if a.role not in CHECK_ROLES:
         return leases, limit
 
@@ -1018,6 +1336,9 @@ def review_slots(a, comments, builders, risky, posting=False):
     # Completed reviews occupy result slots, never compete again as live leases.
     active = [l for l in leases if l["seat"] not in finished]
     if any(r["verdict"] == "fail" for r in counted):
+        if all(r["from"] for r in counted if r["verdict"] == "fail"):
+            raise Refused("A failed %s check from before main came in still blocks this tip. Bringing main in can't clear it. "
+                          "Push the fix as its own commit, then review that head." % a.role)
         raise Refused("A failed %s check blocks this tip. Review the fix on a new head." % a.role)
     if places(finished) < limit:
         return active, limit - places(finished)
@@ -1039,12 +1360,17 @@ def do_lease(a, token):
     builders = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
     into_main = base_ref(a.repo, a.pr, token) == "main"
     risky = bool(builders[3]) and into_main
+    if into_main and a.role in FINAL_ROLES:
+        check_confirmed_model(a)
     if a.model:
         check_model(a, builders, risky)
         if into_main:
             check_top_model(a)
-    comments = list_comments(a.repo, a.pr, token)
-    existing, limit = review_slots(a, comments, builders, risky)
+    known = {}
+    comments, _ = read_comments(a.repo, a.pr, a.sha, token, known) if into_main else (list_comments(a.repo, a.pr, token), ())
+    # Where one result fills the only place, it does so after its lease is over too. Bringing main in ends every lease.
+    one_place = into_main and a.role in CHECK_ROLES and not (risky and a.role in GATE_ROLES)
+    existing, limit = review_slots(a, comments, builders, risky, posting=one_place)
     if any(l["seat"] == a.seat for l in existing[:limit]):
         print("Seat %s already holds a %s lease on %s. Nothing new was posted." % (a.seat, a.role, a.sha[:8]))
         return 0
@@ -1056,7 +1382,7 @@ def do_lease(a, token):
         raise Refused("The %s lease on %s is already held by %s. Skip this job, unless that lease is dead "
                       "(no update for 30 minutes), in which case say so on the PR first."
                       % (a.role, a.sha[:8], ", ".join(str(l["seat"]) for l in existing)))
-    body = build_lease(a.role, a.sha, a.seat, a.provider, a.pr, risky, a.model)
+    body = build_lease(a.role, a.sha, a.seat, a.provider, a.pr, risky, a.model, getattr(a, "proof", None))
     if a.dry_run:
         print(body)
         print("\nDry run. Nothing was posted.")
@@ -1064,7 +1390,8 @@ def do_lease(a, token):
     mine = post_comment(a.repo, a.pr, token, body)
     if not a.no_settle:
         time.sleep(SETTLE_SECONDS)
-    leases, limit = review_slots(a, list_comments(a.repo, a.pr, token), builders, risky)
+    comments, _ = read_comments(a.repo, a.pr, a.sha, token, known) if into_main else (list_comments(a.repo, a.pr, token), ())
+    leases, limit = review_slots(a, comments, builders, risky)
     winners = [l["id"] for l in leases[:limit]]
     if mine not in winners:
         first = leases[0]["seat"] if leases else "another seat"
@@ -1088,7 +1415,7 @@ def do_result(a, token):
     into_main = base_ref(a.repo, a.pr, token) == "main"
     risky = bool(builders[3]) and into_main
     check_model(a, builders, risky)
-    comments = list_comments(a.repo, a.pr, token)
+    comments, _ = read_comments(a.repo, a.pr, a.sha, token) if into_main else (list_comments(a.repo, a.pr, token), ())
     leases, limit = review_slots(a, comments, builders, risky, posting=True)
     holders = [l["seat"] for l in leases[:limit]]
     if not leases and a.role in CHECK_ROLES:
@@ -1142,6 +1469,21 @@ SPEED_AFTER_RE = re.compile(r"After: median ([0-9.]+) s over (\d+) runs")
 SPEED_BEFORE_SHA_RE = re.compile(r"Before: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{0,40})\)")
 SPEED_AFTER_SHA_RE = re.compile(r"After: median [0-9.]+ s over \d+ runs \(commit ([0-9a-f]{7,40})\)")
 SPEED_MIN_RUNS = 3
+# One gain can't be timed locally: how long a job waits to be claimed. Such a PR says so on this line, and its speed-fix
+# issue stays open until the live number is under budget (Skyy, Dec 28, 2026). See "Speed proof" in the README.
+# Four spaces or a tab in front make a line an example in Markdown, so it doesn't count.
+OWN_LINE = r"^ {0,3}(?:[-*] {1,4})?"
+LIVE_PROOF_LINE = re.compile(OWN_LINE + r"speed proof[ \t]*:[ \t]*live\b(.*)$", re.I | re.M)
+LIVE_PROOF_FORM = "Speed proof: live, after <what has to be on first>"
+# The waits Skyy's yes covers. Adding another one needs its own yes.
+LIVE_STAGES = ("claim_wait_min",)
+MAX_PR_COMMITS = 250  # GitHub lists no more than this for one PR
+SPEED_ISSUE_TITLE = re.compile(r"Speed fix: (\w+) is over budget\b")  # how stage_metrics.py names them
+DECISION_LINK = re.compile(OWN_LINE + r"decision[ \t]*:[ \t]*https://github\.com/SkyyPlayz/Questing-Ops/blob/[0-9a-f]{40}/01-goals/"
+                           r"DECISIONS\.md(?:\?plain=1)?#L[1-9]\d*\s*$", re.I | re.M)
+# Hidden notes and code blocks. A fence closes only on a line of its own that is at least as long.
+NOT_SHOWN = re.compile(r"<!--.*?(?:-->|\Z)|^[ \t]*(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*\r?$|\Z)|<(pre|code)\b.*?(?:</\2>|\Z)",
+                       re.S | re.M | re.I)
 OK_CHECK_CONCLUSIONS = ("success", "skipped", "neutral")
 # The job in review-gate.yml that runs this gate. It can't wait for itself. Its answer is the review-gate status.
 GATE_JOB = "review-gate-run"
@@ -1155,8 +1497,10 @@ LOCAL_REF_RE = re.compile(
     r"(?:(?<![\w/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b)|(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+))"
     r"|(?:\bGH-(\d+)\b)", re.I)
 # GitHub's own closing words, and "Part of", which is how a part PR names its job here.
-JOB_REF_RE = re.compile(r"\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|part\s+of(?:\s+issue)?)\b[\s:*_]*"
-                        r"((?:https://github\.com/|GH-|[\w.-]+/[\w.-]+#|#)[\w./-]*)", re.I)
+CLOSING_WORDS = r"fix(?:e[sd])?|close[sd]?|resolve[sd]?"
+REF_AFTER = r"\b(?:%s)\b[\s:*_]*((?:https://github\.com/|GH-|[\w.-]+/[\w.-]+#|#)[\w./-]*)"
+JOB_REF_RE = re.compile(REF_AFTER % (CLOSING_WORDS + r"|part\s+of(?:\s+issue)?"), re.I)
+CLOSING_REF_RE = re.compile(REF_AFTER % CLOSING_WORDS, re.I)
 
 
 LINKED_ISSUES_QUERY = """query($owner: String!, $name: String!, $pr: Int!, $closingAfter: String, $timelineAfter: String) {
@@ -1324,9 +1668,9 @@ def issue_refs(repo, body):
     return local_issue_refs(repo, MARKDOWN_LINK.sub(r" \1 ", body or ""))
 
 
-def job_refs(repo, body):
+def job_refs(repo, body, pattern=JOB_REF_RE):
     """Issues of this repo that a PR body says it finishes, or is part of. They can't be passed over as another job."""
-    refs = (m.group(1) for m in JOB_REF_RE.finditer(MARKDOWN_LINK.sub(r" \1 ", body or "")))
+    refs = (m.group(1) for m in pattern.finditer(MARKDOWN_LINK.sub(r" \1 ", body or "")))
     return sorted(set(n for ref in refs for n in local_issue_refs(repo, ref)))
 
 
@@ -1396,6 +1740,67 @@ def speed_proof_problems(comments, sha, base_shas=()):
     elif not any(base.startswith(b.group(1)) for base in base_shas if base):
         problems.append("speed-fix: the before benchmark was measured on %s, not on this PR's base (%s)"
                         % (b.group(1), ", ".join(base[:12] for base in base_shas if base)))
+    return problems
+
+
+def live_proof_line(pull):
+    """The PR body's 'Speed proof: live' line, or None. A line people can't see on the PR doesn't count."""
+    return LIVE_PROOF_LINE.search(NOT_SHOWN.sub("", pull.get("body") or ""))
+
+
+def live_proof_problems(repo, pr, pull, line, token):
+    """What still stops this PR from proving its speed live. Empty list means it may skip the local benchmark.
+
+    Only the benchmark is skipped. Every speed-fix issue the PR names or closes, in its body, title, commits or sidebar, has to
+    be a wait that can be proven live, open, and still open after the merge, because that issue is what holds the live proof.
+    """
+    problems = []
+    if not re.match(r"\W*after\s+\w", line.group(1), re.I):
+        problems.append("speed-fix: the live proof line must say what has to be on first, like '%s'" % LIVE_PROOF_FORM)
+    body = pull.get("body") or ""
+    if not DECISION_LINK.search(NOT_SHOWN.sub("", body)):
+        problems.append("speed-fix: a live proof needs a link to Skyy's yes, on a line of its own like 'Decision: <link>', to its line "
+                        "in Questing-Ops 01-goals/DECISIONS.md at a full commit")
+    texts = [pull.get("title") or "", body]
+    commits = plain_list("/repos/%s/pulls/%d/commits?" % (repo, pr), "commits on this PR", token)
+    if len(commits) >= MAX_PR_COMMITS:
+        raise Refused("GitHub lists only the first %d commits of PR #%d, so the rest can't be checked for the speed issues they "
+                      "name. Gate not ready." % (MAX_PR_COMMITS, pr))
+    for commit in commits:
+        try:
+            texts.append(commit["commit"]["message"] or "")
+        except (KeyError, TypeError):
+            raise Refused("GitHub sent a commit on PR #%d that could not be read. Gate not ready." % pr)
+    closed = set(linked_job_issues(repo, pr, token)[0] or [])  # also sees an issue linked in the sidebar
+    named = set()
+    for text in texts:
+        closed |= set(job_refs(repo, text, CLOSING_REF_RE))
+        named |= set(local_issue_refs(repo, text)) | set(job_refs(repo, text))
+    issues = []
+    for num in sorted(named | closed):
+        try:
+            issue = api("GET", "/repos/%s/issues/%d" % (repo, num), token)
+        except Refused as err:
+            if is_gone(err):
+                continue
+            raise Refused("Could not read linked issue #%d to check the live speed proof (%s). Gate not ready." % (num, err))
+        if "speed-fix" in label_names(issue) and "pull_request" not in issue:
+            issues.append((num, issue))
+    in_body = local_issue_refs(repo, NOT_SHOWN.sub("", body))
+    if not any(num in in_body for num, _ in issues):
+        problems.append("speed-fix: a live proof must name its speed-fix issue in the PR body, like 'Part of #N'. That issue holds "
+                        "the live proof")
+    for num, issue in issues:
+        stage = SPEED_ISSUE_TITLE.match(issue.get("title") or "")
+        if not stage or stage.group(1) not in LIVE_STAGES:
+            problems.append("speed-fix: #%d needs the benchmark. Only %s can be proven live"
+                            % (num, ", ".join(LIVE_STAGES)))
+        if issue.get("state") != "open":
+            problems.append("speed-fix: #%d is not open. It has to stay open until its live number is under budget" % num)
+        if num in closed:
+            problems.append("speed-fix: merging this PR would close #%d, which has to stay open until its live number is under "
+                            "budget. Write 'Part of #%d', and give this PR a job issue of its own to finish. Look in the "
+                            "title, the body, the commit messages and the sidebar" % (num, num))
     return problems
 
 
@@ -1614,8 +2019,8 @@ def look_at_gate(a, token):
     if not into_main and not base.startswith("section/"):
         problems_base.append("unsupported base %s: only PRs into main or section/** are gated here" % (base or "unknown"))
     builders = seats, provs, where, risky, bmodels = builder_info(a.repo, a.pr, token)
-    comments = list_comments(a.repo, a.pr, token)
     print("PR #%d head %s, base %s" % (a.pr, sha, base or "unknown"))
+    comments, unsure = read_comments(a.repo, a.pr, sha, token) if into_main else (list_comments(a.repo, a.pr, token), ())
     problems = list(problems_base)
     if not seats and where != "human claim":
         problems.append("builder seat unknown: add 'Builder seat:', 'Builder provider:' and 'Builder model:' to the PR body")
@@ -1669,7 +2074,9 @@ def look_at_gate(a, token):
             problems.append("compliance: %s" % state)
         role_passes[role] = passes
         print("%s: %s%s" % (role, state, "".join(" [%s/%s/%s %s%s]" % (
-            r["seat"], r["provider"], r["model"], r["verdict"], " final" if r["final"] else "") for r in res)))
+            r["seat"], r["provider"], r["model"], r["verdict"], (" final" if r["final"] else "") +
+            (" by " + r["account"] if r["account"] else "") +
+            (" from " + r["from"][:8] if r["from"] else "")) for r in res)))
     for role in GATE_ROLES + SINGLE_ROLES:  # a fail blocks, even where no result is needed
         fails = [r for r in results_for(comments, role, sha) if r["verdict"] == "fail"]
         if fails and role not in required_roles:
@@ -1690,6 +2097,8 @@ def look_at_gate(a, token):
                 if passes and left:
                     problems.append("risky (%s): at least one passing reviewer must be from a different company than the "
                                     "builder, or a human. Not covered yet: what %s built" % (role, " and ".join(left)))
+    short = any(p.startswith((role + ":", "risky (%s)" % role)) for p in problems for role in required_roles)
+    problems.extend(why for why, had_fail in unsure if had_fail or short)
     if into_main:
         needed = phones_needed(files, from_section)
         phones = phone_problems(a.repo, pull, a.pr, token, needed)
@@ -1698,8 +2107,15 @@ def look_at_gate(a, token):
         if any(f.startswith(".github/workflows/") for f in files):
             print("workflows: this PR changes them, so read that part of the diff before you trust a green check")
     if is_speed_fix(a.repo, pull, token):
-        speed = speed_proof_problems(comments, sha, base_commits(a.repo, pull, token)) + ci_problems(a.repo, sha, token, base)
-        print("speed-fix: %s" % ("benchmark proof and CI ok" if not speed else "; ".join(speed)))
+        live = live_proof_line(pull)
+        if live:
+            speed = live_proof_problems(a.repo, a.pr, pull, live, token)
+        else:
+            speed = speed_proof_problems(comments, sha, base_commits(a.repo, pull, token))
+        speed += ci_problems(a.repo, sha, token, base)
+        proven = ("live proof line and CI ok. Nothing was timed: open the decision link and check that it covers this job. The "
+                  "speed-fix issue stays open until its live number is under budget" if live else "benchmark proof and CI ok")
+        print("speed-fix: %s" % (proven if not speed else "; ".join(speed)))
         problems.extend(speed)
     if into_main:  # everything above has to be about one commit
         now = get_pull(a.repo, a.pr, token)
@@ -1721,6 +2137,7 @@ def do_gate(a, token):
         print("Check these by hand before you merge:")
         print("- Every required CI check is green on this head. The gate reads only the phone checks.")
         print("- The files changed are the ones expected, and the diff does what the PR says.")
+        print("- Every pass is from a session of its own. The gate sees only seat names, and the account each was posted from.")
         print("- For a section: open the plan-check link. The plan passed its check, and it matches what was built. "
               "The gate sees only that a seat recorded it.")
         print("- For a PR that changes phone-journeys.yml: the phone-check says what was checked, and it fits the diff.")
@@ -1740,6 +2157,8 @@ def main(argv=None):
     p.add_argument("--provider", choices=PROVIDERS, help="claude, gpt, grok, human or openrouter")
     p.add_argument("--model", help="the model you used, in full, like claude-fable-5-2. A final check needs a top model. "
                    "Use 'human' if you are a person")
+    p.add_argument("--proof", choices=("own", "setting"),
+                   help="how the model is confirmed. own: this run's record. setting: GPT's or Grok's owner setting")
     p.add_argument("--final", action="store_true", help="this is the full check of a PR into main. A critic, shield or probe pass there needs it")
     p.add_argument("--verdict", choices=VERDICTS, help="required for result")
     p.add_argument("--file", help="markdown file with the findings, added under the result")
@@ -1760,8 +2179,9 @@ def main(argv=None):
         a.seat = a.seat.lower()
         if not SHA_RE.match(a.sha):
             raise Refused("--sha must be the full 40-character commit SHA. Nothing was posted.")
-        if not SEAT_RE.match(a.seat):
-            raise Refused("--seat must be lowercase letters, digits and dashes, like claude-2. Nothing was posted.")
+        wrong = seat_problem(a.seat, a.provider)
+        if wrong:
+            raise Refused("--seat and --provider don't fit: %s. Nothing was posted." % wrong)
         if a.model:
             a.model = a.model.strip().lower()
         if a.action == "result" and not a.verdict:

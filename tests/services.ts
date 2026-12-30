@@ -1,6 +1,7 @@
 // One isolated provider set per test. Only the test gets the controls and receipts.
 import type { ServiceTown } from "@questing/shared/service-area";
 
+import { chooseEmail } from "../server/src/services/email/email.ts";
 import { createMemoryLedger, type Ledger } from "../server/src/services/payments/ledger.ts";
 import {
   createTestPayments,
@@ -8,14 +9,14 @@ import {
 } from "../server/src/services/payments/stand-in.ts";
 import { createTestTexts, type Text } from "../server/src/services/sms/texts.ts";
 import {
-  ServiceRefusal,
   type Email,
   type IdCheckResult,
   type Services,
   type Weather,
 } from "../server/src/services/slots.ts";
+import { chooseWeather } from "../server/src/services/weather/weather.ts";
 
-// The pretend payments refuse to start anywhere else.
+// The pretend services refuse to work anywhere else.
 process.env.QUESTING_SITE = "test";
 
 type FakeIdCheck = {
@@ -34,8 +35,12 @@ export function fakeServices() {
   const texts: Text[] = [];
   const sms = createTestTexts((text) => void texts.push(text));
   const notifications: { person: string; message: string }[] = [];
+  // Each key goes out once for as long as these services live. So after a test empties this list,
+  // sending the same email with the same key again adds nothing.
   const emails: (Email & { key: string })[] = [];
-  // Set a town's weather here. Every other town is clear.
+  const email = chooseEmail(process.env, (sent, key) => void emails.push({ key, ...sent }));
+  // Set a town's weather here. Every other town keeps the test server's weather.
+  const townWeather = chooseWeather(process.env);
   const weather = new Map<ServiceTown, Weather>();
   const payouts: { id: string; worker: string; cents: number }[] = [];
   // What the store holds, by key. A test puts a file here to stand for a phone sending it.
@@ -69,6 +74,7 @@ export function fakeServices() {
     },
     sms: {
       sendCode: (phone, code) => call("sms", () => sms.sendCode(phone, code)),
+      sendNotice: (phone, words) => call("sms", () => sms.sendNotice(phone, words)),
     },
     push: {
       send: (person, message) =>
@@ -77,18 +83,14 @@ export function fakeServices() {
         }),
     },
     email: {
-      send: (key, { to, subject, text }) =>
-        call("email", () => {
-          if (!key.trim()) throw new ServiceRefusal("invalid", "missing email key");
-          const sent = emails.find((email) => email.key === key);
-          if (!sent) emails.push({ key, to, subject, text });
-          else if (sent.to !== to || sent.subject !== subject || sent.text !== text) {
-            throw new ServiceRefusal("invalid", "email changed");
-          }
-        }),
+      // Copied now, because the call runs a moment later.
+      send: (key, message) => {
+        const copy = { ...message };
+        return call("email", () => email.send(key, copy));
+      },
     },
     weather: {
-      now: (town) => call("weather", () => weather.get(town) ?? "clear"),
+      now: (town) => call("weather", () => weather.get(town) ?? townWeather.now(town)),
     },
     identity: {
       openPage: (person) =>

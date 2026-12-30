@@ -28,9 +28,15 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    - The code meets the definition of done in QUALITY.md: simple design, clear names, strict types, handled errors, edge cases tested, server-side input and permission checks.
    - None of the common AI mistakes listed in QUALITY.md are left in.
    - The PR has the pre-flight check proof on its exact head SHA.
-6. Decide pass or fail. A fail lists every must-fix finding at once, so one fix round can cover them.
+   - Logic bugs: follow each changed rule through every other place that uses the same rule. Try the edges: empty, zero, negative, too long, twice, out of order, two at once.
+   - High-risk logic (pay, refunds, fees, sign-in, permissions, dates and expiry, deleting data) has tests for its failure paths, not only the happy path. Missing tests there are a finding.
+   - If user-facing text changed, check it against the wording rules in [compliance](../compliance/SKILL.md) step 5.
+6. Speed: review the whole PR, unless your own seat already posted a full result with this role on an earlier head of it. Open that result and check it is real first. Then:
+   - After a fix, review what changed since that head and the code it calls, and re-check every earlier finding.
+   - After main came in, run main's copy of the gate first. An old pass that still counts needs no new check. When you do check, look at what main brought. If it is only notes or team tools, and the PR's own changes are the same, re-check the earlier findings. If it touched the app, the server, shared code, packages, the phone tests or the build, check again that the PR works with it, before you post on the new head.
+7. Decide pass or fail. A fail lists every must-fix finding at once, so one fix round can cover them.
    If a finding is new or repeats, note it so the fixer can add it to [LESSONS.md](../../../LESSONS.md).
-7. Post the result with role critic. On any PR into main, add `--final`, or a pass is not posted and does not count.
+8. Post the result with role critic. On any PR into main, add `--final`, or a pass is not posted and does not count.
 
 ## Example of good work
 
@@ -100,8 +106,10 @@ A lease stops two seats from doing the same job on the same tip.
 2. Take the lease:
 
    ```
-   python3 tools/post-result/post_result.py lease --pr <pr> --role critic --sha <sha> --seat <your seat> --provider <your provider> --model <your model>
+   python3 tools/post-result/post_result.py lease --pr <pr> --role critic --sha <sha> --seat <your seat> --provider <your provider> --model <your model> --proof own
    ```
+
+   Grok may use `--proof setting` with `--model grok-4.7` when the run has no record of its own. GPT may do the same with `--model gpt-6.3-astra`.
 
 3. If the script says "Lease won", do the job.
 4. If it says the lease is held or lost, stop. Another seat is doing it.
@@ -118,10 +126,10 @@ python3 tools/post-result/post_result.py result --pr <pr> --role critic --sha <s
 
 Add `--final` on every PR into main, once you have done the full check. A pass there does not count without it.
 The result always names the model used, so anyone can check it.
-The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head.
+The script refuses to post if the SHA is not the PR head any more. If that happens, check the new head. If only main came in, a posted result still counts, and the script says so.
 It refuses a check from the seat that built the PR. On a normal PR, it refuses a check that used the builder's model.
 Use `--dry-run` to check without posting.
-A result counts only for the SHA it names. A new push needs a new result.
+A result counts for the SHA it names. It still counts on a new head when only main came in and the gate says so. Any other push needs a new result.
 
 Before a merge, anyone can run `python3 tools/post-result/post_result.py gate --pr <pr>`. It reads the results on the current head and says if they are ready.
 

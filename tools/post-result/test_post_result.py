@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import re
 import subprocess
@@ -9,6 +10,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -16,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("post_result", os.path.join(HERE, "post_result.py"))
 pr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pr)
+REAL_API = pr.api  # most tests here put a fake in its place
 
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -85,6 +88,7 @@ class FakeGitHub:
         self.checks = checks
         self.phone_runs = [phone_run()]
         self.events, self.other_prs = [], []
+        self.timeline = []  # the PR's own history, read only when GraphQL is refused
         self.parts, self.subs = {}, {}  # merged part PRs by the branch they went into, and sub-issues by their parent
         self.merged_prs = {}  # other PRs by their number. Every issue's history shows them all
         self.part_links = {}  # the jobs GitHub links to a part PR, by its number
@@ -145,18 +149,24 @@ class FakeGitHub:
             if isinstance(subs, Exception):
                 raise subs
             return self.page(subs, path)
+        if method == "GET" and "/issues/24/timeline?" in path:
+            return self.page(self.timeline, path)
         if method == "GET" and re.search(r"/issues/(?!24/)\d+/timeline\?", path):
             return self.page([{"event": "labeled"}] + [{"event": "cross-referenced", "source": {"issue": {
                 "number": n, "body": other["body"], "pull_request": {}, "repository": {"full_name": other["home"]}}}}
                 for n, other in self.merged_prs.items()], path)
         if method == "GET" and path.rsplit("/pulls/", 1)[-1] in map(str, self.merged_prs):
             return self.merged_prs[int(path.rsplit("/", 1)[1])]
+        if method == "GET" and "/pulls/24/commits?" in path:
+            return self.page([{"commit": {"message": m}} for m in getattr(self, "messages", ["Do it"])], path)
         if method == "GET" and "/pulls/" in path:
             return {"head": {"sha": self.head, "ref": self.branch, "label": "a:" + self.branch, "repo": {"id": 1}},
                     "created_at": "2026-12-27T10:00:00Z", "state": self.state, "merged": self.merged,
-                    "body": self.body,
+                    "body": self.body, "title": getattr(self, "title", "A change"),
                     "base": {"ref": self.base, "sha": getattr(self, "base_sha", "b" * 40)},
                     "changed_files": len(self.files), "labels": [{"name": n} for n in self.labels]}
+        if method == "GET" and path.endswith("/commits/" + self.head):  # an ordinary commit, not a merge
+            return {"parents": [{"sha": "e" * 40}]}
         if method == "GET" and "/check-runs" in path:
             return {"total_count": len(self.checks or []), "check_runs": list(self.checks or [])}
         if method == "GET" and "/actions/workflows/phone-journeys.yml/runs?head_sha=%s&event=pull_request&" % self.head in path:
@@ -246,8 +256,11 @@ def with_lease(fake, role, seat, provider):
     return fake
 
 
-def L(role, seat, provider, sha=HEAD):
-    return ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
+def L(role, seat, provider, sha=HEAD, model=None, proof="own"):
+    args = ["lease", "--pr", "24", "--role", role, "--sha", sha, "--seat", seat, "--provider", provider]
+    if role in pr.FINAL_ROLES:
+        args += ["--model", model or top_model(seat, provider), "--proof", proof]
+    return args
 
 
 def R(role, seat, provider, verdict, sha=HEAD, model=None, final=True):
@@ -264,7 +277,7 @@ class ExplicitGraphQL(FakeGitHub):
         self.response = response
 
     def __call__(self, method, path, token, body=None):
-        if method == "POST" and path == "/graphql":
+        if method == "POST" and path == "/graphql" and self.response is not None:
             return self.response
         return super().__call__(method, path, token, body)
 
@@ -485,16 +498,16 @@ class Tests(unittest.TestCase):
                 if not final and age == 0:
                     continue  # the second seat still holds its lease, and can post again with --final itself
                 with self.subTest(company=company, final=final, age=age):
-                    fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes")
+                    fake = FakeGitHub(body="Builder seat: duet\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes")
                     for role in pr.GATE_ROLES:
-                        for seat, provider in (("first", "claude"), ("second", company)):
+                        for seat, provider in (("duet-2", "claude"), ("grok" if company == "grok" else "duet-3", company)):
                             fake.comments.append(lease_comment(len(fake.comments), role, HEAD, seat, provider, age))
                             fake.comments.append(result_comment(len(fake.comments), role, HEAD, seat,
-                                                                provider, "pass", final=final or seat == "first"))
+                                                                provider, "pass", final=final or seat == "duet-2"))
                     self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
                     for role in pr.GATE_ROLES:
                         if final:
-                            self.assertEqual(run(fake, *L(role, "other", "claude"))[0], 1)
+                            self.assertEqual(run(fake, *L(role, "duet-4", "claude"))[0], 1)
                         code, _, err = run(fake, *L(role, "dot", "gpt"))
                         self.assertEqual(code, 0, err)
                         self.assertEqual(run(fake, *L(role, "fourth", "human"))[0], 1)
@@ -508,20 +521,20 @@ class Tests(unittest.TestCase):
 
     def test_repair_lease_loses_to_earlier_qualified_checker(self):
         comments = [result_comment(i, "critic", HEAD, seat, "claude", "pass")
-                    for i, seat in enumerate(("first", "second"))]
-        race = pr.build_lease("critic", HEAD, "other", "grok", 24, True)
-        fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes",
+                    for i, seat in enumerate(("duet-2", "duet-3"))]
+        race = pr.build_lease("critic", HEAD, "grok", "grok", 24, True)
+        fake = FakeGitHub(body="Builder seat: duet\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes",
                           comments=comments, race=race)
         code, _, err = run(fake, *L("critic", "dot", "gpt"))
         self.assertEqual(code, 1)
         self.assertIn("Lease lost", err)
         self.assertEqual(run(fake, *R("critic", "dot", "gpt", "pass"), "--final")[0], 1)
-        self.assertEqual(run(fake, *R("critic", "other", "grok", "pass"), "--final")[0], 0)
+        self.assertEqual(run(fake, *R("critic", "grok", "grok", "pass"), "--final")[0], 0)
 
     def test_risky_failure_cannot_be_displaced(self):
-        fake = FakeGitHub(body="Builder seat: builder\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes")
+        fake = FakeGitHub(body="Builder seat: duet\nBuilder provider: claude\nBuilder model: claude-opus-5-6\nRisky: yes")
         for role in pr.GATE_ROLES:
-            for seat in ("first", "second"):
+            for seat in ("duet-2", "duet-3"):
                 fake.comments.append(result_comment(len(fake.comments), role, HEAD, seat, "claude", "pass"))
         self.assertEqual(run(fake, *L("critic", "dot", "gpt"))[0], 0)
         self.assertEqual(run(fake, *R("critic", "dot", "gpt", "fail"))[0], 0)
@@ -674,40 +687,91 @@ class Tests(unittest.TestCase):
                     self.assertIn("critic: the pass by dot does not count, because it is not marked final", out)
 
     # Provider, the model it names, and whether its final pass counts.
+    SEATS = {"claude": "duet-5", "gpt": "dot-5", "grok": "grok-5", "human": "boss", "openrouter": "openrouter-moonshotai"}
     MODELS = (("gpt", "gpt-6.3-astra", True), ("grok", "grok-4.7", True), ("human", "human", True),
               ("claude", "claude-fable-5-2", True),
               ("gpt", "gpt-6", False), ("gpt", "gpt-6.3-astra or so", False), ("gpt", "claude-fable-5-2", False),
               ("grok", "grok-4.7-high-fast", False), ("human", "gpt-6.3-astra", False),
               ("claude", "claude-opus-5-6", False), ("claude", "fable", False), ("claude", "made-up", False))
 
+    def test_unconfirmed_model_is_refused_before_a_final_lease(self):
+        fake = FakeGitHub()
+        code, _, err = run(fake, "lease", "--pr", "24", "--role", "critic", "--sha", HEAD,
+                           "--seat", "grok", "--provider", "grok")
+        self.assertEqual(code, 1)
+        self.assertIn("unconfirmed model", err)
+        self.assertEqual(fake.posted, [])
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "grok", "grok", model="grok-4"))
+        self.assertEqual(code, 1)
+        self.assertIn("not a model this tool knows", err)
+        self.assertEqual(fake.posted, [])
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "claude-3", "claude", proof="setting"))
+        self.assertEqual(code, 1)
+        self.assertIn("owner's setting counts as proof only for GPT", err)
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("critic", "grok", "grok", proof="setting"))
+        self.assertEqual(code, 0, err)
+        fake = FakeGitHub()
+        code, _, err = run(fake, *L("probe", "dot", "gpt", proof="setting"))
+        self.assertEqual(code, 0, err)
+        self.assertIn("Proof: setting", fake.posted[0]["body"])
+
+    def test_a_final_lease_takes_no_other_word_as_proof(self):
+        for proof in ("trust me", "yes", "own-ish", ""):
+            with self.assertRaisesRegex(pr.Refused, "needs --proof own"):
+                pr.check_confirmed_model(mock.Mock(role="critic", provider="grok", model="grok-4.7", proof=proof))
+
+    def test_a_fail_into_main_needs_the_confirmed_lease_too(self):
+        """The README and the tool say the same: no --model, no lease, and so no result, not even a fail."""
+        for role in pr.FINAL_ROLES:
+            fake = FakeGitHub()
+            code, _, err = run(fake, "lease", "--pr", "24", "--role", role, "--sha", HEAD, "--seat", "grok", "--provider", "grok")
+            self.assertEqual((code, fake.posted), (1, []))
+            self.assertIn("needs --model", err)
+            self.assertEqual(run(fake, *R(role, "grok", "grok", "fail"))[0], 1)
+            self.assertEqual(run(fake, *L(role, "grok", "grok"))[0], 0)
+            code, _, err = run(fake, *R(role, "grok", "grok", "fail"))
+            self.assertEqual(code, 0, err)
+        with open(os.path.join(os.path.dirname(os.path.abspath(pr.__file__)), "README.md"), encoding="utf-8") as readme:
+            rule = next(line for line in readme if line.startswith("- A fail counts from any model"))
+        self.assertIn("always needs `--model` and `--proof`", rule)
+        self.assertIn("For every other check, take the lease without `--model`", rule)
+        fake = FakeGitHub(base="section/posting")
+        code, _, err = run(fake, "lease", "--pr", "24", "--role", "critic", "--sha", HEAD, "--seat", "grok", "--provider", "grok")
+        self.assertEqual(code, 0, err)
+
     def test_only_a_top_model_can_take_or_post_a_final_check(self):
         for provider, model, good in self.MODELS:
+            seat = self.SEATS[provider]
             for role in pr.GATE_ROLES:
                 with self.subTest(provider=provider, model=model, role=role):
                     fake = FakeGitHub()
-                    code, _, err = run(fake, *(L(role, "checker-1", provider) + ["--model", model]))
+                    code, _, err = run(fake, *L(role, seat, provider, model=model))
                     self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
                     known = pr.known_model(model, (provider,))
                     if not good:
                         self.assertIn("top model named in full (for %s: " % provider if known else
                                       "%s is not a model this tool knows for %s" % (model, provider), err)
-                    fake = with_lease(FakeGitHub(), role, "checker-1", provider)
-                    code, _, err = run(fake, *R(role, "checker-1", provider, "pass", model=model))
+                    fake = with_lease(FakeGitHub(), role, seat, provider)
+                    code, _, err = run(fake, *R(role, seat, provider, "pass", model=model))
                     self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
                     if not good:
                         self.assertIn("must be done again on one" if known else "Name the model that really did the check", err)
                     # A fail is never turned away.
-                    fake = with_lease(FakeGitHub(), role, "checker-1", provider)
-                    self.assertEqual(run(fake, *R(role, "checker-1", provider, "fail", model=model))[0], 0)
+                    fake = with_lease(FakeGitHub(), role, seat, provider)
+                    self.assertEqual(run(fake, *R(role, seat, provider, "fail", model=model))[0], 0)
 
     def test_a_pass_by_a_weaker_model_holds_no_place(self):
         """Posted without the script. The gate names it and says why, and its seat can post a real one."""
         for risky in ("no", "yes"):
             for provider, model, good in self.MODELS:
+                seat = self.SEATS[provider]
                 with self.subTest(risky=risky, provider=provider, model=model):
                     cs = [result_comment(10 + i, role, HEAD, "claude-3", "claude", "pass")
                           for i, role in enumerate(pr.GATE_ROLES) if risky == "yes"]
-                    cs += [result_comment(20 + i, role, HEAD, "checker-1", provider, "pass", model=model)
+                    cs += [result_comment(20 + i, role, HEAD, seat, provider, "pass", model=model)
                            for i, role in enumerate(pr.GATE_ROLES)]
                     if provider == "claude" and risky == "yes":
                         continue  # two Claude checkers are never enough there
@@ -716,11 +780,11 @@ class Tests(unittest.TestCase):
                     self.assertEqual(code, 0 if good else 1, out)
                     if good:
                         continue
-                    self.assertIn("the pass by checker-1 does not count, because a final pass needs a top model", out)
+                    self.assertIn("the pass by %s does not count, because a final pass needs a top model" % seat, out)
                     self.assertIn("and it names %s\n" % model, out)
                     for role in pr.GATE_ROLES:
-                        self.assertEqual(run(fake, *L(role, "checker-1", provider))[0], 0)
-                        self.assertEqual(run(fake, *R(role, "checker-1", provider, "pass"))[0], 0)
+                        self.assertEqual(run(fake, *L(role, seat, provider))[0], 0)
+                        self.assertEqual(run(fake, *R(role, seat, provider, "pass"))[0], 0)
                     self.assertEqual(run(fake, "gate", "--pr", "24")[0], 0)
 
     def test_a_weaker_models_fail_still_blocks(self):
@@ -864,7 +928,7 @@ class Tests(unittest.TestCase):
 
 
     def test_body_cannot_hide_claimed_builder(self):
-        fake = FakeGitHub(body="Part 1 of 2. #12\nBuilder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
+        fake = FakeGitHub(body="Part 1 of 2. #12\nBuilder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                           issues={12: {"labels": [], "body": ""}},
                           issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                 "author_association": "OWNER"}]})
@@ -874,7 +938,7 @@ class Tests(unittest.TestCase):
 
     def spoof_fake(self, mode):
         """A PR whose body names a false builder, linked to job issue #12 claimed by claude-2."""
-        spoof = "Part 1 of 2. #12\nBuilder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no"
+        spoof = "Part 1 of 2. #12\nBuilder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no"
         issues = {} if mode == "missing" else {12: {"labels": [], "body": ""}}
         claim = {12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                        "author_association": "OWNER"}]}
@@ -935,7 +999,7 @@ class Tests(unittest.TestCase):
 
     def test_links_to_other_repos_or_discussions_are_not_job_issues(self):
         foreign = graphql_response(closing=[(12, pr.DEFAULT_REPO), (800, "another/project")])
-        fake = ExplicitGraphQL(foreign, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
+        fake = ExplicitGraphQL(foreign, body="Builder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                                issues={12: {"labels": [], "body": ""},
                                        800: {"labels": [{"name": "orch:grok"}], "body": ""}},
                                issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
@@ -953,7 +1017,7 @@ class Tests(unittest.TestCase):
                     if method == "GET" and "/issues/12/comments" in path:
                         return bad
                     return super().__call__(method, path, token, body)
-            fake = Bad(body="Fixes #12\nBuilder seat: someone-else\nBuilder provider: gpt\nRisky: no",
+            fake = Bad(body="Fixes #12\nBuilder seat: dot-9\nBuilder provider: gpt\nRisky: no",
                        issues={12: {"labels": [], "body": ""}})
             code, _, err = run(fake, *L("critic", "claude-2", "claude"))
             self.assertEqual(code, 1, repr(bad))
@@ -961,7 +1025,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(fake.posted, [], repr(bad))
 
     def test_malformed_claim_records_refuse(self):
-        spoof = "Fixes #12\nBuilder seat: someone-else\nBuilder provider: gpt\nRisky: no"
+        spoof = "Fixes #12\nBuilder seat: dot-9\nBuilder provider: gpt\nRisky: no"
         claim = [{"id": 1, "body": "Builder seat: claude-2", "author_association": "OWNER"}]
 
         class EmptyIssue(FakeGitHub):
@@ -1010,7 +1074,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
 
     def spoof_with_ref(self, ref):
-        return FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nRisky: no\nHandoff:\n" + ref,
+        return FakeGitHub(body="Builder seat: dot-9\nBuilder provider: gpt\nRisky: no\nHandoff:\n" + ref,
                           issues={12: {"labels": [], "body": ""}},
                           issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
                                                 "author_association": "OWNER"}]})
@@ -1018,7 +1082,7 @@ class Tests(unittest.TestCase):
 
     def test_same_repo_issue_link_forms_still_find_the_claim(self):
         response = graphql_response(closing=[12])
-        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
+        fake = ExplicitGraphQL(response, body="Builder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                                issues={12: {"labels": [], "body": ""}},
                                issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                      "author_association": "OWNER"}]})
@@ -1033,7 +1097,7 @@ class Tests(unittest.TestCase):
         response = graphql_response(closing=[12], timeline=[
             {"__typename": "CrossReferencedEvent",
              "source": {"__typename": "PullRequest", "number": 9}}])
-        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
+        fake = ExplicitGraphQL(response, body="Builder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                                issues={12: {"labels": [], "body": ""}},
                                issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                      "author_association": "OWNER"}]})
@@ -1042,7 +1106,7 @@ class Tests(unittest.TestCase):
 
     def test_malformed_pull_request_marker_refuses(self):
         for marker in (None, False):
-            fake = FakeGitHub(body="Fixes #12\nBuilder seat: someone-else\nRisky: no",
+            fake = FakeGitHub(body="Fixes #12\nBuilder seat: dot-9\nRisky: no",
                               issues={12: {"labels": [], "body": "Builder seat: claude-2", "pull_request": marker}})
             code, _, err = run(fake, *L("critic", "claude-2", "claude"))
             self.assertEqual(code, 1, repr(marker))
@@ -1065,7 +1129,7 @@ class Tests(unittest.TestCase):
                 if method == "GET" and "/issues/12/comments" in path:
                     return [{"id": 1, "author_association": "OWNER"}] if "page=1" in path else []
                 return super().__call__(method, path, token, body)
-        fake = NoBody(body="Fixes #12\nBuilder seat: someone-else\nRisky: no",
+        fake = NoBody(body="Fixes #12\nBuilder seat: dot-9\nRisky: no",
                       issues={12: {"labels": [], "body": ""}})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
         self.assertEqual(code, 1)
@@ -1082,14 +1146,14 @@ class Tests(unittest.TestCase):
                     if method == "GET" and path.endswith("/issues/12"):
                         return issue
                     return super().__call__(method, path, token, body)
-            fake = Bad(body="Fixes #12\nBuilder seat: someone-else\nRisky: no", issues={12: {"labels": []}})
+            fake = Bad(body="Fixes #12\nBuilder seat: dot-9\nRisky: no", issues={12: {"labels": []}})
             code, _, err = run(fake, *L("critic", "duet", "claude"))
             self.assertEqual(code, 1, repr(bad))
             self.assertIn("Retry later", err, repr(bad))
             self.assertEqual(fake.posted, [], repr(bad))
 
     def test_graphql_linked_issue_finds_builder(self):
-        fake = FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
+        fake = FakeGitHub(body="Builder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                           issues={12: {"labels": [], "body": ""}},
                           issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                 "author_association": "OWNER"}]})
@@ -1121,7 +1185,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(fake.posted, [], repr(links))
 
     def test_body_spoof_does_not_hide_graphql_linked_builder(self):
-        fake = FakeGitHub(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
+        fake = FakeGitHub(body="Builder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                           issues={12: {"labels": [], "body": ""}},
                           issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                 "author_association": "OWNER"}]})
@@ -1152,7 +1216,7 @@ class Tests(unittest.TestCase):
                              "source": {"__typename": "PullRequest", "number": 9}}],
                             "pageInfo": {"hasNextPage": False}}}}}}
                 return super().__call__(method, path, token, body)
-        fake = Timeline(body="Builder seat: someone-else\nRisky: no", issues={12: {"labels": [], "body": ""}},
+        fake = Timeline(body="Builder seat: dot-9\nRisky: no", issues={12: {"labels": [], "body": ""}},
                         issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
                                               "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
@@ -1173,7 +1237,7 @@ class Tests(unittest.TestCase):
                              "subject": {"__typename": "Issue", "number": 12, "repository": repo}}],
                             "pageInfo": {"hasNextPage": False}}}}}}
                 return super().__call__(method, path, token, body)
-        fake = Timeline(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no", issues={12: {"labels": [], "body": ""}},
+        fake = Timeline(body="Builder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no", issues={12: {"labels": [], "body": ""}},
                         issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                               "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "claude-2", "claude"))
@@ -1192,7 +1256,7 @@ class Tests(unittest.TestCase):
                             "pageInfo": {"hasNextPage": False}},
                         "timelineItems": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
                 return super().__call__(method, path, token, body)
-        fake = Timeline(body="Builder seat: someone-else\nRisky: no", issues={12: {"labels": [], "body": ""}},
+        fake = Timeline(body="Builder seat: dot-9\nRisky: no", issues={12: {"labels": [], "body": ""}},
                         issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
                                               "author_association": "OWNER"}]})
         code, _, err = run(fake, *L("critic", "grok", "grok"))
@@ -1203,7 +1267,7 @@ class Tests(unittest.TestCase):
 
     def test_section_branch_body_ref_allows_non_builder_and_refuses_builder(self):
         fake = ExplicitGraphQL(graphql_response(closing=[]),
-                               body="Part 1 of 2.\nFixes #12\nBuilder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
+                               body="Part 1 of 2.\nFixes #12\nBuilder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                                base="section/posting",
                                issues={12: {"labels": [], "body": ""}},
                                issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
@@ -1219,7 +1283,7 @@ class Tests(unittest.TestCase):
         response = graphql_response(closing=[], timeline=[
             {"__typename": "ConnectedEvent",
              "subject": {"__typename": "Issue", "number": 12, "repository": repo}}])
-        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
+        fake = ExplicitGraphQL(response, body="Builder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                                issues={12: {"labels": [], "body": ""}},
                                issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                                      "author_association": "OWNER"}]})
@@ -1252,7 +1316,7 @@ class Tests(unittest.TestCase):
                 if method == "GET" and path.endswith("/issues/12"):
                     return {"number": 12, "body": ""}
                 return super().__call__(method, path, token, body)
-        fake = NoLabels(body="Fixes #12\nBuilder seat: someone-else\nRisky: no",
+        fake = NoLabels(body="Fixes #12\nBuilder seat: dot-9\nRisky: no",
                         issues={12: {"labels": [], "body": ""}},
                         issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
                                               "author_association": "OWNER"}]})
@@ -1311,7 +1375,7 @@ class Tests(unittest.TestCase):
 
     def test_foreign_body_ref_is_not_proof_of_a_job_issue(self):
         fake = ExplicitGraphQL(graphql_response(closing=[]),
-                               body="See https://github.com/another/project/issues/12\nBuilder seat: someone-else\nRisky: no",
+                               body="See https://github.com/another/project/issues/12\nBuilder seat: dot-9\nRisky: no",
                                issues={12: {"labels": [], "body": ""}},
                                issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
                                                      "author_association": "OWNER"}]})
@@ -1344,7 +1408,7 @@ class Tests(unittest.TestCase):
         response = graphql_response(closing=[], timeline=[
             {"__typename": "CrossReferencedEvent",
              "source": {"__typename": "Issue", "number": 12, "repository": repo}}])
-        fake = ExplicitGraphQL(response, body="Builder seat: someone-else\nRisky: no",
+        fake = ExplicitGraphQL(response, body="Builder seat: dot-9\nRisky: no",
                                issues={12: {"labels": [], "body": ""}},
                                issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2",
                                                      "author_association": "OWNER"}]})
@@ -1364,7 +1428,7 @@ class Tests(unittest.TestCase):
                   for i, (role, seat) in enumerate((r, s) for r in pr.GATE_ROLES for s in ("duet", "claude-3"))]
         return ExplicitGraphQL(graphql_response(closing=[12], timeline=[mention]), comments=passes,
                                body="Fixes #12\n%s\nBuilder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: yes" % body_ref,
-                               issues={12: {"labels": ["orch:dot"]}, 13: {"labels": ["orch:duet"]}},
+                               issues={12: {"labels": ["orch:dot"]}, 13: {"labels": ["orch:duet"], "state": "open"}},
                                issue_comments={12: [{"id": 1, "body": claim % ("dot", "gpt", "gpt-6"), "author_association": "OWNER"}],
                                                13: [{"id": 2, "body": claim % ("duet", "claude", "claude-opus-5-6"), "author_association": "OWNER"},
                                                     {"id": 3, "body": note, "author_association": "OWNER"}]})
@@ -1392,10 +1456,92 @@ class Tests(unittest.TestCase):
                      "Next step: merge #24 first.", "Branch or PR:\n#24", "Branch or PR: y, not open yet. See #24."):
             self.check_mention(note, 1)
 
+    def test_job_that_just_started_on_another_branch_is_not_the_builder(self):
+        # Dec 29, 2026: a new job's note said to keep another PR's merge hold. That PR lost its passes and left the queue.
+        for note in ("Branch or PR: claude/new-job, no PR yet\nNext step: keep the merge hold on #24.",
+                     "- **Branch or PR:** `dot/e13-p7k4`, no PR yet.", "Branch or PR: section/y, no PR", "Branch: a1/b.c_d/e2, No PR yet  "):
+            self.check_mention(note, 0)
+
+    def test_job_that_just_started_still_counts_when_its_note_may_mean_this_pr(self):
+        for line in ("work, no PR yet", "`work`, no PR yet", "origin/work, no PR yet", "Claude/WORK, no PR yet",
+                     "claude/new-job, no PR yet, see #24", "claude/new-job, no PR yet. Goes in with section/z.",
+                     "claude/new-job, no PR of its own", "claude/new-job, no PR yet\nBranch or PR: work", "claude/new-job",
+                     "work, no PR yet\nBranch or PR: claude/new-job, no PR yet",
+                     "claude/new-job, no PR yet\nBranch or PR: claude/new-job, ships in another PR", "no PR yet", "none, no PR yet",
+                     "n/a, no PR yet", "claude/new-job, not open yet", "claude/new-job and work, no PR yet", ", no PR yet",
+                     "`claude/new-job, no PR yet", "\nclaude/new-job, no PR yet"):
+            self.check_mention("Branch or PR: " + line, 1)
+
+    def test_no_pr_yet_never_clears_a_job_this_pr_did(self):
+        note = "Branch or PR: claude/new-job, no PR yet"
+        for body_ref in ("Fixes #13", "Part of #13"):
+            fake = self.mentioned_by(note, body_ref=body_ref)
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1, body_ref)
+        part = self.mentioned_by(note)
+        part.issues[13]["parent_issue_url"] = "https://api.github.com/repos/%s/issues/12" % pr.DEFAULT_REPO
+        finished = self.mentioned_by(note)
+        finished.issues[13]["state"] = "closed"  # finished work got in through some PR, so the note is out of date
+        reopened = self.mentioned_by(note)
+        reopened.issues[13]["state_reason"] = "reopened"
+        for fake in (part, finished, reopened):
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
+            fake.comments = []
+            self.assertEqual(run(fake, *L("critic", "duet", "claude"))[0], 1)
+        no_state = self.mentioned_by(note)
+        del no_state.issues[13]["state"]
+        self.assertEqual(run(no_state, "gate", "--pr", "24")[0], 1)
+
+    def test_no_pr_yet_never_clears_a_job_that_this_prs_own_text_names(self):
+        # Work can be merged by hand into someone else's branch and never get a PR of its own. Then the text names its job.
+        note = "Branch or PR: claude/new-job, no PR yet"
+        url = "https://github.com/%s/issues/13" % pr.DEFAULT_REPO
+        for text in ("", "Parts: #13", "Includes the work of #13.", "Builds on #13", "See [the job](%s)." % url, "- [x] #13"):
+            for graphql in (True, False):
+                fake = self.mentioned_by(note, body_ref=text)
+                if not graphql:
+                    fake.response = None
+                    fake.links = pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
+                    fake.timeline = [{"event": "cross-referenced", "source": {"issue": {
+                        "number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}]
+                if text:
+                    self.check_never_checks(fake, text)
+                else:  # a PR that names no other job, so the note clears it
+                    self.assertEqual(run(fake, "gate", "--pr", "24")[0], 0)
+        titled = self.mentioned_by(note)
+        titled.title = "Add the button (#13)"
+        self.check_never_checks(titled, "the title")
+
+    def check_never_checks(self, fake, what):
+        """Claude's passes don't count, and its seat gets no lease and can't post a pass."""
+        code, out, _ = run(fake, "gate", "--pr", "24")
+        self.assertEqual(code, 1, what)
+        self.assertIn("duet", out)
+        fake.comments = []
+        self.assertIn("built PR #24", run(fake, *L("critic", "duet", "claude"))[2], what)
+        fake = with_lease(fake, "critic", "duet", "claude")
+        self.assertIn("built PR #24", run(fake, *R("critic", "duet", "claude", "pass"))[2], what)
+        self.assertEqual(fake.posted, [], what)
+
+    def test_no_pr_yet_does_not_answer_the_openrouter_question(self):
+        # That reviewer skips a job only when its note names another PR. "No PR yet" names none.
+        fake = self.mentioned_by("Branch or PR: claude/new-job, no PR yet")
+        pull = {"head": {"ref": "work"}}
+        self.assertTrue(pr.has_no_pr_yet(fake.issue_comments[13], pull))
+        self.assertFalse(pr.builds_other_pr(fake.issue_comments[13], pull, 24))
+
+    def test_no_pr_yet_does_not_speak_for_a_seat_that_claims_later(self):
+        note = "Branch or PR: claude/new-job, no PR yet"
+        claim = "Builder seat: claude-9\nBuilder provider: claude\nBuilder model: claude-opus-5-6"
+        for later, counts in (([claim], 1), ([claim, "Any news?"], 1), ([claim + "\n" + note], 0), ([claim, note], 0)):
+            fake = self.mentioned_by(note)
+            fake.issue_comments[13] += [{"id": 4 + i, "body": b, "author_association": "OWNER"} for i, b in enumerate(later)]
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], counts, later)
+
     def test_outside_comment_cannot_clear_a_builder(self):
-        fake = self.mentioned_by("Branch or PR: PR #25.")
-        fake.issue_comments[13][1]["author_association"] = "NONE"
-        self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
+        for note in ("Branch or PR: PR #25.", "Branch or PR: claude/new-job, no PR yet"):
+            fake = self.mentioned_by(note)
+            fake.issue_comments[13][1]["author_association"] = "NONE"
+            self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1, note)
 
     def test_part_of_the_linked_section_counts_when_it_mentions_the_section_pr(self):
         note = "Branch or PR: posting-duet, PR #20.\nMy part ships in section PR #24."
@@ -1430,7 +1576,7 @@ class Tests(unittest.TestCase):
                              "subject": {"__typename": "Issue", "number": 12, "repository": repo}}],
                             "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}
                 return super().__call__(method, path, token, body)
-        fake = Pages(body="Builder seat: someone-else\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
+        fake = Pages(body="Builder seat: dot-9\nBuilder provider: gpt\nBuilder model: gpt-6\nRisky: no",
                      issues={12: {"labels": [], "body": ""}},
                      issue_comments={12: [{"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
                                            "author_association": "OWNER"}]})
@@ -1719,11 +1865,12 @@ class Tests(unittest.TestCase):
             self.assertEqual(code, 1, (seat, model))
 
     def test_openrouter_result_from_a_builders_company_is_refused(self):
-        fake = with_lease(FakeGitHub(), "critic", "openrouter-anthropic", "openrouter")
-        code, _, err = run(fake, *R("critic", "openrouter-anthropic", "openrouter", "pass", model="anthropic/claude-x"))
-        self.assertEqual(code, 1)
-        self.assertIn("outside company", err)
-        self.assertEqual(fake.posted, [])
+        for seat, model, why in (("openrouter-anthropic", "anthropic/claude-x", "openrouter-anthropic is not a seat of openrouter"),
+                                 ("openrouter-minimax", "anthropic/claude-x", "outside company")):
+            fake = with_lease(FakeGitHub(), "critic", seat, "openrouter")
+            code, _, err = run(fake, *R("critic", seat, "openrouter", "pass", model=model))
+            self.assertEqual((code, fake.posted), (1, []))
+            self.assertIn(why, err)
 
     def rest_only(self, timeline, body=BODY + "\nFixes #12"):
         """A session whose network refuses GraphQL."""
@@ -1741,9 +1888,9 @@ class Tests(unittest.TestCase):
     def test_without_graphql_the_builders_are_still_excluded(self):
         mention = {"event": "cross-referenced",
                    "source": {"issue": {"number": 13, "repository": {"full_name": pr.DEFAULT_REPO}}}}
-        for seat in ("claude-2", "dot"):  # the claim on the Fixes line, and the claim on an issue that mentions the PR
+        for seat, company in (("claude-2", "claude"), ("dot", "gpt")):  # the claim on the Fixes line, and the claim on an issue that mentions the PR
             fake, api = self.rest_only([{"event": "labeled"}, mention])
-            code, _, err = run(api, *L("critic", seat, "gpt"))
+            code, _, err = run(api, *L("critic", seat, company))
             self.assertEqual(code, 1)
             self.assertIn("never reviews", err)
         fake, api = self.rest_only([mention])
@@ -1888,6 +2035,141 @@ class Tests(unittest.TestCase):
                            "gate", "--pr", "24")
         self.assertEqual(code, 1, out)
         self.assertIn("full-checks test job did not run and pass", out)
+
+    DECISION = "https://github.com/SkyyPlayz/Questing-Ops/blob/%s/01-goals/DECISIONS.md#L413" % ("c" * 40)
+    LIVE = "\nFixes #12\nPart of #19\nSpeed proof: live, after the dispatcher\nDecision: " + DECISION
+    CLAIM_WAIT = {"number": 19, "state": "open", "labels": [{"name": "speed-fix"}],
+                  "title": "Speed fix: claim_wait_min is over budget (median 95.3 vs 30)"}
+
+    def live_gate(self, extra=None, issue=None, title="A change", messages=("Do it",), links=(12,), comments=None,
+                  checks=None, issues=None, base="section/posting", files=None, github=FakeGitHub):
+        """The gate on a PR that finishes job 12 and is part of speed-fix issue 19."""
+        claim = {"id": 1, "body": "Builder seat: claude-2\nBuilder provider: claude\nBuilder model: claude-opus-5-6",
+                 "author_association": "OWNER"}
+        fake = github(body=BODY + (self.LIVE if extra is None else extra), base=base, files=files,
+                      issues={12: {"labels": []}, 19: dict(self.CLAIM_WAIT, **(issue or {})), **(issues or {})},
+                      issue_comments={12: [claim]}, comments=comments, checks=self.OK_CHECKS if checks is None else checks)
+        fake.title, fake.messages, fake.links = title, list(messages), list(links)
+        code, out, err = run(fake, "gate", "--pr", "24")
+        return code, out + err
+
+    def test_live_speed_proof_skips_only_the_benchmark(self):
+        code, out = self.live_gate()
+        self.assertEqual(code, 0, out)
+        self.assertIn("speed-fix: live proof line and CI ok", out)
+        code, out = self.live_gate(self.LIVE.replace("Speed proof: live, after the dispatcher\n", ""))
+        self.assertEqual(code, 1, out)
+        self.assertIn("no before and after benchmark", out)
+        for checks in ([], [dict(self.OK_CHECKS[0], conclusion="failure")], [dict(self.OK_CHECKS[0], status="in_progress")]):
+            code, out = self.live_gate(checks=checks)
+            self.assertEqual(code, 1, out)
+            self.assertIn("speed-fix: ", out)
+
+    def test_live_speed_proof_into_main_still_needs_every_review(self):
+        passes = [result_comment(i, role, HEAD, "grok", "grok", "pass") for i, role in enumerate(pr.GATE_ROLES, 1)]
+        self.assertEqual(self.live_gate(base="main", comments=passes)[0], 0)
+        for i, role in enumerate(pr.GATE_ROLES):
+            code, out = self.live_gate(base="main", comments=passes[:i] + passes[i + 1:])
+            self.assertEqual(code, 1, out)
+            self.assertIn("- %s: needs 1 pass" % role, out)
+        code, out = self.live_gate(base="main", comments=passes, files=["tools/post-result/post_result.py"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("- critic: needs 2 pass", out)
+        self.assertEqual(self.live_gate(base="main", comments=passes, checks=[dict(self.OK_CHECKS[0], name="soft-checks")])[0], 1)
+        builder = [result_comment(i, role, HEAD, "claude-2", "claude", "pass") for i, role in enumerate(pr.GATE_ROLES, 1)]
+        self.assertEqual(self.live_gate(base="main", comments=builder)[0], 1)
+
+    def test_live_speed_proof_refused_when_a_command_can_time_it(self):
+        for title in ("Speed fix: ci_min is over budget (median 59 vs 15)", "Speed fix: build_min is over budget",
+                      "Speed fix: review_rounds is over budget", "Speed fix: review_wait_min is over budget",
+                      "Speed fix: queue_wait_min is over budget", "Make claim_wait_min shorter", "", None):
+            code, out = self.live_gate(issue={"title": title})
+            self.assertEqual(code, 1, (title, out))
+            self.assertIn("#19 needs the benchmark", out)
+        ci = dict(self.CLAIM_WAIT, number=20, title="Speed fix: ci_min is over budget (median 59 vs 15)")
+        # One live wait doesn't cover the other issue, wherever the PR names it.
+        for change in ({"extra": self.LIVE + "\nPart of #20"}, {"links": (12, 20)}, {"title": "Part of #20"},
+                       {"messages": ["One", "Two\n\nCloses #20"]}, {"messages": ["Part of #20"]},
+                       {"title": "Speed up CI (#20)"}, {"messages": ["Improve CI for #20"]}, {"messages": ["One\n\nSee GH-20"]},
+                       {"messages": ["See https://github.com/%s/issues/20" % pr.DEFAULT_REPO]}, {"messages": ["Fixes#20"]}, {"messages": ["Part of#20"]}):
+            code, out = self.live_gate(issues={20: ci}, **change)
+            self.assertEqual(code, 1, (change, out))
+            self.assertIn("#20 needs the benchmark", out)
+        code, out = self.live_gate(issues={20: ci}, title="Like other/repo#20", messages=["As in https://github.com/other/repo/issues/20"])
+        self.assertEqual(code, 0, out)  # another repo's issue
+
+    def test_live_speed_proof_keeps_its_issue_open(self):
+        self.assertIn("#19 is not open", self.live_gate(issue={"state": "closed"})[1])
+        url = "https://github.com/%s/issues/19" % pr.DEFAULT_REPO
+        for change in ({"extra": self.LIVE.replace("Part of #19", "Closes #19")}, {"extra": self.LIVE + "\nIt resolves " + url},
+                       {"title": "Fix #19"}, {"messages": ["One"] * 100 + ["Two\n\nFixes: #19"]}, {"links": (12, 19)}):
+            code, out = self.live_gate(**change)
+            self.assertEqual(code, 1, (change, out))
+            self.assertIn("would close #19", out)
+
+    def test_live_speed_proof_needs_its_line_its_decision_and_its_issue(self):
+        line = "Speed proof: live, after the dispatcher"
+        for old, new, want in (
+                (line, "Speed proof: live", "must say what has to be on first"),
+                (line, "Speed proof: live, after", "must say what has to be on first"),
+                (self.DECISION, "Skyy said yes", "needs a link to Skyy's yes"),
+                (self.DECISION, self.DECISION.replace("c" * 40, "main"), "needs a link to Skyy's yes"),
+                (self.DECISION, self.DECISION.split("#")[0], "needs a link to Skyy's yes"),
+                (self.DECISION, "<!-- %s -->" % self.DECISION, "needs a link to Skyy's yes"),
+                (line, "<!-- %s -->" % line, "no before and after benchmark"),
+                (line, "<!--\n%s\n-->" % line, "no before and after benchmark"),
+                (line, "```\n%s\n```" % line, "no before and after benchmark"),
+                (line, "````\n```\n%s\n````" % line, "no before and after benchmark"),
+                (line, "```\n```text\n%s\n```" % line, "no before and after benchmark"),
+                (line, "```\n    ```\n%s\n```" % line, "no before and after benchmark"),
+                (line, "<pre>\n%s\n</pre>" % line, "no before and after benchmark"),
+                (line, "\n    " + line, "no before and after benchmark"),
+                (line, "\n\t" + line, "no before and after benchmark"),
+                (line, "\n-     " + line, "no before and after benchmark"),
+                (line, "> " + line, "no before and after benchmark"),
+                ("Decision: " + self.DECISION, "\n    Decision: " + self.DECISION, "needs a link to Skyy's yes"),
+                ("Decision: " + self.DECISION, "An example is " + self.DECISION, "needs a link to Skyy's yes"),
+                (line, "This has no `%s` line" % line, "no before and after benchmark"),
+                ("Part of #19", "Speed-fix: yes", "must name its speed-fix issue")):
+            code, out = self.live_gate(self.LIVE.replace(old, new))
+            self.assertEqual(code, 1, (new, out))
+            self.assertIn(want, out)
+        code, out = self.live_gate(self.LIVE.replace("Part of #19", "Speed-fix: yes"), messages=["Part of #19"])
+        self.assertEqual(code, 1, out)  # a commit alone doesn't name it
+        self.assertIn("must name its speed-fix issue in the PR body", out)
+        self.assertIn("must name its speed-fix issue in the PR body",
+                      self.live_gate(self.LIVE.replace("Part of #19", "<!-- Part of #19 -->"))[1])
+
+    def test_live_speed_proof_reads_the_lines_the_way_people_write_them(self):
+        for extra in (self.LIVE.replace("\n", "\r\n") + "\r\n", self.LIVE.replace("\nSpeed", "\n- Speed").replace("\nDecision", "\n- Decision"),
+                      "\n```\nnpm test\n```" + self.LIVE + "\n<!-- a note -->"):
+            code, out = self.live_gate(extra)
+            self.assertEqual(code, 0, (extra, out))
+
+    def test_live_speed_proof_is_never_ready_on_an_answer_it_could_not_read(self):
+        class NoCommits(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                return {} if "/pulls/24/commits?" in path else super().__call__(method, path, token, body)
+
+        class BadCommit(FakeGitHub):
+            def __call__(self, method, path, token, body=None):
+                return [{}] if "/pulls/24/commits?" in path else super().__call__(method, path, token, body)
+        for change in ({"github": NoCommits}, {"github": BadCommit}, {"messages": ["One"] * pr.MAX_PR_COMMITS}):
+            code, out = self.live_gate(**change)
+            self.assertEqual(code, 1, out)
+            self.assertNotIn("Gate: ready", out)
+        self.assertEqual(self.live_gate(messages=["One"] * (pr.MAX_PR_COMMITS - 1))[0], 0)
+
+    def test_speed_issues_have_the_title_the_live_proof_reads(self):
+        path = os.path.join(HERE, "..", "stage-metrics", "stage_metrics.py")
+        found = importlib.util.spec_from_file_location("stage_metrics", path)
+        metrics = importlib.util.module_from_spec(found)
+        found.loader.exec_module(metrics)
+        metrics.api = lambda *call: []
+        self.assertLessEqual(set(pr.LIVE_STAGES), set(metrics.STAGE_HINTS))
+        for stage in metrics.STAGE_HINTS:
+            made = metrics.maybe_open_speed_issue("o/r", "t", {"over_budget": [(2.0, stage, 60, 30, 2)], "window": 10}, dry_run=True)
+            self.assertEqual(pr.SPEED_ISSUE_TITLE.match(made["title"]).group(1), stage)
 
     def test_a_deleted_issue_is_no_speed_fix_link(self):
         for gone, answer in ((404, False), (410, False), (502, "Could not read linked issue #19")):
@@ -2462,6 +2744,121 @@ def built_by(seat, provider):
     return "Builder seat: %s\nBuilder provider: %s\nBuilder model: %s" % (seat, provider, BUILT_ON.get(provider, "gpt-6"))
 
 
+class SeatNames(unittest.TestCase):
+    """A seat name belongs to one company and has one spelling."""
+    GOOD = (("claude", "duet claude duet-2 claude-3 duet-14 duet-100"), ("gpt", "dot gpt dot-2 dot-25"),
+            ("grok", "grok nix ranger grok-2"), ("openrouter", "openrouter-moonshotai openrouter-minimax openrouter-z-ai"),
+            ("human", "brother skyy vin-2 robot dottie grokking claudette"))
+    BAD = (("claude", "dot gpt-2 grok human brother duet2 duet-1 duet-0 duet-02 duet- duet-2-3 duet-two duet--2 my-duet duett openrouter"),
+           ("gpt", "duet dot-1 dot_2 dot.2 dot-02 gpt-6-astra checker-1 openrouter-gpt"), ("grok", "dot grok-1 nix-01 xai"),
+           ("openrouter", "openrouter openrouter-anthropic openrouter-minimax-2 minimax dot"),
+           ("human", "duet dot-2 dot-1 grok2 claude-code gpt-6 openrouter openrouter-minimax ranger"),
+           ("google", "duet gemini"), ("", "duet"), (None, "duet"), ("Claude", "duet"))
+
+    def test_a_seat_name_fits_one_company(self):
+        for provider, seats in self.GOOD:
+            for seat in seats.split():
+                self.assertEqual(pr.seat_problem(seat, provider), "", (seat, provider))
+                self.assertEqual([p for p in pr.PROVIDERS if not pr.seat_problem(seat, p)], [provider], seat)
+        for provider, seats in self.BAD:
+            for seat in seats.split() + ["", None, "Duet", "duet 2", "duet\n", "-duet", "a" * 32]:
+                self.assertTrue(pr.seat_problem(seat, provider), (seat, provider))
+        self.assertEqual(set(pr.AI_SEATS), set(pr.PROVIDERS) - {"human"})
+
+    def test_every_seat_that_gets_asked_can_post(self):
+        """seats.json says who is asked, AI_SEATS whose results count. A seat in only the first would work for nothing."""
+        with open(os.path.join(HERE, "seats.json"), encoding="utf-8") as source:
+            seats = json.load(source)["seats"]
+        self.assertTrue(seats)
+        for s in seats:
+            # OpenRouter is one entry there. Each of its models posts under its maker's name.
+            names = pr.AI_SEATS["openrouter"] if s["seat"] == "openrouter" else [s["seat"]]
+            for name in names:
+                self.assertEqual(pr.seat_problem(name, s["provider"]), "", name)
+
+    def test_a_lease_or_result_needs_a_seat_of_its_company(self):
+        for seat, provider in (("dot-2", "claude"), ("duet-1", "claude"), ("grok", "human"), ("checker", "gpt")):
+            for args in (L("critic", seat, provider), R("critic", seat, provider, "pass"), R("critic", seat, provider, "fail")):
+                with self.subTest(seat=seat, provider=provider, args=args[0]):
+                    fake = FakeGitHub()
+                    code, _, err = run(fake, *args)
+                    self.assertEqual((code, fake.posted), (1, []))
+                    self.assertIn("--seat and --provider don't fit: %s" % pr.seat_problem(seat, provider), err)
+
+    def test_a_pass_under_a_wrong_name_does_not_count_and_a_fail_still_blocks(self):
+        def gate(*who):
+            fake = FakeGitHub(comments=[result_comment(10 * n + i, role, HEAD, seat, provider, verdict)
+                                        for n, (seat, provider, verdict) in enumerate(who) for i, role in enumerate(pr.GATE_ROLES)])
+            return fake, run(fake, "gate", "--pr", "24")
+        for seat, provider in (("duet-3", "gpt"), ("dot-1", "gpt"), ("dot", "human")):
+            with self.subTest(seat=seat, provider=provider):
+                fake, (code, out, _) = gate((seat, provider, "pass"))
+                self.assertEqual(code, 1)
+                self.assertIn("critic: needs 1 pass, has 0; the pass by %s does not count, because %s" % (seat, pr.seat_problem(seat, provider)), out)
+                self.assertEqual(run(fake, *L("critic", "dot-2", "gpt"))[0], 0)  # it holds no place
+                self.assertEqual(gate(("dot-2", "gpt", "pass"), (seat, provider, "fail"))[1][0], 1)
+        self.assertEqual(gate(("dot-2", "gpt", "pass"))[1][0], 0)
+
+    def test_a_lease_under_a_wrong_name_holds_no_place(self):
+        for seat, provider, code in (("dot-1", "gpt", 0), ("duet-3", "gpt", 0), ("dot-3", "gpt", 1)):
+            fake = FakeGitHub(comments=[lease_comment(5, "critic", HEAD, seat, provider)])
+            self.assertEqual(run(fake, *L("critic", "grok", "grok"))[0], code, seat)
+
+    # Each line is read to its end, and an empty one takes nothing from the line below it.
+    HALF_READ = (("Seat: dot-3", "Seat: dot 3"), ("Seat: dot-3", "Seat: dot-3, duet"), ("Seat: dot-3", "Seat:\ndot-3"), ("Seat: dot-3", "Seat:"),
+                 ("Provider: gpt", "Provider: gpt claude"), ("Provider: gpt", "Provider:\ngpt"), ("Provider: gpt", "Provider: gpt / claude"))
+
+    def test_a_lease_counts_only_when_its_seat_and_provider_lines_are_read_whole(self):
+        for old, new in (("", ""), ("Seat: dot-3", "Seat:  DOT-3 \r")) + self.HALF_READ:
+            with self.subTest(new):
+                lease = lease_comment(5, "critic", HEAD, "dot-3", "gpt")
+                self.assertIn(old, lease["body"])
+                lease["body"] = lease["body"].replace(old, new, 1) if old else lease["body"]
+                good = (old, new) not in self.HALF_READ
+                self.assertEqual([found["seat"] for found in pr.leases_for([lease], "critic", HEAD)], ["dot-3"] if good else [])
+                self.assertEqual(run(FakeGitHub(comments=[lease]), *L("critic", "grok", "grok"))[0], 1 if good else 0)
+                self.assertEqual(run(FakeGitHub(comments=[lease]), *R("critic", "dot", "gpt", "pass"))[0], 1)
+
+    def test_a_result_counts_only_when_its_seat_and_provider_lines_are_read_whole(self):
+        def gate(old, new, verdict="pass"):
+            passes = [result_comment(i, role, HEAD, "dot-2", "gpt", "pass") for i, role in enumerate(pr.GATE_ROLES)]
+            second = [result_comment(10 + i, role, HEAD, "dot-3", "gpt", verdict) for i, role in enumerate(pr.GATE_ROLES)]
+            for c in second:
+                self.assertIn(old, c["body"])
+                c["body"] = c["body"].replace(old, new, 1)
+            code, out, _ = run(FakeGitHub(comments=passes + second, body=BODY.replace("Risky: no", "Risky: yes")), "gate", "--pr", "24")
+            return code, out
+        self.assertEqual(gate("Seat: dot-3", "Seat: dot-3")[0], 0)
+        for old, new in self.HALF_READ + (("Seat: dot-3", "Seat: dot-2"), ("Seat: dot-3", "Seat: dot-02")):
+            with self.subTest(new):
+                code, out = gate(old, new)
+                self.assertEqual(code, 1)
+                self.assertIn("critic: needs 2 pass, has 1", out)
+                code, out = gate(old, new, "fail")
+                self.assertEqual(code, 1)
+                self.assertIn("fail", out)
+
+    def test_builder_lines_need_a_seat_of_their_company(self):
+        for seat, provider in (("dot", "claude"), ("duet-1", "claude"), ("builder", "gpt"), ("duet", "human")):
+            fake = FakeGitHub(body=built_by(seat, provider) + "\nRisky: no")
+            for args in (L("critic", "grok", "grok"), ("gate", "--pr", "24")):
+                code, out, err = run(fake, *args)
+                self.assertEqual((code, fake.posted), (1, []))
+                self.assertIn("'Builder seat: %s' in " % seat, out + err)
+                self.assertIn(" does not fit 'Builder provider: %s': %s" % (provider, pr.seat_problem(seat, provider)), out + err)
+        self.assertEqual(run(FakeGitHub(body=built_by("Duet-2", "claude") + "\nRisky: no"), *L("critic", "grok", "grok"))[0], 0)
+
+    def test_the_gate_shows_which_account_posted_each_result(self):
+        cs = [dict(result_comment(i, role, HEAD, "dot", "gpt", "pass"), user={"login": "someone"}) for i, role in enumerate(pr.GATE_ROLES)]
+        code, out, _ = run(FakeGitHub(comments=cs), "gate", "--pr", "24")
+        self.assertEqual(code, 0, out)
+        for role in pr.GATE_ROLES:
+            self.assertIn("%s: ok [dot/gpt/gpt-6.3-astra pass final by someone]" % role, out)
+        self.assertIn("- Every pass is from a session of its own.", out)
+        del cs[0]["user"]  # a closed account
+        self.assertIn("critic: ok [dot/gpt/gpt-6.3-astra pass final]", run(FakeGitHub(comments=cs), "gate", "--pr", "24")[1])
+
+
 class SameModel(unittest.TestCase):
     """A model doesn't check its own work, however its name is written, unless no other company can."""
     ALONE = "No other company: GPT and Grok are out of usage."
@@ -2564,6 +2961,42 @@ class SameModel(unittest.TestCase):
         code, out, _ = run(self.built("no", claude, comments=passes[:3]), "gate", "--pr", "24")
         self.assertEqual(code, 1)
         self.assertIn("critic: needs 1 pass, has 0 (a pass used the builder's model", out)
+
+    def test_only_a_company_shown_to_have_built_a_part_counts_as_another_builder(self):
+        gpt = "Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6.3-astra"
+        claude = built_by("duet", "claude")
+        def fake(body="", claims=(), part=""):
+            made = FakeGitHub(branch="section/x", body="Fixes #12\n%s\n%s\nRisky: yes" % (gpt, body), issues={12: {"labels": []}},
+                              issue_comments={12: [{"id": n, "body": text, "author_association": who} for n, (text, who) in enumerate(claims)]})
+            made.parts["section/x"] = [part_pr(40, part)] if part else []
+            return made
+        for name, args, good in (("the PR's own text", dict(body=claude, claims=[(gpt, "OWNER")]), False),
+                                 ("a claim by a stranger", dict(claims=[(gpt, "OWNER"), (claude, "NONE")]), False),
+                                 ("a claim", dict(claims=[(gpt, "OWNER"), (claude, "OWNER")]), True),
+                                 ("a merged part", dict(claims=[(gpt, "OWNER")], part=claude), True)):
+            with self.subTest(name):
+                made = with_lease(fake(**args), "critic", "dot-2", "gpt")
+                code, _, err = run(made, *R("critic", "dot-2", "gpt", "pass"))
+                self.assertEqual((code, len(made.posted)), (0, 1) if good else (1, 0), err)
+                if not good:
+                    self.assertIn("another company must do this critic", err)
+
+    def test_the_single_checks_never_use_a_builders_model_even_when_several_companies_built(self):
+        """Nobody else covers them, so a second builder changes nothing there."""
+        both = "Builder seat: dot\nBuilder provider: gpt\nBuilder model: gpt-6.3-astra\n" + built_by("duet", "claude")
+        for role, line in (("plan-check", PLAN), ("phone-check", "Phone run: both phones open the app and can fail.")):
+            for seat, provider, model, good in (("dot-2", "gpt", "gpt-6.3-astra", False), ("duet-2", "claude", "claude-opus-5-6", False),
+                                                ("duet-2", "claude", "claude-fable-5-2", True)):
+                with self.subTest(role, model=model):
+                    fake = FakeGitHub(branch="section/x", body=both + "\nRisky: yes", files=[".github/workflows/phone-journeys.yml"])
+                    with_lease(fake, role, seat, provider)
+                    code, _, err = run(fake, *(R(role, seat, provider, "pass", model=model) + ["--notes", line]))
+                    self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
+                    if not good:
+                        self.assertIn("Model %s built PR #24" % model, err)
+                    fake.comments = [result_comment(1, role, HEAD, seat, provider, "pass", model=model, notes=line)]
+                    out = run(fake, "gate", "--pr", "24")[1]
+                    self.assertIn("%s: %s" % (role, "ok" if good else "needs 1 pass, has 0 (a pass used the builder's model"), out)
 
     def test_a_pass_on_a_model_the_tool_does_not_know_counts_for_nothing(self):
         for model in ("banana", "claude-fable-5-2", "gpt-6 or so"):
@@ -2673,7 +3106,7 @@ class WhoBuiltIt(unittest.TestCase):
                                       ("Fixes #12\nRisky: no", {12: person}, 0)):
             told = [{"id": 1, "body": "Claimed by me.", "author_association": "OWNER"}] if not refused else nameless
             fake = FakeGitHub(branch="section/x", body=body, issues=issues, issue_comments={12: told})
-            code, _, err = run(fake, *L("critic", "zed", "claude"), "--model", "claude-fable-5-2")
+            code, _, err = run(fake, *L("critic", "duet-2", "claude"), "--model", "claude-fable-5-2")
             self.assertEqual(code, refused, err)
             self.assertEqual("has no 'Builder model:' line" in err, bool(refused))
 
@@ -2880,8 +3313,8 @@ class WhoBuiltIt(unittest.TestCase):
 
     def family(self, way, home=pr.DEFAULT_REPO):
         """A section with one big family of jobs. The top job has a sub-issue in each state, and so has each of those, three
-        levels down. Every sub-issue has its own seat, named after the states on the way to it: "again-never" was never
-        finished and sits under one that was opened again. Returns the section, and each seat's issue and if it counts.
+        levels down. Each is named after the states on the way to it: "again-never" was never finished and sits under one
+        that was opened again. Its seat has the issue's number. Returns the section, and each name's issue and if it counts.
         """
         duet = built_by("duet", "claude")
         text, links, parts = {
@@ -2904,12 +3337,12 @@ class WhoBuiltIt(unittest.TestCase):
             for parent, name in level:
                 fake.subs[parent] = []
                 for word, (state, reason, counts) in self.STATES.items():
-                    number, seat = 100 + len(seats), (name + "-" + word).strip("-")
-                    seats[seat] = number, counts
+                    number, path = 100 + len(seats), (name + "-" + word).strip("-")
+                    seats[path] = number, counts
                     fake.issues[number] = {"labels": [], "state": state}
-                    fake.issue_comments[number] = claim(seat, "gpt" if counts else "grok")
+                    fake.issue_comments[number] = claim("dot-%d" % number, "gpt") if counts else claim("grok-%d" % number, "grok")
                     fake.subs[parent].append(self.sub(number, state, home, reason))
-                    below.append((number, seat))
+                    below.append((number, path))
             level = below
         return fake, seats
 
@@ -2920,12 +3353,13 @@ class WhoBuiltIt(unittest.TestCase):
         for way in self.WAYS:
             fake, seats = self.family(way)
             self.assertEqual(len(seats), 5 + 25 + 125)
-            built = {seat for seat, (_, counts) in seats.items() if counts}
+            built = {"dot-%d" % number for number, counts in seats.values() if counts}
             found, companies = self.builders(fake)
             self.assertEqual(set(found), built | {"duet"}, way)
             self.assertEqual(companies, ["claude", "gpt"], way)
             # The lease and the gate go by the same list.
-            for role, seat in zip(pr.GATE_ROLES, ("never-done", "again-never-old", "dropped-again")):
+            for role, path in zip(pr.GATE_ROLES, ("never-done", "again-never-old", "dropped-again")):
+                seat = "dot-%d" % seats[path][0]
                 self.assertIn("Seat %s built PR" % seat, run(fake, *L(role, seat, "gpt"))[2], way)
             fake.comments = self.passes(("dot-2", "gpt"), ("dot-3", "gpt"))
             self.assertEqual(self.not_covered(fake), [(role, "gpt") for role in pr.GATE_ROLES], way)
@@ -3055,7 +3489,7 @@ class WhoBuiltIt(unittest.TestCase):
             fake.comments = self.passes(("grok", "grok"), ("dot-2", "gpt"))
             self.assertEqual(run(fake, "gate", "--pr", "24")[0], 1)
         for company in pr.PROVIDERS:
-            self.assertIn(company, self.builders(self.section(part_pr(40, built_by("other", company))))[1])
+            self.assertIn(company, self.builders(self.section(part_pr(40, built_by(pr.AI_SEATS.get(company, ("boss",))[0], company))))[1])
 
     def test_a_builder_line_that_does_not_say_who_in_full_is_refused(self):
         """An empty line must not borrow the next one, and a second name on a line must not go unseen."""
@@ -3119,7 +3553,7 @@ class WhoBuiltIt(unittest.TestCase):
         def lines(seat, provider, model):
             return ["Builder seat: " + seat, "Builder provider: " + provider, "Builder model: " + model]
         duet, dot = lines("duet", "claude", "claude-opus-5-6"), lines("dot", "gpt", "gpt-6")
-        kimi = lines("router", "openrouter", "moonshotai/kimi-k3.1-pro")
+        kimi = lines("openrouter-moonshotai", "openrouter", "moonshotai/kimi-k3.1-pro")
         for good in (duet + dot, dot + duet, duet[::-1] + dot, duet + ["", "Some words."] + dot[::-1], duet + dot + kimi):
             for where, fake in self.said("\n".join(good)):
                 with self.subTest(where, good=good):
@@ -3132,7 +3566,7 @@ class WhoBuiltIt(unittest.TestCase):
                 (duet + lines("dot", "gpt", "opus"), "opus", "gpt"),
                 (dot + lines("duet", "claude", "gpt-6")[::-1], "gpt-6", "claude"),
                 (kimi + lines("dot", "gpt", "moonshotai/kimi-k3.1-pro"), "moonshotai/kimi-k3.1-pro", "gpt"),
-                (duet + dot + lines("router", "openrouter", "gpt-6"), "gpt-6", "openrouter")):
+                (duet + dot + lines("openrouter-moonshotai", "openrouter", "gpt-6"), "gpt-6", "openrouter")):
             for where, fake in self.said("\n".join(bad)):
                 for action in (L("critic", "grok", "grok"), ("gate", "--pr", "24")):
                     with self.subTest(where, bad=bad, action=action[0]):
@@ -3421,6 +3855,75 @@ class WhoBuiltIt(unittest.TestCase):
         self.assertEqual(self.not_covered(self.section(part, comments=own)), [(r, "claude") for r in pr.GATE_ROLES])
         mixed = self.passes(("duet-26", "claude"), ("dot", "gpt"))
         self.assertEqual(self.not_covered(self.section(part, comments=mixed)), [])
+
+
+class SpareTokenForChecks(unittest.TestCase):
+    """GitHub may refuse check results to a fine-grained token. Only that read may use the spare token."""
+
+    CHECKS = "/repos/o/r/commits/abc/check-runs?per_page=100"
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"CHECKS_READ_TOKEN": "spare", "GITHUB_REPOSITORY": "O/r"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.used = []
+
+    def call(self, method="GET", path=CHECKS, token="main", codes=(403,)):
+        codes = list(codes)
+
+        def answer(req, timeout):
+            self.used.append(req.get_header("Authorization"))
+            if codes:
+                raise urllib.error.HTTPError(req.full_url, codes.pop(0), "no", {}, None)
+            return contextlib.closing(io.BytesIO(b'{"check_runs": []}'))
+        with mock.patch("urllib.request.urlopen", side_effect=answer):
+            return REAL_API(method, path, token)
+
+    def test_a_refused_check_read_uses_the_spare_token(self):
+        self.assertEqual(self.call(), {"check_runs": []})
+        self.assertEqual(self.used, ["Bearer main", "Bearer spare"])
+
+    def test_the_query_does_not_matter(self):
+        for path in (self.CHECKS.split("?")[0], self.CHECKS + "&page=2", self.CHECKS.replace("per_page", "filter=all&per_page")):
+            self.used.clear()
+            self.call(path=path)
+            self.assertEqual(self.used, ["Bearer main", "Bearer spare"], path)
+
+    def test_a_check_read_that_works_never_uses_it(self):
+        self.call(codes=())
+        self.assertEqual(self.used, ["Bearer main"])
+
+    def test_nothing_else_uses_it(self):
+        # The later ones end like the check list or carry its path in the query, but are other resources.
+        others = ["issues/1", "check-runs", "check-runs/5?x=1", "commits/abc/check-suites?per_page=100",
+                  "contents/check-runs?ref=main", "contents/commits/abc/check-runs?ref=main",
+                  "commits/abc/check-runs/5?per_page=100",
+                  "contents/a?ref=/repos/o/r/commits/abc/check-runs?per_page=100"]
+        cases = [{"path": "/repos/o/r/" + other} for other in others]
+        cases += [{"path": self.CHECKS.replace("/o/r/", repo)} for repo in ("/o/other/", "/other/r/", "/x/o/r/")]
+        cases += [{"method": "POST"}, {"codes": (404,)}, {"codes": (500,)}, {"token": "spare"}]
+        for case in cases:
+            self.used.clear()
+            with self.assertRaises(pr.Refused):
+                self.call(**case)
+            self.assertEqual(len(self.used), 1, case)
+
+    def test_without_a_spare_token_the_refusal_stands(self):
+        os.environ["CHECKS_READ_TOKEN"] = " "
+        with self.assertRaises(pr.Refused):
+            self.call()
+        self.assertEqual(self.used, ["Bearer main"])
+
+    def test_without_a_repository_name_the_refusal_stands(self):
+        del os.environ["GITHUB_REPOSITORY"]
+        with self.assertRaises(pr.Refused):
+            self.call()
+        self.assertEqual(self.used, ["Bearer main"])
+
+    def test_the_spare_token_can_be_refused_too(self):
+        with self.assertRaises(pr.Refused):
+            self.call(codes=(403, 403))
+        self.assertEqual(len(self.used), 2)
 
 
 if __name__ == "__main__":
