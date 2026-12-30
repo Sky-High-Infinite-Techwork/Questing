@@ -508,11 +508,26 @@ await test("taps that found a box left are never tried again, even if Maestro sa
 await test("a watch on the first start that can't begin leaves nothing running", async () => {
   const open = () =>
     process.getActiveResourcesInfo().filter((kind) => /TCPServer|Process/.test(kind)).length;
-  const watchFirstStart = () => {
+  let log = 0;
+  const watchFirstStart = (folder: string) => {
+    // The phone's log must be running by now, or it would end by itself once its folder is gone.
+    const started = join(folder, "..", "phone-logs");
+    while (!existsSync(started) || !readFileSync(started, "utf8").endsWith("\n"))
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    log = Number(readFileSync(started, "utf8"));
     throw new Error("No watch");
   };
   const printed = await printedBy(() => tapsWith("", { kind: "iphone", watchFirstStart }));
   assert.match(printed, /couldn't start or finish[^]*No watch/);
+  assert.ok(log > 0);
+  let isRunning = true;
+  try {
+    // A log that was left running is stopped here, so it can't keep this test file open.
+    process.kill(log, "SIGKILL");
+  } catch {
+    isRunning = false;
+  }
+  assert.ok(!isRunning, "The phone's log was left running.");
   // What was closed is gone a moment later, or much later on a busy machine.
   for (const end = Date.now() + 10_000; open() > 0 && Date.now() < end;) await pause(10);
   assert.equal(open(), 0);
