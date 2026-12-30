@@ -11,7 +11,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { phoneTools } from "./phone-journey.ts";
 import { phones } from "./phones.ts";
 import { readPng } from "./pixels.ts";
-import { createRelay } from "./relay.ts";
+import { createRelay, relayPort } from "./relay.ts";
 import { freePort } from "./wait.ts";
 
 const notFound = "Device none was requested, but it is not connected.";
@@ -20,12 +20,14 @@ const notFound = "Device none was requested, but it is not connected.";
 async function tapsWith(
   standIn: (relayUrl: string) => string,
   {
+    kind = "iphone",
     runner = process.execPath,
     isOn = true,
     code = "",
     values = {},
     look = () => undefined,
   }: {
+    kind?: keyof typeof phones;
     runner?: string;
     isOn?: boolean;
     /** A code that was texted before the taps. */
@@ -50,7 +52,7 @@ async function tapsWith(
     if (code) writeFileSync(join(folder, "texts"), JSON.stringify({ phone: "+13075550120", code }));
     await relay.open();
     const phone = {
-      ...phones.iphone("none", "none"),
+      ...phones[kind]("none", "none"),
       commitInApp: () => undefined,
       isOn: () => isOn,
       smallPicture: (file: string) => Buffer.from(`small ${readFileSync(file, "utf8")}`),
@@ -100,6 +102,68 @@ await test("taps that fail stop the journey, and name their file and Maestro's r
     tapsWith(() => "process.exit(1);"),
     /smoke\/tabs\.yaml failed\. Maestro gave no reason/,
   );
+});
+
+await test("Maestro's helper gets a port on Android that nothing else on the phone can be given", async () => {
+  const portOn = async (kind: keyof typeof phones) => {
+    let words: string[] = [];
+    await tapsWith(
+      () => `const out = process.argv[process.argv.indexOf("--test-output-dir") + 1];
+        require("node:fs").writeFileSync(out + "/words", JSON.stringify(process.argv));`,
+      {
+        kind,
+        look: (folder) => {
+          words = JSON.parse(readFileSync(join(folder, "words"), "utf8")) as string[];
+        },
+      },
+    );
+    const at = words.indexOf("--driver-host-port");
+    return at === -1 ? undefined : Number(words[at + 1]);
+  };
+  const port = (await portOn("android")) ?? 0;
+  // Below 1024 only the system may listen. From 32768 up, Android gives ports to its own connections.
+  assert.ok(port >= 1024 && port < 32768, `Maestro was given port ${String(port)}.`);
+  assert.notEqual(port, relayPort);
+  // The iPhone shares this machine's ports, so there Maestro's own pick is free for its helper too.
+  assert.equal(await portOn("iphone"), undefined);
+});
+
+await test("a Maestro that never got to the taps says why, not where in its own code", async () => {
+  const why =
+    "Maestro Android driver did not start up in time on emulator [ none ] (driver port 40229)";
+  await assert.rejects(
+    tapsWith(
+      () => `console.error(${JSON.stringify(`args: 1\n\n${why}\n\nThe stack trace was:\nmaestro.Late: ${why}\n\tat maestro.Android`)});
+        process.exitCode = 1;`,
+    ),
+    { message: `The taps in .maestro/smoke/tabs.yaml failed. ${why}` },
+  );
+});
+
+await test("an Android phone says why Maestro's helper stopped, however much the app said after it", () => {
+  const folder = mkdtempSync(join(tmpdir(), "adb-"));
+  const path = process.env.PATH ?? "";
+  const start = "12-30 00:25:02.388 13254 13267 E TestRunner: ";
+  const log = [
+    `${start}failed: grpcServer(dev.mobile.maestro.MaestroDriverService)`,
+    `${start}java.io.IOException: Failed to bind to address /127.0.0.1:40229`,
+    `${start}\tat io.grpc.netty.NettyServer.start(NettyServer.java:328)`,
+    `${start}Caused by: java.net.BindException: Address already in use`,
+    ...Array.from({ length: 300 }, () => "12-30 00:25:03.000 1 1 I ReactNativeJS: hello"),
+  ];
+  try {
+    const adb = `#!${process.execPath}
+      if (process.argv.includes("logcat")) console.log(${JSON.stringify(log.join("\n"))});`;
+    writeFileSync(join(folder, "adb"), adb, { mode: 0o755 });
+    process.env.PATH = `${folder}${delimiter}${path}`;
+    const said = phones.android("none", "none").whyAppStopped();
+    assert.match(said, /Failed to bind to address \/127\.0\.0\.1:40229/);
+    assert.match(said, /Caused by: java\.net\.BindException: Address already in use/);
+    assert.doesNotMatch(said, /NettyServer\.java/);
+  } finally {
+    process.env.PATH = path;
+    rmSync(folder, { recursive: true });
+  }
 });
 
 await test("taps that fail say what the screen showed and what the app asked for, without the code", async () => {
