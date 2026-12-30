@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a new place for notes was opened to the outside reviewer by file name alone, so words it must never see could be sent | why: the new place copied the rule of the old one, where every line was assumed harmless | root cause: the tests for the new place tried odd names and never what a file says | role: builder | guarded: openrouter-review tests, PR 605
