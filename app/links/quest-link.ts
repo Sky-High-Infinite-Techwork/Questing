@@ -1,5 +1,4 @@
 import type { CommonFailure } from "@questing/shared/action";
-import type { QuestStatus } from "@questing/shared/choices";
 import { id } from "@questing/shared/fields";
 
 /** Both initial and incoming links use the same trusted origin, supplied by the app. */
@@ -8,23 +7,24 @@ export function questLink(link: string, origin: string) {
   const prefix = `${origin}/q/`;
   if (!origin.startsWith("https://") || !link.startsWith(prefix)) return bad;
 
+  // Apps like Facebook add tracking after the address, and some add a slash. Neither breaks the link.
   // Only a quest ID can cross into navigation. Visibility is decided by loadQuest.
-  const parsed = id.safeParse(link.slice(prefix.length));
+  const [path = ""] = link.slice(prefix.length).split(/[?#]/);
+  const parsed = id.safeParse(path.replace(/\/$/, ""));
   return parsed.success ? ({ at: "quest", questId: parsed.data } as const) : bad;
 }
 
 /** Resolve the checked loadQuest response without forwarding the quest record or error text. */
 export function loadedQuest(
   result:
-    | { ok: true; data: { questId: string; status: QuestStatus } }
-    | { ok: false; code: CommonFailure | "no_signal" },
+    { ok: true; data: { questId: string } } | { ok: false; code: CommonFailure | "no_signal" },
 ) {
-  const bad = { at: "bad-link" } as const;
   if (!result.ok) {
-    if (result.code === "not_allowed" || result.code === "not_found") return bad;
+    if (result.code === "not_allowed" || result.code === "not_found") {
+      return { at: "bad-link" } as const;
+    }
     return { at: "failure", code: result.code } as const;
   }
-  const { questId, status } = result.data;
-  if (status === "done" || status === "canceled") return bad;
-  return { at: "quest", questId } as const;
+  // The poster and the booked worker still see a finished quest. The server hides it from everyone else.
+  return { at: "quest", questId: result.data.questId } as const;
 }
