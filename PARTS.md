@@ -150,7 +150,7 @@ Branch: section/map-and-search. Risky: no. Blocked by: posting.
 
 Finished result: a worker can find open quests on the map, in the list, and by search.
 
-- M0. Map tiles: build the area file, host it, and the map style for each theme. Owns: server/maps/.
+- M0. Map tiles: build the area file, host it, and the two map styles, light and dark. Owns: server/maps/.
 - M1. Server: search and map query. Owns: server/src/search/.
 - M2. Map view. Owns: app/screens/map/map/.
 - M3. List view and search. Owns: app/screens/map/list/.
@@ -183,7 +183,7 @@ Finished result: each quest has its own chat. Alerts open the right quest.
 
 Branch: section/settings-help. Risky: yes (database, on delete). Blocked by: accounts (with A16), payments-services part A (S6, for the email). T2's delete also waits for hiring on main.
 
-Finished result: a person can change theme, service area, help, sign out, or delete the account.
+Finished result: a person can pick light or dark, change service area, help, sign out, or delete the account.
 
 - T1. Settings, appearance and help screens. Also the pages for email, phone number, signed-in phones, permissions, quiet hours, community guidelines, about and licenses, the Terms and Privacy pages, and the sign-out sheet. New pages waiting for sign-off. Owns: app/screens/settings/.
 - T2. Sign out, download my data, and delete account, with the keep rules. Also quiet hours on the server, one server list of booked work, and the steps before a delete, which is refused while work is booked. The copy goes only to the email confirmed through A16, or the person chooses no copy. The delete also waits for section hiring on main, for H1's account-lock step. The rest doesn't. Owns: server/src/settings/, app/screens/settings/delete/.
