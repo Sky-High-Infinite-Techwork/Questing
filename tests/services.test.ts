@@ -24,6 +24,20 @@ function outage(error: unknown) {
   return true;
 }
 
+await test("making the pretend services leaves the process's own site setting alone", () => {
+  const before = process.env.QUESTING_SITE;
+  try {
+    for (const site of ["live", undefined]) {
+      if (site === undefined) delete process.env.QUESTING_SITE;
+      else process.env.QUESTING_SITE = site;
+      fakeServices();
+      assert.equal(process.env.QUESTING_SITE, site);
+    }
+  } finally {
+    if (before !== undefined) process.env.QUESTING_SITE = before;
+  }
+});
+
 await test("concurrent retries make one hold and only one payout", async () => {
   const {
     services: { payments },
