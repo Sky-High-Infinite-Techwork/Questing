@@ -1,10 +1,11 @@
 // What a run can do to each simulated phone. The rest of the run is the same for both.
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { globSync, readFileSync, writeFileSync } from "node:fs";
+import { globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import { relayPort } from "./relay.ts";
 
@@ -31,6 +32,8 @@ export interface Phone {
   readonly screenshot: (file: string) => void;
   /** Starts filming the screen. The answer stops it, and the film is then in the file. */
   readonly film: (file: string) => Promise<() => Promise<void>>;
+  /** Spreads two fingers on the open app, turns them, and slides them up together. */
+  readonly twoFingers: (proof: string) => void;
   /** Android's own count of slow frames, from zero again after each look. Empty on an iPhone. */
   readonly frameReport: () => string;
   /**
@@ -56,6 +59,55 @@ function run(...[program = "", ...words]: string[]): Buffer {
 function commitOf(config: string): string | undefined {
   const { extra } = JSON.parse(config) as { extra?: { commit?: string } };
   return extra?.commit;
+}
+
+/** The touches as a list of Android's own `sendevent` commands. Maestro has one finger only. */
+export function twoFingersOnAndroid(devices: string): string {
+  const parts = devices.split(/^add device \d+: /m);
+  // The first one belongs to the phone's own screen. The others are for screens that aren't there.
+  const touch = parts.find((part) => /name:\s+"virtio_input_multi_touch_1"/.test(part)) ?? "";
+  const [device] = /^\S+/.exec(touch) ?? [];
+  const most = Number(/ABS_MT_POSITION_X.*?max (\d+)/.exec(touch)?.[1]);
+  if (!device || !most) throw new Error(`The phone's touch screen isn't in this list:\n${devices}`);
+  const lines: string[] = [];
+  const send = (type: number, code: number, value: number) =>
+    lines.push(`sendevent ${device} ${String(type)} ${String(code)} ${String(Math.round(value))}`);
+  const [SLOT, X, Y, ID, PRESSURE] = [0x2f, 0x35, 0x36, 0x39, 0x3a];
+  /** `where` gives finger 0 or 1 its place, as shares of the screen's width from the middle. */
+  const move = (where: (side: -1 | 1, part: number) => readonly [number, number]) => {
+    const steps = 20;
+    for (let step = 0; step <= steps; step += 1) {
+      for (const [finger, side] of [
+        [0, -1],
+        [1, 1],
+      ] as const) {
+        const [x, y] = where(side, step / steps);
+        send(3, SLOT, finger);
+        if (step === 0) send(3, ID, finger + 1);
+        send(3, X, (0.5 + x) * most);
+        // The Pixel's screen is 1080 wide and 1920 tall.
+        send(3, Y, (0.5 + (y * 1080) / 1920) * most);
+        if (step === 0) send(3, PRESSURE, 0x400);
+      }
+      if (step === 0) send(1, 0x14a, 1);
+      send(0, 0, 0);
+    }
+    for (const finger of [0, 1]) {
+      send(3, SLOT, finger);
+      send(3, PRESSURE, 0);
+      send(3, ID, -1);
+    }
+    send(1, 0x14a, 0);
+    send(0, 0, 0);
+    lines.push("sleep 1.5");
+  };
+  move((side, part) => [side * (0.12 + 0.15 * part), 0]);
+  move((side, part) => {
+    const angle = (part * Math.PI) / 3;
+    return [side * 0.25 * Math.cos(angle), side * 0.25 * Math.sin(angle)];
+  });
+  move((side, part) => [side * 0.15, 0.25 - 0.5 * part]);
+  return `${lines.join("\n")}\n`;
 }
 
 export const phones = {
@@ -98,6 +150,18 @@ export const phones = {
           filming.kill("SIGINT");
           await ended;
         };
+      },
+      twoFingers: (proof) => {
+        const folder = join(proof, "two-fingers");
+        mkdirSync(folder, { recursive: true });
+        run("ruby", fileURLToPath(new URL("map/two-fingers/project.rb", import.meta.url)), folder);
+        const project = ["-project", join(folder, "TwoFingers.xcodeproj"), "-scheme", "TwoFingers"];
+        const where = ["-destination", `id=${device}`, "-derivedDataPath", join(folder, "built")];
+        execFileSync("xcodebuild", ["test", "-quiet", ...project, ...where], {
+          env: { ...process.env, TEST_RUNNER_APP_ID: appId },
+          stdio: "inherit",
+          timeout: 400_000,
+        });
       },
       frameReport: () => "",
       // 62 of the iPhone 17's 874 points.
@@ -169,6 +233,12 @@ export const phones = {
           await ended;
           adb("pull", onPhone, file);
         };
+      },
+      twoFingers: (proof) => {
+        const file = join(proof, "two-fingers.sh");
+        writeFileSync(file, twoFingersOnAndroid(adb("shell", "getevent", "-pl").toString()));
+        adb("push", file, "/data/local/tmp/two-fingers.sh");
+        adb("shell", "su", "0", "sh", "/data/local/tmp/two-fingers.sh");
       },
       frameReport: () => {
         const report = adb("shell", "dumpsys", "gfxinfo", appId).toString();

@@ -47,6 +47,7 @@ export interface PhoneTools {
    */
   readonly watchForMovement: (name: string) => Promise<[boolean, boolean]>;
   readonly film: Phone["film"];
+  readonly twoFingers: () => void;
   readonly frameReport: Phone["frameReport"];
   readonly screenshot: Phone["screenshot"];
   /** Where this journey's pictures and reports go. */
@@ -223,6 +224,9 @@ export function phoneTools({ device, phone, world, relay, proof }: Setup): Phone
     installFresh: phone.installFresh,
     setReduceMotion: phone.setReduceMotion,
     film: phone.film,
+    twoFingers: () => {
+      phone.twoFingers(proof);
+    },
     frameReport: phone.frameReport,
     screenshot: phone.screenshot,
     proof,

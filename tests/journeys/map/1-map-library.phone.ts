@@ -138,6 +138,20 @@ export const journey: PhoneJourney = async (phone) => {
       return server.said;
     });
 
+    for (const canTurn of [false, true]) {
+      await check(`two fingers, ${canTurn ? "allowed to turn" : "as in the app"}`, async () => {
+        await server.show({ start: afton, mapStyle: style, pins: [], canTurn });
+        await started();
+        const from = Date.now();
+        phone.twoFingers();
+        const seconds = (Date.now() - from) / 1000;
+        const { heard } = server;
+        await waitUntil("the app to speak again", 30_000, () => server.heard > heard + 2);
+        await picture(`two-fingers-${String(canTurn)}`);
+        return { seconds, view: server.said?.view };
+      });
+    }
+
     await check("the middle of the map", async () => {
       const spot = { lat: 42.7312, lng: -110.9411 };
       await server.show({ start: afton, mapStyle: dotsStyle([spot], "#009600"), pins: [] });

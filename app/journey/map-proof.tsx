@@ -97,10 +97,11 @@ export function MapProof() {
     <View style={styles.screen}>
       {setup && state !== "can't start" && (
         <QuestMap
-          key={JSON.stringify([setup.mapStyle, setup.pins.length])}
+          key={JSON.stringify([setup.mapStyle, setup.pins.length, setup.canTurn])}
           ref={map}
           start={setup.start}
           mapStyle={setup.mapStyle}
+          canTurn={setup.canTurn === true}
           onStarted={() => {
             setState("started");
           }}

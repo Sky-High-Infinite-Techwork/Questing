@@ -28,6 +28,8 @@ interface Props {
   readonly onStarted?: () => void;
   /** The map view broke, or its style didn't load in time. It is called once. */
   readonly onCantStart: () => void;
+  /** TRIAL ONLY: lets fingers turn and tilt the map, to show that the run's fingers can. */
+  readonly canTurn?: boolean;
   readonly children?: ReactNode;
   readonly ref?: Ref<QuestMapRef>;
 }
@@ -43,7 +45,15 @@ export function QuestMap(props: Props) {
   );
 }
 
-function StartingMap({ start, mapStyle, onStarted, onCantStart, children, ref }: Props) {
+function StartingMap({
+  start,
+  mapStyle,
+  onStarted,
+  onCantStart,
+  canTurn = false,
+  children,
+  ref,
+}: Props) {
   const map = useRef<MapRef>(null);
   const camera = useRef<CameraRef>(null);
   const [hasStarted, setHasStarted] = useState(false);
@@ -77,8 +87,8 @@ function StartingMap({ start, mapStyle, onStarted, onCantStart, children, ref }:
       ref={map}
       style={StyleSheet.absoluteFill}
       mapStyle={mapStyle}
-      touchRotate={false}
-      touchPitch={false}
+      touchRotate={canTurn}
+      touchPitch={canTurn}
       attribution={false}
       logo={false}
       compass={false}

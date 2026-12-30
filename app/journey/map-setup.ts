@@ -12,4 +12,5 @@ export interface MapSetup {
   readonly start: MapView;
   readonly mapStyle: MapStyle | string;
   readonly pins: readonly ProofPin[];
+  readonly canTurn?: boolean;
 }
