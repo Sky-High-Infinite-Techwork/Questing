@@ -209,8 +209,8 @@ Branch: section/live-work. Risky: yes (database). Blocked by: hiring, shared-bas
 Finished result: a hired worker can send an ETA, clock in, add proof, and mark done.
 
 - L1. Server: ETA, clock in, pause, resume, end shift. Owns: server/src/live/shifts/.
-- L2. Server: proof and materials, with photo storage. Proof photos use D5's check, through its pretend version until D5 is in. They are not in a release without the real one. Owns: server/src/live/proof/.
-- L3. Server: mark done, ask for a fix, send a fix photo, refuse a fix. Its words and photos use D5's check, and mark done is never held up by it, except to wait for proof sent before it. Owns: server/src/live/done/.
+- L2. Server: proof and materials, with photo storage. Their words and photos use D5's check, through its pretend version until D5 is in. They are not in a release without the real one. Owns: server/src/live/proof/.
+- L3. Server: mark done, ask for a fix, send a fix photo, refuse a fix. Its words and photos use D5's check, and mark done is never held up by it, except to wait for proof and materials sent before it. A fix request and a refused fix are always accepted, and follow D1's rule for what the other side sees. Owns: server/src/live/done/.
 - L4. Live quest screen and its sheets, and the worker's last steps up to "sent". K3 owns them from "confirmed". Owns: app/screens/live/.
 - L5. Cancel, with the free-cancel window. Owns: server/src/live/cancel/.
 
@@ -252,9 +252,9 @@ Branch: section/disputes-and-admin. Risky: yes (payments, database). Blocked by:
 
 Finished result: a refused fix or a report can open a dispute. An admin decides within 3 days.
 
-- D1. Server: report, dispute, evidence, appeal. These are always accepted, and D5's check reads them after. Also sends the proof for a chargeback. Owns: server/src/disputes/.
+- D1. Server: report, dispute, evidence, appeal. These are always accepted. D5's check reads them after, but nothing goes to the outside service without the person's yes. The server decides what the other side may see, by the table in D5's plan: some items stay hidden until they choose to look, and what the plan keeps for admins is never sent to them. Also sends the proof for a chargeback. Owns: server/src/disputes/.
 - D2. Server: admin decide, ask for evidence, strikes. Also pausing and closing an account with a reason, and deciding its one appeal, by a different admin. Also takes the case H7 opens when the first worker's work arrives after a hand-off was approved. Owns: server/src/admin/.
-- D3. Screens: report, dispute, appeal. Evidence D5's check has flagged is shown behind a warning. Owns: app/screens/disputes/.
+- D3. Screens: report, dispute, appeal. Shows only what D1's server allows this person to see. Evidence that was flagged, or not checked yet, is hidden behind a warning they can open. What is kept for admins shows only that an admin has it. Owns: app/screens/disputes/.
 - D4. Screens: admin cases and admin case, with D5's list of things to look at, which a release with posting needs. Also pausing and closing an account, reading the person's side, and deciding the appeal. Leaves a named empty place in the admin view, which A20 fills. Owns: app/screens/admin/.
 - D5 (#564). Server: the one check on words and photos before anyone else sees them, with its reasons, and a pretend version for the parts that call it. Posts, edits, extra work, applications, chat, photos and other written notes all go through it. Each part that calls it says so on its own line. Its small plan is merged. Starts early, in four PRs that each go straight to main with the full review: first the contract and database change with the pretend version, then the outbox change, which is app only, then the rest of the check, then the real service. The second and third wait only for the first. The fourth waits for the third and a key. Servers that call it join after the first, and their screens after the second. Posting, chat and photos are not in a release without all four, and without accounts #348, which asks people for their yes to the check and shows a refused name at sign-up. Held: Dec 27 design fixes. Blocked by: shared-base on main. Owns: server/src/content-check/, server/src/services/moderation/, the photo setting in server/src/files/files.ts, its own lines in server/app/setup.ts, server/src/accounts/actions.ts, app/outbox/ and app/store/tables.ts, and one line where the open rules are listed.
 
