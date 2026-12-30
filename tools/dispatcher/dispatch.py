@@ -124,6 +124,42 @@ def why_refused(err):
     return "GitHub answered %d" % status if isinstance(status, int) else "the review tool refused, or a read failed"
 
 
+def number_of(item):
+    """The number of this job or pull request, or None when GitHub's answer has no usable one."""
+    number = item.get("number") if isinstance(item, dict) else None
+    return number if type(number) is int and number > 0 else None  # True is an int too, but it is no number
+
+
+def name_of(item):
+    """What a log calls this job or pull request. A number that can't be used is never repeated."""
+    return "#%d" % number_of(item) if number_of(item) else "with an unreadable number"
+
+
+def is_text(item, key):
+    return isinstance(item.get(key), str)
+
+
+def check_pull(pull):
+    """Refuse a listed pull request with a piece missing or odd. A missing answer is no answer: a draft that is only not
+    marked as one must not be asked for, and work that can't be read must not make a job look quiet."""
+    if not number_of(pull):
+        raise pr.Refused("a pull request was unreadable")
+    head, base = pull.get("head"), pull.get("base")
+    if not (isinstance(pull.get("draft"), bool) and is_text(pull, "state") and is_text(pull, "author_association")
+            and "body" in pull and isinstance(pull["body"], (str, type(None)))
+            and isinstance(head, dict) and is_text(head, "ref") and re.fullmatch(r"[0-9a-fA-F]{40}", str(head.get("sha")))
+            and isinstance(base, dict) and is_text(base, "ref")):
+        raise pr.Refused("PR %s was unreadable" % name_of(pull))
+
+
+def check_job(job):
+    """Refuse a job without a number, a state or a list of labels. A label that can't be read may be the one that holds it."""
+    labels = job.get("labels") if number_of(job) else None
+    if not (isinstance(labels, list) and all(isinstance(l, dict) and is_text(l, "name") for l in labels)
+            and is_text(job, "state") and isinstance(job.get("pull_request", {}), dict)):
+        raise pr.Refused("a job was unreadable")
+
+
 def is_risky(body, who=None):
     return bool(builders(body, who)[3])
 
@@ -424,7 +460,10 @@ def work_times(items):
             found += [c.get("created_at") for c in item.get("comments") or [] if pr.trusted(c)]
         elif event in WORK_EVENTS:
             found.append(item.get("created_at"))
-    return [pr.parse_time(at) for at in found]
+    times = [pr.parse_time(at) for at in found]
+    if None in times:
+        raise pr.Refused("a time was unreadable")  # left out, the work would not show and the job would look stuck
+    return times
 
 
 def last_move(issue, comments, events, pulls, history):
@@ -463,7 +502,7 @@ def stuck_notice(issue, comments, events, pulls, history, now):
     Each quiet spell is reported once. New work after a notice starts a new spell.
     """
     labels = issue_labels(issue)
-    if issue.get("pull_request") or issue.get("state") != "open" or "claimed" not in labels or held(labels):
+    if "pull_request" in issue or issue.get("state") != "open" or "claimed" not in labels or held(labels):
         return None
     last, reported = last_move(issue, comments, events, pulls, history), last_notice(comments)
     if not last or minutes_since(last, now) < STUCK_MINUTES or (reported and reported > last):
@@ -498,13 +537,11 @@ def read_status(token):
 
 
 def pages(path, token):
-    """Read every page of a GitHub list. A missing list is empty."""
+    """Read every page of a GitHub list. A missing list is a failed read, not an empty one."""
     found, page = [], 1
     while True:
         join = "&" if "?" in path else "?"
         batch = pr.api("GET", "%s%spage=%d" % (path, join, page), token)
-        if batch is None:
-            batch = []
         if not isinstance(batch, list):
             raise pr.Refused("GitHub list was unreadable")
         found.extend(batch)
@@ -542,7 +579,20 @@ def job_pulls(repo, token):
     closed = pr.api("GET", "/repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=100" % repo, token)
     if not isinstance(closed, list):
         raise pr.Refused("GitHub list was unreadable")
-    return pages("/repos/%s/pulls?state=open&per_page=100" % repo, token) + closed
+    pulls = pages("/repos/%s/pulls?state=open&per_page=100" % repo, token) + closed
+    for pull in pulls:
+        check_pull(pull)
+        if not pr.parse_time(pull.get("updated_at")):
+            raise pr.Refused("PR %s was unreadable" % name_of(pull))
+    return pulls
+
+
+def events_of(repo, number, kind, token):
+    """The events or the timeline of a job or pull request. One that can't be read could be the work that was done."""
+    events = pages("/repos/%s/issues/%d/%s?per_page=100" % (repo, number, kind), token)
+    if not all(isinstance(event, dict) and is_text(event, "event") for event in events):
+        raise pr.Refused("the %s was unreadable" % kind)
+    return events
 
 
 def last_push(pull, token):
@@ -557,7 +607,7 @@ def last_push(pull, token):
     ref = urllib.parse.quote("refs/heads/%s" % head.get("ref"), safe="")
     pushes = pr.api("GET", "/repos/%s/activity?ref=%s&per_page=1" % (repo, ref), token)
     if not isinstance(pushes, list) or not pushes or not pr.parse_time(pushes[0].get("timestamp")):
-        raise pr.Refused("the pushes to PR #%s were unreadable" % pull.get("number"))
+        raise pr.Refused("the pushes to PR %s were unreadable" % name_of(pull))
     return [{"event": "pushed", "created_at": pushes[0]["timestamp"]}]
 
 
@@ -568,7 +618,7 @@ def pull_histories(repo, token):
     def read(pull):
         key = (pull.get("number"), pull.get("updated_at"))
         if key not in known:
-            known[key] = pages("/repos/%s/issues/%d/timeline?per_page=100" % (repo, key[0]), token)
+            known[key] = events_of(repo, key[0], "timeline", token)
             if not known[key]:  # every pull request has a commit, so an empty answer is a failed read
                 raise pr.Refused("the history of PR #%d was unreadable" % key[0])
             known[key] = known[key] + last_push(pull, token)
@@ -586,9 +636,10 @@ def report_stuck(repo, token):
         return 0
     posted, seen, history = 0, None, pull_histories(repo, token)
     for job in jobs:
-        number = job.get("number") if isinstance(job, dict) else None
+        number = number_of(job)
         try:
-            if job.get("pull_request") or held(issue_labels(job)):
+            check_job(job)
+            if "pull_request" in job or held(issue_labels(job)):
                 continue
             comments = pr.list_comments(repo, number, token)
             if seen is None:
@@ -597,11 +648,12 @@ def report_stuck(repo, token):
                 continue
             # The lists may be old by now, so everything is read again right before the notice.
             comments = pr.list_comments(repo, number, token)
-            events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, number), token)
+            events = events_of(repo, number, "events", token)
             pulls = job_pulls(repo, token)
             issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
-            if not isinstance(issue, dict):
-                raise pr.Refused("the job was unreadable")
+            check_job(issue)
+            if issue["number"] != number:
+                raise pr.Refused("the answer was not this job")
             note = stuck_notice(issue, comments, events, pulls, history, datetime.now(timezone.utc))
             if not note:
                 continue
@@ -611,7 +663,7 @@ def report_stuck(repo, token):
             pr.post_comment(repo, number, token, note)
             posted += 1
         except UNREADABLE as err:
-            print("Left issue #%s unreported: %s" % (number, why_refused(err)))
+            print("Left issue %s unreported: %s" % (name_of(job), why_refused(err)))
     return posted
 
 
@@ -765,9 +817,10 @@ def send_ask(repo, number, state, action, status, token):
 
 def ask_for_reviews(repo, pull, now, status, waits, token):
     """Send the asks that one pull request into main needs now. Returns how many went out. Raises when a read fails."""
-    if pull.get("draft") or not trusted_pull(pull):
+    check_pull(pull)
+    if pull["draft"] or not trusted_pull(pull):
         return 0
-    number = pull.get("number")
+    number = pull["number"]
     sha = ((pull.get("head") or {}).get("sha") or "").lower()
     state = {"body": pull.get("body") or "", "sha": sha, "comments": pr.list_comments(repo, number, token),
              "draft": pull.get("draft"), "base": ((pull.get("base") or {}).get("ref")),
@@ -857,8 +910,7 @@ def run(token):
         try:
             posted += ask_for_reviews(repo, pull, now, status, waits, token)
         except UNREADABLE as err:
-            print("PR #%s was left out of this run: %s" % (
-                pull.get("number") if isinstance(pull, dict) else "?", why_refused(err)))
+            print("PR %s was left out of this run: %s" % (name_of(pull), why_refused(err)))
     # A quiet job only needs a look now and then, so the runs that comments and checks start leave it out.
     timed = os.environ.get("GITHUB_EVENT_NAME", "schedule") == "schedule"
     reported = report_stuck(repo, token) if timed else 0

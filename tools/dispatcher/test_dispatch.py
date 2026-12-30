@@ -329,7 +329,7 @@ class FakeGitHub:
             head = dict(pull.get("head") or {"sha": HEAD})
             head.setdefault("ref", "work")
             head.setdefault("repo", {"full_name": dispatch.pr.DEFAULT_REPO, "id": 1})
-            return dict(pull, labels=pull.get("labels") or [], changed_files=len(self.files or []), head=head,
+            return dict({"body": None, "draft": False, "merged": False}, **pull) | dict(labels=pull.get("labels") or [], changed_files=len(self.files or []), head=head,
                         base=pull.get("base") or {"ref": "main"}, merged_at=None)
         if path.split("?")[0].endswith("/comments") and "/issues/" in path:
             return self.comments.get(int(path.split("/issues/")[1].split("/")[0]), [])
@@ -418,7 +418,7 @@ class MainTests(unittest.TestCase):
 
     def pull(self, **extra):
         item = {"number": 28, "body": GPT_BUILT, "draft": False, "state": "open",
-                "author_association": "MEMBER",
+                "author_association": "MEMBER", "updated_at": ago(600),
                 "head": {"sha": HEAD, "ref": "work", "repo": {"full_name": dispatch.pr.DEFAULT_REPO}},
                 "base": {"ref": "main", "repo": {"full_name": dispatch.pr.DEFAULT_REPO}}}
         item.update(extra)
@@ -1441,6 +1441,151 @@ class MainTests(unittest.TestCase):
                 self.assertEqual([n for n in sending if n], [28, 29])
                 self.assertEqual([w[1] for w in self.fake.writes if w[0] == "COMMENT"], [29])
                 self.assertFalse([w for w in self.fake.writes if w[0] != "COMMENT" and "/issues/28/" in w[1]])
+
+    def two_asks(self):
+        """Pull requests 28 and 29 are both due an ask, with the real wake tool."""
+        self.real_ask()
+        self.fake.pulls.append(dict(self.fake.pulls[0], number=29))
+        self.fake.comments[29], self.fake.history[29] = [], self.fake.history[28]
+        old = dispatch.read_status
+        self.addCleanup(setattr, dispatch, "read_status", old)
+        dispatch.read_status = lambda token: UNDER
+
+    def run_with(self, change):
+        """One run where change(path, answer) edits what GitHub says. Returns what was written on each item, and the log."""
+        real, said, comments = self.fake.answer, io.StringIO(), copy.deepcopy(self.fake.comments)
+        self.fake.writes = []
+
+        def reply(method, path, body):
+            answer = copy.deepcopy(real(method, path, body))
+            return change(path, answer) if method == "GET" else answer
+
+        with mock.patch.object(self.fake, "answer", reply), contextlib.redirect_stdout(said), \
+                mock.patch.object(dispatch.pr, "list_comments", self.old_comments):  # the real one, which checks its answer
+            self.assertEqual(dispatch.main([]), 0)
+        self.fake.comments = comments
+        wrote = {int(w[1]) if w[0] == "COMMENT" else int(w[1].split("/issues/")[1].split("/")[0]) for w in self.fake.writes}
+        return wrote, said.getvalue()
+
+    def test_a_pull_request_with_a_piece_missing_or_odd_gets_no_ask(self):
+        """In the list, and in each fresh read of it. 29 is healthy and still gets its ask."""
+        self.two_asks()
+        gone = object()
+        both = [("draft", odd) for odd in (gone, None, 0, 1, "", "false", [])] + [("body", gone), ("body", 0), ("body", ["Risky: yes"])]
+        listed = both + [(key, odd) for key in ("head", "base", "state", "author_association") for odd in (gone, None, "words", 0, {})
+                         if not (key in ("state", "author_association") and odd == "words")]
+        fresh = both + [("labels", odd) for odd in (gone, None, {}, "words", ["words"], [{}])] + [
+            ("merged", odd) for odd in (gone, None, 0, "")]
+        cases = [("list", None, *case) for case in listed] + [("fresh", nth, *case) for case in fresh for nth in (None, 1)]
+        cases += [("fresh", nth, "draft", gone) for nth in (2, 3)]
+        for where, nth, key, odd in cases:
+            with self.subTest(where=where, nth=nth, key=key, odd="missing" if odd is gone else odd):
+                sending, reads = [], []
+                real_send = dispatch.wake.do_send
+
+                def send(args, token):
+                    sending.append(args.pr)
+                    return real_send(args, token)
+
+                def change(path, answer):
+                    pull = None
+                    if where == "list" and "/pulls?state=open&base=main" in path:
+                        pull = next((p for p in answer if p["number"] == 28), None)
+                    elif where == "fresh" and path.endswith("/pulls/28") and sending[-1:] == [28]:
+                        reads.append(path)
+                        pull = answer if nth is None or len(reads) == nth else None
+                    if pull is not None:
+                        if odd is gone:
+                            del pull[key]
+                        else:
+                            pull[key] = odd
+                    return answer
+
+                with mock.patch.object(dispatch.wake, "do_send", send):
+                    wrote, said = self.run_with(change)
+                if nth is None or nth == 1 and key in ("draft", "labels"):
+                    self.assertEqual(wrote, {29}, said)
+                    self.assertEqual(sending, [29] if where == "list" else [28, 29])
+                else:  # another reader of the same pull request doesn't use this piece
+                    self.assertIn(29, wrote)
+
+    def test_a_number_that_cannot_be_used_never_reaches_the_log(self):
+        """In the list of pull requests, and in the list of claimed jobs. The next one is handled as always."""
+        self.two_asks()
+        secret = "sentinel-7f3a"
+        for odd in (secret, {"n": secret}, [secret], None, True, 0, -5, 28.0, "28"):
+            with self.subTest(odd=odd):
+                def change(path, answer):
+                    if "/pulls?state=open&base=main" in path and answer:
+                        answer[0]["number"] = odd
+                    return answer
+                wrote, said = self.run_with(change)
+                self.assertEqual(wrote, {29}, said)
+                self.assertIn("PR with an unreadable number was left out of this run", said)
+                self.assertNotIn(secret, said)
+                self.assertNotIn("#%s" % odd, said)
+        self.stuck()
+        self.fake.pulls = []
+        self.fake.issues.append(dict(self.fake.issues[0], number=13))
+        for odd in (secret, {"n": secret}, [secret], None, True, 0, -5, 12.0, "12"):
+            for path_part in ("/issues?state=open&labels=claimed", "/issues/12"):
+                with self.subTest(job=odd, path_part=path_part):
+                    def change(path, answer):
+                        if path_part in path and (path.endswith("/issues/12") or "?" in path_part):
+                            (answer[0] if isinstance(answer, list) else answer)["number"] = odd
+                        return answer
+                    wrote, said = self.run_with(change)
+                    self.assertEqual(wrote, {13}, said)
+                    self.assertIn("Left issue %s unreported" % ("with an unreadable number" if "?" in path_part else "#12"), said)
+                    self.assertNotIn(secret, said)
+
+    def test_no_notice_goes_out_while_a_piece_of_the_job_or_its_work_cannot_be_read(self):
+        self.stuck()
+        self.fake.pulls = [self.pull(body="Fixes #12", draft=True, updated_at=ago(180))]
+        self.fake.events[12] = [{"event": "labeled", "created_at": ago(300)}]
+        self.comment(300)
+        self.assertEqual(self.run_with(lambda path, answer: answer)[0], {12})
+        gone, secret = object(), "sentinel-7f3a"
+        jobs, job, pulls = "/issues?state=open&labels=claimed", "/issues/12", "/pulls?state=open&per_page"
+        cases = [(path, "labels", odd) for path in (jobs, job) for odd in (gone, None, {}, "words", [{}], [None], ["claimed", 3])]
+        cases += [(path, "state", gone) for path in (jobs, job)] + [(jobs, "pull_request", None), (job, "pull_request", secret)]
+        cases += [(pulls, key, odd) for key in ("number", "updated_at", "author_association", "head", "draft", "body") for odd in (gone, 0)]
+        cases += [(pulls, "number", secret), (pulls, "updated_at", secret)]
+        cases += [("/issues/12/events", key, odd) for key in ("event", "created_at") for odd in (gone, None, 0)]
+        cases += [("/issues/12/comments", key, odd) for key in ("author_association", "body", "created_at", "updated_at") for odd in (gone, None)]
+        cases += [("/issues/28/timeline", "event", odd) for odd in (gone, None)]
+        for where, key, odd in cases:
+            with self.subTest(where=where, key=key, odd="missing" if odd is gone else odd):
+                def change(path, answer):
+                    if where in path and (where != job or path.endswith(job)):
+                        item = answer[0] if isinstance(answer, list) else answer
+                        if odd is gone:
+                            del item[key]
+                        else:
+                            item[key] = odd
+                    return answer
+                wrote, said = self.run_with(change)
+                self.assertEqual(wrote, set(), said)
+                self.assertIn("unreported", said)
+                self.assertNotIn(secret, said)
+        for where in (jobs, pulls, "/issues/12/events"):
+            with self.subTest(where=where, answer="nothing"):
+                self.assertEqual(self.run_with(lambda path, answer: None if where in path else answer)[0], set())
+
+    def test_a_comment_that_cannot_be_read_holds_the_ask(self):
+        """Without its author it would silently not count, and it may be the ask that is already out."""
+        self.two_asks()
+        self.fake.comments[28] = [ask("duet", 1, "critic, shield and probe")]
+        for key in ("author_association", "body", "created_at"):
+            for odd in ("missing", None, 0):
+                with self.subTest(key=key, odd=odd):
+                    def change(path, answer):
+                        if "/issues/28/comments" in path:
+                            answer[0][key] = odd
+                            if odd == "missing":
+                                del answer[0][key]
+                        return answer
+                    self.assertEqual(self.run_with(change)[0], {29})
 
     def test_a_read_that_goes_wrong_also_stops_the_other_asks_of_that_run(self):
         """Two asks are due. The first can't be read, or may be out, so the second waits for the next run."""

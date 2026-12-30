@@ -204,9 +204,15 @@ def passed(a, name, token):
 
 
 def read_pull(a, token):
+    """The PR as it is now. Refused when GitHub didn't say outright if it is a draft and which labels it has. A missing
+    answer is no yes or no."""
     pull = pr.get_pull(a.repo, a.pr, token)
     if not pull:
         raise pr.Refused("GitHub sent an empty answer for PR #%d. Nothing was posted." % a.pr)
+    labels = pull.get("labels")
+    if not isinstance(pull.get("draft"), bool) or not isinstance(labels, list) or not all(
+            isinstance(l, dict) and isinstance(l.get("name"), str) for l in labels):
+        raise pr.Refused("GitHub sent an answer for PR #%d that could not be read. Nothing was posted." % a.pr)
     return pull
 
 
@@ -312,7 +318,7 @@ def same_ask(old, body, details):
 def reviewable_pull(a, token):
     pull = read_pull(a, token)
     pr.check_head(a.repo, a.pr, a.sha, token)
-    if pull.get("draft"):
+    if pull["draft"]:
         raise pr.Refused("PR #%d is a draft. Mark it ready first." % a.pr)
     if ((pull.get("base") or {}).get("ref") or "") != "main":
         raise pr.Refused("PR #%d does not go into main. A part PR needs no review, so it wakes nobody." % a.pr)

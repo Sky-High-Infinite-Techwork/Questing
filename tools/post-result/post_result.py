@@ -232,6 +232,9 @@ def list_comments(repo, pr, token):
         batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, pr, page), token)
         if not isinstance(batch, list) or not all(isinstance(c, dict) for c in batch):
             raise Refused("GitHub sent a comment list that could not be read on issue or PR #%d." % pr)
+        # Without these a comment from the team would silently not count, and it may be an ask, a lease or a result.
+        if any(not isinstance(c.get(key), str) for c in batch for key in ("author_association", "body", "created_at")):
+            raise Refused("GitHub sent a comment that could not be read on issue or PR #%d." % pr)
         comments.extend(c for c in batch if trusted(c))
         if not batch or len(batch) < 100:
             return comments
@@ -250,7 +253,7 @@ def head_sha(repo, pr, token):
 
 def check_head(repo, pr, sha, token):
     head, state, merged = head_sha(repo, pr, token)
-    if merged or state != "open":
+    if merged is not False or state != "open":
         raise Refused("PR #%d is not open. Nothing was posted." % pr)
     if head != sha:
         raise Refused("SHA %s is not the head of PR #%d any more (head is %s). Nothing was posted. "
@@ -309,6 +312,9 @@ def builder_info(repo, pr, token, fail_closed=True):
     something else in it. Either way no person may check it. Only the first explains a missing seat or model.
     """
     pull = get_pull(repo, pr, token)
+    if fail_closed and (not isinstance(pull, dict) or not isinstance(pull.get("body", 0), (str, type(None)))):
+        # Without its text, a PR that says it is risky would look like one that doesn't.
+        raise Refused("The text of PR #%d could not be read. Cannot prove who built it. Nothing was posted." % pr)
     body = pull.get("body") or ""
     seats, provs, models = builder_names(body)
     risky = None

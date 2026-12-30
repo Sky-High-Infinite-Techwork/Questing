@@ -641,6 +641,21 @@ class SendTests(unittest.TestCase):
         self.refused(Board(paused=[9]), "pause-all")
         self.refused(Board(body="Builder seat: dot-2\nBuilder provider: gpt\nBuilder model: gpt-6"), "built this PR")
 
+    def test_a_missing_or_odd_piece_of_the_pr_is_never_a_yes_or_a_no(self):
+        gone = object()
+        cases = [("draft", odd) for odd in (gone, None, 0, 1, "", "false")]
+        cases += [("labels", odd) for odd in (gone, None, {}, "wake:dot", [None], ["wake:dot"], [{}], [{"name": None}])]
+        cases += [("merged", odd) for odd in (gone, None, 0)] + [("body", odd) for odd in (gone, 0, ["Risky: yes"])]
+        for key, odd in cases:
+            with self.subTest(key=key, odd="missing" if odd is gone else odd):
+                board = Board()
+                if odd is gone:
+                    del board.pull[key]
+                else:
+                    board.pull[key] = odd
+                self.refused(board, "not open" if key == "merged" else "could not be read")
+        self.assertEqual(send(Board())[0], 0)
+
     def section(self, *built, **more):
         """A risky section with one merged part PR for each (seat, provider), and duet's own claim on the section."""
         parts = [{"number": 40 + n, "merged_at": ago(90), "head": PART,

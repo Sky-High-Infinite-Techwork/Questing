@@ -2546,6 +2546,20 @@ class SectionIntoMain(unittest.TestCase):
                 self.assertEqual(code, 1, out)
                 self.assertIn("Refused: GitHub sent an answer the gate could not read", err)
 
+    def test_a_comment_that_can_not_be_read_is_never_left_out(self):
+        """Without its author or its time it would silently not count, and it may be a fail or somebody's lease."""
+        good = result_comment(1, "critic", HEAD, "dot", "gpt", "fail")
+        self.assertEqual(len(self.read_comments([good])), 1)
+        self.assertEqual(self.read_comments([dict(good, author_association="NONE")]), [])
+        for key in ("author_association", "body", "created_at"):
+            for odd in (dict(good, **{key: None}), dict(good, **{key: 0}), {k: v for k, v in good.items() if k != key}):
+                with self.subTest(key=key, odd=odd.get(key, "missing")), self.assertRaisesRegex(pr.Refused, "could not be read"):
+                    self.read_comments([odd])
+
+    def read_comments(self, comments):
+        with mock.patch.object(pr, "api", lambda *_: comments):
+            return pr.list_comments(pr.DEFAULT_REPO, 24, "t")
+
     def test_a_pr_that_changes_while_it_is_read_is_never_ready(self):
         for later in ({"head": OLD}, {"base": "section/y"}):
             class Moving(FakeGitHub):
