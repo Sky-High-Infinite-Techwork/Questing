@@ -51,6 +51,12 @@ export interface Phone {
    * it can already hold that number. Then the helper ends at once, and Maestro waits for it in vain.
    */
   readonly helperPort?: number;
+  /**
+   * Taps in .maestro/ to run once, before the first journey. Maestro's first start wakes the iPhone's whole
+   * home screen, with its widgets and wallpapers. For about 4 minutes that takes the Mac's processors and
+   * memory, and our server's memory is put aside. One log in then took more than 20 seconds (issue 614).
+   */
+  readonly firstTaps?: string;
   /** Writes down what the phone does while Maestro starts on it for the first time. Only the iPhone needs it. */
   readonly watchFirstStart?: (folder: string) => FirstStart;
 }
@@ -132,6 +138,7 @@ export const phones = {
         // A crash report starts with what went wrong, and is far too long to print in full.
         return [...reports.map((report) => report.slice(0, 6000)), ...lines.slice(-100)].join("\n");
       },
+      firstTaps: "iphone-first-start.yaml",
       watchFirstStart: (folder) => watchFirstStart(device, folder),
     };
   },
