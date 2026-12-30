@@ -128,6 +128,8 @@ export const editQuest = defineAction({
     "already_hired",
     "quest_closed",
     "kind_cannot_change",
+    /** A first come quest can't start taking applications, with or without offers. */
+    "first_come_stays",
     /** Someone has offered, so the terms an offer does not record are fixed. */
     "offers_waiting",
     "outside_area",
