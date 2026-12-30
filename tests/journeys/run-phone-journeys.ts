@@ -9,7 +9,7 @@ import { inspect, parseArgs } from "node:util";
 
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
 import { type PhoneJourney, phoneTools } from "./phone-journey.ts";
-import { phones } from "./phones.ts";
+import { failedLine, phones } from "./phones.ts";
 import { createRelay } from "./relay.ts";
 import { codesIn } from "./texts.ts";
 import { startWorld } from "./world.ts";
@@ -58,17 +58,13 @@ for (const file of files) {
     process.exitCode = 1;
     console.error(busiest());
     const hide = (words: string) => hideCodes(words, codesIn(world.textsFile));
-    console.error(
-      phone.isOn()
-        ? hide(`::error::${file} failed on ${kind}. ${error instanceof Error ? error.message : ""}`)
-        : `::error::The simulated ${kind} stopped by itself during ${file}. That doesn't say why. See "Fix the cause, not the symptom" in START-HERE.md.`,
-    );
+    console.error(hide(failedLine(phone, kind, file, error)));
     console.error(hide(inspect(error)));
     try {
       // Printed too, because the job's log is the only proof a cloud session can read.
       console.error(hide(phone.whyAppStopped()));
     } catch {
-      console.error("The phone didn't say why the app stopped.");
+      console.error("The phone gave no report about the app.");
     }
     // The server logs no names, numbers or messages. This says why the app got "Something went wrong".
     console.error(hide(`What the server printed:\n${world.serverLog()}`));
@@ -86,7 +82,7 @@ for (const file of files) {
       writeFileSync(join(folder, "phone.log"), phone.log());
     } catch {
       // A phone that stopped has no log to give. The journey has already failed by then.
-      console.error("The phone gave no log, so it may have stopped.");
+      console.error("The phone gave no log.");
     }
     hideCodesIn(folder, codes);
   }
