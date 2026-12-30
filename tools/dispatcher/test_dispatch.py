@@ -1039,6 +1039,81 @@ class MainTests(unittest.TestCase):
                 self.fake.comments[28] += [lease("grok", "shield"), lease("grok", "probe")]
                 self.assertEqual(self.run_again(6), [])
 
+    def turns_risky(self, first):
+        """A Claude seat built an ordinary pull request. Another one passed the critic. first holds the asks.
+
+        GPT and Grok were out of usage then. Now they are back, and the job turned out to be risky.
+        """
+        self.built_by_claude(labels=("claimed", "orch:claude"))
+        dispatch.wake.do_send = self.really_ask
+        for place in (self.fake.pulls[0], self.fake.comments[389][0]):
+            place["body"] = place["body"].replace("Builder seat: duet", "Builder seat: claude").replace(
+                "[duet]", "[claude]").replace(dispatch.pr.FINAL_MODELS["claude"][0], "claude-opus-5-6")
+        self.fake.comments[28] = first + [result("duet", "critic", model="claude-fable-5-2")] + [
+            result("dot", role) for role in ("shield", "probe")]
+        self.assertEqual(dispatch.pr.why_not_counted("critic", dispatch.pr.results_for(
+            self.fake.comments[28], "critic", HEAD)[0], dispatch.pr.builder_info(dispatch.pr.DEFAULT_REPO, 28, None), False), "")
+
+    def test_an_asked_seat_from_the_builders_company_stops_filling_the_place_once_it_is_risky(self):
+        """The first place needs another company. One is asked for it, and the second place stays by hand."""
+        for asked_first in (dict(ask("duet", 6), created_at=ago(6)), dict(stand_in("duet", 6, "critic"), created_at=ago(6))):
+            with self.subTest(stand_in=dispatch.stands_in(asked_first["body"])):
+                self.turns_risky([asked_first])
+                self.assertEqual(self.run_again(), [])  # an ordinary one needs one check
+                self.fake.job_labels.append("risky")
+                self.assertEqual(self.run_again(), [("dot", ["critic"])])
+                self.assertNotIn(dispatch.CLAIM_WHY, self.sent[0].details)  # nobody was late
+                self.assertEqual(self.run_again(1), [])
+                self.assertEqual(self.run_again(6), [("grok", ["critic"])])
+                self.assertEqual(self.run_again(1), [])
+                self.fake.comments[28].append(lease("grok", "critic"))
+                self.assertEqual(self.run_again(6), [])
+
+    def test_the_second_place_may_be_the_builders_company(self):
+        """GPT has the first place. A person asked Claude for the second one, and Claude took it. Nobody else is asked."""
+        self.turns_risky([dict(ask("dot", 9), created_at=ago(9)), dict(ask("duet", 6), created_at=ago(6))])
+        self.fake.job_labels.append("risky")
+        self.fake.comments[28].append(lease("dot", "critic"))
+        self.assertEqual(self.run_again(), [])
+
+    def test_an_answer_with_no_risk_in_it_never_holds_an_ask_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["DISPATCHER_STATE"] = path = os.path.join(folder, "state.json")
+            self.built_by_claude()
+            dispatch.main([])
+            with open(path, encoding="utf-8") as source:
+                stored = json.load(source)
+            self.assertIs(stored["28 gate"]["who"][3], False)
+            stored["28 gate"]["who"][3] = None
+            with open(path, "w", encoding="utf-8") as target:
+                json.dump(stored, target)
+            self.fake.files = ("tools/dispatcher/dispatch.py",)
+            dispatch.main([])
+            self.assertEqual([a.to for a in self.sent], ["grok"])
+
+    def test_a_refusal_never_repeats_public_text_in_the_log(self):
+        """A claim can hold any text, and an error can quote it."""
+        def refuse(*args, **kwargs):
+            raise dispatch.pr.Refused("bad model: SECRET-WORDS")
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.built_by_claude()
+            self.fake.comments[28] = []
+            dispatch.wake.do_send = refuse
+            with mock.patch.object(dispatch.pr, "builder_info", refuse):
+                dispatch.main([])
+            with mock.patch.object(dispatch.pr, "read_comments", refuse):
+                dispatch.main([])
+            with mock.patch.object(dispatch, "pages", refuse):
+                dispatch.main([])
+                dispatch.report_stuck(dispatch.pr.DEFAULT_REPO, "t")
+        self.assertIn("counts as risky for now", out.getvalue())
+        self.assertIn("was not asked", out.getvalue())
+        self.assertIn("left out of this run", out.getvalue())
+        self.assertNotIn("SECRET-WORDS", out.getvalue())
+        self.assertIn("403", dispatch.why_refused(dispatch.pr.Refused("SECRET-WORDS", status=403)))
+
     def test_a_lease_that_ran_out_opens_the_place_on_an_ordinary_pull_request_too(self):
         self.built_by_claude()
         dispatch.wake.do_send = self.really_ask
@@ -1082,7 +1157,12 @@ class MainTests(unittest.TestCase):
         self.assertEqual(dispatch.unpacked(dispatch.packed(plain)), plain)
         with tempfile.TemporaryDirectory() as folder:
             os.environ["DISPATCHER_STATE"] = path = os.path.join(folder, "state.json")
-            for broken in (3, [], [1, 2, 3, 4, 5, 6], [["a"], ["b"], 4, True, [], None], [[["a"]], [], "", True, [], []]):
+            good = [["duet"], ["claude"], "PR body", True, ["m"], ["claude"]]
+            wrong = [(place, value) for place in range(6) for value in (0, 1, "a", {}, {"a": 1}, [1], [None], [["a"]])
+                     if (place, value) not in ((2, "a"),)] + [(place, None) for place in range(5)] + [
+                         (2, []), (3, []), (3, "false")] + [(place, True) for place in (0, 1, 2, 4, 5)]
+            for broken in [3, None, "abcdef", [], good[:5], good + [1]] + [
+                    good[:place] + [value] + good[place + 1:] for place, value in wrong]:
                 with open(path, "w", encoding="utf-8") as target:
                     json.dump({"28 gate": {"at": ago(1), "tries": 1, "mark": "x", "who": broken}}, target)
                 self.assertEqual(dispatch.Waits(datetime.now(timezone.utc)).items, {}, broken)

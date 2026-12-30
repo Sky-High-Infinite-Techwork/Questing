@@ -6,15 +6,16 @@ It never changes a claim, an owner or a job's labels. It stays silent while an o
 
 ## What it does not do
 
-- **The second reviewer on a risky pull request.** It fills one place for each role. The other place is still asked for by hand, with `tools/post-result/wake.py send`.
+- **The second reviewer on a risky pull request.** It fills one place for each role. The other place is still asked for by hand, with `tools/post-result/wake.py send`. When several companies built it, each reviewer covers what the others built, and the second one covers the rest.
 - **A role that a person left out.** When a person asked for some roles by hand and nobody ever took another one, that one stays theirs to ask for.
 - **A pull request with no reviewer left.** After every seat was asked, or after round 6, it says nothing. Issue #464 covers what happens then.
+- **An error's own words in the log.** They can repeat a public comment, so the log gives a fixed reason and the command that shows the rest.
 
 ## Who built it, and is it risky
 
 It uses the review gate's own answer to both. The builders are everyone named in the pull request, in the claims on its job and in its parts. A pull request is risky when its text says "Risky: yes", when its job has the `risky` label, or when it changes a risky file. When the answer can't be read, the pull request counts as risky.
 
-Each run looks at each role again. A place can open after the first ask: a lease runs out, or a job turns out to be risky and the builder's own company no longer counts. Then that role is asked for, once, under the same 5-minute rule.
+Each run looks at each role again. A place can open after the first ask: a lease runs out, or a job turns out to be risky and the builder's own company no longer counts. That holds for a seat that was asked, too: on a risky pull request the first place needs a reviewer from another company. Then that role is asked for, once, under the same 5-minute rule.
 
 ## On and off
 

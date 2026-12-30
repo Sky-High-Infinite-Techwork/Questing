@@ -113,6 +113,12 @@ def builders(body, who=None):
     return seats, providers, "", bool(found and found.group(1).lower() == "yes"), models
 
 
+def why_refused(err):
+    """Why a call was refused, in fixed words. The error's own text can repeat a public comment, so no log prints it."""
+    status = getattr(err, "status", None)
+    return "GitHub answered %d" % status if isinstance(status, int) else "the review tool refused, or a read failed"
+
+
 def is_risky(body, who=None):
     return bool(builders(body, who)[3])
 
@@ -125,7 +131,8 @@ def gate_answer(repo, number, body, token):
     try:
         return pr.builder_info(repo, number, token)
     except pr.Refused as err:
-        print("PR #%s counts as risky for now, because the gate's answer could not be read: %s" % (number, err))
+        print("PR #%s counts as risky for now, because the gate's answer could not be read (%s). See why with: "
+              "post_result.py gate --pr %s" % (number, why_refused(err), number))
         seats, providers, where, _, models = builders(body)
         return seats, providers, where, True, models
 
@@ -234,7 +241,8 @@ def open_role(comments, sha, role, body, now, who=None):
 
     Each first ask is for one place. The place is open when the asked seat has not taken the role in time and nobody
     stands in for it. A stand-in is a seat this script asked, while its own 5 minutes run, or a seat that took the role
-    without being asked. On a risky PR a seat from the builder's company can't stand in for one from another company.
+    without being asked. On a risky PR a seat from the builder's company can't stand in for one from another company, and
+    never fills the first place, asked or not. It may have been asked before the PR turned out to be risky.
     """
     takers, failed = role_takers(comments, sha, role, body, who)
     if failed or (takers and not is_risky(body, who)):
@@ -251,6 +259,10 @@ def open_role(comments, sha, role, body, now, who=None):
                if not built_it_all(provider, body, who) and not any(wake.is_seat(name, seat) for seat in asks)]
     if not asks:
         return not unasked
+    outside = any(not built_it_all(provider, body, who) for provider in takers.values()) or any(
+        not built_it_all(SEAT_PROVIDER[seat], body, who) and not late(seat) for seat in asks)
+    if is_risky(body, who) and not outside:
+        return True
     waiting = [seat for seat in asks if not asks[seat][1] and late(seat)]
     helping = [seat for seat in asks if asks[seat][1] and not late(seat)]
     return len(waiting) > len(helping) + len(unasked)
@@ -311,13 +323,15 @@ def decide(pr_state, now, status_text):
             continue
         takers = role_takers(comments, sha, role, body, who)[0]
         skip = tuple(seat for seat in ORDER if seat in asks or any(wake.is_seat(name, seat) for name in takers))
-        seat, why = next_seat(body, status_text, skip=skip, who=who), CLAIM_WHY if asks else "final test"
+        # Every asked seat may have done its check, and still not count for this place. Then nobody missed anything.
+        missed = any(not any(wake.is_seat(name, seat) for name in takers) for seat in asks)
+        seat, why = next_seat(body, status_text, skip=skip, who=who), CLAIM_WHY if missed else "final test"
         if (role == "probe" and "dot" in asks and minutes_since(asks["dot"][0], now) >= FULL_TEST_MINUTES
                 and "grok" not in skip and eligible("grok", body, status_text, who)):
             seat, why = "grok", FULL_TEST_WHY
         if not seat:
             continue
-        # A role nobody was asked for goes out as its own ask, so it is never taken for a stand-in's.
+        # A role that nobody missed goes out as its own ask, so it is never taken for a stand-in's.
         same = [a for a in actions if a["to"] == seat and (a["why"] == "final test") == (why == "final test")]
         if same:
             same[0]["roles"].append(role)
@@ -559,7 +573,7 @@ def report_stuck(repo, token):
     try:
         jobs = pages("/repos/%s/issues?state=open&labels=claimed&per_page=100" % repo, token)
     except pr.Refused as err:
-        print("Dispatcher could not read claimed jobs: %s" % err)
+        print("Dispatcher could not read claimed jobs: %s" % why_refused(err))
         return 0
     posted, seen, history = 0, None, pull_histories(repo, token)
     for job in jobs:
@@ -588,7 +602,7 @@ def report_stuck(repo, token):
             pr.post_comment(repo, number, token, note)
             posted += 1
         except pr.Refused as err:
-            print("Left issue #%s unreported: %s" % (number, err))
+            print("Left issue #%s unreported: %s" % (number, why_refused(err)))
     return posted
 
 
@@ -668,10 +682,15 @@ def packed(who):
 
 
 def unpacked(kept):
-    seats, providers, where, risky, models, proven = kept
-    if not all(isinstance(name, str) for name in seats + providers + models + (proven or []) + [where]):
+    """The kept answer as the gate gave it. Raises when any piece is not exactly what packed() writes."""
+    if not isinstance(kept, list) or len(kept) != 6:
         raise ValueError("not a kept answer")
-    who = (set(seats), set(providers), where, bool(risky), set(models))
+    seats, providers, where, risky, models, proven = kept
+    lists = [seats, providers, models] + ([] if proven is None else [proven])
+    if not (isinstance(where, str) and isinstance(risky, bool) and all(
+            isinstance(names, list) and all(isinstance(name, str) for name in names) for names in lists)):
+        raise ValueError("not a kept answer")
+    who = (set(seats), set(providers), where, risky, set(models))
     if proven is None:
         return who
     who = pr.Builders(who)
@@ -717,7 +736,8 @@ def send_ask(repo, number, state, action, status, token):
             wake.do_send(args, token)
             return True
         except pr.Refused as err:
-            print("PR #%s, seat %s: %s" % (number, seat, err))
+            print("PR #%s, seat %s was not asked: %s. See why with: wake.py send --dry-run"
+                  % (number, seat, why_refused(err)))
         if ask_is_there(repo, number, state["sha"], seat, before, token):
             print("The ask to %s on PR #%s may be out, so no other seat is asked now." % (seat, number))
             return True
@@ -752,7 +772,7 @@ def run(token):
     try:
         pulls = pages("/repos/%s/pulls?state=open&base=main&per_page=100" % repo, token)
     except pr.Refused as err:
-        print("Dispatcher could not read open pull requests: %s" % err)
+        print("Dispatcher could not read open pull requests: %s" % why_refused(err))
         return 0
     posted, waits = 0, Waits(now)
     for pull in pulls:
@@ -780,7 +800,7 @@ def run(token):
             # Again, now with the reviews that still count on this head.
             state["comments"], unsure = pr.read_comments(repo, number, sha, token)
         except pr.Refused as err:
-            print("PR #%s was left out of this run: %s" % (number, err))
+            print("PR #%s was left out of this run: %s" % (number, why_refused(err)))
             continue
         if unsure:
             print("Left PR #%s for later: %s" % (number, "; ".join(why for why, _ in unsure)))
