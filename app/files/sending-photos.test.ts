@@ -176,7 +176,7 @@ test("a photo is never sent to an address that isn't our server's", async () => 
   const id = await photo();
   await saveProof(id);
   expect(states()).toEqual(["refused"]);
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).not.toHaveBeenCalledWith(link.uploadUrl, expect.anything());
   expect(await findFile(store, id)).not.toBeNull();
 });
 
