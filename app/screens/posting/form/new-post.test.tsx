@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { createPeopleStore, type Store } from "../../../store/people-store";
@@ -8,6 +9,7 @@ import { ThemeProvider } from "../../../theme/theme";
 import { ToastProvider } from "../../../ui/toast";
 import { words } from "../../../ui/words";
 import { type A17Standing, NewPost } from "./new-post";
+import { places } from "./job-fields";
 import { Preview } from "./preview";
 import { findPlace } from "./place-lookup";
 
@@ -78,6 +80,24 @@ async function choose(address: string) {
   await tap("Save");
   expect(screen.getByText("Your place · Afton")).toBeVisible();
 }
+
+test("the empty P12 slot sits between Details and Job type only after clearance", async () => {
+  const store = await open("p12-slot");
+  await render(<places.P12Slot />);
+  expect(screen.toJSON()).toBeNull();
+  await screen.unmount();
+
+  const slot = jest.spyOn(places, "P12Slot").mockReturnValue(<Text>Sample slot</Text>);
+  await render(form(store, false, { accountId: store.accountId, status: "paused" }));
+  expect(slot).not.toHaveBeenCalled();
+  await screen.rerender(form(store));
+  await screen.findByText("Sample slot");
+  expect(screen.getAllByText(/^(Details|Sample slot|Job type)$/)).toEqual([
+    screen.getByText("Details"),
+    screen.getByText("Sample slot"),
+    screen.getByText("Job type"),
+  ]);
+});
 
 test.each(["paused", "closed", "unknown"] as const)(
   "%s standing stops entry before draft or place access, even offline",
