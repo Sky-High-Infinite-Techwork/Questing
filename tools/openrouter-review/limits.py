@@ -78,7 +78,8 @@ PRIVATE = re.compile(
     r"\d+ ([A-Z][\w.]* ){1,4}(Place|Pl|Circle|Cir|Square|Sq|Close|Loop|Trail)\b")
 # Seven or more digits, however they are grouped, once the dates are out: a phone, card or ID number from any country.
 DATE = re.compile(r"(?<!\d)20\d\d-[01]\d-[0-3]\d(?!\d)")
-LONG_NUMBER = re.compile(r"\d([-. ()/]{0,3}\d){6}")
+BETWEEN_DIGITS = "-. ()/"
+LONG_NUMBER = re.compile(r"\d([%s]{0,3}\d){6}" % BETWEEN_DIGITS)
 NO_LAST_LINE_END = "\\ No newline at end of file"  # Git writes this under a line. Lines of the file start with +, - or a space.
 
 
@@ -86,6 +87,12 @@ def area_of(text, areas=AREAS):
     """Which of the four areas a name or a line of code hints at, or None."""
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "-", text).lower()  # signIn reads like sign-in
     return next((area for area, words in areas if re.search(words, spaced)), None)
+
+
+def has_long_number(line):
+    """True when a long number is left once the dates are out. The words around a date are joined, so a date can't split one."""
+    around = (part.strip(BETWEEN_DIGITS) for part in DATE.split(line))
+    return bool(LONG_NUMBER.search(" ".join(part for part in around if part)))
 
 
 def code_refusal(diffs):
@@ -117,7 +124,7 @@ def lesson_refusal(diffs):
             area = area_of(line, AREAS + CODE)
             if area:
                 return "this pull request touches %s (a line in the change to %s). %s. %s" % (area, path, RULE, WHO)
-            if PRIVATE.search(line) or LONG_NUMBER.search(DATE.sub("date", line)):  # the line itself is not repeated here
+            if PRIVATE.search(line) or has_long_number(line):  # the line itself is not repeated here
                 return "a line in the change to %s may hold something private, so read it before anyone else does. %s" % (path, WHO)
     return None
 

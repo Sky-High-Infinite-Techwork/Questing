@@ -6,6 +6,7 @@
 A repeat is its own file that names the first lesson, and this counts them. Nobody writes a running count, because two
 pull requests open at once would both write the same number. It only reads files. It ends with 1 when it can't place a lesson.
 """
+import json
 import os
 import re
 import stat
@@ -15,6 +16,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 DUE = 3
 LINE = re.compile(r"- (\d{4}-\d\d-\d\d) \| what: (.+)")
 NAME = re.compile(r"\d{4}-\d\d-\d\d-\d+-[a-z0-9-]+\.md")
+HIDDEN = re.compile(rb"[\x00-\x08\x0b-\x1f\x7f]")  # every control character but a tab and a new line. sandbox.py has the same one.
+
+
+def shown(name):
+    """A file name on one line. An odd one is quoted, so a new line in it can't start a line of its own in a log."""
+    return name if re.fullmatch(r"[A-Za-z0-9_./-]+", name) else json.dumps(name)
 
 
 def parse(line):
@@ -37,7 +44,7 @@ def read(root):
         path = os.path.join(root, *parts)
         good = os.path.lexists(path) and is_kind(os.lstat(path).st_mode)
         if not good:
-            problems.append("%s is not a plain %s, so it was not opened" % ("/".join(parts), kind))
+            problems.append("%s is not a plain %s, so it was not opened" % (shown("/".join(parts)), kind))
         return good
 
     def lines(*parts):
@@ -47,9 +54,13 @@ def read(root):
         try:
             raw.decode("utf-8")
         except UnicodeDecodeError as bad:
-            problems.append("%s holds a byte that is not text, on line %d" % ("/".join(parts), raw.count(b"\n", 0, bad.start) + 1))
+            problems.append("%s holds a byte that is not text, on line %d" % (shown("/".join(parts)), raw.count(b"\n", 0, bad.start) + 1))
+        hidden = HIDDEN.search(raw)
+        if hidden:
+            problems.append("%s holds a Windows line end or another hidden character, on line %d"
+                            % (shown("/".join(parts)), raw.count(b"\n", 0, hidden.start()) + 1))
         if raw and not raw.endswith(b"\n"):
-            problems.append("%s has no new line at its end" % "/".join(parts))
+            problems.append("%s has no new line at its end" % shown("/".join(parts)))
         return re.split(r"\r\n|\r|\n", raw.decode("utf-8", "replace"))
 
     if plain(stat.S_ISREG, "file", "LESSONS.md"):
@@ -62,10 +73,10 @@ def read(root):
         filled = [line for line in lines("metrics", "lessons", name) if line.strip()]
         lesson = parse(filled[0]) if len(filled) == 1 else None
         if not lesson:
-            problems.append("%s does not hold one lesson in the format" % name)
+            problems.append("%s does not hold one lesson in the format" % shown(name))
             continue
         if not NAME.fullmatch(name):
-            problems.append("%s is not named date, number, short name" % name)
+            problems.append("%s is not named date, number, short name" % shown(name))
         files[name] = dict(lesson, count=1)  # one file is one time, whatever it says
     return older, files, problems
 
@@ -85,7 +96,7 @@ def group(older, files):
             target = os.path.basename(again.strip("`"))
             target += "" if target.endswith(".md") else ".md"
             if target in seen:
-                problems.append("%s leads back to itself" % seen[0])
+                problems.append("%s leads back to itself" % shown(seen[0]))
                 return min(seen[seen.index(target):])
             if target in files:
                 name = target
@@ -94,7 +105,7 @@ def group(older, files):
             hits = [i for i, lesson in enumerate(older) if words and lesson["date"] == date and lesson["what"].startswith(words)]
             if len(hits) == 1:
                 return hits[0]
-            problems.append("%s: \"again: %s\" fits %s" % (name, again, "%d lessons" % len(hits) if hits else "no lesson"))
+            problems.append("%s: %s fits %s" % (shown(name), json.dumps("again: " + again), "%d lessons" % len(hits) if hits else "no lesson"))
             return again
 
     for name in files:
@@ -114,7 +125,7 @@ def main(root=ROOT):
     for lesson in older:
         print(lesson["line"])
     for name, lesson in files.items():
-        print("%s\n  %s" % (name, lesson["line"]))
+        print("%s\n  %s" % (shown(name), lesson["line"]))
     print("\n%d lessons." % (len(older) + len(files)))
     print("\nDue a guard, because it happened %d times or more:" % DUE)
     ready = [lessons for lessons in groups.values() if due(lessons)]

@@ -31,6 +31,7 @@ NPM = "https://registry.npmjs.org/"
 # can start with any bytes, and code can have any name.
 PICTURES = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".ttf": b"\0\1\0\0"}
 LESSONS = ("LESSONS.md", "metrics/lessons")  # never in the box. limits.py decides which changed ones may be shown.
+HIDDEN = re.compile(rb"[\x00-\x08\x0b-\x1f\x7f]")  # every control character but a tab and a new line. lessons.py has the same one.
 PRISMA = "https://binaries.prisma.sh/all_commits/%s/debian-openssl-3.0.x/schema-engine.gz"
 # The only parts of this machine the box can see, all read-only. Everything else is not there at all.
 SYSTEM = ("/usr", "/etc/alternatives", "/etc/group", "/etc/hosts", "/etc/ld.so.cache", "/etc/localtime",
@@ -312,6 +313,10 @@ class Sandbox:
             except UnicodeDecodeError as bad:
                 raise SandboxError("%s holds a byte that is not text, on line %d, so take it out. Nothing was sent"
                                    % (quoted(path[:200]), raw.count(b"\n", 0, bad.start) + 1)) from None
+            hidden = HIDDEN.search(raw)
+            if hidden:
+                raise SandboxError("%s holds a Windows line end or another hidden character, on line %d, so take it out. Nothing was sent"
+                                   % (quoted(path[:200]), raw.count(b"\n", 0, hidden.start()) + 1))
             if raw and not raw.endswith(b"\n"):
                 raise SandboxError("%s has no new line at its end, so add one. Nothing was sent" % quoted(path[:200]))
 
