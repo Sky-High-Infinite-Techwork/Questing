@@ -4,6 +4,22 @@ Read START-HERE.md first. It has the job board and the team rules.
 
 Every build follows [COMPANY-GOAL.md](COMPANY-GOAL.md). Before you build or review code, read [QUALITY.md](QUALITY.md).
 
+## Reuse shared code first
+
+Follow [QUALITY.md](QUALITY.md). Check these locations before writing new code.
+
+- Use the existing data path through `app/actions/send.ts`, `app/data/`, `app/store/database.ts`, `app/outbox/` and `server/src/actions/`.
+- Check `shared/` for limits and lists, including `posting-limits.ts`, `choices.ts`, `fields.ts` and `job-types.ts`. Define each new shared number or list once there and import it into screens.
+- Find action types in `shared/actions/` and `shared/action.ts`, and UI components and styles in `app/ui/` and `app/theme/`.
+
+Answer these questions where they apply.
+
+1. What existing code can I reuse?
+2. Where is the single source of truth?
+3. What could this change break?
+4. What happens if it fails, and how will we know?
+5. How will I test it the way a real user would?
+
 ## The build flow
 
 Skyy, Dec 26, 2026. This is for every AI. The steps are in START-HERE.md, under the names in quotes.
