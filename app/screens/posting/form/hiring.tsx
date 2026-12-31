@@ -1,13 +1,17 @@
 // First-step hiring choices. Hidden claim preferences stay in the account draft.
-import { repeatRule } from "@questing/shared/choices";
+import { repeatRule, type RepeatRule } from "@questing/shared/choices";
 import { claimRanges } from "@questing/shared/posting-limits";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
+import Svg, { Path } from "react-native-svg";
 
+import { useNow } from "../../../look/use-view";
 import { Text } from "../../../theme/text";
+import { useTheme } from "../../../theme/theme";
 import { Sheet } from "../../../ui/sheet";
 import { SwitchRow } from "../options/rows";
 import type { Draft } from "./draft";
+import { jobDays } from "./job-days";
 import { choice } from "./job-fields";
 import {
   audienceLabels,
@@ -20,6 +24,7 @@ import {
   responseLabels,
   repeatLabels,
 } from "./reach";
+import { dateLabel } from "./when-place";
 
 const row = { flexDirection: "row", flexWrap: "wrap", gap: 8 } as const;
 
@@ -97,6 +102,35 @@ export function Hiring({
         </>
       )}
     </>
+  );
+}
+
+const weekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "UTC" });
+
+function RepeatSummary({ day, rule }: { day: string; rule: RepeatRule }) {
+  const { colors } = useTheme();
+  const { today, tomorrow } = jobDays(useNow(false));
+  const date = new Date(day);
+  const relative = day === today ? "today" : day === tomorrow ? "tomorrow" : null;
+  // Monthly visits aren't tied to a weekday. A calendar pick already names its weekday.
+  const when = rule === "monthly" || !relative ? "the same day" : weekday.format(date) + "s";
+  const start = relative ?? dateLabel.format(date);
+  return (
+    <View style={{ flexDirection: "row", gap: 6 }}>
+      <Svg width={13} height={13} viewBox="0 0 24 24" accessible={false}>
+        <Path
+          d="M4 11V10Q4 6 8 6H20M17 3L20 6L17 9M20 13V14Q20 18 16 18H4M7 15L4 18L7 21"
+          fill="none"
+          stroke={colors.muted}
+          strokeWidth={2.5}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </Svg>
+      <Text kind="small" color="muted" style={{ flex: 1 }} accessibilityLiveRegion="polite">
+        {`${repeatLabels[rule]} on ${when}, starting ${start}. Skip a visit or end it anytime.`}
+      </Text>
+    </View>
   );
 }
 
@@ -193,6 +227,7 @@ function Reach({ draft, onChange }: { draft: Draft; onChange: (patch: Partial<Dr
               }),
             )}
           </View>
+          {repeats && <RepeatSummary day={draft.day} rule={repeats} />}
         </>
       )}
       {(favorites || (regulars && people.length > 0)) && (

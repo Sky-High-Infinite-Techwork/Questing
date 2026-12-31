@@ -975,6 +975,53 @@ test("offline prefill keeps Back edits and previews only the active paid or Help
   await checkHelp();
 });
 
+test("repeat summary follows the job day across midnight and clears for One time", async () => {
+  jest.useFakeTimers({ now: new Date("2027-01-01T06:59Z") });
+  try {
+    jest.spyOn(reach, "postingFeatures").mockReturnValue({ favorites: false, regulars: true });
+    await enter(await open("repeat-midnight"));
+    await tap("More options");
+    expect(screen.queryByText(/Skip a visit/)).toBeNull();
+    await tap("Every week");
+    expect(
+      screen.getByText("Every week on Fridays, starting tomorrow. Skip a visit or end it anytime."),
+    ).toBeVisible();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(60_000);
+    });
+    expect(screen.getByText(/Every week on Fridays, starting today\./)).toBeVisible();
+    await tap("Tomorrow");
+    await tap("Every 2 weeks");
+    expect(screen.getByText(/Every 2 weeks on Saturdays, starting tomorrow\./)).toBeVisible();
+    await tap("One time");
+    expect(screen.queryByText(/Skip a visit/)).toBeNull();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("the monthly summary keeps the calendar date when the form reopens offline", async () => {
+  jest.useFakeTimers({ now: new Date("2028-01-31T18:00Z") });
+  try {
+    jest.spyOn(reach, "postingFeatures").mockReturnValue({ favorites: false, regulars: true });
+    const store = await open("repeat-calendar");
+    await enter(store);
+    await tap("More options");
+    await tap("Every month");
+    expect(screen.getByText(/Every month on the same day, starting tomorrow\./)).toBeVisible();
+    await tap("Pick a date");
+    await tap("Next month");
+    await tap("Tue, Feb 29");
+    await screen.unmount();
+    await enter(store);
+    expect(screen.queryByText(/Skip a visit/)).toBeNull();
+    await tap("More options");
+    expect(screen.getByText(/Every month on the same day, starting Tue, Feb 29\./)).toBeVisible();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("group favorites and repeat choices survive offline reopening without exposing the head start", async () => {
   const gates = jest
     .spyOn(reach, "postingFeatures")
