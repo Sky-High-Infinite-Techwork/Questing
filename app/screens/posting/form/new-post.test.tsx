@@ -1187,3 +1187,99 @@ test("without favorites One time keeps regulars private even after closing the s
     audience: { kind: "regulars", workerIds: [samples[1].id], responseHours: 24 },
   });
 });
+
+function closable(store: Store, onClose: () => void, existing?: ReturnType<typeof prefill>) {
+  return postView(store, {
+    online: false,
+    standing: { accountId: store.accountId, status: "allowed" },
+    onClose,
+    existing,
+  });
+}
+
+test("Close hands back the offline form and reopening restores until Start over", async () => {
+  const store = await open("close-offline");
+  const close = jest.fn();
+  await enter(store);
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  await screen.rerender(closable(store, close));
+  await tap("Starts 30 minutes later");
+  await tap("Close");
+  expect(close).toHaveBeenCalledTimes(1);
+  await screen.unmount();
+  const write = jest.spyOn(store, "write");
+  await render(closable(store, close));
+  await screen.findByText("9:30 AM");
+  await tap("Close");
+  expect(write).not.toHaveBeenCalled();
+  await screen.unmount();
+  await render(closable(store, close));
+  await screen.findByText("Start over");
+  await tap("Start over");
+  await tap("Close");
+  expect(close).toHaveBeenCalledTimes(3);
+  expect(await newPostDraft(store).load()).toBeNull();
+  expect(await countUnsent(store)).toBe(0);
+});
+
+test.each([true, false])("Close waits for a pending save, newer edit: %s", async (edit) => {
+  const store = await open("close-pending-" + String(edit));
+  const close = jest.fn();
+  await render(closable(store, close));
+  await screen.findByText("When");
+  await screen.findByRole("button", { name: "Close" });
+  const pending = Promise.withResolvers<undefined>();
+  const write = store.write.bind(store);
+  jest.spyOn(store, "write").mockImplementationOnce((run) =>
+    write(async (tx) => {
+      await pending.promise;
+      return run(tx);
+    }),
+  );
+  await tap("Starts 30 minutes later");
+  try {
+    await tap("Close");
+    await tap("Close");
+    expect(close).not.toHaveBeenCalled();
+    if (edit) await tap("Starts 30 minutes later");
+  } finally {
+    pending.resolve(undefined);
+  }
+  await act(async () => {
+    await newPostDraft(store).load();
+  });
+  if (edit) {
+    expect(close).not.toHaveBeenCalled();
+    await tap("Close");
+  }
+  expect(close).toHaveBeenCalledTimes(1);
+  expect((await newPostDraft(store).load())?.start).toBe(edit ? 600 : 570);
+});
+
+test("Close stays open on failed writes and retry saves the visible answers", async () => {
+  const store = await open("close-full");
+  const close = jest.fn();
+  await render(closable(store, close));
+  await screen.findByText("When");
+  const full = new Error("Error code 13: database or disk is full");
+  jest.spyOn(store, "write").mockRejectedValueOnce(full).mockRejectedValueOnce(full);
+  await tap("Starts 30 minutes later");
+  await tap("Close");
+  expect(close).not.toHaveBeenCalled();
+  expect(screen.getByText(words.phoneFull)).toBeVisible();
+  expect(screen.getByText("9:30 AM")).toBeVisible();
+  await tap("Close");
+  expect(close).toHaveBeenCalledTimes(1);
+  expect((await newPostDraft(store).load())?.start).toBe(570);
+});
+
+test("closing an edit leaves the new post alone", async () => {
+  const store = await open("close-edit");
+  const close = jest.fn();
+  await newPostDraft(store).save({ ...newDraft(new Date()), title: "Untouched" });
+  await render(closable(store, close, prefill(store)));
+  await tap("Starts 30 minutes later");
+  await tap("Close");
+  expect(close).toHaveBeenCalledTimes(1);
+  expect((await newPostDraft(store).load())?.title).toBe("Untouched");
+});

@@ -1,7 +1,8 @@
 import type { loadMyAccount } from "@questing/shared/actions/accounts";
 import { jobPlace } from "@questing/shared/fields";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ScrollView, type ScrollViewInstance, View } from "react-native";
+import { Pressable, ScrollView, type ScrollViewInstance, View } from "react-native";
+import Svg, { Path } from "react-native-svg";
 import { z } from "zod";
 
 import { keep, type KeepResult, readKept } from "../../../store/kept";
@@ -64,6 +65,8 @@ interface IdCheck {
 }
 
 interface Entry {
+  /** The route owner dismisses the form. Omit until a destination exists. */
+  onClose?: (() => void) | undefined;
   idCheck?: IdCheck | undefined;
   incoming?: Incoming | undefined;
   online: boolean;
@@ -71,7 +74,7 @@ interface Entry {
   existing?: { accountId: string; questId: string; draft: Draft } | undefined;
 }
 
-export function NewPost({ online, standing, existing, incoming, idCheck }: Entry) {
+export function NewPost({ online, standing, existing, incoming, idCheck, onClose }: Entry) {
   const store = useStore();
   // A17 owns the first-tap decision and stop screen, including offline.
   // Never mount the draft and recent-place loader on another account's decision.
@@ -87,6 +90,7 @@ export function NewPost({ online, standing, existing, incoming, idCheck }: Entry
         initial={{ draft: existing.draft, saved: [], restored: false }}
         accountId={store.accountId}
         store={null}
+        onClose={onClose}
         online={online}
       />
     );
@@ -97,13 +101,14 @@ export function NewPost({ online, standing, existing, incoming, idCheck }: Entry
       key={JSON.stringify([store.accountId, incoming?.requestId])}
       store={store}
       online={online}
+      onClose={onClose}
       incoming={incoming}
       idCheck={idCheck}
     />
   );
 }
 
-interface OpenProps {
+interface OpenProps extends Pick<Entry, "onClose"> {
   idCheck: IdCheck | undefined;
   store: Store;
   online: boolean;
@@ -221,7 +226,8 @@ function Form({
   store,
   online,
   idCheck,
-}: {
+  onClose,
+}: Pick<Entry, "onClose"> & {
   idCheck?: IdCheck | undefined;
   initial: Answers;
   accountId: string;
@@ -240,6 +246,9 @@ function Form({
   const [result, setResult] = useState<KeepResult>("saved");
   const [placeResult, setPlaceResult] = useState<KeepResult>("saved");
   const current = useRef(initial);
+  const pending = useRef<Promise<KeepResult> | null>(null);
+  const unsaved = useRef(false);
+  const closeAfterSave = useRef<(() => void) | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -250,12 +259,37 @@ function Form({
   const { draft, saved, restored } = answers;
   const verified = idCheck?.account?.isIdVerified;
 
+  function save(value: Draft) {
+    if (!slot) return;
+    const write = slot.save(value);
+    pending.current = write;
+    void write.then((outcome) => {
+      if (pending.current !== write) return;
+      pending.current = null;
+      unsaved.current = outcome !== "saved";
+      setResult(outcome);
+      const dismiss = closeAfterSave.current;
+      closeAfterSave.current = null;
+      if (mounted.current && outcome === "saved") dismiss?.();
+    });
+  }
+
+  // A later edit, reset or Continue cancels a close waiting on storage.
+  // Retry a failed edit only. Closing an unchanged draft must not renew it.
+  function close() {
+    if (!onClose || closeAfterSave.current || clearing) return;
+    if (!pending.current && unsaved.current) save(current.current.draft);
+    if (pending.current) closeAfterSave.current = onClose;
+    else onClose();
+  }
+
   // The account database runs writes in order. Enqueue on the tap, even if we
   // leave immediately. Simply reopening must never renew the seven days.
   function change(patch: Partial<Draft>) {
     if (patch.day || patch.start || patch.place) setProblem("");
     const next = { ...current.current, draft: { ...current.current.draft, ...patch } };
-    if (slot) void slot.save(next.draft).then(setResult);
+    closeAfterSave.current = null;
+    save(next.draft);
     if (store && patch.place) {
       next.saved = remember(patch.place, next.saved);
       void keep(store, places, next.saved, lifetimeDays).then(setPlaceResult);
@@ -266,12 +300,14 @@ function Form({
 
   async function reset() {
     if (!slot) return;
+    closeAfterSave.current = null;
     setClearing(true);
     const outcome = await slot.clear();
     if (!mounted.current) return;
     setClearing(false);
     setResult(outcome);
     if (outcome !== "saved") return;
+    unsaved.current = false;
     current.current = { draft: fresh(saved), saved, restored: false };
     setAnswers(current.current);
     setStep(1);
@@ -369,7 +405,38 @@ function Form({
         </>
       ) : (
         <>
-          <Text kind="small">Step 1 of 3</Text>
+          <View
+            style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}
+          >
+            {onClose && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close"
+                onPress={close}
+                style={({ pressed }) => ({
+                  width: 44,
+                  height: 44,
+                  borderRadius: 16,
+                  borderWidth: 1,
+                  borderColor: colors.line,
+                  backgroundColor: colors.surface,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  opacity: pressed ? 0.7 : 1,
+                })}
+              >
+                <Svg width={18} height={18} viewBox="0 0 24 24">
+                  <Path
+                    d="M6 6l12 12M18 6 6 18"
+                    stroke={colors.ink}
+                    strokeWidth={2.2}
+                    strokeLinecap="round"
+                  />
+                </Svg>
+              </Pressable>
+            )}
+            <Text kind="small">Step 1 of 3</Text>
+          </View>
           <JobFields draft={draft} onChange={change} attempted={attempted} />
           <WhenPlace
             accountId={accountId}
@@ -383,6 +450,7 @@ function Form({
           <Button
             label="Continue"
             onPress={() => {
+              closeAfterSave.current = null;
               setAttempted(true);
               if (!draft.title.trim() || !draft.jobType || !validPay(draft)) {
                 scroll.current?.scrollTo({ y: 0 });
