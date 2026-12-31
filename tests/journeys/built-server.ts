@@ -1,6 +1,9 @@
 // Waits for a built server that was told to pick its own port, and finds out which one it got.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
+import { actionHeaders } from "@questing/shared/action";
+import { appVersion } from "@questing/shared/app-version";
+
 import { waitUntil } from "./wait.ts";
 
 /** Given as the port, this lets the server take a free one. No other program can get in between. */
@@ -43,4 +46,28 @@ export async function whenAnswering(
     throw new Error(`${name} didn't start. ${String(cause)}\n${log}`, { cause });
   });
   return { url, log: () => log };
+}
+
+/** Nobody has this number, so asking for its code sends nothing and saves nothing. */
+const nobody = "+13075550199";
+
+/**
+ * Has the server load its actions and open its database, which it otherwise does on the first request.
+ * That is about four times the work of a later one. On a Mac as busy as a phone that just started, it once
+ * took longer than the 20 seconds the app waits (issue 614). Returns how many milliseconds it took.
+ */
+export async function doFirstWork(serverUrl: string): Promise<number> {
+  const began = Date.now();
+  const answer = await fetch(`${serverUrl}/actions/requestLogInCode`, {
+    method: "POST",
+    headers: { "content-type": "application/json", [actionHeaders.appVersion]: String(appVersion) },
+    body: JSON.stringify({ phone: nobody }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  const words = await answer.text();
+  // Any other answer means it stopped before the database, or sent a real person a code.
+  if (!words.includes('"unknown_number"')) {
+    throw new Error(`The server isn't ready. It answered ${String(answer.status)}: ${words}`);
+  }
+  return Date.now() - began;
 }

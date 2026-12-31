@@ -10,6 +10,7 @@ import { type Files, openFiles } from "../files/open-files";
 import { addPhoto } from "../files/phone-files";
 import { onGoodMoment } from "../outbox/good-moments";
 import { openOutbox, type Outbox } from "../outbox/outbox";
+import { countUnsent } from "../outbox/things";
 import { setUpWakeUps, wakeWhileWaiting } from "../outbox/while-closed";
 import type { Store } from "../store/people-store";
 import { createPeopleStore } from "../store/people-store";
@@ -27,8 +28,8 @@ interface Ask {
   readonly number?: number;
   /** Sign this person in. */
   readonly signIn?: Person;
-  /** Sign this person in, show their account, and do both again by itself when the app opens. */
-  readonly show?: Person;
+  /** From now on, show whoever is signed in the test screen where Home would be. */
+  readonly standIn?: boolean;
   /** Save these quests, in this order. */
   readonly saves?: readonly string[];
   /** Get this photo as if the person chose it, and send it as proof. */
@@ -39,7 +40,8 @@ interface Ask {
 
 /** Tells the run which opening of the app is speaking, so it can ignore one it closed. */
 const launch = String(Date.now());
-const people = createPeopleStore(() => Promise.resolve(0));
+/** The app uses this one too. Two would write over each other's changes to the phone's list of keys. */
+export const people = createPeopleStore(countUnsent);
 /** The last ask it did. The run repeats an ask until it hears this, because an answer can get lost. */
 let done = 0;
 let person = "nobody";
@@ -47,26 +49,27 @@ let outbox: Outbox | null = null;
 let store: Store | null = null;
 let files: Files | null = null;
 let reads: Reads | null = null;
-/** What the test screen shows. Null while the usual app is on screen. */
-let shownReads: Reads | null = null;
+/** It is there once the run asked for the test screen, so that shows again with no word from the run. */
+const standInAsked = new File(Paths.document, "journey-stand-in");
+let isStandInShown = standInAsked.exists;
 const screens = new Set<() => void>();
-/** Who the test screen is for, so it opens with no word from the run. Always a made-up person. */
-const shownPerson = new File(Paths.document, "journey-person.json");
 /** The photo that is open. */
 let openId: string | null = null;
 let stopListening = () => {};
 
 setUpWakeUps(() => Promise.resolve(outbox));
 
-export const lookAtShownReads = () => shownReads;
+export const lookAtStandIn = () => isStandInShown;
 
-export function watchShownReads(onChange: () => void): () => void {
+export function watchStandIn(onChange: () => void): () => void {
   screens.add(onChange);
   return () => screens.delete(onChange);
 }
 
-function showReads(next: Reads | null): void {
-  shownReads = next;
+function showStandIn(): void {
+  if (isStandInShown) return;
+  standInAsked.create();
+  isStandInShown = true;
   screens.forEach((onChange) => {
     onChange();
   });
@@ -77,7 +80,6 @@ async function signIn({ accountId, token }: Person): Promise<void> {
   outbox?.close();
   files?.close();
   reads?.close();
-  showReads(null);
   openId = null;
   const opened = await people.open(accountId);
   if (!opened.ok) throw new Error(`could not open, ${opened.why}: ${String(opened.cause)}`);
@@ -101,12 +103,6 @@ async function signIn({ accountId, token }: Person): Promise<void> {
   };
   person = token;
   outbox = mine;
-}
-
-async function show(who: Person): Promise<void> {
-  await signIn(who);
-  await shownPerson.write(JSON.stringify(who));
-  showReads(reads);
 }
 
 async function save(questId: string): Promise<void> {
@@ -154,15 +150,10 @@ async function askTheRun(): Promise<Ask | "stop"> {
 
 async function followTheRun(): Promise<void> {
   await storeWasChecked; // Both use the phone's one list of keys.
-  if (shownPerson.exists) {
-    await show(JSON.parse(await shownPerson.text()) as Person).catch((error: unknown) => {
-      person = `failed: ${String(error)}`;
-    });
-  }
   for (let ask = await askTheRun(); ask !== "stop"; ask = await askTheRun()) {
     try {
       if (ask.signIn) await signIn(ask.signIn);
-      if (ask.show) await show(ask.show);
+      if (ask.standIn) showStandIn();
       if (ask.photo) await sendPhoto(ask.photo);
       if (ask.open !== undefined) {
         openId = ask.open;

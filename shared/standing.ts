@@ -7,7 +7,9 @@ export const accountStanding = z.enum(["fine", "paused", "closed"]);
 /**
  * The only actions a closed account can still send. It stays signed in for these, and gets
  * "account_closed" for everything else. Changing the number is not here, because a closed account's
- * number is kept from starting a new one. An action that loads settings belongs here once it exists.
+ * number is kept from starting a new one. Logging in isn't here either, because it needs no account:
+ * a closed person can still log in on a new phone. An action that loads settings belongs here once it
+ * exists.
  */
 export const worksWhenClosed = [
   // Safety never depends on who the person is.

@@ -35,6 +35,10 @@ export interface PhoneTools {
   readonly taps: (file: string, values?: Readonly<Record<string, string>>) => Promise<void>;
   readonly cutSignal: () => Promise<void>;
   readonly bringSignalBack: () => Promise<void>;
+  /** Puts the people in a .vcf file in the iPhone's own contacts. Android types them instead. */
+  readonly addContacts: (file: string) => void;
+  /** Every file and folder the app has saved, by its path. Undefined on Android, which won't show them. */
+  readonly savedByApp: () => string[] | undefined;
   /** Turns the phone's Reduce Motion on or off, for the next time the app opens. It starts on. */
   readonly setReduceMotion: (isOn: boolean) => void;
   /**
@@ -115,7 +119,7 @@ function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): 
   print("on the screen", wordsOnScreen(folder));
   print(
     "what the app asked during these taps",
-    asked.map(({ method, path }) => `${method} ${path}`),
+    asked.map(({ method, path, cameAt, ended }) => `${method} ${path} at ${cameAt}, ${ended}`),
   );
   // Only the simulated iPhone's log says what its keyboard did.
   const log = phoneLog(folder);
@@ -228,6 +232,8 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
     openApp: phone.openApp,
     closeApp: phone.closeApp,
     installFresh: phone.installFresh,
+    addContacts: phone.addContacts,
+    savedByApp: phone.savedByApp,
     setReduceMotion: phone.setReduceMotion,
     watchForMovement: async (name) => {
       const files = [1, 2, 3].map((number) => join(proof, `${name}-${String(number)}.png`));

@@ -7,6 +7,8 @@ import { loadavg } from "node:os";
 import { basename, join } from "node:path";
 import { inspect, parseArgs } from "node:util";
 
+import { doFirstWork } from "./built-server.ts";
+import { waitForCalm } from "./calm.ts";
 import { hiddenProof, hideCodes } from "./hide-codes.ts";
 import { createMaestro } from "./maestro.ts";
 import { type PhoneJourney, phoneTools } from "./phone-journey.ts";
@@ -45,13 +47,23 @@ for (const file of files) {
   const world = await startWorld();
   const relay = createRelay(world.serverUrl);
   try {
+    const tools = phoneTools({ maestro, phone, world, relay, proof: folder });
+    if (file === files[0] && phone.firstTaps !== undefined) {
+      await tools.taps(phone.firstTaps);
+      console.info(busiest());
+      const seconds = await waitForCalm();
+      console.info(`Waited ${String(seconds)} s for this machine to calm down.\n${busiest()}`);
+    }
+    // Before the phone gets busy with a new app, so the app never waits for a server that is still starting.
+    const firstWork = await doFirstWork(world.serverUrl);
+    console.info(`The server's first work took ${String(firstWork)} ms.`);
     phone.setNetwork(true);
     phone.setReduceMotion(true);
     phone.installFresh();
     // Not before, or the last words of the app from the journey before would reach this one's server.
     await relay.open();
     const { journey } = (await import(`./${file}`)) as { journey: PhoneJourney };
-    await journey(phoneTools({ maestro, phone, world, relay, proof: folder }));
+    await journey(tools);
     console.info(`passed: ${file}`);
   } catch (error) {
     // The other journeys still run, so one red run shows everything that is broken.
