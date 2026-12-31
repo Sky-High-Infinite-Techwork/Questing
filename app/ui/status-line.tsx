@@ -66,7 +66,7 @@ function Line({ status, savedAt, own, isOnSky = false }: Props & { status: Statu
           {main}
         </Text>
         {isDated && (
-          <Text kind="caption" color="muted" style={onSky}>
+          <Text kind="small" color="muted" style={onSky}>
             <Age savedAt={savedAt} />
           </Text>
         )}

@@ -36,7 +36,6 @@ const promises = [
 ] as const satisfies { icon: IconName; color: keyof Colors; tile: keyof Colors; words: string }[];
 
 const HEADLINE = 50;
-const TERMS = 11;
 const SHEET_CORNER = 32;
 
 interface Props {
@@ -106,14 +105,7 @@ export function Welcome({ hasEnded, onStart, onLogIn }: Props) {
         <Pressable accessibilityRole="button" onPress={onLogIn} style={styles.logIn}>
           <Text kind="label">I already have an account</Text>
         </Pressable>
-        <Text
-          kind="caption"
-          color="muted"
-          style={[
-            styles.terms,
-            { fontSize: TERMS * textScale, lineHeight: TERMS * 1.45 * textScale },
-          ]}
-        >
+        <Text kind="small" color="muted" style={styles.terms}>
           {/* SIGN-OFF S4: what people agree to by continuing. */}
           Waiting for sign-off
         </Text>
