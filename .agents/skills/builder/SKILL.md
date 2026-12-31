@@ -33,26 +33,30 @@ When you think the work is done, run this before you call the PR ready. Full ste
 
 When your change shows on a screen, look at it in a browser as part of step 3 of the pre-flight check. Tests read the words on a screen. They can miss words nobody can see.
 
-Any tool can follow these steps by hand. In Claude Code, `/run` helps drive them. `/verify` has not been tried on these steps yet, because the cloud session that wrote them didn't offer it. Without either one, these steps by hand are enough. Say in the PR which one you used.
+Any tool can follow these steps by hand. In Claude Code, `/run` helps drive them. `/verify` has not been tried on these steps yet, because the cloud session that wrote them didn't offer it (#678). Without either one, these steps by hand are enough. Say in the PR which one you used.
 
 This is a fast look, not a phone. The real iPhone and Android checks, the simulated phones and the independent review all stay. The app doesn't support a browser, so the browser parts go in a scratch copy, never in the repo.
 
-1. Make the copy. It needs about 2 GB. Run this whole block from anywhere in the repo. It copies your files as they are now, without Git's data or ignored files like `.env`. It stops at the first thing that goes wrong, and it changes nothing until it knows it is out of the repo.
+1. Make the copy. It needs about 2 GB. Run this whole block from anywhere in the repo. It copies your files as they are now, without Git's data, ignored files like `.env`, or another Git project kept inside the repo. It writes nothing until it knows the copy is outside any Git repo. If anything goes wrong, it stops and deletes the unfinished copy.
 
 ```bash
 LOOK=$(mktemp -d)
 (
 set -eu
+if git -C "${LOOK:?}" rev-parse --git-dir > /dev/null 2>&1; then
+  rmdir "$LOOK"; echo "Stopped: $LOOK is inside a Git repo. Set TMPDIR to a folder outside it."; exit 1
+fi
+trap '[ $? = 0 ] || { rm -rf "${LOOK:?}"; echo "Stopped. The unfinished copy is deleted."; }' EXIT
 repo=$(git rev-parse --show-toplevel)
 cd "$repo"
-git ls-files -z -co --exclude-standard > "${LOOK:?}/all"
+git ls-files -z -co --exclude-standard > "$LOOK/all"
+# Files and links only. A folder in this list is another Git project, and tar would copy all of it.
 while IFS= read -r -d '' file; do
-  if [ -e "$file" ]; then printf '%s\0' "$file"; fi
+  if [ -f "$file" ] || [ -L "$file" ]; then printf '%s\0' "$file"; fi
 done < "$LOOK/all" > "$LOOK/files"
 tar --null -T "$LOOK/files" -cf "$LOOK/files.tar"
 mkdir "$LOOK/questing"
 cd "$LOOK/questing"
-if git rev-parse --git-dir 2>/dev/null; then echo "Stopped: $PWD is inside a Git repo."; exit 1; fi
 tar -xf ../files.tar
 npm ci --no-audit --no-fund
 npm install --no-save --no-audit --no-fund -w app react-native-web@0.22 react-dom@19.3.0 @expo/metro-runtime@58
@@ -112,6 +116,7 @@ const env = {
   PATH, HOME, TMPDIR: cache, EXPO_PUBLIC_QUESTING_GALLERY, LOOK_PORT: port, DATABASE_URL: postgres.url,
   QUESTING_SITE: "test", QUESTING_APP: "test", QUESTING_SERVER_URL: app, QUESTING_COMMIT: mark,
   QUESTING_TEXTS_FILE: `${here}/texts.txt`,
+  BROWSER: "none", // Expo would open your everyday browser.
 };
 const start = (folder: string, command: string) => {
   const child = spawn(command, { cwd: `${here}/${folder}`, env, shell: true, detached: true, stdio: ["ignore", "inherit", "inherit"] });
@@ -120,7 +125,7 @@ const start = (folder: string, command: string) => {
 };
 execSync("npx prisma migrate deploy", { cwd: `${here}/server`, env, stdio: "inherit" });
 start("server", `npm run dev -- -H 127.0.0.1 -p ${port}`);
-start("app", "npx expo start --web --port 8090");
+start("app", "npx expo start --web --localhost --port 8090");
 // The mark is new each time, so only our own server, and an app built just now, can have it.
 const read = (path: string) => fetch(app + path).then((reply) => reply.text()).catch(() => "");
 await waitUntil("the app to reach its own server", 180_000, async () => (await read("/build")).includes(mark));
@@ -135,7 +140,7 @@ echo "Your copy is ready in $LOOK. In any other terminal, first run: LOOK=$LOOK"
 )
 ```
 
-2. Start it in the background or its own terminal: `node "${LOOK:?}/questing/look.ts"`. Wait for the line that starts with "Ready." Type nothing into the app before that line. It means the app talks to the throwaway server, not to a real one. If it never comes, read the error, and check that nothing else uses port 8090.
+2. Start it in the background or its own terminal: `node "${LOOK:?}/questing/look.ts"`. Wait for the line that starts with "Ready." Type nothing into the app before that line. It means the app talks to the throwaway server, not to a real one. Only this computer can open the app, and no browser opens by itself. If it never comes, read the error, and check that nothing else uses port 8090.
 3. Open `http://localhost:8090` at 390 by 844 in Playwright's own Chromium, never your everyday browser. Before the first page, keep it on this computer: `await context.route((url) => url.hostname !== "localhost", (route) => route.abort())`.
 4. Walk the path your change is on, and look at the screenshots. Try the odd inputs too. Use only made-up details, like the number (307) 555-0123. The code lands in `texts.txt` in the copy. To see every shared part instead, put `EXPO_PUBLIC_QUESTING_GALLERY=1` in front of the start command.
 5. Fix things in the repo, then copy each changed file over, like `cp app/App.tsx "${LOOK:?}/questing/app/App.tsx"`. The screen updates by itself. When you're done, stop the program, then delete the folder the first step printed, by its full path. In the PR, say what you walked and what you saw.

@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a copy meant to leave out ignored files and Git data still took both from another Git project kept inside the repo | why: Git lists such a project as one folder, and the archive tool copies everything in a folder it is given | root cause: the list was assumed to hold only files, and no test had a project inside the project | role: builder
