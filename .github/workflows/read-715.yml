@@ -1,0 +1,24 @@
+name: Read the saved log for 715 (temporary, not for main)
+on:
+  push:
+    branches: [claude/project-thread-b26els]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Print the phone's log around the typing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 53055142936 --repo "$GITHUB_REPOSITORY" --name phone-journeys-android --dir got
+          find got -type f | head -200
+          for f in $(find got -name phone.log); do
+            echo "== $f $(wc -l < "$f") $(head -3 "$f" | tail -1 | cut -c1-40)"
+          done
+          f=$(find got -name phone.log | grep 3-code | head -1)
+          echo "=== $f"
+          grep -E '^12-31 23:52:(4[2-9]|5[0-9])' "$f" | grep -v 'Skipping invisible' | cut -c1-420 | head -2500
