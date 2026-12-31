@@ -56,12 +56,13 @@ module.exports = class extends Environment {
       waited += PAUSE_MS;
     } while (left().length && waited < LONGEST_WAIT_MS);
     if (!left().length) return;
-    const places = left().map(({ started }) => placeOf(started));
+    // Each place once: a loop can leave thousands of timers.
+    const places = new Set(left().map(({ started }) => placeOf(started)));
     // Added to what Jest has, not thrown, so a test that failed is still shown.
     state.unhandledErrors.push(
       new Error(
-        "This test file left a timer running. End what it started: answer each held request, " +
-          `close each outbox, clear each interval. Started here:\n${places.join("\n\n")}`,
+        "This test file, or one run just before it, left a timer running. End what it started: answer each held request, " +
+          `close each outbox, clear each interval. Started here:\n${[...places].join("\n\n")}`,
       ),
     );
   }
