@@ -1,3 +1,4 @@
+import type { loadMyAccount } from "@questing/shared/actions/accounts";
 import { jobPlace } from "@questing/shared/fields";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ScrollView, type ScrollViewInstance, View } from "react-native";
@@ -56,14 +57,21 @@ interface Incoming {
   onDismiss: () => void;
 }
 
+interface IdCheck {
+  account: Pick<z.output<typeof loadMyAccount.output>, "accountId" | "isIdVerified"> | null;
+  /** Open the account sheet only. It owns dismissal and never receives the draft. */
+  onVerifyId: () => void;
+}
+
 interface Entry {
+  idCheck?: IdCheck | undefined;
   incoming?: Incoming | undefined;
   online: boolean;
   standing: A17Standing | null;
   existing?: { accountId: string; questId: string; draft: Draft } | undefined;
 }
 
-export function NewPost({ online, standing, existing, incoming }: Entry) {
+export function NewPost({ online, standing, existing, incoming, idCheck }: Entry) {
   const store = useStore();
   // A17 owns the first-tap decision and stop screen, including offline.
   // Never mount the draft and recent-place loader on another account's decision.
@@ -90,17 +98,19 @@ export function NewPost({ online, standing, existing, incoming }: Entry) {
       store={store}
       online={online}
       incoming={incoming}
+      idCheck={idCheck}
     />
   );
 }
 
 interface OpenProps {
+  idCheck: IdCheck | undefined;
   store: Store;
   online: boolean;
   incoming: Incoming | undefined;
 }
 
-function OpenForm({ store, online, incoming }: OpenProps) {
+function OpenForm({ store, incoming, ...props }: OpenProps) {
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{ store: Store; answers: Answers | null }>();
   useEffect(() => {
@@ -135,19 +145,15 @@ function OpenForm({ store, online, incoming }: OpenProps) {
       />
     );
   if (incoming)
-    return (
-      <OpenIncoming store={store} online={online} incoming={incoming} initial={loaded.answers} />
-    );
-  return (
-    <Form initial={loaded.answers} accountId={store.accountId} store={store} online={online} />
-  );
+    return <OpenIncoming store={store} incoming={incoming} initial={loaded.answers} {...props} />;
+  return <Form initial={loaded.answers} accountId={store.accountId} store={store} {...props} />;
 }
 
 function OpenIncoming({
   store,
-  online,
   incoming,
   initial,
+  ...props
 }: OpenProps & { incoming: Incoming; initial: Answers }) {
   const [choice, setChoice] = useState<Answers>();
   const [result, setResult] = useState<KeepResult>();
@@ -174,8 +180,7 @@ function OpenIncoming({
     if (!initial.restored) start();
   }, [initial.restored, start]);
 
-  if (choice)
-    return <Form initial={choice} accountId={store.accountId} store={store} online={online} />;
+  if (choice) return <Form initial={choice} accountId={store.accountId} store={store} {...props} />;
   const error = result === "full" ? words.phoneFull : words.actionFailed;
   if (!initial.restored && (!result || saving))
     return <SkeletonRows count={2} label="Loading your quest" />;
@@ -215,7 +220,9 @@ function Form({
   accountId,
   store,
   online,
+  idCheck,
 }: {
+  idCheck?: IdCheck | undefined;
   initial: Answers;
   accountId: string;
   store: Store | null;
@@ -241,6 +248,7 @@ function Form({
     };
   }, []);
   const { draft, saved, restored } = answers;
+  const verified = idCheck?.account?.isIdVerified;
 
   // The account database runs writes in order. Enqueue on the tap, even if we
   // leave immediately. Simply reopening must never renew the seven days.
@@ -315,6 +323,18 @@ function Form({
         <>
           <Text kind="small">Step 3 of 3</Text>
           <Preview draft={draft} jobType={draft.jobType} />
+          {/* Only an explicit negative for this account can open the sheet.
+              A verified answer is not permission to submit from this form. */}
+          {idCheck?.account?.accountId === accountId && verified === false && (
+            <Button
+              label={draft.kind === "paid" ? "Post quest" : "Post help request"}
+              isReady={online}
+              {...(!online && { note: words.needsSignal })}
+              onPress={() => {
+                if (online) idCheck.onVerifyId();
+              }}
+            />
+          )}
           <Button
             label="Back"
             kind="plain"
