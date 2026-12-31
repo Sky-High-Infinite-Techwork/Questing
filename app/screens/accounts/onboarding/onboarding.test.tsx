@@ -344,6 +344,47 @@ test.each([
   }
 });
 
+// A Malayalam name that ends in a joiner. No picture follows it, so it is whole.
+const arun = "\u0d05\u0d30\u0d41\u0d23\u0d4d\u200d";
+const flag = "\u{1f1fa}\u{1f1f8}";
+test.each<[string, Record<string, string>, string]>([
+  ["a short first name", { firstName: arun }, arun],
+  ["a short last name", { lastName: arun }, arun],
+  ["a short nickname", { nickname: arun }, arun],
+  ["a short company", { company: arun }, arun],
+  ["exactly 100", { firstName: "a".repeat(94) + arun }, "a".repeat(94) + arun],
+  ["exactly 100, ending in a flag", { firstName: "a".repeat(96) + flag }, "a".repeat(96) + flag],
+  ["101, cut after a plain letter", { firstName: "a".repeat(101) }, "a".repeat(100)],
+  [
+    "a cut right after a whole letter",
+    { firstName: `${"a".repeat(94)}${arun}b` },
+    "a".repeat(94) + arun,
+  ],
+  [
+    "one letter with too many marks",
+    { firstName: "e" + "\u0301".repeat(150) },
+    "e" + "\u0301".repeat(99),
+  ],
+  [
+    "one joined picture, with the limit inside a pair",
+    { firstName: `${woman}\u200d`.repeat(40) + woman },
+    `${woman}\u200d`.repeat(33),
+  ],
+  [
+    "one joined picture, with the limit between pairs",
+    { firstName: `\u2764\u200d${`${woman}\u200d`.repeat(40)}${woman}` },
+    `\u2764\u200d${`${woman}\u200d`.repeat(32)}${woman}`.slice(0, 100),
+  ],
+])("a picked name loses nothing it didn't have to: %s", async (_, names, shown) => {
+  await openContact();
+  mockPickContact.mockResolvedValueOnce({
+    ...names,
+    phoneNumbers: [{ label: "mobile", number: "3075550142" }],
+  });
+  await tap(picker);
+  expect(screen.getByLabelText("Name")).toHaveProp("value", shown);
+});
+
 test("two presses in the same instant open the picker once", async () => {
   await openContact();
   let answer: (person: unknown) => void = () => undefined;
