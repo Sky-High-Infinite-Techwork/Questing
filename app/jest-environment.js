@@ -18,11 +18,11 @@ function placeOf(started) {
 
 module.exports = class extends Environment {
   timers = new Map();
-  isWatching = true;
+  isOurs = false;
   // Jest's own --detectOpenHandles watches the same way, but it doesn't see these timers.
   watch = createHook({
     init: (id, type, _trigger, timer) => {
-      if (type === "Timeout" && this.isWatching)
+      if (type === "Timeout" && !this.isOurs)
         this.timers.set(id, { timer, started: new Error("started") });
     },
     destroy: (id) => {
@@ -35,14 +35,26 @@ module.exports = class extends Environment {
     this.watch.enable();
   }
 
+  /** Waits a moment. The test's timers can end or start others meanwhile, and those still count. */
+  pause() {
+    return new Promise((resolve) => {
+      this.isOurs = true;
+      setTimeout(resolve, PAUSE_MS);
+      this.isOurs = false;
+    });
+  }
+
   async handleTestEvent({ name }, state) {
     if (name !== "run_finish") return;
-    this.isWatching = false;
     // A timer that was let go with unref() holds nothing open.
     const left = () => [...this.timers.values()].filter(({ timer }) => timer.hasRef());
     // React Native's own test animations leave timers of 16 ms, so short ones get time to end.
-    for (let waited = 0; left().length && waited < LONGEST_WAIT_MS; waited += PAUSE_MS)
-      await new Promise((resolve) => setTimeout(resolve, PAUSE_MS));
+    // The first pause is for every file, because work that is still going can start a timer late.
+    let waited = 0;
+    do {
+      await this.pause();
+      waited += PAUSE_MS;
+    } while (left().length && waited < LONGEST_WAIT_MS);
     if (!left().length) return;
     const places = left().map(({ started }) => placeOf(started));
     // Added to what Jest has, not thrown, so a test that failed is still shown.

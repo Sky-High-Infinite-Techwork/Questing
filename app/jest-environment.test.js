@@ -7,6 +7,9 @@ const { join } = require("node:path");
 const files = {
   "long-timer": `test("passes", () => { setTimeout(() => {}, 30000); });`,
   interval: `test("passes", () => { setInterval(() => {}, 10); });`,
+  chained: `test("passes", () => { setTimeout(() => { setTimeout(() => {}, 30000); }, 100); });`,
+  "chained-interval": `test("passes", () => { setTimeout(() => { setInterval(() => {}, 30000); }, 100); });`,
+  late: `test("passes", () => { new Promise(setImmediate).then(() => new Promise(setImmediate)).then(() => new Promise(setImmediate)).then(() => { setTimeout(() => {}, 30000); }); });`,
   "failed-too": `test("fails", () => { setTimeout(() => {}, 30000); throw new Error("real fault"); });`,
   "short-timer": `test("passes", () => { setTimeout(() => {}, 16); });`,
   cleared: `test("passes", () => { clearTimeout(setTimeout(() => {}, 30000)); });`,
@@ -33,7 +36,14 @@ test("a test file that leaves a timer running fails, and says where it started",
     const { testResults } = JSON.parse(stdout);
     const messageOf = (name) =>
       testResults.find((file) => file.name.endsWith(`${name}.test.js`))?.message;
-    for (const name of ["long-timer", "interval", "failed-too"]) {
+    for (const name of [
+      "long-timer",
+      "interval",
+      "chained",
+      "chained-interval",
+      "late",
+      "failed-too",
+    ]) {
       expect(messageOf(name)).toContain("left a timer running");
       expect(messageOf(name)).toContain(`${name}.test.js:1:`);
     }
