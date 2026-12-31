@@ -90,8 +90,9 @@ function retainedLines(old, current) {
 }
 
 function checkCopies(before, after) {
-  // Identical bytes at a different path only count as a move if the old file went away.
-  const moves = git("diff", "--name-status", "-z", "--find-renames=100%", "--diff-filter=R",
+  // Only pair deleted paths with added ones. Git can recognize a move even
+  // when relative imports change. A copy beside its source is never a rename.
+  const moves = git("diff", "--name-status", "-z", "--find-renames=50%", "--diff-filter=R",
     base, head, "--", "app", "server", "shared").toString().split("\0");
   const renamed = new Map();
   for (let i = 0; i < moves.length - 1; i += 3) renamed.set(moves[i + 1], moves[i + 2]);
@@ -104,9 +105,10 @@ function checkCopies(before, after) {
   for (const { sides: [a, b], tokens, isNew } of after) {
     function survives(old, current) {
       if ((renamed.get(old.path) ?? old.path) !== current.path) return false;
-      // Unchanged fingerprints tolerate reformatting. A changed match needs
-      // evidence from both sides, even if one side was completely untouched.
-      return !isNew || retainedLines(old, current) * 2 > current.end - current.start + 1;
+      // A similar file alone does not establish that the old range moved.
+      // Check the range for edited moves as well as changed fingerprints.
+      const editedMove = old.path !== current.path && old.id !== current.id;
+      return (!isNew && !editedMove) || retainedLines(old, current) * 2 > current.end - current.start + 1;
     }
     const old = before.find(({ sides: [x, y], tokens: left }) => (isNew ? left >= tokens : left === tokens) &&
       ((survives(x, a) && survives(y, b)) || (survives(x, b) && survives(y, a))));

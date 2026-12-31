@@ -193,3 +193,98 @@ test("moving a file preserves a pair, but reusing its bytes at new paths does no
   f.commit(1, other, "");
   assert.equal(f.run(base).status, 0);
 });
+
+test("a move with an import edit keeps the old pair, a replacement at the same count fails", (t) => {
+  const f = fixture(t);
+  f.write("app/card.tsx", 'import theme from "./theme";\n' + old);
+  const base = f.commit(1, old, other);
+  mkdirSync(join(f.cwd, "app/ui"));
+  execFileSync("git", ["mv", "app/card.tsx", "app/ui/card.tsx"], { cwd: f.cwd });
+  f.write("app/ui/card.tsx", 'import theme from "../theme";\n' + old);
+  f.commit(1, old, other);
+  const move = f.run(base);
+  assert.equal(move.status, 0, move.log);
+  assert.match(move.log, /base 1, head 1/);
+  f.write("app/ui/card.tsx", 'import theme from "../theme";\n' + other);
+  f.commit(1, old, other);
+  const replacement = f.run(base);
+  assert.equal(replacement.status, 1);
+  assert.match(replacement.log, /base 1, head 1/);
+  assert.match(replacement.log, /New duplication/);
+});
+
+test("both copies must retain strictly more than half their lines", (t) => {
+  const f = fixture(t);
+  for (const changed of [9, 10, 19]) {
+    const edited = old.split("\n").map((line, i) => i < changed ? line.replace("old", "new") : line).join("\n");
+    f.commit(1, edited, edited);
+    const result = f.run();
+    if (changed === 9) assert.equal(result.status, 0, result.log);
+    else assert.match(result.log, /New duplication/);
+  }
+});
+
+test("surviving lines on one side cannot cover a new copy on the other", (t) => {
+  const f = fixture(t);
+  const edited = old.replace("old9 = 9", "old9 = 90");
+  const base = f.commit(1, old, old + "\n" + other);
+  const broken = old.replace("old9 = 9", "old9 = 99");
+  f.commit(1, edited, broken + "\n" + other + "\n" + edited);
+  const result = f.run(base);
+  assert.match(result.log, /base 1, head 1/);
+  assert.match(result.log, /New duplication/);
+});
+
+test("a shifted and reindented old range survives a shared edit", (t) => {
+  const f = fixture(t);
+  const edited = old.replace("old9 = 9", "old9 = 90");
+  f.commit(1, "// heading\n".repeat(30) + edited.replace(/^/gm, "    "), edited);
+  const result = f.run();
+  assert.equal(result.status, 0, result.log);
+});
+
+test("adding a single shared line exceeds the old token limit", (t) => {
+  const f = fixture(t);
+  const longer = old + "\nconst extra = 20;";
+  f.commit(1, longer, longer);
+  assert.match(f.run().log, /New duplication/);
+});
+
+test("fragments together must fit the old token limit", (t) => {
+  const f = fixture(t);
+  const long = old + "\n" + other;
+  const base = f.commit(1, long, long);
+  const extra = "\nconst added = 40;\nconst more = 41;";
+  f.commit(2, long.replace("old19 = 19", "old19 = 91") + extra, long + extra);
+  const result = f.run(base);
+  assert.match(result.log, /base 1, head 2/);
+  assert.match(result.log, /New duplication/);
+});
+
+test("reserve the original match even when an edited copy comes first", (t) => {
+  const f = fixture(t);
+  const edited = old.replace("old9 = 9", "old9 = 90");
+  const a = "\nreturn 1;\n" + other + "\ntrue";
+  const b = "\nthrow 2;\n" + block("apart") + "\nfalse";
+  const base = f.commit(1, old + a, old + b);
+  f.commit(2, edited + a + "\n" + old, edited + b + "\n" + old);
+  const result = f.run(base);
+  assert.match(result.log, /New duplication "app\/a.ts":1 "app\/b.ts":1\b/);
+});
+
+test("a renamed file cannot borrow another pair's fingerprint after a drop", (t) => {
+  const f = fixture(t);
+  const padding = block("padding") + "\n" + block("more") + "\n";
+  f.write("app/card.ts", padding + old);
+  f.write("app/c.ts", other);
+  f.write("app/d.ts", other);
+  const base = f.commit(2, old, block("unique"));
+  execFileSync("git", ["mv", "app/card.ts", "app/moved.ts"], { cwd: f.cwd });
+  f.write("app/moved.ts", padding + other);
+  f.write("app/c.ts", "");
+  f.write("app/d.ts", "");
+  f.commit(1, other, block("unique"));
+  const result = f.run(base);
+  assert.match(result.log, /base 2, head 1/);
+  assert.match(result.log, /New duplication/);
+});

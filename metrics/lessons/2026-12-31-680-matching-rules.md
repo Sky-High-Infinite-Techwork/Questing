@@ -1,0 +1,1 @@
+- 2026-12-31 | what: removing individual copy checks left the suite green | why: several rules rejected the same examples | root cause: no boundary case isolated each rule from the others | role: builder | guarded: PR #680

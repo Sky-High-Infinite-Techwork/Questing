@@ -17,7 +17,11 @@ It compares TS with TSX and JS with JSX. Keeping these two families separate pre
 TypeScript annotations. A match needs 10 lines and 60 tokens in weak mode (comments ignored).
 
 The allowed number of new copies is zero. Deleting one copy cannot pay for a different one.
-An unchanged fingerprint must still belong to the same file pair (exact renames are fine).
+An unchanged fingerprint must still belong to the same file pair. Git pairs deleted and
+added paths as candidate renames at its standard 50% file similarity. An edited rename
+(such as a moved file with new imports) must also retain more than half the lines of the
+old match in the moved range. Keeping the original file and copying its code elsewhere
+does not qualify as a rename. Git may miss a move coupled with a large rewrite.
 For an edited match, more than half the lines on **each** side must come from that old
 region, ignoring whitespace. A large rewrite may therefore need to be deduplicated.
 Surviving fragments together cannot exceed the original match's token count.
