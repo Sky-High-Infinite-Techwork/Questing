@@ -63,6 +63,8 @@ Every `Builder model:` line, and every model a check names, must be one that the
 - When a provider gets a new model, add it to the list before its first job. That is a small PR like any other. Until then, its builder lines and its passes are refused, and the refusal says so.
 - A short name like `opus` or `grok` means the model it stands for in the list. Keep it on that model when a newer one comes, because merged PRs still use it, and write new names in full.
 - Never remove a model. Merged PRs still name it.
+- GPT builds with more than one model: `gpt-6.2-sol` for everyday code and `gpt-6.3-astra` for the hard jobs (Skyy, Dec 31, 2026). So a GPT builder names the model that did this job, and takes it from the run's own record. Vin's task setting, under "Top models" below, is proof for a final check only. It never fills in a builder's model. A run that can't show its model holds the job there and says so. If it already did some work, it still adds its `Builder seat:` and `Builder provider:` lines to the PR body leaves out the `Builder model:` line, and keeps the lines of every earlier builder. The tool then refuses the PR until the real model is known. Saying it only in words is not enough: the tool then sees only the earlier builders, and this one could check its own work.
+- If two models built one PR, give each its own three builder lines.
 
 ## The builder's model
 
@@ -134,6 +136,7 @@ A final critic, shield or probe pass counts only when `--model` is one of its pr
 
 - Names must match exactly. `claude-fable-5-2` counts, `fable` does not.
 - The builder's model can't check its own work. If the PR was built with a provider's only top model, its final checks need another provider or a person, unless none can. See "The builder's model" above.
+- `gpt-6.2-sol` builds, but its final critic, shield or probe pass never counts. GPT's final checks stay on Astra.
 - Name the model that really did the check. If it wasn't a top model, do the check again on one. Never change only the name.
 - Sign only with a model that this exact run can show it used, such as its own session record. A task's setting or prompt shows only which model was asked for. If the run can't show its model, the seat says so, takes no lease and posts no result, and the place stays open.
 - GPT is one exception (Skyy, Dec 27, 2026). When a GPT run has no evidence of its own, the top model set on the task that is running counts as proof. A default or empty setting, another task's setting, or a model named only in the prompt or the request does not. If anything points to another model, don't sign.

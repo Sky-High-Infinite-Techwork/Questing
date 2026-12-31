@@ -690,7 +690,7 @@ class Tests(unittest.TestCase):
     SEATS = {"claude": "duet-5", "gpt": "dot-5", "grok": "grok-5", "human": "boss", "openrouter": "openrouter-moonshotai"}
     MODELS = (("gpt", "gpt-6.3-astra", True), ("grok", "grok-4.7", True), ("human", "human", True),
               ("claude", "claude-fable-5-2", True),
-              ("gpt", "gpt-6", False), ("gpt", "gpt-6.3-astra or so", False), ("gpt", "claude-fable-5-2", False),
+              ("gpt", "gpt-6", False), ("gpt", "gpt-6.2-sol", False), ("gpt", "sol", False), ("gpt", "gpt-6.3-astra or so", False), ("gpt", "claude-fable-5-2", False),
               ("grok", "grok-4.7-high-fast", False), ("human", "gpt-6.3-astra", False),
               ("claude", "claude-opus-5-6", False), ("claude", "fable", False), ("claude", "made-up", False))
 
@@ -717,6 +717,20 @@ class Tests(unittest.TestCase):
         code, _, err = run(fake, *L("probe", "dot", "gpt", proof="setting"))
         self.assertEqual(code, 0, err)
         self.assertIn("Proof: setting", fake.posted[0]["body"])
+
+    def test_a_model_that_only_builds_gets_no_final_lease_and_posts_no_final_pass(self):
+        for role in pr.FINAL_ROLES:
+            for model in ("gpt-6.2-sol", "GPT-6.2 Sol", "sol"):
+                for proof, told in (("own", "a final pass needs a top model"), ("setting", "setting counts as proof only for GPT (gpt-6.3-astra)")):
+                    with self.subTest(role, model=model, proof=proof):
+                        fake = FakeGitHub()
+                        code, _, err = run(fake, *L(role, "dot", "gpt", model=model, proof=proof))
+                        self.assertEqual((code, fake.posted), (1, []))
+                        self.assertIn(told, err)
+                fake = with_lease(FakeGitHub(), role, "dot", "gpt")
+                code, _, err = run(fake, *R(role, "dot", "gpt", "pass", model=model))
+                self.assertEqual((code, fake.posted), (1, []))
+                self.assertIn("a final pass needs a top model", err)
 
     def test_a_final_lease_takes_no_other_word_as_proof(self):
         for proof in ("trust me", "yes", "own-ish", ""):
@@ -2972,15 +2986,16 @@ class SameModel(unittest.TestCase):
         for name, model in (("claude-opus-5-6", "claude-opus-5-6"), ("Claude Opus 5.6", "claude-opus-5-6"), ("opus-5.6", "claude-opus-5-6"),
                             ("opus-5-6", "claude-opus-5-6"), (" Opus ", "claude-opus-5-6"), ("claude-opus-5-6[1m]", "claude-opus-5-6"),
                             ("Fable 5.2", "claude-fable-5-2"), ("sonnet", "claude-sonnet-5-6"), ("GPT-6.3 Astra", "gpt-6.3-astra"),
-                            ("gpt-6-3-astra", "gpt-6.3-astra"), ("GPT-6", "gpt-6"), ("grok-bot", "grok-4.7"), ("Grok", "grok-4.7"),
+                            ("gpt-6-3-astra", "gpt-6.3-astra"), ("gpt-6.3", "gpt-6.3-astra"), ("GPT-6", "gpt-6"),
+                            ("gpt-6.2-sol", "gpt-6.2-sol"), ("GPT-6.2 Sol", "gpt-6.2-sol"), ("Sol", "gpt-6.2-sol"), ("gpt 6.2", "gpt-6.2-sol"), ("grok-bot", "grok-4.7"), ("Grok", "grok-4.7"),
                             ("grok-4.7-high-fast", "grok-4.7"), ("human", "human"),
                             ("moonshotai/kimi-k3.1-pro", "moonshotai/kimi-k3.1-pro"), ("moonshotai/kimi-k3.1-pro:free", "moonshotai/kimi-k3.1-pro")):
             self.assertEqual(pr.known_model(name), model, name)
-        for name in ("", None, "banana", "opus-9", "claude", "claude-opus-5-6 or so", "gpt-6, gpt-5", "x opus", "openrouter/auto",
+        for name in ("", None, "banana", "opus-9", "claude", "claude-opus-5-6 or so", "gpt-6, gpt-5", "gpt-6.2-astra", "gpt-6.3-sol", "sol, astra", "x opus", "openrouter/auto",
                      "anthropic/claude-opus-5-6", "moonshotai/", "moonshotai/kimi k3"):
             self.assertEqual(pr.known_model(name), "", name)
         # Only Claude's models may have Claude's name in front or its long context mark behind.
-        for name in ("claude-gpt-6", "claude gpt 6.3 astra", "claude-grok", "claude-grok-4.7", "claude-human", "gpt-6[1m]", "GPT-6.3 Astra [1m]",
+        for name in ("claude-gpt-6", "claude gpt 6.3 astra", "claude-sol", "sol[1m]", "claude-grok", "claude-grok-4.7", "claude-human", "gpt-6[1m]", "GPT-6.3 Astra [1m]",
                      "grok-4.7[1m]", "human[1m]", "moonshotai/kimi-k3.1-pro[1m]", "claude-claude-opus-5-6", "claude-opus-5-6[1m][1m]", "[1m]"):
             for providers in (pr.PROVIDERS,) + tuple((provider,) for provider in pr.PROVIDERS):
                 self.assertEqual(pr.known_model(name, providers), "", (name, providers))
@@ -3694,6 +3709,74 @@ class WhoBuiltIt(unittest.TestCase):
         short = [{"id": 1, "body": "Builder seat: duet", "author_association": "OWNER"}]
         self.assertEqual(self.builders(self.plain(claims={12: short})), (["duet"], ["claude"]))
         self.assertEqual(run(self.plain(claimed=("dot", "gpt"), claims={12: short}), *L("critic", "grok", "grok"))[0], 1)
+
+    SOL = "Builder seat: dot\nBuilder provider: gpt\nBuilder model: GPT-6.2 Sol"
+
+    def models(self, fake):
+        pr.api = fake
+        return set(pr.builder_info(pr.DEFAULT_REPO, 24, "t")[4])
+
+    def by_sol(self, claimed, risky="no"):
+        """A PR that Sol built on job #12, with this text as the claim there."""
+        return FakeGitHub(branch="work", body="Fixes #12\n%s\nRisky: %s" % (self.SOL, risky), issues={12: {"labels": []}},
+                          issue_comments={12: [{"id": 1, "body": claimed, "author_association": "OWNER"}]})
+
+    def test_a_claim_that_names_only_the_seat_keeps_the_model_that_really_built_it(self):
+        """The owner's setting names GPT's top model. It must never stand in for the model in the full builder lines."""
+        for claimed in ("Builder seat: dot", self.SOL):
+            for risky in ("no", "yes"):
+                fake = self.by_sol(claimed, risky)
+                self.assertEqual(self.models(fake), {"gpt-6.2-sol"}, claimed)
+                self.assertEqual(run(fake, *L("critic", "grok", "grok"))[0], 0)
+                self.assertEqual(run(fake, *L("critic", "dot", "gpt", proof="setting"))[0], 1)  # it built this
+        # A part in a section keeps its own model too, and the claim that says more than one model keeps them all.
+        section = self.section(part_pr(40, self.SOL), issues={30: self.DONE}, claims={30: claim("dot", "gpt")})
+        self.assertIn("gpt-6.2-sol", self.models(section))
+        both = self.SOL + "\n" + self.SOL.replace("GPT-6.2 Sol", "gpt-6.3-astra")
+        self.assertEqual(self.models(self.by_sol(both)), {"gpt-6.2-sol", "gpt-6.3-astra"})
+
+    def test_a_gpt_builder_without_a_model_line_is_refused_whatever_the_setting_says(self):
+        self.assertEqual(pr.SETTING_PROOF["gpt"], "gpt-6.3-astra")
+        for text in ("Builder seat: dot\nBuilder provider: gpt", "Builder seat: dot\nBuilder provider: gpt\nBuilder model:",
+                     "Builder seat: dot\nBuilder provider: gpt\nBuilder model: <model>"):
+            for where, fake in self.said(text):
+                for action in (L("critic", "grok", "grok"), L("critic", "dot-2", "gpt", proof="setting"), ("gate", "--pr", "24")):
+                    with self.subTest(where, text=text, action=action):
+                        code, _, err = run(fake, *action)
+                        self.assertEqual((code, fake.posted), (1, []))
+                        self.assertRegex(err, "in %s has no 'Builder model:' line|'Builder model:' in %s is not filled in" % (where, where))
+
+    def test_an_earlier_builder_never_hides_a_later_one_whose_model_is_unknown(self):
+        """A GPT run takes over from Claude or from an earlier GPT run, and can't show its model. That stops every check."""
+        unknown = "Builder seat: dot\nBuilder provider: gpt"
+        for earlier in (built_by("duet", "claude"), built_by("dot", "gpt")):
+            for where, in_body, in_claim in (("the PR body", "\n" + unknown, ""), ("a claim", "", unknown)):
+                notes = [{"id": n, "body": text, "author_association": "OWNER"} for n, text in enumerate((earlier, in_claim), 1) if text]
+                fake = FakeGitHub(branch="work", body="Fixes #12\n%s%s\nRisky: no" % (earlier, in_body),
+                                  issues={12: {"labels": []}}, issue_comments={12: notes})
+                for action in (L("critic", "grok", "grok"), L("critic", "dot-2", "gpt", proof="setting"), ("gate", "--pr", "24")):
+                    with self.subTest(where, earlier=earlier, action=action):
+                        code, _, err = run(fake, *action)
+                        self.assertEqual((code, fake.posted), (1, []))
+                        self.assertIn("has no 'Builder model:' line", err)
+
+    def test_the_model_that_built_it_never_checks_it_and_the_top_model_may(self):
+        for model, good in (("gpt-6.2-sol", False), ("sol", False), ("gpt-6.3-astra", True)):
+            with self.subTest(model):
+                fake = with_lease(self.by_sol(self.SOL), "compliance", "dot-2", "gpt")
+                code, _, err = run(fake, *R("compliance", "dot-2", "gpt", "pass", model=model))
+                self.assertEqual((code, len(fake.posted)), (0, 1) if good else (1, 0), err)
+                if not good:
+                    self.assertIn("Model gpt-6.2-sol built PR #24", err)
+
+    def test_a_risky_pr_that_sol_built_still_needs_another_company(self):
+        for others, code in (((("dot-2", "gpt"), ("dot-3", "gpt")), 1), ((("dot-2", "gpt"), ("claude-3", "claude")), 0)):
+            fake = self.by_sol(self.SOL, "yes")
+            fake.comments = self.passes(*others)
+            got, out, err = run(fake, "gate", "--pr", "24")
+            self.assertEqual(got, code, out + err)
+            if code:
+                self.assertIn("must be from a different company", out)
 
     def test_a_pr_names_each_of_its_builders_in_full_whatever_a_claim_says(self):
         """A claim on the part's job, or another PR, can name the same seat. That doesn't complete this PR's own text."""
