@@ -288,3 +288,158 @@ test("a renamed file cannot borrow another pair's fingerprint after a drop", (t)
   assert.match(result.log, /base 2, head 1/);
   assert.match(result.log, /New duplication/);
 });
+
+function threeCopies(t) {
+  const f = fixture(t);
+  f.write("app/c.ts", old);
+  const base = f.commit(2);
+  return { ...f, base };
+}
+
+test("removing the first of three copies leaves the other two at the lower count", (t) => {
+  const f = threeCopies(t);
+  f.commit(2, other);
+  assert.match(f.run(f.base).log, /set duplication to 1/);
+  f.commit(1, other);
+  const result = f.run(f.base);
+  assert.equal(result.status, 0, result.log);
+  assert.match(result.log, /base 2, head 1/);
+});
+
+test("editing one of three copies can expose a pair the scanner omitted", (t) => {
+  const f = threeCopies(t);
+  f.commit(2, old.replace("old1 = 1", "old1 = 99"));
+  const result = f.run(f.base);
+  assert.equal(result.status, 0, result.log);
+  assert.match(result.log, /base 2, head 2/);
+});
+
+for (const header of ["", "// moved\n"]) {
+  test(`moving the last of three copies ahead of the others ${header ? "with edits" : "unchanged"}`, (t) => {
+    const f = threeCopies(t);
+    execFileSync("git", ["mv", "app/c.ts", "app/0c.ts"], { cwd: f.cwd });
+    f.write("app/0c.ts", header + old);
+    f.commit(2);
+    const result = f.run(f.base);
+    assert.equal(result.status, 0, result.log);
+    assert.match(result.log, /base 2, head 2/);
+  });
+}
+
+test("a fourth occurrence cannot join a group of three", (t) => {
+  const f = threeCopies(t);
+  f.write("app/d.ts", old);
+  f.commit(3);
+  const result = f.run(f.base);
+  assert.equal(result.status, 1, result.log);
+  assert.match(result.log, /New duplication/);
+});
+
+test("a drop in a group of three cannot pay for a new pair elsewhere", (t) => {
+  const f = threeCopies(t);
+  f.write("app/d.ts", other);
+  f.write("app/e.ts", other);
+  f.commit(2, "");
+  const result = f.run(f.base);
+  assert.match(result.log, /base 2, head 2/);
+  assert.equal(result.status, 1, result.log);
+  assert.match(result.log, /New duplication.*d\.ts.*e\.ts/);
+});
+
+test("two surviving members cannot replace their old block with different code", (t) => {
+  const f = threeCopies(t);
+  f.write("app/c.ts", other);
+  f.commit(1, "", other);
+  const result = f.run(f.base);
+  assert.match(result.log, /base 2, head 1/);
+  assert.equal(result.status, 1, result.log);
+  assert.match(result.log, /New duplication.*b\.ts.*c\.ts/);
+});
+
+test("an omitted pair cannot reuse another group's fingerprint after a drop", (t) => {
+  const f = fixture(t);
+  f.write("app/c.ts", old);
+  f.write("app/d.ts", other);
+  f.write("app/e.ts", other);
+  const base = f.commit(3);
+  f.write("app/c.ts", other);
+  f.write("app/d.ts", "");
+  f.write("app/e.ts", "");
+  f.commit(1, "", other);
+  const result = f.run(base);
+  assert.match(result.log, /base 3, head 1/);
+  assert.equal(result.status, 1, result.log);
+  assert.match(result.log, /New duplication.*b\.ts.*c\.ts/);
+});
+
+test("an omitted pair cannot grow even when the third copy disappears", (t) => {
+  const f = threeCopies(t);
+  const longer = old + "\nconst extra = 20;";
+  f.write("app/c.ts", longer);
+  f.commit(1, "", longer);
+  const result = f.run(f.base);
+  assert.match(result.log, /base 2, head 1/);
+  assert.equal(result.status, 1, result.log);
+  assert.match(result.log, /New duplication.*b\.ts.*c\.ts/);
+});
+
+test("overlapping copies of different lengths can change partners after a split", (t) => {
+  const f = fixture(t);
+  const long = block("before") + "\n" + old + "\n" + other;
+  f.write("app/c.ts", long);
+  const base = f.commit(2, old, long);
+  f.commit(4, old, long.replace("old14 = 14", "old14 = 91"));
+  const result = f.run(base);
+  assert.equal(result.status, 0, result.log);
+  assert.match(result.log, /base 2, head 4/);
+});
+
+test("two ranges in the same file can outlive the third copy", (t) => {
+  const f = fixture(t);
+  const both = old + "\nreturn 1;\n" + other + "\nthrow 2;\n" + old;
+  const base = f.commit(2, old, both);
+  f.commit(1, "", both);
+  const result = f.run(base);
+  assert.equal(result.status, 0, result.log);
+  assert.match(result.log, /base 2, head 1/);
+});
+
+test("four copies can lose their first partner and still hold on the next run", (t) => {
+  const f = fixture(t);
+  f.write("app/c.ts", old);
+  f.write("app/d.ts", old);
+  const base = f.commit(3);
+  const reduced = f.commit(2, other);
+  const result = f.run(base);
+  assert.equal(result.status, 0, result.log);
+  assert.match(result.log, /base 3, head 2/);
+  assert.equal(f.run(reduced).status, 0);
+});
+
+test("a non-ancestor with identical code cannot replace the trusted base", (t) => {
+  const f = fixture(t);
+  const later = f.commit(1);
+  execFileSync("git", ["switch", "-q", "--detach", "HEAD^"], { cwd: f.cwd });
+  assert.equal(f.run(later).status, 1);
+});
+
+test("test and spec files are excluded even when they contain exact copies", (t) => {
+  const f = fixture(t);
+  f.write("app/example.test.tsx", old);
+  f.write("app/example.spec.ts", old);
+  f.commit(1);
+  const result = f.run();
+  assert.equal(result.status, 0, result.log);
+});
+
+test("a replacement file with a small shared portion is not a rename", (t) => {
+  const f = fixture(t);
+  f.write("app/card.ts", block("before") + "\n" + block("previous") + "\n" + old);
+  const base = f.commit(1, old, other);
+  execFileSync("git", ["mv", "app/card.ts", "app/new.ts"], { cwd: f.cwd });
+  f.write("app/new.ts", block("after") + "\n" + block("replacement") + "\n" + old);
+  f.commit(1, old, other);
+  const result = f.run(base);
+  assert.equal(result.status, 1, result.log);
+  assert.match(result.log, /New duplication.*a\.ts.*new\.ts/);
+});

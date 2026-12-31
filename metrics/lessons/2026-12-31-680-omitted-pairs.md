@@ -1,0 +1,1 @@
+- 2026-12-31 | what: removing a copy or changing file order flagged untouched copies | why: the scanner reports only selected pairs among three or more occurrences | root cause: the checker treated an omitted pair as proof that the two files never matched | role: builder | guarded: PR #680

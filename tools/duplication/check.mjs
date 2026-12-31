@@ -8,13 +8,14 @@ const baseline = "metrics/speed-baseline.json";
 const git = (...args) => execFileSync("git", args, { maxBuffer: 32 * 1024 * 1024 });
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 
-function sources(ref, cwd) {
+function sources(ref, cwd, paths) {
   // Materialize only blobs. No checkout filters, symlinks, local config or ignore files.
   const files = new Map();
   const tree = git("ls-tree", "-rz", ref, "--", "app", "server", "shared").toString();
   for (const entry of tree.split("\0")) {
     const tab = entry.indexOf("\t");
     const path = entry.slice(tab + 1);
+    if (paths && !paths.has(path)) continue;
     if (!/\.[cm]?[jt]sx?$/.test(path) || /\.(test|spec)\.[^.]+$/.test(path)) continue;
     const [mode, , id] = entry.slice(0, tab).split(" ");
     if (!mode.startsWith("100")) throw Error("Expected a regular source file");
@@ -27,10 +28,10 @@ function sources(ref, cwd) {
   return files;
 }
 
-function scan(ref, dir, base) {
+function scan(ref, dir, base, paths) {
   const cwd = join(dir, base ? "base" : "head");
   mkdirSync(cwd);
-  const files = sources(ref, cwd);
+  const files = sources(ref, cwd, paths);
   const groups = join(dir, "groups.json");
   // Invoke only the separately locked CLI. Never search PATH or the root workspace.
   const result = spawnSync(process.execPath, [
@@ -97,6 +98,40 @@ function checkCopies(before, after) {
   const renamed = new Map();
   for (let i = 0; i < moves.length - 1; i += 3) renamed.set(moves[i + 1], moves[i + 2]);
 
+  const destination = path => renamed.get(path) ?? path;
+  const originals = new Map();
+  for (const { sides } of before) {
+    for (const { path } of sides) originals.set(destination(path), path);
+  }
+
+  // With three or more occurrences jscpd reports only some pairs. A deletion,
+  // edit or rename can change its choice. Verify a disputed pair in isolation
+  // against the original blobs, with the same detector and thresholds.
+  const key = paths => JSON.stringify(paths.sort());
+  const pairs = Map.groupBy(after, m => key(m.sides.map(f => f.path)));
+  const previous = Map.groupBy(before, m => key(m.sides.map(f => destination(f.path))));
+  const added = [];
+  for (const [id, matches] of pairs) {
+    const unmatched = newCopies(previous.get(id) ?? [], matches, renamed, false);
+    if (!unmatched.length) continue;
+    const paths = new Set(matches[0].sides.map(f => originals.get(f.path)));
+    // Only known paths qualify, and only if another file could have hidden a pair.
+    if (!paths.has(undefined) && originals.size > paths.size) {
+      const prior = scan(base, mkdtempSync(join(dir, "pair-")), true, paths);
+      // Recheck the entire pair, including any direct matches. A fragment
+      // cannot spend the same tokens twice or borrow another pair's budget.
+      if (!newCopies(prior, matches, renamed, true).length) continue;
+    }
+    added.push(...unmatched);
+    if (added.length >= 10) break;
+  }
+  for (const pair of added.slice(0, 10)) {
+    console.error("New duplication", ...pair.map(f => JSON.stringify(f.path) + ":" + f.start));
+  }
+  if (added.length) throw Error("New duplication must be removed");
+}
+
+function newCopies(before, after, renamed, verifyRanges) {
   // An edit can split a single match. Charge each surviving fragment against its
   // own old pair, never against a total freed by removing an unrelated copy.
   const added = [];
@@ -108,17 +143,15 @@ function checkCopies(before, after) {
       // A similar file alone does not establish that the old range moved.
       // Check the range for edited moves as well as changed fingerprints.
       const editedMove = old.path !== current.path && old.id !== current.id;
-      return (!isNew && !editedMove) || retainedLines(old, current) * 2 > current.end - current.start + 1;
+      if (!verifyRanges && !isNew && !editedMove) return true;
+      return retainedLines(old, current) * 2 > current.end - current.start + 1;
     }
     const old = before.find(({ sides: [x, y], tokens: left }) => (isNew ? left >= tokens : left === tokens) &&
       ((survives(x, a) && survives(y, b)) || (survives(x, b) && survives(y, a))));
     if (old) old.tokens -= tokens;
     else added.push([a, b]);
   }
-  for (const pair of added.slice(0, 10)) {
-    console.error("New duplication", ...pair.map(f => JSON.stringify(f.path) + ":" + f.start));
-  }
-  if (added.length) throw Error("New duplication must be removed");
+  return added;
 }
 
 const base = process.argv[2];
