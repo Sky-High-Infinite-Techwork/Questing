@@ -3746,6 +3746,20 @@ class WhoBuiltIt(unittest.TestCase):
                         self.assertEqual((code, fake.posted), (1, []))
                         self.assertRegex(err, "in %s has no 'Builder model:' line|'Builder model:' in %s is not filled in" % (where, where))
 
+    def test_an_earlier_builder_never_hides_a_later_one_whose_model_is_unknown(self):
+        """A GPT run takes over from Claude or from an earlier GPT run, and can't show its model. That stops every check."""
+        unknown = "Builder seat: dot\nBuilder provider: gpt"
+        for earlier in (built_by("duet", "claude"), built_by("dot", "gpt")):
+            for where, in_body, in_claim in (("the PR body", "\n" + unknown, ""), ("a claim", "", unknown)):
+                notes = [{"id": n, "body": text, "author_association": "OWNER"} for n, text in enumerate((earlier, in_claim), 1) if text]
+                fake = FakeGitHub(branch="work", body="Fixes #12\n%s%s\nRisky: no" % (earlier, in_body),
+                                  issues={12: {"labels": []}}, issue_comments={12: notes})
+                for action in (L("critic", "grok", "grok"), L("critic", "dot-2", "gpt", proof="setting"), ("gate", "--pr", "24")):
+                    with self.subTest(where, earlier=earlier, action=action):
+                        code, _, err = run(fake, *action)
+                        self.assertEqual((code, fake.posted), (1, []))
+                        self.assertIn("has no 'Builder model:' line", err)
+
     def test_the_model_that_built_it_never_checks_it_and_the_top_model_may(self):
         for model, good in (("gpt-6.2-sol", False), ("sol", False), ("gpt-6.3-astra", True)):
             with self.subTest(model):
