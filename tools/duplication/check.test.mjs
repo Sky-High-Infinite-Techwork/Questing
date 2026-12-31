@@ -99,16 +99,15 @@ test("failed scanner, missing report and malformed report cannot pass", (t) => {
   const f = fixture(t);
   const script = join(f.cwd, "check.mjs");
   copyFileSync(join(import.meta.dirname, "check.mjs"), script);
+  assert.match(f.run(undefined, script).log, /jscpd failed/);
   mkdirSync(join(f.cwd, "node_modules/jscpd"), { recursive: true });
   for (const [status, report] of [[1, "{}"], [0, null], [0, "invalid"], [0, "{}"]]) {
-    f.write("node_modules/jscpd/index.js", `
-      exports.runJscpd = (_, { cwd }) => {
+    f.write("node_modules/jscpd/run-jscpd.js", `
         const fs = require("node:fs");
-        fs.mkdirSync(cwd + "/report");
+        fs.mkdirSync("report");
         const data = ${JSON.stringify(report)};
-        if (data) fs.writeFileSync(cwd + "/report/jscpd-report.json", data);
-        return { status: ${status} };
-      };`);
+        if (data) fs.writeFileSync("report/jscpd-report.json", data);
+        process.exitCode = ${status};`);
     assert.equal(f.run(undefined, script).status, 1);
   }
 });

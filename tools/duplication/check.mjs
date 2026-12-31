@@ -1,9 +1,8 @@
 // Compare committed product code with the trusted CI base, never a PR-supplied clone list.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import { runJscpd } from "jscpd";
 
 const baseline = "metrics/speed-baseline.json";
 const git = (...args) => execFileSync("git", args, { maxBuffer: 32 * 1024 * 1024 });
@@ -33,7 +32,9 @@ function scan(ref, dir, base) {
   mkdirSync(cwd);
   const files = sources(ref, cwd);
   const groups = join(dir, "groups.json");
-  const result = runJscpd([
+  // Invoke only the separately locked CLI. Never search PATH or the root workspace.
+  const result = spawnSync(process.execPath, [
+    join(import.meta.dirname, "node_modules/jscpd/run-jscpd.js"),
     "--min-lines", "10", "--min-tokens", "60", "--mode", "weak",
     // Cover every blob within the Git read limit instead of silently skipping large files.
     "--max-lines", "33554432", "--max-size", "33554432",
