@@ -126,3 +126,70 @@ test("inline suppression cannot hide an extra copy", (t) => {
   f.commit(1);
   assert.equal(f.run().status, 1);
 });
+
+test("an edit in both old copies and a shorter surviving copy still hold", (t) => {
+  const f = fixture(t);
+  const edited = old.replace("old9 = 9", "old9 = 90");
+  const shortened = old.split("\n").slice(3).join("\n");
+  f.commit(1, edited, edited);
+  assert.equal(f.run().status, 0);
+  f.commit(1, shortened);
+  assert.equal(f.run().status, 0);
+});
+
+test("a split needs the exact fragment count and cannot hide another copy", (t) => {
+  const f = fixture(t);
+  const long = old + "\n" + other;
+  const base = f.commit(1, long, long);
+  const edited = long.replace("old19 = 19", "old19 = 91");
+  f.commit(1, edited, long);
+  assert.match(f.run(base).log, /set duplication to 2/);
+  const split = f.commit(2, edited, long);
+  assert.equal(f.run(base).status, 0);
+  assert.equal(f.run(split).status, 0);
+  f.write("app/c.ts", other);
+  f.commit(3, edited, long);
+  assert.match(f.run(base).log, /New duplication/);
+});
+
+for (const [from, to] of [["ts", "tsx"], ["tsx", "ts"], ["js", "jsx"], ["jsx", "js"]]) {
+  test(`a new ${from} to ${to} pair fails even when an old pair disappears`, (t) => {
+    const f = fixture(t);
+    f.write("app/source." + from, other);
+    const base = f.commit(1);
+    f.write("app/copy." + to, other);
+    f.commit(1, old, "");
+    const result = f.run(base);
+    assert.equal(result.status, 1);
+    assert.match(result.log, /New duplication.*copy\..*source\./);
+  });
+}
+
+test("a different pair cannot reuse an old fingerprint", (t) => {
+  const f = fixture(t);
+  f.write("app/c.tsx", "// first\n" + old);
+  f.write("app/d.ts", "// second\n" + old);
+  f.commit(1, other, "");
+  assert.match(f.run().log, /New duplication/);
+});
+
+test("a shifted copy can be edited, but an extension adds duplicated code", (t) => {
+  const f = fixture(t);
+  const edited = old.replace("old9 = 9", "old9 = 90");
+  f.commit(1, "const first = true;\n" + edited, edited);
+  assert.equal(f.run().status, 0);
+  const longer = old + "\n" + other;
+  f.commit(1, longer, longer);
+  assert.match(f.run().log, /New duplication/);
+});
+
+test("moving a file preserves a pair, but reusing its bytes at new paths does not", (t) => {
+  const f = fixture(t);
+  f.write("app/c.tsx", old);
+  f.write("app/d.ts", old);
+  const base = f.commit(1, other, "");
+  assert.match(f.run().log, /New duplication/);
+  execFileSync("git", ["mv", "app/d.ts", "app/e.ts"], { cwd: f.cwd });
+  f.commit(1, other, "");
+  assert.equal(f.run(base).status, 0);
+});

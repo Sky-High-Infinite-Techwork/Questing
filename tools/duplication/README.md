@@ -1,6 +1,6 @@
 # Check for new copies
 
-From the repo root, with the latest main included in your commit, run
+Before opening a section PR, include the latest main and run these commands from the repo root.
 
 ```sh
 npm ci --prefix tools/duplication --ignore-scripts --no-audit --no-fund
@@ -12,10 +12,18 @@ The check reads commits, including the baseline in each commit. It ignores uncom
 Full checks use the pull request or merge group base and the checked-out merge result.
 Daily main checks verify the stored count against main itself.
 
-jscpd scans tracked JS and TS sources (including JSX and TSX) in app, server and shared,
-excluding test and spec files. A copy needs at least 10 lines and 60 tokens in weak mode
-(comments ignored). Temporary fingerprints count repeated copies and tolerate line shifts.
-The allowed number of new copies is zero, even if another copy disappears.
+jscpd scans tracked product sources in app, server and shared, excluding test and spec files.
+It compares TS with TSX and JS with JSX. Keeping these two families separate preserves
+TypeScript annotations. A match needs 10 lines and 60 tokens in weak mode (comments ignored).
 
-If the total drops, set `duplication` in `metrics/speed-baseline.json` to the printed count
-and commit that change in the same PR. Loosening the rule requires Skyy's written approval.
+The allowed number of new copies is zero. Deleting one copy cannot pay for a different one.
+An unchanged fingerprint must still belong to the same file pair (exact renames are fine).
+For an edited match, more than half the lines on **each** side must come from that old
+region, ignoring whitespace. A large rewrite may therefore need to be deduplicated.
+Surviving fragments together cannot exceed the original match's token count.
+
+The stored number counts scanner matches. Editing just one side can split one old match
+into two shorter ones. If the check asks you to set `duplication` in
+`metrics/speed-baseline.json`, commit the printed count in the same PR, including on a drop.
+Changing the number cannot authorize new code duplication. Loosening the rule requires
+Skyy's written approval.

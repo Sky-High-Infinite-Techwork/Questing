@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a copy between TS and TSX passed | why: the scanner compared each format separately | root cause: tests covered files of one format only | role: builder
