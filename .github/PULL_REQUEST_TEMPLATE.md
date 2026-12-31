@@ -19,4 +19,4 @@ Give the rollback steps. For high risk, use a feature flag or small reversible s
 - What evidence supports the choice?
 - What is the current status?
 
-Include the impact and rollback steps above as part of the decision. Reviewers, check that the reason matches the code.
+Include the impact and rollback steps above as part of the decision. During the existing other-company review, check that the reason matches the code.

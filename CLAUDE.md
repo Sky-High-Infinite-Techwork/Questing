@@ -6,7 +6,7 @@ Every build follows [COMPANY-GOAL.md](COMPANY-GOAL.md). Before you build or revi
 
 ## Reuse shared code first
 
-Follow [QUALITY.md](QUALITY.md). Check these locations before writing new code.
+Follow [QUALITY.md](QUALITY.md). Before starting a slice, skim lessons for your area in Questing-Ops `LESSONS.md` if available. Check these locations before writing new code.
 
 - Use the existing data path through `app/actions/send.ts`, `app/data/`, `app/store/database.ts`, `app/outbox/` and `server/src/actions/`.
 - Check `shared/` for limits and lists, including `posting-limits.ts`, `choices.ts`, `fields.ts` and `job-types.ts`. Define each new shared number or list once there and import it into screens.
@@ -19,6 +19,10 @@ Answer these questions where they apply.
 3. What could this change break?
 4. What happens if it fails, and how will we know?
 5. How will I test it the way a real user would?
+
+If these questions reveal a clearly better approach, record a **trial** lesson in Questing-Ops `LESSONS.md` as part of the same PR's work. Explain what you found, why it improves things, why the old approach existed and what the change might cost later.
+
+Use an existing step whenever it can cover a new check. Avoid extra review rounds. The other-company reviewer checks the decision against the code during the usual review.
 
 ## The build flow
 
