@@ -132,6 +132,7 @@ await onboardingTest("loading the account shows how far they have come", async (
     findsWork: false,
     postsQuests: false,
     isIdVerified: false,
+    standing: "fine",
   };
   assert.deepEqual(await world.send("loadMyAccount", {}), { ok: true, data: start });
   await world.send("finishOnboarding", answers);

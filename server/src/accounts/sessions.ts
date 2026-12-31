@@ -15,6 +15,7 @@ export async function startSession(
   tx: Prisma.TransactionClient,
   accountId: string,
   now: Date,
+  phoneModel?: string,
 ): Promise<{ accountId: string; sessionToken: string; endKey: string }> {
   const sessionToken = makeSecret();
   const endKey = makeSecret();
@@ -23,11 +24,25 @@ export async function startSession(
       accountId,
       tokenHash: hashSecret(sessionToken),
       endKeyHash: hashSecret(endKey),
+      phoneModel: tidyModel(phoneModel),
       createdAt: now,
       lastUsedAt: now,
     },
   });
   return { accountId, sessionToken, endKey };
+}
+
+/**
+ * The phone sends its own model, so it can hold anything. Hidden characters go: the database refuses
+ * one of them, which would stop the sign-in, and others change how the text around them reads.
+ */
+function tidyModel(phoneModel = ""): string | null {
+  return phoneModel.replace(/\p{C}/gu, "").trim() || null;
+}
+
+/** The last uses that still count as signed in. */
+export function stillSignedIn(now: Date): { gt: Date } {
+  return { gt: new Date(now.getTime() - longestUnused) };
 }
 
 /** A session ends when it is signed out, goes unused for 90 days, or its account is deleted. */
@@ -37,8 +52,13 @@ export function createFindPerson(db: PrismaClient, clock: () => Date): FindPerso
     const session = await db.session.findFirst({
       where: {
         tokenHash: hashSecret(sessionToken),
-        lastUsedAt: { gt: new Date(now.getTime() - longestUnused) },
+        lastUsedAt: stillSignedIn(now),
         account: { deletedAt: null },
+      },
+      include: {
+        account: {
+          select: { standings: { where: { endedAt: null, closedAt: { not: null } }, take: 1 } },
+        },
       },
     });
     if (!session) return null;
@@ -47,15 +67,20 @@ export function createFindPerson(db: PrismaClient, clock: () => Date): FindPerso
       // The phone may sign out at this same moment, so the row can be gone.
       await db.session.updateMany({ where: { id: session.id }, data: { lastUsedAt: now } });
     }
-    return { accountId: session.accountId, sessionId: session.id };
+    return {
+      accountId: session.accountId,
+      sessionId: session.id,
+      ...(session.account.standings.length > 0 && { isClosed: true }),
+    };
   };
 }
 
-function makeSecret(): string {
+/** Too long to guess. Only its hash is ever stored. */
+export function makeSecret(): string {
   return randomBytes(32).toString("base64url");
 }
 
-/** For tokens and end keys only. They are long and random, so a fast hash is safe here. */
+/** For what makeSecret makes, and nothing a person picks. Those are long and random, so a fast hash is safe here. */
 export function hashSecret(secret: string): string {
   return createHash("sha256").update(secret).digest("base64");
 }

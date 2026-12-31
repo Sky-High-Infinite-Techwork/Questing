@@ -118,6 +118,9 @@ export function appConfig(env: Env): ExpoConfig {
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
+        // Expo adds these automatically. Contact selection never reads or writes the address book.
+        "android.permission.READ_CONTACTS",
+        "android.permission.WRITE_CONTACTS",
         // The sign-in is kept without asking for a face or a finger.
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT",
@@ -147,6 +150,9 @@ export function appConfig(env: Env): ExpoConfig {
           },
         },
       ],
+      // The iPhone's own picker hands over one person and never asks this. Apple refuses an app that holds
+      // contact code without the words (ITMS-90683).
+      ["expo-contacts", { contactsPermission: "Questing gets only the person you pick." }],
       ["expo-secure-store", { faceIDPermission: false }],
       // Everything the app saves is encrypted. Without this the app refuses to save at all.
       ["expo-sqlite", { useSQLCipher: true }],

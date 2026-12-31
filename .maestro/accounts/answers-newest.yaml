@@ -7,3 +7,5 @@ appId: ${APP_ID}
     visible: "Sam in Thayne"
     timeout: 90000
 - assertNotVisible: ".*No signal. We.ll try again when you.re back online.*"
+# To the back, so the next file is like someone coming back to it.
+- pressKey: Home
