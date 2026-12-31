@@ -14,7 +14,7 @@ import { z } from "zod";
 import { keep, readKept } from "../../../store/kept";
 import type { Store } from "../../../store/people-store";
 import { LONGEST_TOOL, MOST_TOOLS, newOptions, type Options } from "../options/options";
-import { headStarts, postingFeatures } from "./reach";
+import { headStarts, maxRegulars, postingFeatures, postingPeople, responseHours } from "./reach";
 import { jobDays } from "./job-days";
 
 const options: z.ZodType<Options> = z.object({
@@ -38,6 +38,8 @@ const minute = z
   .multipleOf(jobHours.leastMinutes);
 // Older drafts omitted both fields. Never turn an unsupported audience into
 // a public post or quietly lose a repeat when reopening a draft.
+const person = id.refine((value) => postingPeople().some((worker) => worker.id === value));
+
 const supportedChoices = z.object({
   audience: z
     .discriminatedUnion("kind", [
@@ -45,10 +47,23 @@ const supportedChoices = z.object({
       z.strictObject({
         kind: z.literal("favorites_first"),
         headStartHours: z.literal(headStarts),
-        workerId: z.null(),
+        workerId: person.nullable(),
+      }),
+      z.strictObject({
+        kind: z.literal("regulars"),
+        workerIds: z
+          .array(person)
+          .min(1)
+          .max(maxRegulars)
+          .refine((ids) => new Set(ids.map((value) => value.toLowerCase())).size === ids.length),
+        responseHours: z.literal(responseHours),
       }),
     ])
-    .refine((value) => value.kind === "everyone" || postingFeatures().favorites)
+    .refine(
+      (value) =>
+        value.kind === "everyone" ||
+        (value.kind === "regulars" ? postingFeatures().regulars : postingFeatures().favorites),
+    )
     .default({ kind: "everyone" }),
   repeats: repeatRule
     .nullable()
@@ -56,8 +71,14 @@ const supportedChoices = z.object({
     .default(null),
 });
 
+function validRepeat({ audience, repeats }: z.infer<typeof supportedChoices>) {
+  return audience.kind !== "regulars" || repeats !== null;
+}
+
+const checkedChoices = supportedChoices.refine(validRepeat);
+
 export function hasSupportedChoices(draft: Draft) {
-  return supportedChoices.safeParse(draft).success;
+  return checkedChoices.safeParse(draft).success;
 }
 
 const schema = z
@@ -81,6 +102,7 @@ const schema = z
     options,
     extraWorkId: id.nullable(),
   })
+  .refine(validRepeat)
   .refine(({ start, end }) => end - start >= jobHours.leastMinutes);
 
 export type Draft = z.infer<typeof schema>;
@@ -117,7 +139,7 @@ export function newPostDraft(store: Store) {
       if (raw === null) return null;
       // An unsupported draft must reach the load error. Treating it as absent
       // would let an incoming post replace it without asking.
-      supportedChoices.parse(raw);
+      checkedChoices.parse(raw);
       return schema.safeParse(raw).data ?? null;
     },
     async save(value: Draft) {

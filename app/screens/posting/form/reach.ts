@@ -15,7 +15,8 @@ export const repeatLabels = {
 export const audienceLabels = {
   everyone: "Everyone nearby",
   favorites_first: "Favorites first",
-} satisfies Partial<Record<Audience, string>>;
+  regulars: "Make them your regular",
+} satisfies Record<Audience, string>;
 
 export const headStarts = [1, 24, 72, 168] as const;
 export const headStartLabels = {
@@ -24,3 +25,12 @@ export const headStartLabels = {
   72: "3 days",
   168: "1 week",
 } satisfies Record<(typeof headStarts)[number], string>;
+
+// No worker directory is connected. Only tests provide synthetic choices.
+export function postingPeople(): readonly { id: string; name: string }[] {
+  return [];
+}
+
+export const responseHours = [12, 24, 48] as const;
+export const responseLabels = { 12: "12 hours", 24: "1 day", 48: "2 days" };
+export const maxRegulars = 20;

@@ -898,3 +898,136 @@ test.each([favorite, { ...favorite, workerId: null, headStartHours: 2 }])(
     expect(await slot.load()).toEqual(old);
   },
 );
+
+const samples = [
+  { id: favorite.workerId, name: "Alex" },
+  { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "Bo" },
+  { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", name: "Cam" },
+] as const;
+
+function enableSamples() {
+  jest.spyOn(reach, "postingFeatures").mockReturnValue({ favorites: true, regulars: true });
+  return jest.spyOn(reach, "postingPeople").mockReturnValue(samples);
+}
+
+test("one favorite keeps the head start offline and missing choices block reopening", async () => {
+  const list = enableSamples();
+  const store = await withJob("one-favorite");
+  const slot = newPostDraft(store);
+  await tap("More options");
+  await tap("Favorites first");
+  await tap("1 week");
+  await tap("Alex");
+  await screen.unmount();
+  list.mockReturnValue([]);
+  await render(form(store));
+  await screen.findByText("Try again");
+  await screen.unmount();
+  list.mockReturnValue(samples);
+  await enter(store);
+  await tap("More options");
+  expect(screen.getByRole("button", { name: "Alex", selected: true })).toBeVisible();
+  expect((await slot.load())?.audience).toEqual({ ...favorite, headStartHours: 168 });
+  await tap("All favorites");
+  expect((await slot.load())?.audience).toEqual({
+    ...favorite,
+    workerId: null,
+    headStartHours: 168,
+  });
+});
+
+test("weekly regulars keep their order until a one-time audience is confirmed offline", async () => {
+  enableSamples();
+  const store = await withJob("ordered");
+  const slot = newPostDraft(store);
+  await tap("More options");
+  await tap("Make them your regular");
+  expect(screen.queryByText("Save regulars")).toBeNull();
+  await tap("Cam");
+  await tap("Alex");
+  await tap("Bo");
+  await tap("Save regulars");
+  await tap("12 hours");
+  const expected = {
+    audience: {
+      kind: "regulars",
+      workerIds: [samples[2].id, favorite.workerId, samples[1].id],
+      responseHours: 12,
+    },
+    repeats: "weekly",
+  };
+  expect(await slot.load()).toMatchObject(expected);
+  await tap("Make them your regular");
+  await tap("Cam · Primary");
+  await tap("Cam");
+  await tap("Cancel");
+  await tap("One time");
+  await tap("Cancel");
+  await screen.unmount();
+  await enter(store);
+  expect(await slot.load()).toMatchObject(expected);
+  await tap("More options");
+  expect(screen.getByText("Cam → Alex → Bo")).toBeVisible();
+  await preview();
+  expect(screen.queryByText(/Alex|Cam|Bo\b/)).toBeNull();
+  await tap("Back");
+  await tap("Back");
+  await tap("More options");
+  await tap("One time");
+  expect(await slot.load()).toMatchObject(expected);
+  await tap("Switch to Favorites first");
+  await screen.unmount();
+  await enter(store);
+  expect(await slot.load()).toMatchObject({
+    audience: { ...favorite, workerId: null },
+    repeats: null,
+  });
+  expect(screen.getByText("Workers apply · One time · Favorites first")).toBeVisible();
+});
+
+test("duplicate regulars and missing repeats cannot replace an unfinished draft", async () => {
+  enableSamples();
+  const store = await open("bad-order");
+  const slot = newPostDraft(store);
+  const old = { ...newDraft(new Date()), title: "Garden" };
+  await slot.save(old);
+  const workerId = samples[1].id;
+  for (const workerIds of [[workerId, workerId], [workerId, workerId.toUpperCase()], [workerId]]) {
+    const invalid = offer(store);
+    Object.assign(invalid.draft, {
+      audience: { kind: "regulars", workerIds, responseHours: 24 },
+      repeats: workerIds.length === 1 ? null : "weekly",
+    });
+    await render(form(store, false, undefined, undefined, invalid));
+    await screen.findByText(question);
+    await tap("Start this one");
+    expect(screen.getByText(words.actionFailed)).toBeVisible();
+    expect(await slot.load()).toEqual(old);
+    await screen.unmount();
+  }
+});
+
+test("without favorites One time keeps regulars private even after closing the sheet", async () => {
+  const list = enableSamples();
+  jest.mocked(reach.postingFeatures).mockReturnValue({ favorites: false, regulars: true });
+  const store = await withJob("just-regulars");
+  await tap("More options");
+  await tap("Every month");
+  await tap("Make them your regular");
+  await tap("Bo");
+  await tap("Save regulars");
+  await tap("One time");
+  expect(screen.queryByText("Switch to Favorites first")).toBeNull();
+  await fireEvent.press(screen.getByTestId("outside the sheet"));
+  await screen.unmount();
+  list.mockReturnValue([]);
+  await render(form(store));
+  await screen.findByText("Try again");
+  await screen.unmount();
+  list.mockReturnValue(samples);
+  await enter(store);
+  expect(await newPostDraft(store).load()).toMatchObject({
+    repeats: "monthly",
+    audience: { kind: "regulars", workerIds: [samples[1].id], responseHours: 24 },
+  });
+});

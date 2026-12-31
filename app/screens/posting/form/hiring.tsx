@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { Text } from "../../../theme/text";
+import { Sheet } from "../../../ui/sheet";
 import { SwitchRow } from "../options/rows";
 import type { Draft } from "./draft";
 import { choice } from "./job-fields";
@@ -13,6 +14,10 @@ import {
   headStartLabels,
   headStarts,
   postingFeatures,
+  postingPeople,
+  maxRegulars,
+  responseHours,
+  responseLabels,
   repeatLabels,
 } from "./reach";
 
@@ -26,7 +31,7 @@ export function Hiring({
   onChange: (patch: Partial<Draft>) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const { favorites, regulars } = postingFeatures();
+
   const { audience, repeats } = draft;
   const first = draft.hiringMode === "first_come";
   const mode = first ? "First come, first served" : "Workers apply";
@@ -88,47 +93,164 @@ export function Hiring({
               )}
             </>
           )}
-          {regulars && (
+          <Reach draft={draft} onChange={onChange} />
+        </>
+      )}
+    </>
+  );
+}
+
+function Reach({ draft, onChange }: { draft: Draft; onChange: (patch: Partial<Draft>) => void }) {
+  const { favorites, regulars } = postingFeatures();
+  const { audience, repeats } = draft;
+  const people = postingPeople();
+  const [confirmOnce, setConfirmOnce] = useState(false);
+  const [order, setOrder] = useState<string[] | null>(null);
+  const group = { kind: "favorites_first", workerId: null, headStartHours: 24 } as const;
+
+  if (confirmOnce)
+    return (
+      <Sheet
+        isOpen
+        title="One time"
+        onClose={() => {
+          setConfirmOnce(false);
+        }}
+      >
+        <Text>
+          {favorites
+            ? "Switch to Favorites first for this one-time job? After 1 day, everyone nearby can see it."
+            : "Choose who gets it before changing to One time."}
+        </Text>
+        <View style={row}>
+          {favorites &&
+            choice("Switch to Favorites first", false, () => {
+              onChange({ audience: group, repeats: null });
+              setConfirmOnce(false);
+            })}
+          {choice("Cancel", false, () => {
+            setConfirmOnce(false);
+          })}
+        </View>
+      </Sheet>
+    );
+
+  if (order)
+    return (
+      <Sheet
+        isOpen
+        title="Make them your regular"
+        onClose={() => {
+          setOrder(null);
+        }}
+      >
+        <Text weight="bold">Tap in order, primary first, then backups.</Text>
+        <View style={row}>
+          {people.map((worker) => {
+            const index = order.indexOf(worker.id);
+            const role = index === 0 ? " · Primary" : index > 0 ? " · Backup " + String(index) : "";
+            if (index < 0 && order.length >= maxRegulars) return null;
+            return choice(worker.name + role, index >= 0, () => {
+              setOrder(
+                index < 0 ? [...order, worker.id] : order.filter((value) => value !== worker.id),
+              );
+            });
+          })}
+        </View>
+        <View style={row}>
+          {order.length > 0 &&
+            choice("Save regulars", false, () => {
+              onChange({
+                audience: {
+                  kind: "regulars",
+                  workerIds: order,
+                  responseHours: audience.kind === "regulars" ? audience.responseHours : 24,
+                },
+                repeats: repeats ?? "weekly",
+              });
+              setOrder(null);
+            })}
+          {choice("Cancel", false, () => {
+            setOrder(null);
+          })}
+        </View>
+      </Sheet>
+    );
+
+  return (
+    <>
+      {regulars && (
+        <>
+          <Text weight="bold">Repeats</Text>
+          <View style={row}>
+            {choice("One time", repeats === null, () => {
+              if (audience.kind === "regulars") setConfirmOnce(true);
+              else onChange({ repeats: null });
+            })}
+            {repeatRule.options.map((rule) =>
+              choice(repeatLabels[rule], repeats === rule, () => {
+                onChange({ repeats: rule });
+              }),
+            )}
+          </View>
+        </>
+      )}
+      {(favorites || (regulars && people.length > 0)) && (
+        <>
+          <Text weight="bold">Who gets it</Text>
+          <View style={row}>
+            {choice(audienceLabels.everyone, audience.kind === "everyone", () => {
+              onChange({ audience: { kind: "everyone" } });
+            })}
+            {favorites &&
+              choice(audienceLabels.favorites_first, audience.kind === "favorites_first", () => {
+                if (audience.kind !== "favorites_first") onChange({ audience: group });
+              })}
+            {regulars &&
+              people.length > 0 &&
+              choice(audienceLabels.regulars, audience.kind === "regulars", () => {
+                setOrder(audience.kind === "regulars" ? audience.workerIds : []);
+              })}
+          </View>
+          {audience.kind === "regulars" && (
             <>
-              <Text weight="bold">Repeats</Text>
+              <Text>
+                {audience.workerIds
+                  .map((value) => people.find((worker) => worker.id === value)?.name)
+                  .join(" → ")}
+              </Text>
+              <Text weight="bold">Time to answer</Text>
               <View style={row}>
-                {choice("One time", repeats === null, () => {
-                  onChange({ repeats: null });
-                })}
-                {repeatRule.options.map((rule) =>
-                  choice(repeatLabels[rule], repeats === rule, () => {
-                    onChange({ repeats: rule });
+                {responseHours.map((hours) =>
+                  choice(responseLabels[hours], audience.responseHours === hours, () => {
+                    onChange({ audience: { ...audience, responseHours: hours } });
                   }),
                 )}
               </View>
             </>
           )}
-          {favorites && (
+          {audience.kind === "favorites_first" && (
             <>
-              <Text weight="bold">Who gets it</Text>
-              <View style={row}>
-                {choice(audienceLabels.everyone, audience.kind === "everyone", () => {
-                  onChange({ audience: { kind: "everyone" } });
-                })}
-                {choice(audienceLabels.favorites_first, audience.kind === "favorites_first", () => {
-                  if (audience.kind === "everyone")
-                    onChange({
-                      audience: { kind: "favorites_first", workerId: null, headStartHours: 24 },
-                    });
-                })}
-              </View>
-              {audience.kind === "favorites_first" && (
-                <>
-                  <Text weight="bold">Head start</Text>
-                  <View style={row}>
-                    {headStarts.map((hours) =>
-                      choice(headStartLabels[hours], audience.headStartHours === hours, () => {
-                        onChange({ audience: { ...audience, headStartHours: hours } });
-                      }),
-                    )}
-                  </View>
-                </>
+              {people.length > 0 && (
+                <View style={row}>
+                  {choice("All favorites", audience.workerId === null, () => {
+                    onChange({ audience: { ...audience, workerId: null } });
+                  })}
+                  {people.map((worker) =>
+                    choice(worker.name, audience.workerId === worker.id, () => {
+                      onChange({ audience: { ...audience, workerId: worker.id } });
+                    }),
+                  )}
+                </View>
               )}
+              <Text weight="bold">Head start</Text>
+              <View style={row}>
+                {headStarts.map((hours) =>
+                  choice(headStartLabels[hours], audience.headStartHours === hours, () => {
+                    onChange({ audience: { ...audience, headStartHours: hours } });
+                  }),
+                )}
+              </View>
             </>
           )}
         </>
