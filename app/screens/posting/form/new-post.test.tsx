@@ -1018,7 +1018,7 @@ test("without favorites One time keeps regulars private even after closing the s
   await tap("Save regulars");
   await tap("One time");
   expect(screen.queryByText("Switch to Favorites first")).toBeNull();
-  await fireEvent.press(screen.getByTestId("outside the sheet"));
+  await tap("Close");
   await screen.unmount();
   list.mockReturnValue([]);
   await render(form(store));
