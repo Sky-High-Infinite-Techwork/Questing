@@ -5,6 +5,7 @@ import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { optionsToSend } from "../options/options";
 import type { Draft } from "./draft";
+import { repeatLabels } from "./reach";
 import { dateLabel, timeLabel } from "./when-place";
 
 type Answers = Omit<Draft, "place" | "jobType">;
@@ -20,6 +21,7 @@ function labels(draft: Answers, jobType: JobType, business: boolean) {
   const { proof, materials } = choices;
   const first = hiringMode === "first_come";
   return [
+    draft.repeats && repeatLabels[draft.repeats],
     proof.photos && "Before + after photos",
     proof.video && "Video walkthrough",
     proof.note && "Written note",

@@ -12,6 +12,7 @@ import { words } from "../../../ui/words";
 import { type A17Standing, NewPost } from "./new-post";
 import { places } from "./job-fields";
 import { Preview } from "./preview";
+import * as reach from "./reach";
 import { findPlace } from "./place-lookup";
 
 jest.mock("../../../flags/use-feature", () => ({ useFeature: () => false }));
@@ -817,3 +818,83 @@ test("offline prefill keeps Back edits and previews only the active paid or Help
   await enter(store);
   await checkHelp();
 });
+
+test("group favorites and repeat choices survive offline reopening without exposing the head start", async () => {
+  const gates = jest
+    .spyOn(reach, "postingFeatures")
+    .mockReturnValue({ favorites: true, regulars: true });
+  const store = await withJob("group-repeat");
+  const slot = newPostDraft(store);
+  await tap("More options");
+  await tap("Favorites first");
+  expect(screen.getByRole("button", { name: "1 day", selected: true })).toBeVisible();
+  for (const [label, hours] of [
+    ["1 hour", 1],
+    ["1 week", 168],
+    ["3 days", 72],
+  ] as const) {
+    await tap(label);
+    expect((await slot.load())?.audience).toEqual({
+      kind: "favorites_first",
+      workerId: null,
+      headStartHours: hours,
+    });
+  }
+  await tap("Favorites first");
+  await tap("Every week");
+  expect((await slot.load())?.repeats).toBe("weekly");
+  await tap("Every month");
+  expect((await slot.load())?.repeats).toBe("monthly");
+  await tap("Every 2 weeks");
+  await screen.unmount();
+  gates.mockReturnValue({ favorites: false, regulars: true });
+  await render(form(store));
+  await screen.findByText("Try again");
+  await screen.unmount();
+  gates.mockReturnValue({ favorites: true, regulars: true });
+  await enter(store);
+  expect(screen.getByText("Workers apply · Every 2 weeks · Favorites first")).toBeVisible();
+  await tap("More options");
+  expect(screen.getByRole("button", { name: "3 days", selected: true })).toBeVisible();
+  await preview();
+  expect(screen.getByText("Every 2 weeks")).toBeVisible();
+  expect(screen.queryByText(/Favorites first|Head start|3 days/)).toBeNull();
+  await tap("Back");
+  await tap("Back");
+  await tap("More options");
+  await tap("One time");
+  await tap("Everyone nearby");
+  expect(screen.queryByText("Head start")).toBeNull();
+  gates.mockRestore();
+  expect(await slot.load()).toMatchObject({ audience: { kind: "everyone" }, repeats: null });
+});
+
+test.each([true, false])(
+  "independent group and repeat gates (favorites: %s)",
+  async (favorites) => {
+    jest.spyOn(reach, "postingFeatures").mockReturnValue({ favorites, regulars: !favorites });
+    await withJob("single-gate");
+    await tap("More options");
+    expect(Boolean(screen.queryByText("Who gets it"))).toBe(favorites);
+    expect(Boolean(screen.queryByText("Repeats"))).toBe(!favorites);
+    expect(screen.queryByText("Make them your regular")).toBeNull();
+  },
+);
+
+test.each([favorite, { ...favorite, workerId: null, headStartHours: 2 }])(
+  "group favorites still reject an unsupported prefill %j",
+  async (audience) => {
+    jest.spyOn(reach, "postingFeatures").mockReturnValue({ favorites: true, regulars: true });
+    const store = await open("unsupported-group");
+    const old = { ...newDraft(new Date()), title: "Garden" };
+    const slot = newPostDraft(store);
+    await slot.save(old);
+    const incoming = offer(store);
+    Object.assign(incoming.draft, { audience });
+    await render(form(store, false, undefined, undefined, incoming));
+    await screen.findByText(question);
+    await tap("Start this one");
+    expect(screen.getByText(words.actionFailed)).toBeVisible();
+    expect(await slot.load()).toEqual(old);
+  },
+);
