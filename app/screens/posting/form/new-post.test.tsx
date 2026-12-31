@@ -311,7 +311,7 @@ test("prefill requires current standing and belongs to just one account", async 
 
 test("a late draft load cannot replace a prefilled quest or its edits", async () => {
   const store = await open("prefill-late");
-  const { promise, resolve } = Promise.withResolvers<void>();
+  const { promise, resolve } = Promise.withResolvers<undefined>();
   jest.spyOn(store, "read").mockImplementationOnce(async () => {
     await promise;
     return [{ value: JSON.stringify({ ...newDraft(new Date()), title: "Late draft" }) }];
@@ -321,7 +321,7 @@ test("a late draft load cannot replace a prefilled quest or its edits", async ()
   await screen.findByDisplayValue("Existing quest");
   await typeIn("Details", "Keep this edit");
   await act(async () => {
-    resolve();
+    resolve(undefined);
     await promise;
   });
   expect(screen.getByDisplayValue("Keep this edit")).toBeVisible();
