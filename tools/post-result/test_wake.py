@@ -1,5 +1,6 @@
 """Offline tests for wake.py. Run: python3 tools/post-result/test_wake.py"""
 import argparse
+import copy
 import contextlib
 import http.client
 import io
@@ -16,6 +17,7 @@ from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wake  # noqa: E402
+from test_post_result import whole_job  # noqa: E402
 
 HEAD = "a" * 40
 
@@ -69,7 +71,8 @@ class Board:
         self.parts = parts or []
         self.claims = [comment("[claim]\n" + claim)] if claim else []
         self.comments, self.checks, self.paused, self.changes = list(comments), checks, paused, []
-        self.pull = {"head": {"sha": HEAD, "ref": branch or ("section/x" if parts else "work")}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft, "changed_files": 0,
+        self.pull = {"number": 28, "title": "A change", "merged_at": None,
+                     "head": {"sha": HEAD, "ref": branch or ("section/x" if parts else "work")}, "base": {"ref": base}, "state": state, "merged": False, "draft": draft, "changed_files": 0,
                      "body": body + ("\nRisky: yes" if risky else "") + "\n\nFixes #5",
                      "labels": [{"name": n} for n in labels]}
 
@@ -88,7 +91,7 @@ class Board:
         if "/issues/5/comments" in path:
             return self.claims
         if path.endswith("/issues/5"):
-            return {"number": 5, "body": "", "labels": []}
+            return whole_job(5)
         if "/pulls?state=closed&base=%s&" % self.pull["head"]["ref"].replace("/", "%2F") in path:
             return self.parts
         if "/pulls?state=closed&base=" in path:
@@ -142,7 +145,81 @@ def send(board, to="dot", sender="duet", **more):
     return run(board, "send", *args)
 
 
+class LastRead(Live):
+    """A board where something changes right before one read of the pull request, or of the pause switch."""
+
+    def __init__(self, change, nth, read="/pulls/28", **more):
+        super().__init__(paused=[], **more)
+        self.change, self.nth, self.read, self.reads = change, nth, read, 0
+
+    def __call__(self, method, path, token, body=None):
+        if method == "GET" and self.read in path and "/files" not in path:
+            self.reads += 1
+            if self.reads == self.nth:
+                self.change(self)
+        return copy.deepcopy(super().__call__(method, path, token, body))
+
+
 class SendTests(unittest.TestCase):
+    def test_a_change_at_any_read_of_the_pull_request_stops_every_write(self):
+        """The last read decides. It must check all that the first one did, on the same answer that the writes rely on."""
+        def set_to(key, value):
+            return lambda board: board.pull.update({key: value})
+
+        changes = {
+            "draft": set_to("draft", True), "draft missing": lambda board: board.pull.pop("draft"),
+            "base": set_to("base", {"ref": "section/x"}), "base odd": set_to("base", {}),
+            "closed": set_to("state", "closed"), "merged": set_to("merged", True), "another": set_to("number", 29),
+            "pushed": set_to("head", {"sha": "d" * 40, "ref": "work"}), "branch": set_to("head", {"sha": HEAD, "ref": "section/x"}),
+            "paused": lambda board: board.paused.append(3),
+            "text": lambda board: board.pull.update(body=board.pull["body"] + "\nRisky: yes"),
+            "title": set_to("title", "Another change"),
+            "risky label": lambda board: board.pull["labels"].append({"name": "risky"}),
+            "labels odd": set_to("labels", None)}
+        half = Live(**DOT_BUILT)
+        half.fail = (1, wake.pr.Refused("no answer"), False)  # the ask got posted and its label didn't
+        send(half, to="duet", sender="dot")
+        self.assertEqual(len(half.comments), 1)
+        ways = [("dot", "a new ask", {}, 2), ("dot", "the label is on", {"labels": ["wake:dot"]}, 1),
+                ("grok", "a new ask", {}, 1), ("duet", "a new ask", {}, 2), ("duet", "an old label", {"labels": ["wake:duet"]}, 3),
+                ("duet", "only the label", {"comments": half.comments}, 1)]
+        for to, way, more, writes in ways:
+            sender = "duet" if to == "dot" else "dot"
+            if to != "dot":
+                more = dict(more, **DOT_BUILT)
+            reads = {}
+            for read in ("/pulls/28", "labels=pause-all"):
+                plain = LastRead(None, 0, read, **copy.deepcopy(more))
+                code, out = send(plain, to=to, sender=sender)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(len(plain.changes), writes)
+                reads[read] = plain.reads
+            for name, change in changes.items():
+                read = "labels=pause-all" if name == "paused" else "/pulls/28"
+                for nth in range(1, reads[read] + 1):
+                    if nth < reads[read] and name in ("branch", "text", "title", "risky label"):
+                        continue  # changed early on, this is only a new fact that every later step already uses
+                    with self.subTest(to=to, way=way, change=name, read=nth, of=reads[read]):
+                        board = LastRead(change, nth, read, **copy.deepcopy(more))
+                        code, out = send(board, to=to, sender=sender)
+                        self.assertNotEqual(code, 0, out)
+                        self.assertEqual(board.changes, [])
+
+    def test_the_last_read_says_whether_the_old_label_is_on(self):
+        """Another tool may add or take off a wake label meanwhile. That stops nothing, but an old label must come off."""
+        def label(*names):
+            return lambda board: board.pull.update(labels=[{"name": n} for n in names])
+
+        plain = LastRead(None, 0, **DOT_BUILT)
+        self.assertEqual(send(plain, to="duet", sender="grok")[0], 0)
+        for before, after, says in (((), ("wake:duet",), ["DELETE", "POST", "POST"]), (("wake:duet",), (), ["POST", "POST"]),
+                                    ((), ("wake:dot",), ["POST", "POST"])):
+            with self.subTest(before=before, after=after):
+                board = LastRead(label(*after), plain.reads, labels=before, **DOT_BUILT)
+                code, out = send(board, to="duet", sender="grok")
+                self.assertEqual(code, 0, out)
+                self.assertEqual([c[0] for c in board.changes], says)
+
     def refused(self, board, says, **more):
         code, out = send(board, **more)
         self.assertNotEqual(code, 0, out)
@@ -152,6 +229,29 @@ class SendTests(unittest.TestCase):
     def refused_again(self, board, **more):
         board.changes = []
         self.refused(board, "was already asked", **more)
+
+    def test_only_a_refusal_about_the_seat_says_another_seat_may_be_asked(self):
+        """The dispatcher moves on to the next seat for these only. All others end the asks for that pull request."""
+        class Odd(Board):
+            def __call__(self, method, path, token, body=None):
+                return {} if "labels=pause-all" in path else super().__call__(method, path, token, body)
+
+        for seat_only, board in ((True, Board([result("dot")])), (True, Board([lease("dot")])),
+                                 (True, Board([ask(5)], labels=["wake:dot"])),
+                                 (False, Board(paused=[9])), (False, Odd()), (False, Board(draft=True)),
+                                 (False, Board(state="closed"))):
+            seen = []
+
+            def spy(args, token, real=wake.do_send):
+                try:
+                    return real(args, token)
+                except wake.pr.Refused as err:
+                    seen.append(isinstance(err, wake.SeatRefused))
+                    raise
+
+            with self.subTest(seat_only=seat_only, board=type(board).__name__), mock.patch.object(wake, "do_send", spy):
+                self.assertNotEqual(send(board)[0], 0)
+                self.assertEqual((seen, board.changes), ([seat_only], []))
 
     def test_dot_gets_the_label_first_then_a_complete_ask(self):
         board = Board()
@@ -618,6 +718,25 @@ class SendTests(unittest.TestCase):
         self.refused(Board(paused=[9]), "pause-all")
         self.refused(Board(body="Builder seat: dot-2\nBuilder provider: gpt\nBuilder model: gpt-6"), "built this PR")
 
+    def test_a_missing_or_odd_piece_of_the_pr_is_never_a_yes_or_a_no(self):
+        gone = object()
+        cases = [("draft", odd) for odd in (gone, None, 0, 1, "", "false")]
+        cases += [("labels", odd) for odd in (gone, None, {}, "wake:dot", [None], ["wake:dot"], [{}], [{"name": None}])]
+        cases += [("number", odd) for odd in (gone, None, 0, -28, True, "28", 28.0)]
+        cases += [("merged", odd) for odd in (gone, None, 0)] + [("body", odd) for odd in (gone, 0, ["Risky: yes"])]
+        for key, odd in cases:
+            with self.subTest(key=key, odd="missing" if odd is gone else odd):
+                board = Board()
+                if odd is gone:
+                    del board.pull[key]
+                else:
+                    board.pull[key] = odd
+                self.refused(board, "could not be read (%s)" % key)
+        board = Board()
+        board.pull["number"] = 29  # a real answer, but about another pull request
+        self.refused(board, "PR #28 that could not be read (number)")
+        self.assertEqual(send(Board())[0], 0)
+
     def section(self, *built, **more):
         """A risky section with one merged part PR for each (seat, provider), and duet's own claim on the section."""
         parts = [{"number": 40 + n, "merged_at": ago(90), "head": PART,
@@ -640,7 +759,7 @@ class SendTests(unittest.TestCase):
         class Two(Board):
             def __call__(self, method, path, token, body=None):
                 if path.endswith("/issues/7"):
-                    return {"number": 7, "body": "", "labels": []}
+                    return whole_job(7)
                 if "/issues/7/comments" in path:
                     return claim if "page=1" in path else []
                 return super().__call__(method, path, token, body)
@@ -656,7 +775,7 @@ class SendTests(unittest.TestCase):
         class Nested(Board):
             def __call__(self, method, path, token, body=None):
                 if re.search("/issues/[789]$", path):
-                    return {"number": int(path[-1]), "body": "", "labels": [], "state": "closed", "closed_at": ago(9000)}
+                    return dict(whole_job(int(path[-1])), state="closed", closed_at=ago(9000))
                 if "/issues/7/sub_issues" in path:
                     return [dict(sub, number=9, **middle)]
                 if "/issues/9/sub_issues" in path:
@@ -714,10 +833,10 @@ class SendTests(unittest.TestCase):
         class Empty(Board):
             def __call__(self, method, path, token, body=None):
                 return None if path.endswith("/pulls/28") else super().__call__(method, path, token, body)
-        self.refused(Empty(), "empty answer")
+        self.refused(Empty(), "could not be read")
         code, out = run(Empty(), "status", "--pr", "28", "--to", "dot")
         self.assertEqual(code, 1)
-        self.assertIn("empty answer", out)
+        self.assertIn("could not be read", out)
 
     def test_a_failed_head_is_not_reviewed_again(self):
         failed = result("duet-5")
@@ -922,7 +1041,7 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(self.board.changes, [])
 
     def test_waits_for_both_checks_then_sends_one_marked_ask(self):
-        checks = iter([GREEN[1:], GREEN[:1], GREEN + [{"name": "other", "status": "queued"}], GREEN])
+        checks = iter([GREEN[1:], GREEN[:1], GREEN + [{"name": "other", "status": "queued", "conclusion": None}], GREEN])
         code, out = self.wait(lambda: setattr(self.board, "checks", next(checks)))
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.sleeps), 4)
@@ -932,12 +1051,12 @@ class WaitTests(unittest.TestCase):
         self.assertTrue(body.endswith(wake.ask_marker("dot", HEAD)))
 
     def test_failure_stops_even_while_another_check_runs(self):
-        self.board.checks = [{"status": "in_progress"}, dict(GREEN[1], conclusion="failure")]
+        self.board.checks = [{"name": "other", "status": "in_progress", "conclusion": None}, dict(GREEN[1], conclusion="failure")]
         self.stops("full-checks")
         self.assertFalse(self.sleeps)
 
     def test_the_review_gate_job_is_not_waited_for(self):
-        for job in ({"status": "in_progress"}, {"status": "completed", "conclusion": "failure"}):
+        for job in ({"status": "in_progress", "conclusion": None}, {"status": "completed", "conclusion": "failure"}):
             with self.subTest(job):
                 self.board.checks, self.board.changes = GREEN + [dict(job, name="review-gate-run")], []
                 self.board.comments = []
@@ -1009,17 +1128,18 @@ class WaitTests(unittest.TestCase):
 
     def test_timeout_during_final_head_read_stops_before_writing(self):
         self.board.checks = GREEN
-        check = wake.pr.check_head
+        read = wake.reviewable_pull
         reads = 0
 
-        def slow_head(*args):
+        def slow_read(*args):
             nonlocal reads
-            check(*args)
+            pull = read(*args)
             reads += 1
             if reads == 3:  # poll, eligibility, then the last read before posting
                 self.elapsed = 3600
+            return pull
 
-        with mock.patch.object(wake.pr, "check_head", slow_head):
+        with mock.patch.object(wake, "reviewable_pull", slow_read):
             self.stops("Timed out")
 
     def test_timeout_stops_without_writes(self):

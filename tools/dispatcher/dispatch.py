@@ -11,7 +11,6 @@ A stuck job is only reported. This script never changes a label, an owner or a c
 the job up follows "Taking over a stale job" in START-HERE.md.
 """
 import argparse
-import base64
 import hashlib
 import json
 import os
@@ -22,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "post-result"))
+import answers  # noqa: E402
 import post_result as pr  # noqa: E402
 import wake  # noqa: E402
 
@@ -59,6 +59,9 @@ LONGEST_WAIT_MINUTES = 60
 # In place of the review gate's answer, before it is read. Any check may then turn out to be the builder's own, so none
 # counts. That way "nothing to ask" is certain, and only an ask that might be needed costs a read.
 UNREAD = object()
+# What Python raises when a GitHub answer doesn't have the shape the code expects. A lost connection is not one of these.
+BAD_SHAPE = (AttributeError, IndexError, KeyError, TypeError, ValueError)
+UNREADABLE = (pr.Refused,) + BAD_SHAPE
 
 
 def minutes_since(at, now):
@@ -115,26 +118,52 @@ def builders(body, who=None):
 
 def why_refused(err):
     """Why a call was refused, in fixed words. The error's own text can repeat a public comment, so no log prints it."""
+    if isinstance(err, BAD_SHAPE):
+        return "GitHub's answer had an unexpected shape, %s" % type(err).__name__
     status = getattr(err, "status", None)
     return "GitHub answered %d" % status if isinstance(status, int) else "the review tool refused, or a read failed"
+
+
+def number_of(item):
+    """The number of this job or pull request, or None when GitHub's answer has no usable one."""
+    return None if answers.problem(item, {"number": answers.number}) else item["number"]
+
+
+def name_of(item):
+    """What a log calls this job or pull request. A number that can't be used is never repeated."""
+    return "#%d" % number_of(item) if number_of(item) else "with an unreadable number"
+
+
+def check_pull(pull):
+    """Refuse a listed pull request with a piece missing or odd. A missing answer is no answer: a draft that is only not
+    marked as one must not be asked for, and work that can't be read must not make a job look quiet."""
+    odd = answers.problem(pull, answers.LISTED_PULL)
+    if odd or (pull["state"] == "closed" and not pull["closed_at"]):
+        raise pr.Refused("PR %s was unreadable" % name_of(pull))
+
+
+def check_job(job):
+    """Refuse a job with a piece missing or odd. A label that can't be read may be the one that holds it."""
+    if answers.problem(job, answers.ISSUE) or answers.mark_problem(job):
+        raise pr.Refused("a job was unreadable")
 
 
 def is_risky(body, who=None):
     return bool(builders(body, who)[3])
 
 
-def gate_answer(repo, number, body, token):
+def gate_answer(repo, number, token):
     """The review gate's own answer. It also reads the claims, the parts, the changed files and the job's labels.
 
-    When it can't be read, the pull request counts as risky, so nobody is asked who may not check a risky one.
+    None when it can't be read. The pull request's own text is no stand-in for it: a builder can be named only in the
+    job's claim, and then a seat from the builder's own company would be asked. So the caller asks nobody.
     """
     try:
         return pr.builder_info(repo, number, token)
-    except pr.Refused as err:
-        print("PR #%s counts as risky for now, because the gate's answer could not be read (%s). See why with: "
+    except UNREADABLE as err:
+        print("PR #%s was left out of this run, because the review gate's answer could not be read (%s). See why with: "
               "post_result.py gate --pr %s" % (number, why_refused(err), number))
-        seats, providers, where, _, models = builders(body)
-        return seats, providers, where, True, models
+        return None
 
 
 def built_it_all(provider, body, who=None):
@@ -275,13 +304,17 @@ def any_ask(comments, sha):
 def left_open(comments, sha, role):
     """True when this role was never asked for, and leaving it out was not somebody's choice.
 
-    The dispatcher leaves a role out of its first ask only while a seat has it. A lease or a result shows that a seat
-    had it. That seat can stop, or stop counting when the job turns out to be risky, and then the place is open. When a
-    person asked for some roles and nobody ever took this one, it stays theirs to ask for.
+    A lease or a result shows that a seat had it. That seat can stop, or stop counting when the job turns out to be
+    risky, and then the place is open. Without one, the first ask on this head decides. The dispatcher leaves a role out
+    of its own first ask only when it had nobody to ask for it then. A person who asks for some roles leaves the others
+    out on purpose, so those stay theirs to ask for, whatever the dispatcher asks for later.
     """
-    own = "Asked by seat %s." % SENDER
-    return bool(pr.leases_for(comments, role, sha) or pr.results_for(comments, role, sha) or any(
-        own in c["body"] and not stands_in(c["body"]) for seat in ORDER for c in wake.tool_asks(comments, seat, sha)))
+    if pr.leases_for(comments, role, sha) or pr.results_for(comments, role, sha):
+        return True
+    asks = [(pr.parse_time(c.get("created_at")), c.get("id") or 0, c["body"])
+            for seat in ORDER for c in wake.tool_asks(comments, seat, sha)]
+    first = min((ask for ask in asks if ask[0]), default=None)
+    return bool(first and "Asked by seat %s." % SENDER in first[2] and not stands_in(first[2]))
 
 
 def ask_details(body, seat, why, who=None):
@@ -415,7 +448,10 @@ def work_times(items):
             found += [c.get("created_at") for c in item.get("comments") or [] if pr.trusted(c)]
         elif event in WORK_EVENTS:
             found.append(item.get("created_at"))
-    return [pr.parse_time(at) for at in found]
+    times = [pr.parse_time(at) for at in found]
+    if None in times:
+        raise pr.Refused("a time was unreadable")  # left out, the work would not show and the job would look stuck
+    return times
 
 
 def last_move(issue, comments, events, pulls, history):
@@ -454,7 +490,7 @@ def stuck_notice(issue, comments, events, pulls, history, now):
     Each quiet spell is reported once. New work after a notice starts a new spell.
     """
     labels = issue_labels(issue)
-    if issue.get("pull_request") or issue.get("state") != "open" or "claimed" not in labels or held(labels):
+    if "pull_request" in issue or issue.get("state") != "open" or "claimed" not in labels or held(labels):
         return None
     last, reported = last_move(issue, comments, events, pulls, history), last_notice(comments)
     if not last or minutes_since(last, now) < STUCK_MINUTES or (reported and reported > last):
@@ -480,22 +516,15 @@ def read_status(token):
         data = pr.api("GET", "/repos/SkyyPlayz/Questing-Ops/contents/STATUS.md", token)
     except pr.Refused:
         return ""
-    if not isinstance(data, dict) or not data.get("content"):
-        return ""
-    try:
-        return base64.b64decode(data["content"]).decode("utf-8")
-    except (ValueError, UnicodeError):
-        return ""
+    return "" if answers.problem(data, answers.FILE) else answers.unpack(data["content"])
 
 
 def pages(path, token):
-    """Read every page of a GitHub list. A missing list is empty."""
+    """Read every page of a GitHub list. A missing list is a failed read, not an empty one."""
     found, page = [], 1
     while True:
         join = "&" if "?" in path else "?"
         batch = pr.api("GET", "%s%spage=%d" % (path, join, page), token)
-        if batch is None:
-            batch = []
         if not isinstance(batch, list):
             raise pr.Refused("GitHub list was unreadable")
         found.extend(batch)
@@ -505,17 +534,17 @@ def pages(path, token):
 
 
 def checks_green(checks):
-    if not isinstance(checks, dict) or not isinstance(checks.get("check_runs"), list):
+    try:
+        names = {r["name"] for r in pr.check_runs(checks) if r["conclusion"] == "success"}
+    except pr.Refused:
         return False
-    names = {r.get("name") for r in checks["check_runs"]
-             if isinstance(r, dict) and r.get("conclusion") == "success"}
     return {"soft-checks", "full-checks"} <= names
 
 
 def paused(repo, token):
     try:
         return bool(pr.pause_all_issues(repo, token))
-    except pr.Refused:
+    except UNREADABLE:
         return True
 
 
@@ -533,7 +562,21 @@ def job_pulls(repo, token):
     closed = pr.api("GET", "/repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=100" % repo, token)
     if not isinstance(closed, list):
         raise pr.Refused("GitHub list was unreadable")
-    return pages("/repos/%s/pulls?state=open&per_page=100" % repo, token) + closed
+    pulls = pages("/repos/%s/pulls?state=open&per_page=100" % repo, token) + closed
+    for pull in pulls:
+        check_pull(pull)
+    return pulls
+
+
+def events_of(repo, number, kind, token):
+    """The events or the timeline of a job or pull request. One that can't be read could be the work that was done."""
+    events = pages("/repos/%s/issues/%d/%s?per_page=100" % (repo, number, kind), token)
+    for event in events:
+        odd = answers.problem(event, answers.EVENT)
+        needs = {} if odd else answers.EVENTS.get(event["event"], {"created_at": answers.time} if event["event"] in WORK_EVENTS else {})
+        if odd or answers.problem(event, needs):
+            raise pr.Refused("the %s was unreadable" % kind)
+    return events
 
 
 def last_push(pull, token):
@@ -548,7 +591,7 @@ def last_push(pull, token):
     ref = urllib.parse.quote("refs/heads/%s" % head.get("ref"), safe="")
     pushes = pr.api("GET", "/repos/%s/activity?ref=%s&per_page=1" % (repo, ref), token)
     if not isinstance(pushes, list) or not pushes or not pr.parse_time(pushes[0].get("timestamp")):
-        raise pr.Refused("the pushes to PR #%s were unreadable" % pull.get("number"))
+        raise pr.Refused("the pushes to PR %s were unreadable" % name_of(pull))
     return [{"event": "pushed", "created_at": pushes[0]["timestamp"]}]
 
 
@@ -559,7 +602,7 @@ def pull_histories(repo, token):
     def read(pull):
         key = (pull.get("number"), pull.get("updated_at"))
         if key not in known:
-            known[key] = pages("/repos/%s/issues/%d/timeline?per_page=100" % (repo, key[0]), token)
+            known[key] = events_of(repo, key[0], "timeline", token)
             if not known[key]:  # every pull request has a commit, so an empty answer is a failed read
                 raise pr.Refused("the history of PR #%d was unreadable" % key[0])
             known[key] = known[key] + last_push(pull, token)
@@ -577,10 +620,11 @@ def report_stuck(repo, token):
         return 0
     posted, seen, history = 0, None, pull_histories(repo, token)
     for job in jobs:
-        number = job.get("number")
-        if job.get("pull_request") or held(issue_labels(job)):
-            continue
+        number = number_of(job)
         try:
+            check_job(job)
+            if "pull_request" in job or held(issue_labels(job)):
+                continue
             comments = pr.list_comments(repo, number, token)
             if seen is None:
                 seen = job_pulls(repo, token)
@@ -588,11 +632,12 @@ def report_stuck(repo, token):
                 continue
             # The lists may be old by now, so everything is read again right before the notice.
             comments = pr.list_comments(repo, number, token)
-            events = pages("/repos/%s/issues/%d/events?per_page=100" % (repo, number), token)
+            events = events_of(repo, number, "events", token)
             pulls = job_pulls(repo, token)
             issue = pr.api("GET", "/repos/%s/issues/%d" % (repo, number), token)
-            if not isinstance(issue, dict):
-                raise pr.Refused("the job was unreadable")
+            check_job(issue)
+            if issue["number"] != number:
+                raise pr.Refused("the answer was not this job")
             note = stuck_notice(issue, comments, events, pulls, history, datetime.now(timezone.utc))
             if not note:
                 continue
@@ -601,8 +646,8 @@ def report_stuck(repo, token):
                 return posted
             pr.post_comment(repo, number, token, note)
             posted += 1
-        except pr.Refused as err:
-            print("Left issue #%s unreported: %s" % (number, why_refused(err)))
+        except UNREADABLE as err:
+            print("Left issue %s unreported: %s" % (name_of(job), why_refused(err)))
     return posted
 
 
@@ -710,20 +755,24 @@ def ask_mark(state, checks):
 
 
 def ask_is_there(repo, number, sha, seat, before, token):
-    """True when a new ask to this seat is on the pull request, or when that can't be read.
+    """True when a new ask to this seat is on the pull request, False when it isn't, None when that can't be read.
 
     An ask can be refused halfway, with its comment posted and its label not. It counts as sent, so no second seat is
     asked for the same place. If the seat does not start, the 5-minute rule moves the job on.
     """
     try:
         comments = pr.list_comments(repo, number, token)
-    except pr.Refused:
-        return True
-    return any(c.get("id") not in before for c in wake.tool_asks(comments, seat, sha))
+        return any(c.get("id") not in before for c in wake.tool_asks(comments, seat, sha))
+    except UNREADABLE:
+        return None
 
 
 def send_ask(repo, number, state, action, status, token):
-    """Ask the first seat that can be asked. True when an ask went out, or may have."""
+    """Ask the first seat that can be asked. Returns two answers: an ask went out or may have, and more may be asked.
+
+    Only a refusal about one seat moves on to the next seat. When something could not be read, nobody else is asked for
+    this pull request on this run: what is unread may say who built it. The next run reads it all again.
+    """
     before = {c.get("id") for c in state["comments"]}
     tried = set(action["skip"])
     seat = action["to"]
@@ -734,15 +783,81 @@ def send_ask(repo, number, state, action, status, token):
                                   repo=repo, dry_run=False, wait=False)
         try:
             wake.do_send(args, token)
-            return True
-        except pr.Refused as err:
+            return True, True
+        except UNREADABLE as err:
+            this_seat_only = isinstance(err, wake.SeatRefused)
             print("PR #%s, seat %s was not asked: %s. See why with: wake.py send --dry-run"
                   % (number, seat, why_refused(err)))
-        if ask_is_there(repo, number, state["sha"], seat, before, token):
+        there = ask_is_there(repo, number, state["sha"], seat, before, token)
+        if there is not False:
             print("The ask to %s on PR #%s may be out, so no other seat is asked now." % (seat, number))
-            return True
+            return True, this_seat_only and there is True
+        if not this_seat_only:
+            print("PR #%s: nobody else is asked on this run." % number)
+            return False, False
         seat = next_seat(state["body"], status, skip=tuple(tried), who=state["who"])
-    return False
+    return False, True
+
+
+def ask_for_reviews(repo, pull, now, status, waits, token):
+    """Send the asks that one pull request into main needs now. Returns how many went out. Raises when a read fails."""
+    check_pull(pull)
+    if pull["draft"] or not trusted_pull(pull):
+        return 0
+    number = pull["number"]
+    sha = ((pull.get("head") or {}).get("sha") or "").lower()
+    state = {"body": pull.get("body") or "", "sha": sha, "comments": pr.list_comments(repo, number, token),
+             "draft": pull.get("draft"), "base": ((pull.get("base") or {}).get("ref")),
+             "state": pull.get("state"), "checks_green": True,
+             "author_association": pull.get("author_association"),
+             "head": pull.get("head")}
+    # Only the gate knows who built it and whether it is risky. That takes many reads, so it is looked up last,
+    # and an answer that left nothing to ask is used again for a while.
+    look = "%s gate" % number
+    told = hashlib.sha256((sha + state["body"]).encode("utf-8")).hexdigest()
+    kept = waits.answer(look, told)
+    state["who"] = UNREAD if kept is None else kept
+    if not decide(state, now, status):
+        return 0  # nothing to ask even with green checks, so they are not read
+    if kept is None and waits.active(look, told):
+        print("PR #%s: the review gate's answer could not be read, and the next try waits." % number)
+        return 0
+    checks = pr.api("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), token) or {}
+    if not checks_green(checks):
+        return 0  # nothing to ask for yet, so its history isn't read
+    # Again, now with the reviews that still count on this head.
+    state["comments"], unsure = pr.read_comments(repo, number, sha, token)
+    if unsure:
+        print("Left PR #%s for later: %s" % (number, "; ".join(why for why, _ in unsure)))
+        return 0
+    mark = ask_mark(state, checks)
+
+    def to_do():
+        """What to ask for, without the asks that still wait after a refusal."""
+        return [action for action in decide(state, now, status) if not waits.active(ask_key(number, action), mark)]
+
+    if not to_do():
+        print("PR #%s: nothing to ask right now, or the last ask was refused and the next try waits." % number)
+        return 0
+    state["who"] = gate_answer(repo, number, token)
+    if state["who"] is None:
+        waits.refused(look, told)
+        return 0
+    asked = 0
+    for action in to_do():
+        out, more = send_ask(repo, number, state, action, status, token)
+        if out:
+            asked += 1
+            waits.sent(ask_key(number, action))
+        else:
+            waits.refused(ask_key(number, action), mark)
+        if not more:
+            break
+    if asked:
+        waits.sent(look)
+    else:
+        waits.refused(look, told, state["who"])
+    return asked
 
 
 def main(argv=None):
@@ -776,56 +891,10 @@ def run(token):
         return 0
     posted, waits = 0, Waits(now)
     for pull in pulls:
-        if pull.get("draft") or not trusted_pull(pull):
-            continue
-        number = pull.get("number")
-        sha = ((pull.get("head") or {}).get("sha") or "").lower()
         try:
-            state = {"body": pull.get("body") or "", "sha": sha, "comments": pr.list_comments(repo, number, token),
-                     "draft": pull.get("draft"), "base": ((pull.get("base") or {}).get("ref")),
-                     "state": pull.get("state"), "checks_green": True,
-                     "author_association": pull.get("author_association"),
-                     "head": pull.get("head")}
-            # Only the gate knows who built it and whether it is risky. That takes many reads, so it is looked up last,
-            # and an answer that left nothing to ask is used again for a while.
-            look = "%s gate" % number
-            told = hashlib.sha256((sha + state["body"]).encode("utf-8")).hexdigest()
-            kept = waits.answer(look, told)
-            state["who"] = UNREAD if kept is None else kept
-            if not decide(state, now, status):
-                continue  # nothing to ask even with green checks, so they are not read
-            checks = pr.api("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repo, sha), token) or {}
-            if not checks_green(checks):
-                continue  # nothing to ask for yet, so its history isn't read
-            # Again, now with the reviews that still count on this head.
-            state["comments"], unsure = pr.read_comments(repo, number, sha, token)
-        except pr.Refused as err:
-            print("PR #%s was left out of this run: %s" % (number, why_refused(err)))
-            continue
-        if unsure:
-            print("Left PR #%s for later: %s" % (number, "; ".join(why for why, _ in unsure)))
-            continue
-        mark = ask_mark(state, checks)
-
-        def to_do():
-            """What to ask for, without the asks that still wait after a refusal."""
-            return [action for action in decide(state, now, status) if not waits.active(ask_key(number, action), mark)]
-
-        if not to_do():
-            print("PR #%s: nothing to ask right now, or the last ask was refused and the next try waits." % number)
-            continue
-        state["who"] = gate_answer(repo, number, state["body"], token)
-        asked = posted
-        for action in to_do():
-            if send_ask(repo, number, state, action, status, token):
-                posted += 1
-                waits.sent(ask_key(number, action))
-            else:
-                waits.refused(ask_key(number, action), mark)
-        if posted > asked:
-            waits.sent(look)
-        else:
-            waits.refused(look, told, state["who"])
+            posted += ask_for_reviews(repo, pull, now, status, waits, token)
+        except UNREADABLE as err:
+            print("PR %s was left out of this run: %s" % (name_of(pull), why_refused(err)))
     # A quiet job only needs a look now and then, so the runs that comments and checks start leave it out.
     timed = os.environ.get("GITHUB_EVENT_NAME", "schedule") == "schedule"
     reported = report_stuck(repo, token) if timed else 0

@@ -1,4 +1,5 @@
 """Offline tests for the job dispatcher. Run: python3 tools/dispatcher/test_dispatch.py"""
+import base64
 import contextlib
 import copy
 import http.client
@@ -22,7 +23,7 @@ NOW = datetime(2026, 12, 28, 14, 0, tzinfo=timezone.utc)
 UNDER = "| Grok | available | x | y | z |\n| Grok, weekly, shared plan | 6.3% | later | now |"
 OVER = "| Grok | capped | x | y | z |\n| Grok, weekly, shared plan | 95% | later | now |"
 CLAUDE_BUILT = "Builder seat: duet\nBuilder provider: claude\nRisky: yes"
-GPT_BUILT = "Builder seat: dot\nBuilder provider: gpt"
+GPT_BUILT = "Builder seat: dot\nBuilder provider: gpt\nBuilder model: %s" % dispatch.pr.FINAL_MODELS["gpt"][0]
 
 
 def stamp(minutes_ago):
@@ -323,19 +324,19 @@ class FakeGitHub:
         if "/events?" in path:
             return self.events.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if "/files?" in path:
-            return [{"filename": name} for name in self.files] if self.files is not None else {}
+            return [{"filename": name, "status": "modified"} for name in self.files] if self.files is not None else {}
         if "/pulls/" in path and path.rsplit("/", 1)[-1].isdigit():
             pull = next((p for p in self.pulls if p["number"] == int(path.rsplit("/", 1)[-1])), {})
             head = dict(pull.get("head") or {"sha": HEAD})
             head.setdefault("ref", "work")
             head.setdefault("repo", {"full_name": dispatch.pr.DEFAULT_REPO, "id": 1})
-            return dict(pull, labels=pull.get("labels") or [], changed_files=len(self.files or []), head=head,
+            return dict({"body": None, "draft": False, "merged": False, "title": "A change"}, **pull) | dict(labels=pull.get("labels") or [], changed_files=len(self.files or []), head=head,
                         base=pull.get("base") or {"ref": "main"}, merged_at=None)
         if path.split("?")[0].endswith("/comments") and "/issues/" in path:
             return self.comments.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if path.endswith("/issues/389"):
             return {"number": 389, "body": "", "labels": [{"name": n} for n in self.job_labels],
-                    "state": "open"}
+                    "state": "open", "state_reason": None}
         if "/issues/" in path and path.rsplit("/", 1)[-1].isdigit():
             number = int(path.rsplit("/", 1)[-1])
             return next(item for item in self.issues if item["number"] == number)
@@ -386,6 +387,7 @@ class MainTests(unittest.TestCase):
         self.old_pause = dispatch.pr.pause_all_issues
         self.old_send = dispatch.wake.do_send
         self.sent = []
+        self.claimed_by("dot", "gpt")
         dispatch.pr.api = self.fake.api
         dispatch.pr.list_comments = self.fake.comments_for
         dispatch.pr.post_comment = self.fake.post
@@ -408,9 +410,17 @@ class MainTests(unittest.TestCase):
         dispatch.wake.do_send = self.old_send
         os.environ.pop("DISPATCHER_BOT_TOKEN", None)
 
+    def claimed_by(self, seat, provider):
+        """The claim on job 389. Without one the gate can't say who built its pull request."""
+        self.fake.job_labels = ["claimed", "orch:" + seat]
+        self.fake.comments[389] = [{"id": 9, "author_association": "MEMBER", "created_at": ago(600), "body":
+                                    "[%s] Claimed\nBuilder seat: %s\nBuilder provider: %s\nBuilder model: %s" % (
+                                        seat, seat, provider, dispatch.pr.FINAL_MODELS[provider][0])}]
+
     def pull(self, **extra):
-        item = {"number": 28, "body": GPT_BUILT, "draft": False, "state": "open",
-                "author_association": "MEMBER",
+        item = {"number": 28, "body": GPT_BUILT, "draft": False, "state": "open", "title": "A change",
+                "created_at": ago(700), "closed_at": None,
+                "author_association": "MEMBER", "updated_at": ago(600),
                 "head": {"sha": HEAD, "ref": "work", "repo": {"full_name": dispatch.pr.DEFAULT_REPO}},
                 "base": {"ref": "main", "repo": {"full_name": dispatch.pr.DEFAULT_REPO}}}
         item.update(extra)
@@ -758,12 +768,12 @@ class MainTests(unittest.TestCase):
 
     def test_only_verified_work_on_a_pull_request_counts(self):
         at = ago(5)
-        work = [{"event": "commented", "author_association": "MEMBER", "created_at": at, "body": "Fixed"},
-                {"event": "commented", "author_association": "MEMBER", "created_at": ago(300), "updated_at": at},
+        work = [{"event": "commented", "author_association": "MEMBER", "created_at": at, "updated_at": at, "body": "Fixed"},
+                {"event": "commented", "author_association": "MEMBER", "created_at": ago(300), "updated_at": at, "body": "Fixed"},
                 {"event": "reviewed", "author_association": "COLLABORATOR", "submitted_at": at},
                 {"event": "line-commented", "comments": [{"author_association": "MEMBER", "created_at": at}]}]
         work += [{"event": name, "created_at": at} for name in dispatch.WORK_EVENTS]
-        other = [{"event": "commented", "author_association": "NONE", "created_at": at, "updated_at": at},
+        other = [{"event": "commented", "author_association": "NONE", "created_at": at, "updated_at": at, "body": "Hi"},
                  {"event": "reviewed", "author_association": "NONE", "submitted_at": at},
                  {"event": "line-commented", "comments": [{"author_association": "NONE", "created_at": at}]},
                  {"event": "committed", "committer": {"date": at}},
@@ -882,7 +892,7 @@ class MainTests(unittest.TestCase):
 
     def refuse(self, args, token):
         self.sent.append(args)
-        raise dispatch.pr.Refused("not now")
+        raise dispatch.wake.SeatRefused("not now")
 
     def test_a_refused_ask_waits_longer_each_time_and_a_change_ends_the_wait(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -904,7 +914,8 @@ class MainTests(unittest.TestCase):
                     self.assertEqual(output.read(), "changed=true\n" * len(tried))
                 changes = (lambda: self.fake.pulls[0].update(body=GPT_BUILT + "\nFixes #389"),
                            lambda: self.fake.pulls[0]["head"].update(sha="b" * 40),
-                           lambda: self.fake.checks["check_runs"].append({"name": "phone", "conclusion": "failure"}))
+                           lambda: self.fake.checks["check_runs"].append(
+                               {"name": "phone", "status": "completed", "conclusion": "failure"}))
                 for change in changes:
                     self.sent.clear()
                     dispatch.main([])
@@ -952,12 +963,170 @@ class MainTests(unittest.TestCase):
                 self.assertEqual([a.to for a in self.sent], ["grok"], (line, files, extra))
                 self.assertIn("This PR is risky", self.sent[0].details)
 
-        # The gate can't say who built it, so it can't answer. That counts as risky too.
-        self.sent.clear()
+    def test_nobody_is_asked_while_the_gates_answer_cannot_be_read(self):
+        """Only the claim says that Claude built it, and the claim can't be read. Asking Claude would be wrong. Issue 628."""
+        for line in ("Risky: no", "Risky: yes"):
+            for named in (False, True):
+                with self.subTest(line=line, named=named):
+                    self.built_by_claude(line, named=named)
+                    self.fake.comments[28] = []
+                    said = io.StringIO()
+                    with mock.patch.object(self.fake, "fail", "/issues/389/comments"), contextlib.redirect_stdout(said):
+                        self.assertEqual(dispatch.main([]), 0)
+                    self.assertEqual(self.sent, [])
+                    self.assertIn("PR #28 was left out of this run, because the review gate's answer", said.getvalue())
+                    dispatch.main([])  # it can be read again
+                    self.assertEqual([a.to for a in self.sent], ["dot"])
+                    self.sent.clear()
+
+    def test_an_unreadable_answer_is_not_read_again_every_run(self):
+        """Some reasons last until a person acts, like a job with no claim. A change gets a new look at once."""
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["DISPATCHER_STATE"] = os.path.join(folder, "state.json")
+            self.built_by_claude()
+            claim, self.fake.comments[389], self.fake.comments[28] = self.fake.comments[389], [], []
+            for _ in range(3):
+                dispatch.main([])
+            self.assertEqual((self.sent, self.info_reads()), ([], 1))
+            self.fake.comments[389] = claim
+            dispatch.main([])
+            self.assertEqual(self.sent, [])
+            self.fake.pulls[0]["body"] += "\nMore words"
+            dispatch.main([])
+            self.assertEqual([a.to for a in self.sent], ["dot"])
+            self.assertEqual(dispatch.Waits(datetime.now(timezone.utc)).items, {})
+
+    def test_an_answer_in_an_unexpected_shape_leaves_out_only_that_pull_request(self):
+        """Every read for pull request 27 goes wrong in turn. 28 is still asked for, and no public text is logged."""
+        real_info, real_older, real_comments = dispatch.pr.builder_info, dispatch.pr.read_comments, dispatch.pr.list_comments
+
+        def broken(real, error):
+            def read(repo, number, *rest):
+                if number == 27:
+                    raise error
+                return real(repo, number, *rest)
+            return read
+
+        ok = self.pull()
+        shapes = (TypeError("SECRET"), KeyError("SECRET"), AttributeError("SECRET"), ValueError("SECRET"), IndexError("SECRET"))
+        places = [(name, broken(real, error)) for error in shapes for name, real in (
+            ("builder_info", real_info), ("read_comments", real_older), ("list_comments", real_comments))]
+        for name, read in places:
+            with self.subTest(name=name):
+                self.fake.pulls = [self.pull(number=27), ok]
+                self.sent.clear()
+                said = io.StringIO()
+                with mock.patch.object(dispatch.pr, name, read), contextlib.redirect_stdout(said):
+                    self.assertEqual(dispatch.main([]), 0)
+                self.assertEqual([a.pr for a in self.sent], [28])
+                self.assertIn("PR #27 was left out of this run", said.getvalue())
+                self.assertNotIn("SECRET", said.getvalue())
+        for odd in (None, "words", 3, [], self.pull(number=27, head="words"), self.pull(number=27, body=["words"])):
+            with self.subTest(odd=odd):
+                self.fake.pulls = [odd, ok]
+                self.sent.clear()
+                with mock.patch.object(self.fake, "answer", self.odd_list(self.fake.answer)):
+                    self.assertEqual(dispatch.main([]), 0)
+                self.assertEqual([a.pr for a in self.sent], [28])
+
+    def odd_list(self, real):
+        """GitHub's answers, with the list of open pull requests exactly as the test wrote it."""
+        def answer(method, path, body):
+            if "/pulls?" in path and "state=open" in path:
+                return self.fake.pulls
+            if "/pulls/28" in path:
+                pulls, self.fake.pulls = self.fake.pulls, self.fake.pulls[1:]
+                try:
+                    return real(method, path, body)
+                finally:
+                    self.fake.pulls = pulls
+            return real(method, path, body)
+        return answer
+
+    def test_an_ask_that_breaks_after_it_was_posted_goes_to_nobody_else(self):
+        """GitHub's answer to the post has an unexpected shape, but the ask is there."""
+        def posts_then_breaks(args, token):
+            self.really_ask(args, token)
+            raise TypeError("SECRET")
+
+        self.fake.pulls = [self.pull()]
+        dispatch.wake.do_send = posts_then_breaks
+        for _ in range(2):
+            self.assertEqual(dispatch.main([]), 0)
+            self.assertEqual(len(self.sent), 1)
+
+    def test_an_odd_job_is_left_out_and_the_next_one_is_still_reported(self):
+        self.stuck()
+        good = self.fake.issues
+        self.fake.issues = ["words", None, {"number": 11, "labels": 3}] + good
+        self.fake.after_list = lambda: setattr(self.fake, "issues", good)
+        self.assertEqual(dispatch.main([]), 0)
+        self.assertEqual([number for kind, number, _ in self.fake.writes if kind == "COMMENT"], [12])
+
+    def test_an_odd_answer_about_pause_all_counts_as_paused(self):
+        """Everything else is healthy, so an empty list lets the ask and the notice out. Only that may."""
+        self.stuck()
+        self.real_ask()
+        dispatch.pr.pause_all_issues = self.old_pause
+        real = self.fake.answer
+        odd = ([{}], {}, None, "words", ["words"], [None], [{"number": None}], [{"number": 0}, {}], [{"number": "1"}],
+               {"message": "words"}, [{"number": 1}])
+        for later in (False, True):  # odd at the start of the run, or only once the ask is being sent
+            for answer in odd + ([],):
+                with self.subTest(answer=answer, later=later):
+                    self.fake.writes, looks = [], []
+
+                    def reply(method, path, body):
+                        if "pause-all" not in path:
+                            return real(method, path, body)
+                        looks.append(path)
+                        return [] if later and len(looks) == 1 else answer
+
+                    comments = copy.deepcopy(self.fake.comments)
+                    with mock.patch.object(self.fake, "answer", reply):
+                        self.assertEqual(dispatch.main([]), 0)
+                    self.fake.comments = comments
+                    self.assertEqual({w[1] for w in self.fake.writes if w[0] == "COMMENT"}, set() if answer != [] else {12, 28})
+                    self.assertEqual(bool(self.fake.writes), answer == [])
+
+    def test_the_answer_is_read_again_right_before_an_ask(self):
+        """The kept answer says ordinary. A person's label makes the job risky, and the ask follows the new answer."""
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["DISPATCHER_STATE"] = os.path.join(folder, "state.json")
+            self.built_by_claude()
+            dispatch.main([])
+            self.assertEqual((self.sent, self.info_reads()), ([], 1))
+            # Those Claude sessions stop. An ordinary pull request would go to the next seat with the ordinary rules.
+            self.fake.comments[28] = self.fake.comments[28][:1]
+            self.fake.job_labels.append("risky")
+            dispatch.main([])
+            self.assertEqual((len(self.sent), self.info_reads()), (1, 2))
+            self.assertIn("This PR is risky", self.sent[0].details)
+
+    def test_the_ask_follows_a_builder_who_joined_since_the_last_read(self):
+        """The kept answer names only Claude, so GPT would be asked first. A new claim says that GPT built a part."""
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["DISPATCHER_STATE"] = os.path.join(folder, "state.json")
+            self.built_by_claude()
+            dispatch.main([])
+            self.assertEqual((self.sent, self.info_reads()), ([], 1))
+            self.fake.comments[28] = []
+            self.fake.comments[389][0]["body"] += "\n\nBuilder seat: dot\nBuilder provider: gpt\nBuilder model: %s" % (
+                dispatch.pr.FINAL_MODELS["gpt"][0])
+            dispatch.main([])
+            self.assertEqual([a.to for a in self.sent], ["grok"])
+
+    def test_a_role_a_person_left_out_stays_theirs_after_the_dispatchers_own_ask(self):
+        """A person asked for shield only. Critic was once taken, so the dispatcher asks for it. Probe stays by hand."""
         self.built_by_claude()
-        self.fake.comments[389] = []
-        dispatch.main([])
-        self.assertEqual([a.to for a in self.sent], ["grok"])
+        dispatch.wake.do_send = self.really_ask
+        self.fake.comments[28] = [ask("dot", 50, "shield"), result("dot", "shield"),
+                                  dict(lease("dot", "critic"), created_at=ago(60))]
+        self.assertEqual([roles for _, roles in self.run_again()], [["critic"]])
+        self.assertEqual(self.run_again(1), [])
+        self.fake.comments[28].append(result("grok", "critic"))
+        self.assertEqual(self.run_again(6), [])
+        self.assertEqual(self.run_again(60), [])
 
     def test_an_ordinary_pull_request_does_not_get_the_risky_rules(self):
         for line in ("Risky: no", ""):
@@ -1101,6 +1270,7 @@ class MainTests(unittest.TestCase):
             self.built_by_claude()
             self.fake.comments[28] = []
             dispatch.wake.do_send = refuse
+            dispatch.main([])
             with mock.patch.object(dispatch.pr, "builder_info", refuse):
                 dispatch.main([])
             with mock.patch.object(dispatch.pr, "read_comments", refuse):
@@ -1108,7 +1278,7 @@ class MainTests(unittest.TestCase):
             with mock.patch.object(dispatch, "pages", refuse):
                 dispatch.main([])
                 dispatch.report_stuck(dispatch.pr.DEFAULT_REPO, "t")
-        self.assertIn("counts as risky for now", out.getvalue())
+        self.assertIn("answer could not be read", out.getvalue())
         self.assertIn("was not asked", out.getvalue())
         self.assertIn("left out of this run", out.getvalue())
         self.assertNotIn("SECRET-WORDS", out.getvalue())
@@ -1215,7 +1385,8 @@ class MainTests(unittest.TestCase):
             dispatch.read_status = old
 
     def test_a_refused_ask_that_posted_nothing_goes_to_the_next_seat(self):
-        self.fake.pulls = [self.pull(body="Builder seat: grok\nBuilder provider: grok")]
+        self.fake.pulls = [self.pull(body="Builder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7")]
+        self.claimed_by("grok", "grok")
         self.fake.comments[28] = [ask("duet", 20, "compliance")]  # an older ask is not this one
         dispatch.wake.do_send = self.refuse
         old, dispatch.decide = dispatch.decide, lambda *_: [
@@ -1225,19 +1396,487 @@ class MainTests(unittest.TestCase):
             self.assertEqual([a.to for a in self.sent], ["duet", "dot"])
             # When GitHub can't say whether the ask is there, no second seat is asked.
             self.sent.clear()
-            reads = []
 
-            def fails_second(repo, number, token):
-                reads.append(number)
-                if len(reads) > 2:  # the run reads them twice before it asks
+            def fails_after_the_ask(repo, number, token):
+                if self.sent:
                     raise dispatch.pr.Refused("read failed")
-                return []
+                return self.fake.comments_for(repo, number, token)
 
-            dispatch.pr.list_comments = fails_second
+            dispatch.pr.list_comments = fails_after_the_ask
             dispatch.main([])
             self.assertEqual([a.to for a in self.sent], ["duet"])
         finally:
             dispatch.decide = old
+
+    def test_a_read_that_goes_wrong_during_an_ask_ends_the_asks_for_that_pull_request_only(self):
+        """The job reads fine at first and not inside the send. Nobody is asked for 28, and 29 still gets its ask."""
+        self.real_ask()
+        self.fake.pulls.append(dict(self.fake.pulls[0], number=29))
+        self.fake.comments[29], self.fake.history[29] = [], self.fake.history[28]
+        old = dispatch.read_status
+        self.addCleanup(setattr, dispatch, "read_status", old)
+        dispatch.read_status = lambda token: UNDER
+        real, before = self.fake.answer, copy.deepcopy(self.fake.comments)
+        real_send, sending = dispatch.wake.do_send, []
+
+        def send(args, token):
+            sending.append(args.pr)
+            try:
+                return real_send(args, token)
+            finally:
+                sending.append(None)
+
+        dispatch.wake.do_send = send
+        for odd in ("words", None, [], 3, dispatch.pr.Refused("read failed"), dispatch.pr.Refused("gone", status=502)):
+            with self.subTest(odd=odd):
+                self.fake.comments, self.fake.writes = copy.deepcopy(before), []
+                sending.clear()
+
+                def reply(method, path, body):
+                    if path.endswith("/issues/389") and sending and sending[-1] == 28:
+                        if isinstance(odd, Exception):
+                            raise odd
+                        return odd
+                    return real(method, path, body)
+
+                with mock.patch.object(self.fake, "answer", reply):
+                    self.assertEqual(dispatch.main([]), 0)
+                self.assertEqual([n for n in sending if n], [28, 29])
+                self.assertEqual([w[1] for w in self.fake.writes if w[0] == "COMMENT"], [29])
+                self.assertFalse([w for w in self.fake.writes if w[0] != "COMMENT" and "/issues/28/" in w[1]])
+
+    def two_asks(self):
+        """Pull requests 28 and 29 are both due an ask, with the real wake tool."""
+        self.real_ask()
+        self.fake.pulls.append(dict(copy.deepcopy(self.fake.pulls[0]), number=29))
+        self.fake.comments[29], self.fake.history[29] = [], self.fake.history[28]
+        self.old_read_status = dispatch.read_status
+        self.addCleanup(setattr, dispatch, "read_status", self.old_read_status)
+        dispatch.read_status = lambda token: UNDER
+
+    def run_with(self, change):
+        """One run where change(path, answer) edits what GitHub says. Returns what was written on each item, and the log."""
+        real, said, comments = self.fake.answer, io.StringIO(), copy.deepcopy(self.fake.comments)
+        self.fake.writes = []
+
+        def reply(method, path, body):
+            answer = copy.deepcopy(real(method, path, body))
+            return change(path, answer) if method == "GET" else answer
+
+        with mock.patch.object(self.fake, "answer", reply), contextlib.redirect_stdout(said), \
+                mock.patch.object(dispatch.pr, "list_comments", self.old_comments):  # the real one, which checks its answer
+            self.assertEqual(dispatch.main([]), 0)
+        self.fake.comments = comments
+        wrote = {int(w[1]) if w[0] == "COMMENT" else int(w[1].split("/issues/")[1].split("/")[0]) for w in self.fake.writes}
+        return wrote, said.getvalue()
+
+    def test_a_pull_request_with_a_piece_missing_or_odd_gets_no_ask(self):
+        """In the list, and in each fresh read of it. 29 is healthy and still gets its ask."""
+        self.two_asks()
+        gone = object()
+        both = [("draft", odd) for odd in (gone, None, 0, 1, "", "false", [])] + [("body", gone), ("body", 0), ("body", ["Risky: yes"])]
+        listed = both + [(key, odd) for key in ("head", "base", "state", "author_association") for odd in (gone, None, "words", 0, {})
+                         if not (key in ("state", "author_association") and odd == "words")]
+        fresh = both + [("labels", odd) for odd in (gone, None, {}, "words", ["words"], [{}], [{"name": "risky "}])] + [
+            ("merged", odd) for odd in (gone, None, 0, "")]
+        cases = [("list", None, *case) for case in listed] + [("fresh", nth, *case) for case in fresh for nth in (None, 1)]
+        cases += [("fresh", nth, "draft", gone) for nth in (2, 3)]
+        for where, nth, key, odd in cases:
+            with self.subTest(where=where, nth=nth, key=key, odd="missing" if odd is gone else odd):
+                sending, reads = [], []
+                real_send = dispatch.wake.do_send
+
+                def send(args, token):
+                    sending.append(args.pr)
+                    return real_send(args, token)
+
+                def change(path, answer):
+                    pull = None
+                    if where == "list" and "/pulls?state=open&base=main" in path:
+                        pull = next((p for p in answer if p["number"] == 28), None)
+                    elif where == "fresh" and path.endswith("/pulls/28") and sending[-1:] == [28]:
+                        reads.append(path)
+                        pull = answer if nth is None or len(reads) == nth else None
+                    if pull is not None:
+                        if odd is gone:
+                            del pull[key]
+                        else:
+                            pull[key] = odd
+                    return answer
+
+                with mock.patch.object(dispatch.wake, "do_send", send):
+                    wrote, said = self.run_with(change)
+                if nth is None or nth == 1 and key in ("draft", "labels"):
+                    self.assertEqual(wrote, {29}, said)
+                    self.assertEqual(sending, [29] if where == "list" else [28, 29])
+                else:  # another reader of the same pull request doesn't use this piece
+                    self.assertIn(29, wrote)
+
+    def test_a_job_with_a_piece_missing_or_odd_gets_no_ask_for_its_pull_request(self):
+        """28 and 29 are for the same job, and only the reads for 28 are odd. The job says who built it and if it is risky."""
+        self.two_asks()
+        gone = object()
+        claim = [{"name": n} for n in self.fake.job_labels]
+        fine = [("labels", claim + more) for more in ([], [{"name": "risky"}], ["risky"], [{"name": "orch:duet"}], ["orch:duet"])]
+        fine += [("labels", self.fake.job_labels), ("state_reason", "reopened"), ("body", None), ("parent_issue_url", None)]
+        odd_names = ("risky ", " risky", "risky\n", "risky\u200b", "orch:duet ", "", " ", None, 0, True)
+        odd = [("labels", claim + [as_item(n)]) for n in odd_names for as_item in (lambda n: n, lambda n: {"name": n})]
+        odd += [("labels", bad) for bad in (gone, None, {}, "risky", claim + [{}], claim + [["risky"]])]
+        odd += [(key, bad) for key in ("state", "state_reason", "body", "number") for bad in (gone, 0, "Open ", ["x"])
+                if (key, bad) != ("body", "Open ")] + [("parent_issue_url", "words"), ("pull_request", None)]
+        real_send = dispatch.wake.do_send
+        for key, value, step in [(k, v, "gate") for k, v in fine + odd] + [(k, v, "send") for k, v in fine[:1] + odd]:
+            with self.subTest(key=key, value="missing" if value is gone else value, step=step):
+                handled, sending = [None], []
+
+                def send(args, token):
+                    sending.append(args.pr)
+                    return real_send(args, token)
+
+                def change(path, answer):
+                    if path.endswith(("/pulls/28", "/pulls/29")):
+                        handled[0] = path[-2:]
+                    if path.endswith("/issues/389") and handled[0] == "28" and (step == "gate" or sending[-1:] == [28]):
+                        if value is gone:
+                            del answer[key]
+                        else:
+                            answer[key] = value
+                    return answer
+
+                with mock.patch.object(dispatch.wake, "do_send", send):
+                    wrote, said = self.run_with(change)
+                self.assertEqual(wrote, {28, 29} if (key, value) in fine else {29}, said)
+
+    def linked_over_rest(self, section=False):
+        """GraphQL is refused, so links are read the other way. 28 has another job, #13, that Claude's seat did: it mentions 28,
+        or it is a finished part of the section that 28 brings into main. 29 has no such job."""
+        self.two_asks()
+        repo, real = dispatch.pr.DEFAULT_REPO, self.fake.answer
+        if section:
+            self.fake.pulls[0]["head"]["ref"] = "section/x"
+            self.fake.pushes["section/x"] = self.fake.pushes["work"]
+        else:
+            self.fake.history = dict(self.fake.history)
+            self.fake.history[28] = self.fake.history[28] + [{"event": "cross-referenced", "created_at": ago(600), "source": {
+                "type": "issue", "issue": {"number": 13, "body": None, "repository": {"full_name": repo}}}}]
+        self.fake.comments[13] = [dict(self.fake.comments[389][0], body="Builder seat: duet\nBuilder provider: claude\nBuilder model: %s"
+                                       % dispatch.pr.FINAL_MODELS["claude"][0])]
+        done = {"number": 13, "state": "closed", "state_reason": "completed", "labels": [], "body": None}
+
+        def answer(method, path, body):
+            if path == "/graphql":
+                raise dispatch.pr.Refused("GitHub answered 403 on POST /graphql.", status=403)
+            if "/sub_issues?" in path:
+                return [dict(done, repository_url="https://api.github.com/repos/" + repo)] if "/389/" in path else []
+            return done if path.endswith("/issues/13") else real(method, path, body)
+        self.fake.answer = answer
+
+    def who_is_asked(self, change, step):
+        """What was written, and the seats that 28's ask names. The change is in the gate's read, the send's, or both."""
+        real_send, sending, seats = dispatch.wake.do_send, [], []
+
+        def send(args, token):
+            sending.append(args.pr)
+            if args.pr == 28:
+                seats.append(args.to)
+            return real_send(args, token)
+
+        def edit(path, answer):
+            return change(path, answer) if step in ("both", "send" if sending[-1:] == [28] else "gate") else answer
+        with mock.patch.object(dispatch.wake, "do_send", send):
+            wrote, said = self.run_with(edit)
+        return wrote, seats, said
+
+    def test_an_odd_mark_never_hides_the_job_that_mentions_the_pull_request(self):
+        self.linked_over_rest()
+        mark = {"url": "https://api.github.com/repos/%s/pulls/13" % dispatch.pr.DEFAULT_REPO}
+        gone = object()
+        for step in ("both", "gate", "send"):
+            for value, wanted in [(gone, {28, 29}), (mark, {28, 29})] + [(odd, {29}) for odd in (
+                    None, False, True, 0, "", "words", [], {}, {"url": "words"}, {"url": mark["url"] + "?"}, {"url": mark["url"] + "4"})]:
+                if 28 in wanted and step != "both":
+                    continue
+                with self.subTest(step=step, value="missing" if value is gone else value):
+                    def change(path, answer):
+                        if "/issues/28/timeline?" in path and value is not gone:
+                            answer[-1]["source"]["issue"]["pull_request"] = value
+                        return answer
+                    wrote, seats, said = self.who_is_asked(change, step)
+                    self.assertEqual(wrote, wanted, said)
+                    if 28 in wanted:  # Claude's seat did #13, so it is asked only when that is another pull request
+                        self.assertEqual(seats, ["dot"] if value is gone else ["duet"])
+
+    def test_an_odd_address_never_hides_a_finished_part_of_the_section(self):
+        self.linked_over_rest(section=True)
+        ours = "https://api.github.com/repos/" + dispatch.pr.DEFAULT_REPO
+        for step in ("both", "gate", "send"):
+            for url, wanted in [(ours, {28, 29}), ("https://api.github.com/repos/someone/else", {28, 29})] + [
+                    (ours + more, {29}) for more in ("?", "#", " ", "/", "?a=b", "%20")]:
+                if 28 in wanted and step != "both":
+                    continue
+                with self.subTest(step=step, url=url):
+                    def change(path, answer):
+                        for sub in answer if "/sub_issues?" in path else []:
+                            sub["repository_url"] = url
+                        return answer
+                    wrote, seats, said = self.who_is_asked(change, step)
+                    self.assertEqual(wrote, wanted, said)
+                    if 28 in wanted:
+                        self.assertEqual(seats, ["dot"] if url == ours else ["duet"])
+
+    def test_a_label_of_the_job_counts_in_either_form(self):
+        self.two_asks()
+        self.fake.pulls[0]["body"] = self.fake.pulls[0]["body"].replace("Risky: yes", "Risky: no")
+        for name, risky, seats in (("risky", True, {"grok"}), ("orch:duet", False, {"grok", "duet"})):
+            for item in (name, {"name": name}):
+                with self.subTest(item=item):
+                    real = self.fake.answer
+
+                    def answer(method, path, body):
+                        got = real(method, path, body)
+                        return dict(got, labels=got["labels"] + [item]) if path.endswith("/issues/389") else got
+                    with mock.patch.object(self.fake, "answer", answer):
+                        who = dispatch.gate_answer(dispatch.pr.DEFAULT_REPO, 28, "t")
+                    self.assertEqual((who[3], set(who[0])), (risky, seats))
+
+    def test_changed_files_that_cannot_be_read_count_as_risky(self):
+        """A risky file, or a moved one that was risky before, must not look like an ordinary one."""
+        self.two_asks()
+        self.fake.pulls[0]["body"] = self.fake.pulls[0]["body"].replace("Risky: yes", "Risky: no")
+        self.fake.files = ["docs/a.md"]
+        fine = {"filename": "docs/a.md", "status": "modified"}
+        moved = {"filename": "docs/a.md", "status": "renamed", "previous_filename": "docs/b.md"}
+        cases = [(fine, True), (moved, True)]
+        cases += [(dict(fine, filename=bad), False) for bad in (None, "", " ", 0, ["supabase/a.sql"])]
+        cases += [(dict(fine, status=bad), False) for bad in (None, 0, "renamed ", "", "rename", "move", "renamed", "copied")]
+        cases += [(dict(moved, previous_filename=bad), False) for bad in (None, "", 0)]
+        cases += [({k: v for k, v in moved.items() if k != key}, False) for key in moved]
+        for item, good in cases:
+            with self.subTest(item=item):
+                real = self.fake.answer
+
+                def answer(method, path, body):
+                    return [item] if "/files" in path else real(method, path, body)
+                with mock.patch.object(self.fake, "answer", answer):
+                    self.assertEqual(dispatch.gate_answer(dispatch.pr.DEFAULT_REPO, 28, "t")[3], not good)
+        real = self.fake.answer
+        for total, risky in ((1, False), (-1, True), (0, True), (2, True), (None, True), (True, True), ("1", True)):
+            with self.subTest(total=total):
+                def counted(method, path, body):
+                    answer = real(method, path, body)
+                    return dict(answer, changed_files=total) if path.endswith("/pulls/28") else answer
+                with mock.patch.object(self.fake, "answer", counted):
+                    self.assertEqual(dispatch.gate_answer(dispatch.pr.DEFAULT_REPO, 28, "t")[3], risky)
+
+    def test_a_number_that_cannot_be_used_never_reaches_the_log(self):
+        """In the list of pull requests, and in the list of claimed jobs. The next one is handled as always."""
+        self.two_asks()
+        secret = "sentinel-7f3a"
+        for odd in (secret, {"n": secret}, [secret], None, True, 0, -5, 28.0, "28"):
+            with self.subTest(odd=odd):
+                def change(path, answer):
+                    if "/pulls?state=open&base=main" in path and answer:
+                        answer[0]["number"] = odd
+                    return answer
+                wrote, said = self.run_with(change)
+                self.assertEqual(wrote, {29}, said)
+                self.assertIn("PR with an unreadable number was left out of this run", said)
+                self.assertNotIn(secret, said)
+                self.assertNotIn("#%s" % odd, said)
+        self.stuck()
+        self.fake.pulls = []
+        self.fake.issues.append(dict(self.fake.issues[0], number=13))
+        for odd in (secret, {"n": secret}, [secret], None, True, 0, -5, 12.0, "12"):
+            for path_part in ("/issues?state=open&labels=claimed", "/issues/12"):
+                with self.subTest(job=odd, path_part=path_part):
+                    def change(path, answer):
+                        if path_part in path and (path.endswith("/issues/12") or "?" in path_part):
+                            (answer[0] if isinstance(answer, list) else answer)["number"] = odd
+                        return answer
+                    wrote, said = self.run_with(change)
+                    self.assertEqual(wrote, {13}, said)
+                    self.assertIn("Left issue %s unreported" % ("with an unreadable number" if "?" in path_part else "#12"), said)
+                    self.assertNotIn(secret, said)
+
+    def test_no_notice_goes_out_while_a_piece_of_the_job_or_its_work_cannot_be_read(self):
+        self.stuck()
+        self.fake.pulls = [self.pull(body="Fixes #12", draft=True, updated_at=ago(180))]
+        self.fake.events[12] = [{"event": "labeled", "created_at": ago(300)}]
+        self.comment(300)
+        self.assertEqual(self.run_with(lambda path, answer: answer)[0], {12})
+        gone, secret = object(), "sentinel-7f3a"
+        jobs, job, pulls = "/issues?state=open&labels=claimed", "/issues/12", "/pulls?state=open&per_page"
+        cases = [(path, "labels", odd) for path in (jobs, job) for odd in (gone, None, {}, "words", [{}], [None], ["claimed", 3])]
+        cases += [(path, "state", gone) for path in (jobs, job)] + [(jobs, "pull_request", None), (job, "pull_request", secret)]
+        cases += [(pulls, key, odd) for key in ("number", "updated_at", "author_association", "head", "draft", "body") for odd in (gone, 0)]
+        cases += [(pulls, "number", secret), (pulls, "updated_at", secret)]
+        cases += [("/issues/12/events", key, odd) for key in ("event", "created_at") for odd in (gone, None, 0)]
+        cases += [("/issues/12/comments", key, odd) for key in ("author_association", "body", "created_at", "updated_at") for odd in (gone, None)]
+        cases += [("/issues/28/timeline", "event", odd) for odd in (gone, None)]
+        for where, key, odd in cases:
+            with self.subTest(where=where, key=key, odd="missing" if odd is gone else odd):
+                def change(path, answer):
+                    if where in path and (where != job or path.endswith(job)):
+                        item = answer[0] if isinstance(answer, list) else answer
+                        if odd is gone:
+                            del item[key]
+                        else:
+                            item[key] = odd
+                    return answer
+                wrote, said = self.run_with(change)
+                self.assertEqual(wrote, set(), said)
+                self.assertIn("unreported", said)
+                self.assertNotIn(secret, said)
+        for where in (jobs, pulls, "/issues/12/events"):
+            with self.subTest(where=where, answer="nothing"):
+                self.assertEqual(self.run_with(lambda path, answer: None if where in path else answer)[0], set())
+
+    # Every kind of odd value. A field takes the ones that are odd for it: gone means the field is missing.
+    GONE = object()
+    ODD_NUMBERS = (GONE, None, 0, -1, True, "28", 28.0, [28])
+    ODD_TIMES = (GONE, None, "", 0, [], "sentinel-7f3a", "2026-12-30", "2026-13-45T99:00:00Z")
+    ODD_NAMES = (GONE, None, "", 0, [], {}, " ")
+    ODD_ASSOCIATIONS = (GONE, None, "", 0, [], {}, "sentinel-7f3a")
+
+    def broken(self, item, path, odd):
+        """Change one field of an answer. The path names it, such as head.repo.full_name or comments.0.created_at."""
+        *way, last = [int(step) if step.isdigit() else step for step in path.split(".")]
+        for step in way:
+            item = item[step]
+        if odd is self.GONE:
+            del item[last]
+        else:
+            item[last] = odd
+
+    def test_every_field_an_ask_depends_on_is_checked_one_at_a_time(self):
+        """Pull request 28 gets no comment and no label while one field can't be read. 29 is healthy and gets both."""
+        self.two_asks()
+        note = ask("grok", 1, "critic")
+        listed = {"created_at": self.ODD_TIMES, "updated_at": self.ODD_TIMES, "author_association": self.ODD_ASSOCIATIONS,
+                  "title": (self.GONE, None, 0, []), "head.sha": self.ODD_NAMES + ("abc",), "head.ref": self.ODD_NAMES,
+                  "head.repo": (self.GONE, 0, "words", {}), "head.repo.full_name": self.ODD_NAMES, "base.ref": self.ODD_NAMES,
+                  "base.repo": (self.GONE, None, {}), "base.repo.full_name": self.ODD_NAMES, "closed_at": (self.GONE, "", 0)}
+        fresh = {"number": self.ODD_NUMBERS + (29,), "title": (self.GONE, None, 0), "head.sha": self.ODD_NAMES + ("abc",),
+                 "head.ref": self.ODD_NAMES, "base.ref": self.ODD_NAMES, "state": (self.GONE, None, "", 0, "words"),
+                 "merged_at": (self.GONE, "", 0, "words")}
+        comment = {"id": self.ODD_NUMBERS[:-3], "created_at": self.ODD_TIMES, "author_association": self.ODD_ASSOCIATIONS,
+                   "body": (self.GONE, None, 0, [])}
+        for where, fields in (("list", listed), ("/pulls/28", fresh), ("/issues/28/comments", comment)):
+            for key, odds in fields.items():
+                for odd in odds:
+                    with self.subTest(where=where, key=key, odd="missing" if odd is self.GONE else odd):
+                        self.fake.comments[28] = [dict(note)] if "comments" in where else []
+
+                        def change(path, answer):
+                            if where == "list" and "/pulls?state=open&base=main" in path:
+                                self.broken(next(p for p in answer if p["number"] == 28), key, odd)
+                            elif path.split("?")[0].endswith(where):
+                                self.broken(answer[0] if isinstance(answer, list) else answer, key, odd)
+                            return answer
+
+                        wrote, said = self.run_with(change)
+                        self.assertEqual(wrote, {29}, said)
+                        self.assertEqual({w[0] for w in self.fake.writes}, {"COMMENT", "POST"})  # 29 got its comment and its label
+                        self.assertNotIn("sentinel-7f3a", said)
+
+    def test_a_persons_first_ask_with_an_odd_time_never_opens_the_roles_they_kept(self):
+        """A person asked for the shield only. Its odd time must not make the dispatcher's own later ask look like the first."""
+        self.two_asks()
+        done = result("dot", "shield")
+        old = lease("dot")
+        old["created_at"] = stamp(9000)
+        mine = ask("dot", 100, "critic")
+        mine["body"] += "\nAsked by seat dispatcher."
+        for odd in self.ODD_TIMES:
+            with self.subTest(odd="missing" if odd is self.GONE else odd):
+                manual = dict(ask("duet", 200, "shield"), id=901)
+                self.fake.comments[28] = [manual, dict(old, id=902), dict(done, id=903), dict(mine, id=904)]
+
+                def change(path, answer):
+                    if "/issues/28/comments" in path:
+                        self.broken(answer[0], "created_at", odd)
+                    return answer
+
+                for tick in (1, 2):
+                    wrote, said = self.run_with(change)
+                    self.assertEqual(wrote, {29}, (tick, said))
+                    self.fake.age(6)
+
+    def test_every_field_a_notice_depends_on_is_checked_one_at_a_time(self):
+        """Job 12 gets no notice while one field can't be read, because it may be the work. Job 13 is as quiet and gets one."""
+        self.stuck()
+        self.fake.issues.append(dict(self.fake.issues[0], number=13))
+        self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(180))]
+        old = ago(300)
+        done = {"commented": {"event": "commented", "author_association": "MEMBER", "created_at": old, "updated_at": old, "body": "Fixed"},
+                "reviewed": {"event": "reviewed", "author_association": "MEMBER", "submitted_at": old},
+                "line-commented": {"event": "line-commented", "comments": [{"author_association": "MEMBER", "created_at": old}]}}
+        done.update({kind: {"event": kind, "created_at": old} for kind in dispatch.WORK_EVENTS})
+        fields = {"commented": {"author_association": self.ODD_ASSOCIATIONS, "created_at": self.ODD_TIMES, "updated_at": self.ODD_TIMES,
+                                "body": (self.GONE, None, 0)},
+                  "reviewed": {"author_association": self.ODD_ASSOCIATIONS, "submitted_at": self.ODD_TIMES},
+                  "line-commented": {"comments": (self.GONE, None, [], {}, "words", [None]),
+                                     "comments.0.author_association": self.ODD_ASSOCIATIONS, "comments.0.created_at": self.ODD_TIMES}}
+        fields.update({kind: {"created_at": self.ODD_TIMES} for kind in dispatch.WORK_EVENTS})
+        cases = [("/issues/28/timeline", kind, key, odd) for kind in fields for key, odds in fields[kind].items() for odd in odds]
+        cases += [(where, "a job", key, odd) for where in ("/issues", "/issues/12")
+                  for key in ("created_at", "updated_at") for odd in self.ODD_TIMES]
+        for where, kind, key, odd in cases:
+            with self.subTest(where=where, kind=kind, key=key, odd="missing" if odd is self.GONE else odd):
+                self.fake.history[28] = [done.get(kind, done["reviewed"])]
+
+                def change(path, answer):
+                    if path.split("?")[0].endswith("Questing" + where):
+                        self.broken(answer[0] if isinstance(answer, list) else answer, key, odd)
+                    return answer
+
+                self.assertEqual(self.run_with(lambda path, answer: answer)[0], {12, 13})
+                wrote, said = self.run_with(change)
+                self.assertEqual(wrote, {13}, said)
+                self.assertIn("Left issue #12 unreported", said)
+                self.assertNotIn("sentinel-7f3a", said)
+
+    def test_a_comment_that_cannot_be_read_holds_the_ask(self):
+        """Without its author it would silently not count, and it may be the ask that is already out."""
+        self.two_asks()
+        self.fake.comments[28] = [ask("duet", 1, "critic, shield and probe")]
+        for key in ("author_association", "body", "created_at"):
+            for odd in ("missing", None, 0):
+                with self.subTest(key=key, odd=odd):
+                    def change(path, answer):
+                        if "/issues/28/comments" in path:
+                            answer[0][key] = odd
+                            if odd == "missing":
+                                del answer[0][key]
+                        return answer
+                    self.assertEqual(self.run_with(change)[0], {29})
+
+    def test_a_read_that_goes_wrong_also_stops_the_other_asks_of_that_run(self):
+        """Two asks are due. The first can't be read, or may be out, so the second waits for the next run."""
+        self.fake.pulls = [self.pull(body="Builder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7")]
+        self.claimed_by("grok", "grok")
+        self.fake.comments[28] = []
+        two = [{"kind": "ask", "to": to, "roles": [role], "round": 1, "why": "final test", "skip": ()}
+               for to, role in (("duet", "critic"), ("dot", "shield"))]
+        for posts, error, asked in ((False, dispatch.pr.Refused("read failed"), ["duet"]),
+                                    (True, TypeError("odd"), ["duet"]),
+                                    (True, dispatch.wake.SeatRefused("no label"), ["duet", "dot"])):
+            with self.subTest(posts=posts, error=error):
+                self.sent.clear()
+                self.fake.comments[28] = []
+
+                def send(args, token):
+                    if posts:
+                        self.really_ask(args, token)
+                    else:
+                        self.sent.append(args)
+                    if args.to == "duet":
+                        raise error
+
+                dispatch.wake.do_send = send
+                with mock.patch.object(dispatch, "decide", lambda *_: two):
+                    dispatch.main([])
+                self.assertEqual([a.to for a in self.sent], asked)
 
     def test_a_lost_connection_ends_the_run_with_a_clear_message(self):
         self.fake.pulls = [self.pull()]
@@ -1280,6 +1919,84 @@ class MainTests(unittest.TestCase):
         dispatch.main([])
         self.assertEqual(len(self.sent), 1)
 
+    def test_a_change_at_the_last_read_before_an_ask_stops_only_that_pull_request(self):
+        """The last read of 28 says it is a draft now, or goes into a section. It gets no comment and no label. 29 gets both."""
+        self.two_asks()
+        reads = []
+
+        def count(path, answer):
+            reads.append(path) if path.endswith("/pulls/28") else None
+            return answer
+
+        self.assertEqual(self.run_with(count)[0], {28, 29})
+        last = len(reads)
+        for key, value in (("draft", True), ("base", {"ref": "section/x"})):
+            for nth in range(1, last + 1):
+                with self.subTest(key=key, read=nth, of=last):
+                    seen = []
+
+                    def change(path, answer):
+                        if path.endswith("/pulls/28"):
+                            seen.append(path)
+                            if len(seen) >= nth:
+                                answer[key] = value
+                        return answer
+
+                    wrote, said = self.run_with(change)
+                    self.assertEqual(wrote, {29}, said)
+
+    def test_an_odd_usage_board_keeps_grok_off_and_the_run_goes_on(self):
+        """Through the real reader. Anything but readable text counts as no board, and none of it reaches the log."""
+        self.two_asks()
+        dispatch.read_status = self.old_read_status
+        good = base64.encodebytes(UNDER.encode("utf-8")).decode("ascii")  # with line breaks, the way GitHub sends it
+
+        def board(data):
+            return lambda path, answer: data if path.endswith("/contents/STATUS.md") else answer
+
+        self.assertEqual(self.read_board(board({"content": good})), UNDER)
+        odds = [{"content": odd} for odd in ([], ["sentinel-7f3a"], {}, {"sentinel-7f3a": 1}, None, 0, 7, True, "", " ", "sentinel-7f3a",
+                                             "sentinel", "\u00e9", good[:-3], "!" + good, base64.b64encode(b"\xff\xfe").decode("ascii"))]
+        for odd in odds + [{}, [], None, "words", 0]:
+            with self.subTest(odd=odd):
+                self.assertEqual(self.read_board(board(odd)), "")
+                wrote, said = self.run_with(board(odd))
+                self.assertEqual(wrote, {28, 29}, said)
+                self.assertNotIn("sentinel", said)
+
+    def read_board(self, change):
+        real = self.fake.api
+        with mock.patch.object(dispatch.pr, "api", lambda method, path, *rest: change(path, real(method, path, *rest))):
+            return dispatch.read_status("t")
+
+    def test_an_event_with_an_odd_name_holds_only_that_notice(self):
+        """An odd name may be the team's work, spelled in a way that the check on its time doesn't know."""
+        self.stuck()
+        self.fake.issues.append(dict(self.fake.issues[0], number=13))
+        self.fake.pulls = [self.pull(body="Fixes #12", updated_at=ago(180))]
+        known = ["commented", "reviewed", "line-commented", "labeled", "merged"]
+        odds = [None, 0, True, [], {}, "", " ", "sentinel-7f3a!", "Two words"]
+        odds += [odd for kind in known for odd in (kind + " ", " " + kind, kind + "\n", kind + "\t", kind.upper(), kind + "_", kind + "\u200b")]
+        for where in ("events", "timeline"):
+            feed, number = (self.fake.events, 12) if where == "events" else (self.fake.history, 28)
+            for odd in odds:
+                for event in ({"event": odd}, {"event": odd, "created_at": ago(300)}):
+                    with self.subTest(where=where, event=event):
+                        feed[number] = [event]
+                        wrote, said = self.run_with(lambda path, answer: answer)
+                        self.assertEqual(wrote, {13}, said)
+                        self.assertIn("Left issue #12 unreported", said)
+                        self.assertNotIn("sentinel", said)
+            for kind in known:  # the right name, but without its time
+                with self.subTest(where=where, kind=kind):
+                    feed[number] = [{"event": kind}]
+                    self.assertEqual(self.run_with(lambda path, answer: answer)[0], {13})
+            for new in ("added_to_project_v2", "project_v2_item_status_changed", "a-new-kind", "copilot_work_started", "x"):
+                with self.subTest(where=where, new=new):  # GitHub adds kinds. One nobody knows yet is no reason to stop
+                    feed[number] = [{"event": new}]
+                    self.assertEqual(self.run_with(lambda path, answer: answer)[0], {12, 13})
+            feed[number] = [{"event": "committed"}]
+
     def test_grok_stays_off_when_the_usage_board_cannot_be_read(self):
         self.fake.pulls = [self.pull()]
         late = ask("duet", 6, "critic, shield and probe")
@@ -1294,9 +2011,7 @@ class MainTests(unittest.TestCase):
         dispatch.wake.do_send = self.old_send
         self.fake.pulls = [self.pull(body="Fixes #389\nBuilder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7\nRisky: yes")]
         self.fake.comments[28] = []
-        self.fake.comments[389] = [{"id": 1, "author_association": "MEMBER",
-                                    "body": "Builder seat: grok\nBuilder provider: grok\nBuilder model: grok-4.7",
-                                    "created_at": stamp(10)}]
+        self.claimed_by("grok", "grok")
 
     def test_main_posts_through_the_real_wake_send(self):
         self.real_ask()

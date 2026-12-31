@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a fresh answer about another pull request, or one without a number, still let the ask out | why: the number was checked in the list, but not on the read right before the ask | root cause: each caller checked the pieces it happened to use; an answer about one thing must name the thing that was asked for, checked once where it is read | role: builder
