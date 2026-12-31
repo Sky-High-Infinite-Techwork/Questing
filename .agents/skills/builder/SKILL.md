@@ -40,13 +40,14 @@ This is a fast look, not a phone. The real iPhone and Android checks, the simula
 1. Make the copy. It needs about 2 GB. Run this whole block from anywhere in the repo. It copies your files as they are now, without Git's data, ignored files like `.env`, or another Git project kept inside the repo. It writes nothing until it knows the copy is outside any Git repo. If anything goes wrong, it stops and deletes the unfinished copy.
 
 ```bash
-LOOK=$(mktemp -d)
+LOOK=$(mktemp -d) && LOOK=$(CDPATH= cd "$LOOK" && pwd -P) # The full path, so it holds in any folder.
 (
 set -eu
 if git -C "${LOOK:?}" rev-parse --git-dir > /dev/null 2>&1; then
   rmdir "$LOOK"; echo "Stopped: $LOOK is inside a Git repo. Set TMPDIR to a folder outside it."; exit 1
 fi
-trap '[ $? = 0 ] || { rm -rf "${LOOK:?}"; echo "Stopped. The unfinished copy is deleted."; }' EXIT
+trap '[ $? = 0 ] || if rm -rf "${LOOK:?}"; then echo "Stopped. The unfinished copy is deleted."; else echo "Stopped. Delete what is left in $LOOK"; fi' EXIT
+export TMPDIR=$(dirname "$LOOK") # The tools below break on a temp folder that isn't a full path.
 repo=$(git rev-parse --show-toplevel)
 cd "$repo"
 git ls-files -z -co --exclude-standard > "$LOOK/all"
@@ -57,7 +58,7 @@ done < "$LOOK/all" > "$LOOK/files"
 tar --null -T "$LOOK/files" -cf "$LOOK/files.tar"
 mkdir "$LOOK/questing"
 cd "$LOOK/questing"
-tar -xf ../files.tar
+tar -xf "$LOOK/files.tar"
 npm ci --no-audit --no-fund
 npm install --no-save --no-audit --no-fund -w app react-native-web@0.22 react-dom@19.3.0 @expo/metro-runtime@58
 sed -i.bak 's/platforms: \["ios", "android"\]/platforms: ["ios", "android", "web"]/' app/app.config.ts
@@ -94,6 +95,7 @@ cat > look.ts <<'EOF'
 import { execSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
 import { startPostgres } from "./tests/journeys/postgres.ts";
 import { freePort, waitUntil } from "./tests/journeys/wait.ts";
 const here = import.meta.dirname;
@@ -103,6 +105,7 @@ const mark = randomBytes(20).toString("hex");
 const cache = `${here}/../cache-${mark}`;
 mkdirSync(cache);
 const port = String(await freePort());
+process.env.TMPDIR = resolve(here, "../.."); // The database goes beside the copy, where the setup checked.
 const postgres = await startPostgres();
 const started: number[] = [];
 process.on("exit", () => {
@@ -136,7 +139,7 @@ if (!built.includes(`\\"commit\\":\\"${mark}\\",\\"serverUrl\\":\\"${app}\\"`)) 
 }
 console.log(`Ready. ${app} reaches only the test server in ${here}`);
 EOF
-echo "Your copy is ready in $LOOK. In any other terminal, first run: LOOK=$LOOK"
+printf 'Your copy is ready. In any other terminal, first run this line:\nLOOK=%q\n' "$LOOK"
 )
 ```
 
