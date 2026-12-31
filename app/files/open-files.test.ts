@@ -151,26 +151,53 @@ test("nobody is asked when it closes while that note fails", async () => {
   expect(server.asked).toEqual([]);
 });
 
-test("a copy that shows is still asked about when the phone can't read", async () => {
+test("a copy that shows is hidden when the phone can't read, and asked about at the next look", async () => {
   await files.load(fileId);
   server.files.delete(fileId);
   jest.spyOn(store, "read").mockImplementationOnce(fails);
+  await files.load(fileId);
+  expect(files.look(fileId)).toEqual({ status: "failed", why: "failed" });
   await files.load(fileId);
   expect(files.look(fileId)).toEqual({ status: "gone" });
   expect(onDisk(store, fileId).exists).toBe(false);
 });
 
-test("the same after a start that found the copy, and with none found it only says it failed", async () => {
-  await files.load(fileId);
-  await startAgain();
+test.each(["its name here", "the server's name"])(
+  "a photo accepted while it shows is never taken for one that still waits, by %s",
+  async (name) => {
+    const added = await addPhoto(store, picture);
+    if (!added.ok) throw new Error(added.why);
+    if (name !== "its name here") await markSent(store, added.id, fileId);
+    const id = name === "its name here" ? added.id : fileId;
+    files.watch(id, () => {});
+    await files.load(id);
+    expect(files.look(id)).toMatchObject({ status: "ready" });
+    expect(server.asked).toEqual([]);
+
+    await markSent(store, added.id, fileId);
+    await keepAsCopies(store, { fileId });
+    server.files.delete(fileId);
+    jest.spyOn(store, "read").mockImplementationOnce(fails);
+    await files.load(id);
+    expect(files.look(id)).toEqual({ status: "failed", why: "failed" });
+    await files.load(id);
+    expect(files.look(id)).toEqual({ status: "gone" });
+    expect(onDisk(store, added.id).exists).toBe(false);
+  },
+);
+
+test("a photo that waits to be sent is kept when the phone can't read, and shows at the next look", async () => {
+  const added = await addPhoto(store, picture);
+  if (!added.ok) throw new Error(added.why);
+  files.watch(added.id, () => {});
+  await files.load(added.id);
   jest.spyOn(store, "read").mockImplementationOnce(fails);
-  await files.load(fileId);
-  expect(files.look(fileId)).toEqual({ status: "failed", why: "failed" });
-  await files.load(fileId);
-  server.files.delete(fileId);
-  jest.spyOn(store, "read").mockImplementationOnce(fails);
-  await files.load(fileId);
-  expect(files.look(fileId)).toEqual({ status: "gone" });
+  await files.load(added.id);
+  expect(files.look(added.id)).toEqual({ status: "failed", why: "failed" });
+  expect(onDisk(store, added.id).exists).toBe(true);
+  await files.load(added.id);
+  expect(files.look(added.id)).toMatchObject({ status: "ready" });
+  expect(server.asked).toEqual([]);
 });
 
 test.each(["row", "file"])(

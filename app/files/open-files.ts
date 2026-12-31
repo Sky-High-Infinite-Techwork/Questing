@@ -13,7 +13,6 @@ import {
   makeFolder,
   markOpened,
   onDisk,
-  type PhoneFile,
 } from "./phone-files";
 import { checkedLink, transfer } from "./private-link";
 
@@ -56,8 +55,6 @@ interface Entry {
   readonly watchers: Set<() => void>;
   shown: OpenedFile;
   loading: Promise<void> | null;
-  /** The copy that was last found on this phone. */
-  found: Pick<PhoneFile, "id" | "fileId" | "isWaiting"> | null;
 }
 
 const opening = { status: "opening" } as const;
@@ -90,7 +87,7 @@ export function openFiles({
   function entryOf(id: string): Entry {
     const known = entries.get(id);
     if (known) return known;
-    const entry: Entry = { id, watchers: new Set(), shown: opening, loading: null, found: null };
+    const entry: Entry = { id, watchers: new Set(), shown: opening, loading: null };
     entries.set(id, entry);
     return entry;
   }
@@ -100,13 +97,8 @@ export function openFiles({
   }
 
   async function load(entry: Entry): Promise<void> {
-    // When the phone can't read, a copy that already shows must still be asked about.
-    const file = await findFile(store, entry.id).catch((error: unknown) => {
-      if (entry.found) return entry.found;
-      throw error;
-    });
+    const file = await findFile(store, entry.id);
     if (isOver()) return;
-    entry.found = file;
     if (file) {
       if (entry.shown.status !== "ready") {
         show(entry, { status: "ready", uri: onDisk(store, file.id).uri });
@@ -130,7 +122,6 @@ export function openFiles({
     }
     if (gone.has(answer.code)) {
       show(entry, { status: "gone" });
-      entry.found = null;
       // A row that can't go now goes at the next start. Its photo is off the phone already.
       if (file) await deleteDenied(store, file.id).catch(() => null);
       return;
@@ -165,7 +156,6 @@ export function openFiles({
       return;
     }
     await addCopy(store, fileId);
-    entry.found = { id: fileId, fileId, isWaiting: false };
     show(entry, { status: "ready", uri: to.uri });
   }
 
@@ -185,9 +175,10 @@ export function openFiles({
       if (isOver()) return;
       const entry = entryOf(id);
       entry.loading ??= load(entry)
-        // The phone couldn't read or save. What is on screen stays.
+        // The phone couldn't read or save, so it can't tell whether the server must be asked about this
+        // photo. One that can't be checked doesn't show, not even its owner's. Nothing is deleted.
         .catch(() => {
-          if (entry.shown.status !== "ready") show(entry, { status: "failed", why: "failed" });
+          show(entry, { status: "failed", why: "failed" });
         })
         .finally(() => {
           entry.loading = null;
