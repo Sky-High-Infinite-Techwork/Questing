@@ -1,0 +1,1 @@
+- 2026-12-31 | what: when the phone couldn't save when a photo was last opened, the server was never asked if it may still show | why: a small write ran first, and its failure ended the whole load | root cause: the plan listed server and signal failures, not failures of the phone's own storage | role: builder

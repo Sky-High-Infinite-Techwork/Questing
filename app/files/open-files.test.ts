@@ -1,12 +1,12 @@
 // Opens photos from a stand-in server and store, and from the copies on this phone.
-import { Directory } from "expo-file-system";
+import { Directory, File } from "expo-file-system";
 
 import { createFakeServer, type FakeServer, refusal } from "../outbox/fake-server";
 import { type Database, openDatabase } from "../store/database";
 import { newFolder } from "../store/fake-sqlite";
 import { steps } from "../store/tables";
 import { type Files, openFiles } from "./open-files";
-import { addPhoto, findFile, keepAsCopies, markSent, onDisk } from "./phone-files";
+import { addPhoto, findFile, keepAsCopies, markSent, onDisk, tidyFiles } from "./phone-files";
 
 jest.mock("expo-sqlite", () => jest.requireActual<object>("../store/fake-sqlite"));
 jest.mock("expo-file-system", () => jest.requireActual<object>("../store/fake-files"));
@@ -118,6 +118,85 @@ test("only a no takes the copy from the phone, even one that was loaded a moment
   expect(files.look(fileId)).toEqual({ status: "gone" });
   expect(onDisk(store, fileId).exists).toBe(false);
 });
+
+/** As if the app started again: the same folder and database, and nothing remembered. */
+async function startAgain() {
+  files.close();
+  await tidyFiles(store);
+  files = open();
+  files.watch(fileId, () => {});
+}
+
+const fails = () => Promise.reject(new Error("The phone couldn't save."));
+
+test("a phone that can't note when a copy was opened still asks, and a no takes the copy", async () => {
+  await files.load(fileId);
+  await startAgain();
+  server.files.delete(fileId);
+  jest.spyOn(store, "write").mockImplementationOnce(fails);
+  await files.load(fileId);
+  expect(files.look(fileId)).toEqual({ status: "gone" });
+  expect(onDisk(store, fileId).exists).toBe(false);
+});
+
+test("nobody is asked when it closes while that note fails", async () => {
+  await files.load(fileId);
+  await startAgain();
+  server.asked.length = 0;
+  jest.spyOn(store, "write").mockImplementationOnce(() => {
+    files.close();
+    return fails();
+  });
+  await files.load(fileId);
+  expect(server.asked).toEqual([]);
+});
+
+test("a copy that shows is still asked about when the phone can't read", async () => {
+  await files.load(fileId);
+  server.files.delete(fileId);
+  jest.spyOn(store, "read").mockImplementationOnce(fails);
+  await files.load(fileId);
+  expect(files.look(fileId)).toEqual({ status: "gone" });
+  expect(onDisk(store, fileId).exists).toBe(false);
+});
+
+test("the same after a start that found the copy, and with none found it only says it failed", async () => {
+  await files.load(fileId);
+  await startAgain();
+  jest.spyOn(store, "read").mockImplementationOnce(fails);
+  await files.load(fileId);
+  expect(files.look(fileId)).toEqual({ status: "failed", why: "failed" });
+  await files.load(fileId);
+  server.files.delete(fileId);
+  jest.spyOn(store, "read").mockImplementationOnce(fails);
+  await files.load(fileId);
+  expect(files.look(fileId)).toEqual({ status: "gone" });
+});
+
+test.each(["row", "file"])(
+  "a copy the server said no to never shows again, even when its %s can't be deleted",
+  async (stuck) => {
+    await files.load(fileId);
+    server.files.delete(fileId);
+    const failing =
+      stuck === "row"
+        ? jest.spyOn(store, "write").mockImplementation(fails)
+        : jest.spyOn(File.prototype, "delete").mockImplementation(() => {
+            throw new Error("The phone couldn't delete.");
+          });
+    await files.load(fileId);
+    expect(files.look(fileId)).toEqual({ status: "gone" });
+    server.hasSignal = false;
+    await files.load(fileId);
+    expect(files.look(fileId)).toEqual({ status: "failed", why: "noSignal" });
+    failing.mockRestore();
+    await startAgain();
+    await files.load(fileId);
+    expect(files.look(fileId)).toEqual({ status: "failed", why: "noSignal" });
+    expect(onDisk(store, fileId).exists).toBe(false);
+    expect(await store.read("SELECT * FROM files")).toEqual([]);
+  },
+);
 
 test("a photo that waits to be sent shows, and nobody is asked about it until it was", async () => {
   const added = await addPhoto(store, picture);

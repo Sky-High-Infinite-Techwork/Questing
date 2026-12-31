@@ -13,6 +13,7 @@ import {
   keepAsCopies,
   makeFolder,
   markOpened,
+  markSent,
   onDisk,
   tidyFiles,
 } from "./phone-files";
@@ -136,6 +137,18 @@ test("a start clears files nobody knows, and photos nothing uses after a day", a
   expect(await findFile(store, unused)).toBeNull();
   expect(await findFile(store, used)).not.toBeNull();
   expect(await findFile(store, "copy")).not.toBeNull();
+});
+
+test("a row whose file is gone doesn't hide a newer copy, and a start clears it", async () => {
+  const id = await photo();
+  await markSent(store, id, "sent");
+  await keepAsCopies(store, { photo: "sent" });
+  onDisk(store, id).delete();
+  expect(await findFile(store, "sent")).toBeNull();
+  await copy("sent");
+  expect(await findFile(store, "sent")).toMatchObject({ id: "sent" });
+  await tidyFiles(store);
+  expect(await store.read("SELECT id FROM files")).toEqual([{ id: "sent" }]);
 });
 
 test("a file id can't point outside the folder", () => {

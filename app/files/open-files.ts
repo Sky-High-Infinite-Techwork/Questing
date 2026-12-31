@@ -7,12 +7,13 @@ import { createSend } from "../actions/send";
 import type { Store } from "../store/people-store";
 import {
   addCopy,
-  deleteFile,
+  deleteDenied,
   findFile,
   isNearlyFull,
   makeFolder,
   markOpened,
   onDisk,
+  type PhoneFile,
 } from "./phone-files";
 import { checkedLink, transfer } from "./private-link";
 
@@ -55,6 +56,8 @@ interface Entry {
   readonly watchers: Set<() => void>;
   shown: OpenedFile;
   loading: Promise<void> | null;
+  /** The copy that was last found on this phone. */
+  found: Pick<PhoneFile, "id" | "fileId" | "isWaiting"> | null;
 }
 
 const opening = { status: "opening" } as const;
@@ -87,7 +90,7 @@ export function openFiles({
   function entryOf(id: string): Entry {
     const known = entries.get(id);
     if (known) return known;
-    const entry: Entry = { id, watchers: new Set(), shown: opening, loading: null };
+    const entry: Entry = { id, watchers: new Set(), shown: opening, loading: null, found: null };
     entries.set(id, entry);
     return entry;
   }
@@ -97,12 +100,19 @@ export function openFiles({
   }
 
   async function load(entry: Entry): Promise<void> {
-    const file = await findFile(store, entry.id);
+    // When the phone can't read, a copy that already shows must still be asked about.
+    const file = await findFile(store, entry.id).catch((error: unknown) => {
+      if (entry.found) return entry.found;
+      throw error;
+    });
     if (isOver()) return;
+    entry.found = file;
     if (file) {
       if (entry.shown.status !== "ready") {
         show(entry, { status: "ready", uri: onDisk(store, file.id).uri });
-        await markOpened(store, file.id);
+        // It only decides which copy goes first when room runs out, so the server is asked without it.
+        await markOpened(store, file.id).catch(() => null);
+        if (isOver()) return;
       }
       if (file.isWaiting || file.fileId === null) return;
     } else if (entry.shown.status !== "failed" || entry.shown.why === "failed") {
@@ -120,7 +130,9 @@ export function openFiles({
     }
     if (gone.has(answer.code)) {
       show(entry, { status: "gone" });
-      if (file) await deleteFile(store, file.id);
+      entry.found = null;
+      // A row that can't go now goes at the next start. Its photo is off the phone already.
+      if (file) await deleteDenied(store, file.id).catch(() => null);
       return;
     }
     // A copy stays on screen. The server didn't say no.
@@ -153,6 +165,7 @@ export function openFiles({
       return;
     }
     await addCopy(store, fileId);
+    entry.found = { id: fileId, fileId, isWaiting: false };
     show(entry, { status: "ready", uri: to.uri });
   }
 

@@ -1,7 +1,8 @@
 // The photos in one person's folder: the ones they made, until the server has accepted what they
 // belong to, and copies of ones they opened, so those show with no signal. Each has a row and a file.
-// The file is written before its row and deleted after it, so a row never promises a file that isn't
-// there, and `tidyFiles` clears what a dead battery left behind.
+// The file is written before its row and deleted after it, except one the server said no to: its file
+// goes first, so it can't show again even if the row stays. A row with no file counts as no photo, and
+// `tidyFiles` clears what a failure or a dead battery left behind.
 //
 // The rows are encrypted. The photos are not, because an image on a screen needs a plain file. The
 // phone keeps other apps out of this folder, and deleting is the only control we add: the whole
@@ -99,8 +100,8 @@ function addRow(store: FileStore, { id, fileId, isWaiting, size }: PhoneFile): P
 
 /** By its name here or on the server. */
 export async function findFile(store: FileStore, id: string): Promise<PhoneFile | null> {
-  const [file] = await select(store, "id = ? OR file_id = ?", id, id);
-  return file && onDisk(store, file.id).exists ? file : null;
+  const files = await select(store, "id = ? OR file_id = ?", id, id);
+  return files.find((file) => onDisk(store, file.id).exists) ?? null;
 }
 
 /** The ones that this input uses and that still go by their name on this phone. */
@@ -141,7 +142,9 @@ export function deleteUnneeded(store: FileStore, input: unknown): Promise<void> 
   return deleteWhere(store, `is_waiting = 1 AND ${isIn} AND NOT ${isNeeded}`, text, text);
 }
 
-export function deleteFile(store: FileStore, id: string): Promise<void> {
+/** The server said this person may not see it. Without its file it is gone, even if its row stays. */
+export function deleteDenied(store: FileStore, id: string): Promise<void> {
+  deleteFromDisk(store, [id]);
   return deleteWhere(store, "id = ?", id);
 }
 
@@ -162,6 +165,10 @@ export async function tidyFiles(store: FileStore): Promise<void> {
   // A day, so nothing that a screen is still working with can go.
   const forgotten = `is_waiting = 1 AND opened_at < ? AND NOT ${isNeeded}`;
   await deleteWhere(store, forgotten, Date.now() - DAY);
+  // Their files are gone, so they would only take up room that other copies could use.
+  for (const { id } of await select(store, "is_waiting = 0")) {
+    if (!onDisk(store, id).exists) await deleteWhere(store, "id = ?", id);
+  }
   const known = new Set((await select(store, "true")).map(({ id }) => `${id}.jpg`));
   const folder = folderOf(store);
   if (!folder.exists) return;
@@ -188,7 +195,7 @@ function deleteFromDisk(store: Pick<Store, "folder">, ids: readonly string[]): v
     try {
       if (file.exists) file.delete();
     } catch {
-      // Its row is gone, so tidyFiles finds it.
+      // Once its row is gone, tidyFiles finds it.
     }
   }
 }

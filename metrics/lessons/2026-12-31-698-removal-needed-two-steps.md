@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a photo the server said no to could show again when its row couldn't be deleted | why: the row went first, and its failure skipped the file | root cause: the order was picked for a dead battery, and nobody asked which half must go first for a removal | role: builder
