@@ -55,7 +55,7 @@ const schema = z
   })
   .refine(({ start, end }) => end - start >= jobHours.leastMinutes);
 
-type Draft = z.infer<typeof schema>;
+export type Draft = z.infer<typeof schema>;
 
 export function newDraft(now: Date): Draft {
   return {
