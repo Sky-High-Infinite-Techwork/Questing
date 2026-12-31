@@ -24,7 +24,7 @@ export function Field({ label, start, input, ...rest }: FieldProps) {
       onPress={() => field.current?.focus()}
       style={[styles.field, { backgroundColor: colors.surface, borderColor: colors.line }]}
     >
-      <Text kind="caption" weight="bold" color="muted" accessible={false}>
+      <Text kind="small" weight="bold" color="muted" accessible={false}>
         {label}
       </Text>
       <View style={styles.typed}>

@@ -122,7 +122,7 @@ function Distance({ miles, onChange }: { miles: number; onChange: (miles: number
         </Text>
       </View>
       <DistancePicker miles={miles} onChange={onChange} />
-      <Text kind="caption" color="muted">
+      <Text kind="small" color="muted">
         Tap the number to type any distance. You can change it later in Settings.
       </Text>
     </View>

@@ -143,7 +143,7 @@ export function WorkStep({ goals, onChange, onBack, onNext }: Props) {
               );
             })}
           </View>
-          <Text kind="caption" color="muted">
+          <Text kind="small" color="muted">
             We show these first. You can still see every quest on the map.
           </Text>
         </>
@@ -183,7 +183,7 @@ function GoalCard({ title, about, picture, isPicked, onPress }: GoalCardProps) {
       </View>
       <View style={styles.goalWords}>
         <Text kind="button">{title}</Text>
-        <Text kind="caption" color="muted">
+        <Text kind="small" color="muted">
           {about}
         </Text>
       </View>
