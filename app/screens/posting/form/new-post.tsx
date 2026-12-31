@@ -42,8 +42,16 @@ interface Answers {
   restored: boolean;
 }
 
-export function NewPost({ online }: { online: boolean }) {
+export interface A17Standing {
+  accountId: string;
+  status: "allowed" | "paused" | "closed" | "unknown";
+}
+
+export function NewPost({ online, standing }: { online: boolean; standing: A17Standing | null }) {
   const store = useStore();
+  // A17 owns the first-tap decision and stop screen, including offline.
+  // Never mount the draft and recent-place loader on another account's decision.
+  if (standing?.accountId !== store.accountId || standing.status !== "allowed") return null;
   return <OpenForm key={store.accountId} store={store} online={online} />;
 }
 
