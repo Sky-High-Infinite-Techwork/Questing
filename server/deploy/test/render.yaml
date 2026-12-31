@@ -38,6 +38,9 @@ services:
       # For the page that shows sign-in codes. 16 characters or more.
       - key: TEST_INBOX_PASSWORD
         sync: false
+      # Render makes this up once and keeps it. Closed accounts' numbers are marked with it.
+      - key: QUESTING_NUMBER_KEY
+        generateValue: true
       - key: NODE_VERSION
         value: 22.23.5
       - key: PORT

@@ -30,7 +30,9 @@ One security result for the exact head SHA, from a seat other than the builder, 
    - Privacy: logs, error messages and analytics carry no names, emails, phone numbers, exact location or tokens.
    - If user-facing text changed, the wording rules in [compliance](../compliance/SKILL.md) step 5 hold. A break is a shield finding, because a compliance result is not required to merge.
    - No security check was weakened or skipped.
-6. Decide pass or fail. Name leftover risk even on a pass.
+6. Decide pass or fail. Name leftover risk even on a pass. A fail lists every must-fix finding at once.
+   Before you post a fail, look for the rest of each kind of mistake you found. Check every place in the changed files, and in the code they call, where the same kind can happen, and list them all in this result. Say which places you checked. The fixer should not learn about the second place in the next round.
+   On a later round, if a must-fix was already there on a head you reviewed before, still fail it, and write "missed earlier" next to it.
 7. Speed: review the whole PR, unless your own seat already posted a full result with this role on an earlier head of it. Open that result and check it is real first. Then:
    - After a fix, review what changed since that head and the code it calls, and re-check every earlier finding.
    - After main came in, run main's copy of the gate first. An old pass that still counts needs no new check. When you do check, look at what main brought. If it is only notes or team tools, and the PR's own changes are the same, re-check the earlier findings. If it touched the app, the server, shared code, packages, the phone tests or the build, check again that the PR works with it, before you post on the new head.

@@ -1,7 +1,9 @@
-import { act, render } from "@testing-library/react-native";
-import type { ReactElement } from "react";
+import { act, render, screen } from "@testing-library/react-native";
+import type { ReactElement, ReactNode } from "react";
 import { AccessibilityInfo } from "react-native";
 
+import type { Reads } from "../data/open-reads";
+import { ReadsContext } from "../data/use-read";
 import * as painter from "../look/paint";
 import { SkyScreen } from "../look/sky-screen";
 import { ThemeProvider } from "../theme/theme";
@@ -12,13 +14,25 @@ jest.mock(
   "react-native-safe-area-context",
   () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
 );
+jest.mock("expo-network", () => ({ addNetworkStateListener: () => ({ remove: jest.fn() }) }));
 jest.mock("./probe", () => ({}));
 jest.mock("./outbox-check", () => ({
-  watchShownReads: () => () => undefined,
-  lookAtShownReads: () => null,
+  watchStandIn: () => () => undefined,
+  lookAtStandIn: () => mockIsStandInShown,
+  people: null,
 }));
+jest.mock("./store-check", () => ({ storeIsFree: Promise.resolve() }));
 // Home's own valley, without the sign-in and the server around it.
-jest.mock("../App", () => ({ __esModule: true, default: () => mockValley() }));
+jest.mock("../App", () => ({
+  __esModule: true,
+  default: ({ home }: { home?: ReactNode }) => (home ? mockHome(home) : mockValley()),
+}));
+
+let mockIsStandInShown = false;
+
+function mockHome(home: ReactNode) {
+  return <ThemeProvider>{home}</ThemeProvider>;
+}
 
 function mockValley() {
   return (
@@ -29,6 +43,7 @@ function mockValley() {
 }
 
 afterEach(() => {
+  mockIsStandInShown = false;
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -61,4 +76,26 @@ test("the phone run's app has the same falling snow all year, day and night", as
 test("every other build follows the date", async () => {
   expect(await snowOn(new Date(2027, 3, 5, 12), mockValley())).toBe(0);
   expect(await snowOn(new Date(2027, 0, 5, 12), mockValley())).toBeGreaterThan(0.5);
+});
+
+test("once the run asks, the signed-in person's saved account stands in for Home", async () => {
+  mockIsStandInShown = true;
+  const read = {
+    status: "ready",
+    data: { firstName: "Sam", town: "Afton" },
+    update: null,
+  } as const;
+  const reads: Reads = {
+    look: () => read,
+    watch: () => () => undefined,
+    load: () => Promise.resolve(),
+    refresh: () => Promise.resolve(),
+    close: () => undefined,
+  };
+  await render(
+    <ReadsContext value={reads}>
+      <JourneyApp />
+    </ReadsContext>,
+  );
+  expect(await screen.findByText("Sam in Afton")).toBeOnTheScreen();
 });

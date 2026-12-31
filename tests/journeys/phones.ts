@@ -1,6 +1,6 @@
 // What a run can do to each simulated phone. The rest of the run is the same for both.
 import { execFileSync } from "node:child_process";
-import { globSync, readFileSync, writeFileSync } from "node:fs";
+import { globSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -26,6 +26,10 @@ export interface Phone {
   readonly closeApp: () => void;
   /** Turns the phone's own network off or on, where a simulated phone can do that. */
   readonly setNetwork: (isOn: boolean) => void;
+  /** Puts the people in a .vcf file in the phone's own contacts, where the app has a button to pick one. */
+  readonly addContacts: (file: string) => void;
+  /** Every file and folder the app has saved, by its path. Undefined where the phone won't show them. */
+  readonly savedByApp: () => string[] | undefined;
   readonly setLook: (look: "light" | "dark") => void;
   readonly screenshot: (file: string) => void;
   /**
@@ -47,6 +51,12 @@ export interface Phone {
    * it can already hold that number. Then the helper ends at once, and Maestro waits for it in vain.
    */
   readonly helperPort?: number;
+  /**
+   * Taps in .maestro/ to run once, before the first journey. Maestro's first start wakes the iPhone's whole
+   * home screen, with its widgets and wallpapers. For about 4 minutes that takes the Mac's processors and
+   * memory, and our server's memory is put aside. One log in then took more than 20 seconds (issue 614).
+   */
+  readonly firstTaps?: string;
   /** Writes down what the phone does while Maestro starts on it for the first time. Only the iPhone needs it. */
   readonly watchFirstStart?: (folder: string) => FirstStart;
 }
@@ -92,6 +102,13 @@ export const phones = {
       },
       // The simulator shares the Mac's network and has no airplane mode. The relay cuts the signal.
       setNetwork: () => undefined,
+      addContacts: (file) => {
+        simctl("addmedia", file);
+      },
+      savedByApp: () => {
+        const folder = simctl("get_app_container", appId, "data").toString().trim();
+        return readdirSync(folder, { recursive: true, encoding: "utf8" });
+      },
       setLook: (look) => {
         simctl("ui", "appearance", look);
       },
@@ -121,6 +138,7 @@ export const phones = {
         // A crash report starts with what went wrong, and is far too long to print in full.
         return [...reports.map((report) => report.slice(0, 6000)), ...lines.slice(-100)].join("\n");
       },
+      firstTaps: "iphone-first-start.yaml",
       watchFirstStart: (folder) => watchFirstStart(device, folder),
     };
   },
@@ -151,6 +169,9 @@ export const phones = {
       setNetwork: (isOn) => {
         adb("shell", "cmd", "connectivity", "airplane-mode", isOn ? "disable" : "enable");
       },
+      // The app has no such button on Android yet, so there a person types.
+      addContacts: () => undefined,
+      savedByApp: () => undefined,
       setLook: (look) => {
         adb("shell", "cmd", "uimode", "night", look === "dark" ? "yes" : "no");
       },

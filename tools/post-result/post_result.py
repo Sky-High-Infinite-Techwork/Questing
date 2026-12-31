@@ -117,7 +117,8 @@ FINAL_MODELS = {
     "human": ("human",),
     "openrouter": ("moonshotai/kimi-k3.1-pro", "minimax/minimax-m4", "z-ai/glm-5.4"),  # as in openrouter_review.py
 }
-# Owner settings that count as model proof when a run has no record of its own.
+# Owner settings that count as model proof for a final check when a run has no record of its own. They never say which
+# model built something: a builder names its own model, and builder lines without one are refused.
 # GPT: Vin's task setting, accepted by Skyy, Dec 27, 2026. Grok: Skyy's Grok setting, accepted Dec 28, 2026, 6:29 AM MT.
 SETTING_PROOF = {
     "gpt": "gpt-6.3-astra",
@@ -129,7 +130,7 @@ SETTING_PROOF = {
 KNOWN_MODELS = {
     "claude": {"claude-fable-5-2": ("fable",), "claude-opus-5-6": ("opus",), "claude-sonnet-5-6": ("sonnet",),
                "claude-haiku-5-5": ("haiku",)},
-    "gpt": {"gpt-6.3-astra": ("gpt-6.3",), "gpt-6": (), "gpt-5": ()},
+    "gpt": {"gpt-6.3-astra": ("gpt-6.3",), "gpt-6.2-sol": ("sol", "gpt-6.2"), "gpt-6": (), "gpt-5": ()},
     "grok": {"grok-4.7": ("grok", "grok-bot", "grok-4.7-high-fast")},
     "human": {"human": ()},
 }

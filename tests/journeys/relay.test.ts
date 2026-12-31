@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import { createRelay, type Relay, stopLosingPath } from "./relay.ts";
 import { checkServerAnswersApp } from "./same-commit.ts";
-import { freePort } from "./wait.ts";
+import { freePort, waitUntil } from "./wait.ts";
 
 /** Some cloud machines have only the older kind of address. GitHub's have both. */
 const hasNewerAddress = await canListenOn("::1");
@@ -74,11 +74,43 @@ await test("an open relay passes everything on, on both addresses, and keeps no 
     assert.equal(await answer.text(), "got hello");
     const other = hasNewerAddress ? "[::1]" : "127.0.0.1";
     assert.equal(await askDirectly(`http://${other}:${String(port)}/build`), 201);
-    assert.deepEqual(relay.seen, [
-      { method: "POST", path: "/actions/post", appCommit: "abc" },
-      { method: "GET", path: "/build", appCommit: undefined },
-    ]);
+    assert.deepEqual(
+      relay.seen.map(({ method, path, appCommit }) => ({ method, path, appCommit })),
+      [
+        { method: "POST", path: "/actions/post", appCommit: "abc" },
+        { method: "GET", path: "/build", appCommit: undefined },
+      ],
+    );
+    assert.doesNotMatch(JSON.stringify(relay.seen), /hello|secret/);
   });
+});
+
+await test("a relay says when each request came, and if it was answered or the app stopped waiting", async () => {
+  const slow = createServer(({ url }, reply) => {
+    if (url === "/quick") reply.end("here");
+  }).listen(0, "127.0.0.1");
+  await once(slow, "listening");
+  try {
+    await withRelay(async ({ relay, url }) => {
+      relay.passTo(`http://127.0.0.1:${String((slow.address() as AddressInfo).port)}`);
+      const before = Date.now();
+      await (await fetch(`${url}/quick`)).text();
+      const app = new AbortController();
+      const asking = fetch(`${url}/slow`, { signal: app.signal });
+      await waitUntil("the slow request", 10_000, () => relay.seen.length === 2);
+      assert.equal(relay.seen[1]?.ended, "no answer yet");
+      app.abort();
+      await assert.rejects(asking);
+      await waitUntil("the end of it", 10_000, () => relay.seen[1]?.ended !== "no answer yet");
+      const [quick, late] = relay.seen;
+      assert.match(quick?.ended ?? "", /^answered 200 after \d+ ms$/);
+      assert.match(late.ended, /^cut off with no whole answer after \d+ ms$/);
+      assert.ok(Date.parse(quick?.cameAt ?? "") >= before);
+    });
+  } finally {
+    slow.close();
+    slow.closeAllConnections();
+  }
 });
 
 await test("a relay can pass everything on to another server from then on", async () => {
@@ -245,4 +277,14 @@ await test("an answer with another commit, or none, fails and names the server",
       );
     });
   }
+});
+
+await test("the app is asked for the test screen only once a journey wants it, and that is not counted", async () => {
+  await withRelay(async ({ relay, url }) => {
+    const ask = async () => (await fetch(`${url}/journey/outbox/1/0/nobody/nothing`)).text();
+    assert.equal(await ask(), "got ");
+    relay.askForStandIn();
+    assert.equal(await ask(), '{"standIn":true}');
+    assert.equal(relay.seen.length, 1);
+  });
 });

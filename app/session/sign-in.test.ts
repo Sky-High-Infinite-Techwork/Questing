@@ -1,9 +1,10 @@
 import { type Account, type Saved } from "./phone-store";
-import { createSignIn } from "./sign-in";
+import { createSignIn, type SignIn } from "./sign-in";
 
-const mockPhone = { saved: null as Saved | null, isFull: false };
+const mockPhone = { saved: null as Saved | null, isFull: false, isShut: false };
 jest.mock("./phone-store", () => ({
-  readSaved: () => Promise.resolve(mockPhone.saved),
+  readSaved: () =>
+    mockPhone.isShut ? Promise.reject(new Error("Shut")) : Promise.resolve(mockPhone.saved),
   writeSaved: (saved: Saved | null) => {
     if (mockPhone.isFull) return Promise.reject(new Error("Full"));
     mockPhone.saved = saved;
@@ -23,6 +24,10 @@ const accountOf = ({ accountId }: { accountId: string }, firstName: string): Acc
 });
 const ended = { ok: false, code: "not_signed_in", message: "Please sign in and try again." };
 
+const known = jest.fn();
+/** Like the app starting again: only what the phone kept is still there. */
+const newSignIn = () => createSignIn({ serverUrl: "https://questing.test", onKnown: known });
+
 /** Holds every request until the test answers it. */
 function holdServer() {
   const waiting: { token: string | undefined; reply: (answer: unknown) => void }[] = [];
@@ -40,23 +45,31 @@ function holdServer() {
   return waiting;
 }
 
+/** The sign-in that is open now. */
+function openSession(signIn: SignIn) {
+  const place = signIn.getPlace();
+  if (place.at !== "home") throw new Error("Nobody is on Home.");
+  return place.session;
+}
+
 const settle = () =>
   new Promise<void>((resolve) => {
     setImmediate(resolve);
   });
 
 beforeEach(() => {
-  Object.assign(mockPhone, { saved: null, isFull: false });
+  Object.assign(mockPhone, { saved: null, isFull: false, isShut: false });
 });
 
 afterEach(() => {
   jest.restoreAllMocks();
+  known.mockClear();
 });
 
 test("a late answer for one person never signs out or shows up for the next", async () => {
   const waiting = holdServer();
   mockPhone.saved = { session: rowan, account: accountOf(rowan, "Rowan") };
-  const signIn = createSignIn("https://questing.test");
+  const signIn = newSignIn();
   await signIn.open();
   const lateEnd = signIn.send("loadMyAccount", {});
   signIn.onboarded(); // Loads Rowan's account.
@@ -77,27 +90,127 @@ test("a late answer for one person never signs out or shows up for the next", as
   waiting[2]?.reply({ ok: true, data: account });
   await started;
   await settle();
-  expect(signIn.getPlace()).toEqual({ at: "home", account });
+  expect(signIn.getPlace()).toEqual({ at: "home", session: wren, account });
   expect(mockPhone.saved).toEqual({ session: wren, account });
 });
 
 test("a new sign-in drops what was saved for the person before", async () => {
   mockPhone.saved = { session: rowan, account: accountOf(rowan, "Rowan") };
-  const signIn = createSignIn("https://questing.test");
+  const signIn = newSignIn();
   await signIn.start(wren, "Wren");
   expect(mockPhone.saved).toEqual({ session: wren, account: null });
   expect(signIn.getPlace()).toEqual({ at: "onboarding", firstName: "Wren" });
 });
 
-test("a phone that can't save still lets the person in", async () => {
+test("nobody gets in until the phone has saved their sign-in", async () => {
   mockPhone.isFull = true;
-  const signIn = createSignIn("https://questing.test");
+  const signIn = newSignIn();
   await signIn.start(rowan, "Rowan");
+  expect(signIn.getPlace()).toEqual({ at: "stuck", why: "not saved" });
+  await signIn.tryAgain();
+  expect(signIn.getPlace()).toEqual({ at: "stuck", why: "not saved" });
+
+  const restarted = newSignIn();
+  await restarted.open();
+  expect(restarted.getPlace()).toEqual({ at: "welcome", hasEnded: false });
+
+  mockPhone.isFull = false;
+  await signIn.tryAgain();
   expect(signIn.getPlace()).toEqual({ at: "onboarding", firstName: "Rowan" });
+  expect(mockPhone.saved).toEqual({ session: rowan, account: null });
+});
+
+test("two taps on Try again save once, so nothing starts over", async () => {
+  mockPhone.isFull = true;
+  const signIn = newSignIn();
+  await signIn.start(rowan, "Rowan");
+  mockPhone.isFull = false;
+  const shown = jest.fn();
+  signIn.subscribe(shown);
+  await Promise.all([signIn.tryAgain(), signIn.tryAgain()]);
+  expect(shown).toHaveBeenCalledTimes(1);
+});
+
+test("nobody else can sign in until the phone has forgotten the last person", async () => {
+  mockPhone.saved = { session: rowan, account: accountOf(rowan, "Rowan") };
+  const signIn = newSignIn();
+  await signIn.open();
+  mockPhone.isFull = true;
+  signIn.end(openSession(signIn));
+  expect(signIn.getPlace()).toEqual({ at: "opening", isLoading: false });
+  await settle();
+  expect(signIn.getPlace()).toEqual({ at: "stuck", why: "not closed" });
+  await signIn.tryAgain();
+  expect(signIn.getPlace()).toEqual({ at: "stuck", why: "not closed" });
+
+  // The phone still has Rowan, so a restart can only open as Rowan.
+  const restarted = newSignIn();
+  await restarted.open();
+  expect(restarted.getPlace()).toMatchObject({ at: "home", session: rowan });
+
+  mockPhone.isFull = false;
+  await signIn.tryAgain();
+  expect(signIn.getPlace()).toEqual({ at: "welcome", hasEnded: true });
+  expect(mockPhone.saved).toBeNull();
+});
+
+test("the end of an older sign-in changes nothing for the one in use", async () => {
+  mockPhone.saved = { session: rowan, account: accountOf(rowan, "Rowan") };
+  const signIn = newSignIn();
+  await signIn.open();
+  const first = openSession(signIn);
+  signIn.forget();
+  await settle();
+  // The same person, with the same token even. It is still another sign-in.
+  await signIn.start({ ...rowan }, "Rowan");
+  signIn.end(first);
+  await settle();
+  expect(signIn.getPlace()).toEqual({ at: "onboarding", firstName: "Rowan" });
+  expect(mockPhone.saved).not.toBeNull();
+});
+
+test("tapping Try again and Log in again together never brings the last person back", async () => {
+  const waiting = holdServer();
+  for (const order of ["retry first", "forget first"]) {
+    mockPhone.saved = { session: rowan, account: accountOf(rowan, "Rowan") };
+    mockPhone.isShut = true;
+    const signIn = newSignIn();
+    await signIn.open();
+    expect(signIn.getPlace()).toEqual({ at: "stuck", why: "store shut" });
+    mockPhone.isShut = false;
+    if (order === "retry first") void signIn.tryAgain();
+    signIn.forget();
+    if (order === "forget first") void signIn.tryAgain();
+    await settle();
+    expect(signIn.getPlace()).toEqual({ at: "welcome", hasEnded: false });
+    expect(mockPhone.saved).toBeNull();
+    const asked = signIn.send("requestLogInCode", { phone: "+13075550148" });
+    await settle();
+    const request = waiting.pop();
+    expect(request).toMatchObject({ token: undefined });
+    request?.reply(ended); // Unanswered, its timer would run on after the test.
+    await asked;
+  }
+});
+
+test("says who is signed in once, as soon as the phone does", async () => {
+  mockPhone.saved = { session: rowan, account: accountOf(rowan, "Rowan") };
+  mockPhone.isShut = true;
+  const signIn = newSignIn();
+  await signIn.open();
+  expect(known).not.toHaveBeenCalled();
+  mockPhone.isShut = false;
+  await signIn.tryAgain();
+  signIn.forget();
+  await settle();
+  expect(known.mock.calls).toEqual([[rowan.accountId]]);
+
+  await newSignIn().open();
+  expect(known).toHaveBeenLastCalledWith(null);
 });
 
 test("nothing late brings back someone who was forgotten", async () => {
-  const signIn = createSignIn("https://questing.test");
+  const signIn = newSignIn();
   await signIn.start(rowan, "Rowan");
   signIn.keepAccount(accountOf(rowan, "Rowan"));
   signIn.forget();
