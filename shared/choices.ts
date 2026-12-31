@@ -79,6 +79,9 @@ export const paymentStatus = z.enum([
 ]);
 export type PaymentStatus = z.infer<typeof paymentStatus>;
 
+export const cardMovePhase = z.enum(["authorizing", "release_old", "release_replacement"]);
+export type CardMovePhase = z.infer<typeof cardMovePhase>;
+
 export const ratingMeasure = z.enum([
   "quality_of_work",
   "on_time",
