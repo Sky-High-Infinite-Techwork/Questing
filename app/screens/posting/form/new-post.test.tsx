@@ -200,3 +200,107 @@ test("a late read cannot replace another account’s fields", async () => {
   expect(screen.getByText("Add the address")).toBeVisible();
   expect(screen.queryByText("Start over")).toBeNull();
 });
+
+const typeIn = (label: string, value: string) =>
+  fireEvent.changeText(screen.getByLabelText(label), value);
+const button = (name: string) => screen.getByRole("button", { name });
+
+test("offline title suggestions follow edits until a manual choice, even after reopening", async () => {
+  const store = await open("writer");
+  await enter(store);
+  expect(button("Paid job")).toBeSelected();
+  expect(screen.queryByText("Childcare")).toBeNull();
+  expect(screen.getByLabelText("What needs doing")).toHaveProp("maxLength", 80);
+  expect(screen.getByLabelText("Details")).toHaveProp("maxLength", 2000);
+  await typeIn("What needs doing", "Rake and bag the front yard");
+  expect(button("Yard cleanup")).toBeSelected();
+  await typeIn("Details", "Bring gloves");
+  await screen.unmount();
+  await enter(store);
+  await typeIn("What needs doing", "Shovel snow");
+  expect(button("Snow removal")).toBeSelected();
+  await tap("More types");
+  await tap("Childcare");
+  await tap("Show fewer");
+  expect(button("Childcare")).toBeSelected();
+  await screen.unmount();
+  await enter(store);
+  await typeIn("What needs doing", "Fix the gate");
+  expect(button("Childcare")).toBeSelected();
+  expect(screen.getByDisplayValue("Bring gloves")).toBeVisible();
+  await tap("Start over");
+  expect(screen.queryByText("Childcare")).toBeNull();
+  expect(screen.queryByDisplayValue("Bring gloves")).toBeNull();
+});
+
+test("blank title, empty search and keyword selection give feedback", async () => {
+  await enter(await open("search"));
+  await typeIn("What needs doing", "  ");
+  await fireEvent(screen.getByLabelText("What needs doing"), "blur");
+  expect(screen.getByText("Add a short title first")).toBeVisible();
+  await fireEvent(screen.getByLabelText("Job type"), "blur");
+  expect(screen.getByText("Pick a job type")).toBeVisible();
+  await typeIn("Job type", "xyz");
+  expect(screen.getByText("No job types match “xyz”. Try another word.")).toBeVisible();
+  await typeIn("Job type", " Printer ");
+  await tap("Tech help");
+  expect(button("Tech help")).toBeSelected();
+  expect(screen.queryByText("Pick a job type")).toBeNull();
+});
+
+test("pay steps respect both floors and the button cap, higher amounts can be typed", async () => {
+  await enter(await open("steps"));
+  expect(screen.getByDisplayValue("60")).toBeVisible();
+  await tap("Decrease pay");
+  expect(screen.getByDisplayValue("55")).toBeVisible();
+  await typeIn("Whole dollars", "11");
+  await tap("Decrease pay");
+  expect(button("Decrease pay")).toBeDisabled();
+  expect(screen.getByDisplayValue("10")).toBeVisible();
+  await typeIn("Whole dollars", "1999");
+  await tap("Increase pay");
+  expect(screen.getByDisplayValue("2000")).toBeVisible();
+  expect(button("Increase pay")).toBeDisabled();
+  for (const invalid of ["", "9", "10.5", "100000", "1e3"]) {
+    await typeIn("Whole dollars", invalid);
+    expect(
+      screen.getByText("Pay starts at $10 for a job, or $8 an hour, and goes up to $99,999."),
+    ).toBeVisible();
+  }
+  await typeIn("Whole dollars", "99999");
+  expect(
+    screen.queryByText("Pay starts at $10 for a job, or $8 an hour, and goes up to $99,999."),
+  ).toBeNull();
+  expect(button("Increase pay")).toBeDisabled();
+  await tap("By the hour");
+  expect(screen.getByDisplayValue("20")).toBeVisible();
+  await tap("Increase pay");
+  expect(screen.getByDisplayValue("21")).toBeVisible();
+  await typeIn("Whole dollars", "8");
+  expect(button("Decrease pay")).toBeDisabled();
+  await tap("By the job");
+  expect(screen.getByDisplayValue("99999")).toBeVisible();
+});
+
+test("help hides pay and retains incomplete amounts offline for this account only", async () => {
+  const store = await open("help");
+  await enter(store);
+  await typeIn("Whole dollars", "75");
+  await tap("By the hour");
+  await typeIn("Whole dollars", "");
+  await tap("Help request");
+  expect(screen.queryByLabelText("Whole dollars")).toBeNull();
+  await screen.unmount();
+  await enter(store);
+  expect(button("Help request")).toBeSelected();
+  await tap("Paid job");
+  expect(button("By the hour")).toBeSelected();
+  expect(
+    screen.getByText("Pay starts at $10 for a job, or $8 an hour, and goes up to $99,999."),
+  ).toBeVisible();
+  await tap("By the job");
+  expect(screen.getByDisplayValue("75")).toBeVisible();
+  await screen.rerender(form(await open("another")));
+  await screen.findByText("When");
+  expect(screen.getByDisplayValue("60")).toBeVisible();
+});

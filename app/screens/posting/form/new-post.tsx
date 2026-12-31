@@ -14,6 +14,7 @@ import { LoadProblem } from "../../../ui/states";
 import { useToast } from "../../../ui/toast";
 import { words } from "../../../ui/words";
 import { type Draft, newDraft, newPostDraft } from "./draft";
+import { JobFields } from "./job-fields";
 import type { Place } from "./place-lookup";
 import { WhenPlace } from "./when-place";
 
@@ -157,13 +158,16 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
       {clearing ? (
         <SkeletonRows count={2} label="Starting over" />
       ) : (
-        <WhenPlace
-          accountId={store.accountId}
-          draft={draft}
-          saved={saved}
-          online={online}
-          onChange={change}
-        />
+        <>
+          <JobFields draft={draft} onChange={change} />
+          <WhenPlace
+            accountId={store.accountId}
+            draft={draft}
+            saved={saved}
+            online={online}
+            onChange={change}
+          />
+        </>
       )}
     </View>
   );
