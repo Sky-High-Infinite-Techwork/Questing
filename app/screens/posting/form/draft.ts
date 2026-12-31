@@ -39,6 +39,7 @@ const schema = z
     title: z.string().max(80),
     description: z.string().max(2000),
     jobType: z.enum(jobTypes).nullable(),
+    suggestedType: z.boolean().optional(),
     kind: questKind,
     payUnit,
     jobPay: z.string(),
