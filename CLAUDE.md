@@ -18,11 +18,15 @@ Answer these questions where they apply.
 2. Where is the single source of truth?
 3. What could this change break?
 4. What happens if it fails, and how will we know?
-5. How will I test it the way a real user would?
+5. What happened when I tested it the way a real user would?
 
-If these questions reveal a clearly better approach, record a **trial** lesson in `Questing-Ops/07-team/LESSONS.md` as part of the same PR's work. Explain what you found, why it improves things, why the old approach existed and what the change might cost later.
+If these questions reveal a clearly better approach, record a **trial** lesson in `Questing-Ops/07-team/LESSONS.md` as part of the same PR's work. Explain what you found, why it improves things, why the old approach existed and what the change might cost later. If you lack access, flag it in the handoff without sharing private details. For public review findings, follow [LESSONS.md](LESSONS.md) separately.
 
-Use an existing step whenever it can cover a new check. Avoid extra review rounds. The other-company reviewer checks the decision against the code during the usual review.
+Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md) for every PR. When using the API, copy and complete the applicable sections in the body you send. Do not rely on web prefill.
+
+For a big or risky PR, fill in **Big or risky changes** with the impact, rollback steps and decision note. This includes changes to shared code, data storage, payments, authentication, settings or many files.
+
+Never add a step or round when an existing step can cover the checks. During the existing other-company review, check any new lessons and verify that the reason in the decision note matches the code.
 
 ## The build flow
 
