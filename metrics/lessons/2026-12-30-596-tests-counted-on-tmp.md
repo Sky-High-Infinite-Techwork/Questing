@@ -1,0 +1,1 @@
+- 2026-12-30 | what: three tests failed on a computer that has a repo in its shared temp folder | why: the tests put their files there and took the folders above for clean | root cause: a test counted on something outside itself | role: builder
