@@ -1,6 +1,7 @@
 // Every action the app can send, by name.
 import * as accounts from "@questing/shared/actions/accounts";
 import * as admin from "@questing/shared/actions/admin";
+import * as cards from "@questing/shared/actions/cards";
 import * as chat from "@questing/shared/actions/chat";
 import * as contact from "@questing/shared/actions/contact";
 import * as disputes from "@questing/shared/actions/disputes";
@@ -22,6 +23,7 @@ import type { Action } from "@questing/shared/action";
 export const contracts = {
   ...accounts,
   ...admin,
+  ...cards,
   ...chat,
   ...contact,
   ...disputes,
