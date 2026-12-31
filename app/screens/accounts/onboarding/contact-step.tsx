@@ -10,6 +10,7 @@ import { useTheme } from "../../../theme/theme";
 import { phoneDigits, showPhone } from "../signup/phone";
 import { NEW_STEPS, type Notice, StepFrame } from "../signup/step-frame";
 import { Field } from "../signup/text-field";
+import { cutName, LONGEST_NAME } from "./cut-name";
 import { deletePickedPhoto } from "./picked-photo";
 
 export interface Contact {
@@ -28,9 +29,6 @@ interface Props {
 }
 
 const RELATIONSHIPS = ["Parent", "Partner", "Friend", "Sibling"];
-
-/** What the contract takes. */
-const LONGEST_NAME = 100;
 
 function missingFrom({ name, phone, relationship }: Contact): string | null {
   if (!name.trim() || phone.length < 10) return "Add a name and phone number, or skip for now";
@@ -53,42 +51,6 @@ interface Picked {
 
 interface Picker {
   presentContactPickerAsync(): Promise<Picked | null>;
-}
-
-/**
- * What belongs to the character before it: skin tones, joiners, accents, flag tags, half a
- * character, and the Korean, Thai, Lao and Japanese pieces that Unicode doesn't count as marks.
- */
-const JOINS_ON =
-  /^[\p{M}\p{Emoji_Modifier}\p{Cs}\u200d\u{e0020}-\u{e007f}\u1160-\u11ff\u0e33\u0eb3\uff9e\uff9f]/u;
-const PICTURE = /^\p{Extended_Pictographic}/u;
-const PICTURE_AND_JOINER_AT_END = /\p{Extended_Pictographic}[\p{M}\p{Emoji_Modifier}]*\u200d$/u;
-const HALF_A_PAIR = /^\p{Cs}/u;
-const FLAG_LETTER = /^\p{Regional_Indicator}/u;
-const FLAG_LETTERS_AT_END = /\p{Regional_Indicator}+$/u;
-
-/**
- * Cuts a name to what the contract takes, and never through the middle of an emoji.
- * A name that already fits stays exactly as it is.
- */
-function cutName(name: string) {
-  if (name.length <= LONGEST_NAME) return name;
-  let end = LONGEST_NAME;
-  const isInside = () => {
-    const kept = name.slice(0, end);
-    const rest = name.slice(end);
-    if (JOINS_ON.test(rest)) return true;
-    // A joiner also ends whole letters in some languages, like Malayalam. It only
-    // holds two halves together with a picture on both sides.
-    if (PICTURE.test(rest) && PICTURE_AND_JOINER_AT_END.test(kept)) return true;
-    // Two letters make one flag, so an odd one out has lost its other half.
-    const letters = FLAG_LETTERS_AT_END.exec(kept)?.[0] ?? "";
-    return FLAG_LETTER.test(rest) && Array.from(letters).length % 2 === 1;
-  };
-  while (end > 0 && isInside()) end -= 1;
-  // One letter with a hundred marks on it has no better place to cut. Part of it beats an empty name.
-  if (end === 0) end = HALF_A_PAIR.test(name.slice(LONGEST_NAME)) ? LONGEST_NAME - 1 : LONGEST_NAME;
-  return name.slice(0, end);
 }
 
 function pickedName(person: Picked) {
