@@ -12,9 +12,13 @@ export interface Services {
   payments: {
     /**
      * Reserves whole cents and gives the hold's id. A key names one hold for good, so a new try by
-     * the person needs a new key.
+     * the person needs a new key. Only legacy test holds omit the selection.
      */
-    hold(key: string, cents: number): Promise<string>;
+    hold(
+      key: string,
+      cents: number,
+      selection?: { cardId: string; providerRef: string },
+    ): Promise<string>;
     /** Takes the whole hold. When it is declined the hold stays as it was, so it can be tried again. */
     capture(id: string): Promise<void>;
     /** Lets the hold go. It resolves for one that is already gone, because nothing is held. */

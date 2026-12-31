@@ -26,6 +26,11 @@ const needsIdCheck = [
 const safety = ["checkIn", "reportAccident", "sendSilentPanic", "startTripShare"];
 
 const openToAnyone = [
+  // Own saved methods.
+  "addCard",
+  "listCards",
+  "makeMain",
+  "removeCard",
   // Signing up, signing in and your own account.
   "appealClosing",
   "changeNumber",
@@ -73,6 +78,7 @@ const openToAnyone = [
 
 /** These only work on something that already took a checked ID to make, like a post or a hire. */
 const checkedEarlier = [
+  "moveBookedCard",
   "addEvidence",
   "addExtraWork",
   "addMaterials",

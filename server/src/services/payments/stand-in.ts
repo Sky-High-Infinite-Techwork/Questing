@@ -1,4 +1,6 @@
 // The pretend payments service, and the controls that make it fail. No real money ever moves here.
+import { createHash } from "node:crypto";
+
 import { ServiceRefusal, type Hold, type Services } from "../slots.ts";
 import { MaybeSaved, type Ledger } from "./ledger.ts";
 
@@ -202,24 +204,46 @@ export function createTestPayments(
     );
   }
 
-  const read = (id: string) => changeInRound(id, (hold) => hold);
+  async function read(id: string) {
+    const hold = await changeInRound(id, (hold) => hold);
+    if (!hold || !("cardTag" in hold)) return hold;
+    const { cardTag: _tag, ...visible } = hold;
+    return visible;
+  }
 
   return {
-    hold: (key, cents) =>
+    hold: (key, cents, selection) =>
       answer("hold", async () => {
         if (waiting.some((control) => control.do === "repeat_error" && control.key === key)) {
           throw new Error("payments saved an error for this key");
         }
         if (!key.trim()) throw invalid("missing hold key");
         if (!Number.isSafeInteger(cents) || cents <= 0) throw invalid("invalid cents");
+        // Bind retries without exposing the private reference in the ledger or a lookup.
+        if (selection && (!selection.providerRef.trim() || !selection.cardId.trim())) {
+          throw invalid("missing card selection");
+        }
+        const cardTag =
+          selection &&
+          createHash("sha256")
+            .update(JSON.stringify([selection.cardId, selection.providerRef]))
+            .digest("hex");
         const id = idOf(key);
         // A declined hold is saved too, so the same key can never hold money later.
         const hold = await changeOnce(
           id,
           "hold",
-          (hold, declines) => hold ?? { id, cents, state: declines() ? "declined" : "held" },
+          (hold, declines) =>
+            hold ?? {
+              id,
+              cents,
+              ...(cardTag && { cardTag }),
+              state: declines() ? "declined" : "held",
+            },
         );
         if (hold?.cents !== cents) throw invalid("hold amount changed");
+        if (("cardTag" in hold ? hold.cardTag : undefined) !== cardTag)
+          throw invalid("hold card changed");
         if (hold.state !== "held" && hold.state !== "captured") throw ended(hold.state);
         return id;
       }),
@@ -232,7 +256,7 @@ export function createTestPayments(
           if (hold.state === "declined") throw invalid("hold declined");
           if (hold.state !== "held") throw ended(hold.state);
           if (declines()) throw new ServiceRefusal("declined", "capture declined");
-          return { id, cents: hold.cents, state: "captured", paidTo: null };
+          return { ...hold, state: "captured", paidTo: null };
         });
       }),
     release: (id) =>

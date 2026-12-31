@@ -42,10 +42,11 @@ enum StandingReason {
 }
 
 model Account {
-  id        String    @id @default(uuid()) @db.Uuid
-  isAdmin   Boolean   @default(false)
-  createdAt DateTime  @default(now()) @db.Timestamptz(3)
-  deletedAt DateTime? @db.Timestamptz(3)
+  cards     SavedCard[]
+  id        String      @id @default(uuid()) @db.Uuid
+  isAdmin   Boolean     @default(false)
+  createdAt DateTime    @default(now()) @db.Timestamptz(3)
+  deletedAt DateTime?   @db.Timestamptz(3)
 
   profile          Profile?
   sessions         Session[]
@@ -319,6 +320,10 @@ enum RepeatRule {
 }
 
 model Quest {
+  /// One accountId/requestId may place a hold at a time.
+  holdTurn                String?
+  cardMoves               CardMove[]
+  cardPayments            Payment[]     @relation("CardPoster")
   id                      String        @id @default(uuid()) @db.Uuid
   posterId                String        @db.Uuid
   poster                  Account       @relation("poster", fields: [posterId], references: [id])
@@ -389,6 +394,7 @@ model Quest {
   notifications Notification[]
   safetyAlerts  SafetyAlert[]
 
+  @@unique([id, posterId])
   @@unique([posterId, postKey])
   @@index([status, latitude, longitude])
   @@index([hiredWorkerId, status])
@@ -643,6 +649,11 @@ enum PaymentStatus {
 
 /// The one payment for a quest. Placing a new hold updates this row.
 model Payment {
+  revision              Int           @default(0)
+  cardId                String?       @db.Uuid
+  cardOwnerId           String?       @db.Uuid
+  card                  SavedCard?    @relation(fields: [cardId, cardOwnerId], references: [id, ownerId], onDelete: Restrict, onUpdate: Restrict)
+  cardPoster            Quest?        @relation("CardPoster", fields: [questId, cardOwnerId], references: [id, posterId], onDelete: Restrict, onUpdate: Restrict)
   id                    String        @id @default(uuid()) @db.Uuid
   questId               String        @unique @db.Uuid
   quest                 Quest         @relation(fields: [questId], references: [id])
@@ -660,7 +671,58 @@ model Payment {
   holdCapturedAt        DateTime?     @db.Timestamptz(3)
   paidAt                DateTime?     @db.Timestamptz(3)
 
+  @@index([cardId])
   @@index([status, holdExpiresAt])
+}
+
+/// Private method reference. The migration permits at most one main card per owner.
+model SavedCard {
+  id               String     @id @default(uuid()) @db.Uuid
+  ownerId          String     @db.Uuid
+  owner            Account    @relation(fields: [ownerId], references: [id])
+  providerRef      String
+  brand            String
+  lastFour         String
+  expiryMonth      Int
+  expiryYear       Int
+  isMain           Boolean    @default(false)
+  removalRequestId String?    @db.Uuid
+  createdAt        DateTime   @default(now()) @db.Timestamptz(3)
+  payments         Payment[]
+  outgoing         CardMove[] @relation("FromCard")
+  incoming         CardMove[] @relation("ToCard")
+
+  @@unique([ownerId, providerRef])
+  @@unique([id, ownerId])
+}
+
+enum CardMovePhase {
+  authorizing
+  release_old
+  release_replacement
+}
+
+/// One unfinished move per quest, retained until the exact release is confirmed.
+/// The finished answer lives on ActionRequest, so cleanup can then delete this row.
+model CardMove {
+  ownerId     String        @db.Uuid
+  requestId   String        @db.Uuid
+  questId     String        @unique @db.Uuid
+  quest       Quest         @relation(fields: [questId, ownerId], references: [id, posterId], onUpdate: Restrict)
+  revision    Int
+  amountCents Int
+  oldCardId   String        @db.Uuid
+  oldCard     SavedCard     @relation("FromCard", fields: [oldCardId, ownerId], references: [id, ownerId], onUpdate: Restrict)
+  newCardId   String        @db.Uuid
+  newCard     SavedCard     @relation("ToCard", fields: [newCardId, ownerId], references: [id, ownerId], onUpdate: Restrict)
+  oldHoldId   String
+  newHoldId   String?
+  phase       CardMovePhase @default(authorizing)
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+
+  @@id([ownerId, requestId])
+  @@index([oldCardId])
+  @@index([newCardId])
 }
 
 // ---------- Reputation ----------
