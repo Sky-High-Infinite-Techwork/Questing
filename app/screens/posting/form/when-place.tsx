@@ -24,7 +24,7 @@ interface Props {
 const step = jobHours.leastMinutes;
 const first = jobHours.earliestStart * 60;
 const last = jobHours.latestEnd * 60;
-const dateLabel = new Intl.DateTimeFormat("en-US", {
+export const dateLabel = new Intl.DateTimeFormat("en-US", {
   weekday: "short",
   month: "short",
   day: "numeric",
@@ -40,6 +40,11 @@ function duration(minutes: number) {
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+export function timeLabel(value: number) {
+  const hours = Math.floor(value / 60);
+  return `${String(hours % 12 || 12)}:${String(value % 60).padStart(2, "0")} ${hours < 12 ? "AM" : "PM"}`;
 }
 
 function Time({
@@ -76,8 +81,7 @@ function Time({
       </Pressable>
     );
   }
-  const hours = Math.floor(value / 60);
-  const time = `${String(hours % 12 || 12)}:${String(value % 60).padStart(2, "0")} ${hours < 12 ? "AM" : "PM"}`;
+  const time = timeLabel(value);
   return (
     <View style={{ flexGrow: 1, gap: 4 }}>
       <Text kind="small" color="muted">

@@ -8,6 +8,7 @@ import { ThemeProvider } from "../../../theme/theme";
 import { ToastProvider } from "../../../ui/toast";
 import { words } from "../../../ui/words";
 import { NewPost } from "./new-post";
+import { Preview } from "./preview";
 import { findPlace } from "./place-lookup";
 
 jest.mock("../../../flags/use-feature", () => ({ useFeature: () => false }));
@@ -394,4 +395,83 @@ test("a restored job with a past start stays editable on step one", async () => 
   await tap("Tomorrow");
   await tap("Continue");
   expect(screen.getByText("Proof and offers")).toBeVisible();
+});
+
+async function preview() {
+  await tap("Continue");
+  await tap("Continue");
+  expect(screen.getByText("Look good?")).toBeVisible();
+  expect(screen.getByText("Rake leaves")).toBeVisible();
+  expect(screen.queryByText(/123 Sample|42\.72|110\.93/)).toBeNull();
+  expect(screen.queryByLabelText(/123 Sample/)).toBeNull();
+}
+
+test("reopening Help offline keeps the paid draft preferences private", async () => {
+  const store = await withJob("help-review");
+  await tap("By the hour");
+  await fireEvent.changeText(screen.getByLabelText("Whole dollars"), "87");
+  await preview();
+  expect(screen.getByText("$87 per hour")).toBeVisible();
+  expect(screen.getByText("Counter-offers on")).toBeVisible();
+  await tap("Back");
+  await tap("Back");
+  await tap("Help request");
+  await screen.unmount();
+  await enter(store);
+  await preview();
+  expect(screen.getByText("Lend a hand")).toBeVisible();
+  expect(screen.getByText(/Help requests are free and unpaid/)).toBeVisible();
+  expect(screen.queryAllByText(/\$|per hour|per job|counter|hold|you pay|fee|87/i)).toHaveLength(0);
+  await tap("Back");
+  await tap("Back");
+  await tap("Paid job");
+  expect(screen.getByDisplayValue("87")).toBeVisible();
+});
+
+test("paid first come previews the active claim rule without counters", async () => {
+  await withJob("first-review");
+  await tap("More options");
+  await tap("First come, first served");
+  await tap("30 min");
+  await preview();
+  expect(screen.getByText("$60 per job")).toBeVisible();
+  expect(screen.getByText("First in line within 30 min")).toBeVisible();
+  expect(screen.queryByText(/counter/i)).toBeNull();
+  expect(screen.getByText(/Workers pay a fee/)).toBeVisible();
+});
+
+test("paid apply respects disabled offers and proof on review and Back", async () => {
+  await withJob("apply-review");
+  await tap("Continue");
+  await fireEvent.press(screen.getByLabelText("Allow counter-offers"));
+  await fireEvent.press(screen.getByLabelText("Written note when done"));
+  await tap("Continue");
+  expect(screen.getByText("Workers apply · you pick")).toBeVisible();
+  expect(screen.queryByText(/counter|written note/i)).toBeNull();
+  expect(screen.getByText("Before + after photos")).toBeVisible();
+  await tap("Back");
+  expect(screen.getByLabelText("Allow counter-offers")).not.toBeChecked();
+  await fireEvent.press(screen.getByLabelText("Allow counter-offers"));
+  await tap("Continue");
+  expect(screen.getByText("Counter-offers on")).toBeVisible();
+  await tap("Start over");
+  expect(screen.getByText("Step 1 of 3")).toBeVisible();
+});
+
+test("business forces counters only for paid apply, even with a saved off preference", async () => {
+  const draft = newDraft(new Date());
+  draft.options.counterOffersAllowed = false;
+  const card = (answers: typeof draft) => (
+    <ThemeProvider>
+      <Preview draft={answers} jobType="Childcare" business />
+    </ThemeProvider>
+  );
+  await render(card(draft));
+  expect(screen.getByText("Counter-offers on")).toBeVisible();
+  expect(screen.getByText("Background check needed")).toBeVisible();
+  await screen.rerender(card({ ...draft, hiringMode: "first_come" }));
+  expect(screen.queryByText(/counter/i)).toBeNull();
+  await screen.rerender(card({ ...draft, kind: "help" }));
+  expect(screen.queryByText(/counter|per job/i)).toBeNull();
+  expect(draft.options.counterOffersAllowed).toBe(false);
 });
