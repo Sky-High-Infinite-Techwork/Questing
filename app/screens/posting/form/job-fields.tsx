@@ -1,6 +1,6 @@
 import { jobTypes, type JobType } from "@questing/shared/job-types";
 import { isWholeDollarsWithin, payLimits } from "@questing/shared/posting-limits";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 
 import { Text } from "../../../theme/text";
@@ -171,6 +171,11 @@ function Pay({ draft, onChange }: Props) {
   );
 }
 
+export const places = {
+  // P12 adds photos here. Its hand-off and business switches belong in step two.
+  P12Slot: (): ReactNode => null,
+};
+
 export function JobFields({ draft, onChange, attempted }: Props & { attempted: boolean }) {
   const { title, jobType, kind } = draft;
   const [query, setQuery] = useState("");
@@ -241,6 +246,7 @@ export function JobFields({ draft, onChange, attempted }: Props & { attempted: b
           onChange({ description });
         }}
       />
+      <places.P12Slot />
       <Field
         label="Job type"
         placeholder="Search job types"
