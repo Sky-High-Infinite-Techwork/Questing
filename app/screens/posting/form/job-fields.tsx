@@ -56,7 +56,7 @@ interface Props {
 
 const row = { flexDirection: "row", flexWrap: "wrap", gap: 8 } as const;
 
-function choice(label: string, selected: boolean, onPress: () => void) {
+export function choice(label: string, selected: boolean, onPress: () => void) {
   return <Choice key={label} label={label} selected={selected} onPress={onPress} />;
 }
 
@@ -92,6 +92,12 @@ function Choice({
   );
 }
 
+export function validPay(draft: Draft) {
+  if (draft.kind === "help") return true;
+  const value = draft.payUnit === "job" ? draft.jobPay : draft.hourPay;
+  return /^\d+$/.test(value) && isWholeDollarsWithin(Number(value) * 100, payLimits[draft.payUnit]);
+}
+
 function Pay({ draft, onChange }: Props) {
   const { payUnit } = draft;
   const job = payUnit === "job";
@@ -99,7 +105,7 @@ function Pay({ draft, onChange }: Props) {
   const step = job ? 5 : 1;
   const value = job ? draft.jobPay : draft.hourPay;
   const amount = Number(value);
-  const valid = /^\d+$/.test(value) && isWholeDollarsWithin(amount * 100, limits);
+  const valid = validPay(draft);
   function change(next: string) {
     onChange(job ? { jobPay: next } : { hourPay: next });
   }
@@ -165,7 +171,7 @@ function Pay({ draft, onChange }: Props) {
   );
 }
 
-export function JobFields({ draft, onChange }: Props) {
+export function JobFields({ draft, onChange, attempted }: Props & { attempted: boolean }) {
   const { title, jobType, kind } = draft;
   const [query, setQuery] = useState("");
   const [all, setAll] = useState(false);
@@ -206,9 +212,11 @@ export function JobFields({ draft, onChange }: Props) {
         })}
       </View>
       <Text kind="small">
-        {kind === "paid"
-          ? "Set a price. Workers can counter-offer."
-          : "Unpaid. Helpers still earn a rating."}
+        {kind === "help"
+          ? "Unpaid. Helpers still earn a rating."
+          : draft.hiringMode === "apply" && draft.options.counterOffersAllowed
+            ? "Set a price. Workers can counter-offer."
+            : "Set a price."}
       </Text>
       <Field
         label="What needs doing"
@@ -219,7 +227,9 @@ export function JobFields({ draft, onChange }: Props) {
         onBlur={() => {
           setTitleTouched(true);
         }}
-        problem={titleTouched && !title.trim() ? "Add a short title first" : undefined}
+        problem={
+          (attempted || titleTouched) && !title.trim() ? "Add a short title first" : undefined
+        }
       />
       <Field
         label="Details"
@@ -239,7 +249,9 @@ export function JobFields({ draft, onChange }: Props) {
         onBlur={() => {
           setTypeTouched(true);
         }}
-        problem={typeTouched && !jobType && !search ? "Pick a job type" : undefined}
+        problem={
+          (attempted || (typeTouched && !search)) && !jobType ? "Pick a job type" : undefined
+        }
       />
       {suggested.length > 0 && (
         <>
