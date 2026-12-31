@@ -34,6 +34,17 @@ const minute = z
   .min(jobHours.earliestStart * 60)
   .max(jobHours.latestEnd * 60)
   .multipleOf(jobHours.leastMinutes);
+// Older drafts omitted both fields. With favorites and regulars off, only
+// these choices match the summary we can show.
+const supportedChoices = z.object({
+  audience: z.strictObject({ kind: z.literal("everyone") }).default({ kind: "everyone" }),
+  repeats: z.null().default(null),
+});
+
+export function hasSupportedChoices(draft: Draft) {
+  return supportedChoices.safeParse(draft).success;
+}
+
 const schema = z
   .object({
     title: z.string().max(80),
@@ -48,6 +59,7 @@ const schema = z
     start: minute,
     end: minute,
     place: jobPlace.nullable(),
+    ...supportedChoices.shape,
     hiringMode,
     claimRange: z.literal(claimRanges),
     allowClaims: z.boolean(),
@@ -71,6 +83,7 @@ export function newDraft(now: Date): Draft {
     start: 540,
     end: 720,
     place: null,
+    ...supportedChoices.parse({}),
     hiringMode: "apply",
     claimRange: 10,
     allowClaims: true,
@@ -84,7 +97,14 @@ export function newDraft(now: Date): Draft {
 export function newPostDraft(store: Store) {
   const name = "posting.draft";
   return {
-    load: () => readKept(store, name, schema),
+    async load() {
+      const raw = await readKept(store, name, z.unknown());
+      if (raw === null) return null;
+      // An unsupported draft must reach the load error. Treating it as absent
+      // would let an incoming post replace it without asking.
+      supportedChoices.parse(raw);
+      return schema.safeParse(raw).data ?? null;
+    },
     async save(value: Draft) {
       const parsed = schema.safeParse(value);
       if (!parsed.success) return "failed" as const;

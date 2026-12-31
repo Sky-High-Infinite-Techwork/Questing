@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { keep } from "../../../store/kept";
 import { createPeopleStore, type Store } from "../../../store/people-store";
 import { newDraft, newPostDraft } from "./draft";
 import { StoreContext } from "../../../store/use-kept";
@@ -678,4 +679,73 @@ test("business forces counters only for paid apply, even with a saved off prefer
   await screen.rerender(card({ ...draft, kind: "help" }));
   expect(screen.queryByText(/counter|per job/i)).toBeNull();
   expect(draft.options.counterOffersAllowed).toBe(false);
+});
+
+const favorite = {
+  kind: "favorites_first",
+  workerId: "22222222-2222-4222-8222-222222222222",
+  headStartHours: 24,
+};
+
+test("legacy drafts keep their answers and the one-time nearby defaults offline", async () => {
+  const store = await open("legacy-defaults");
+  const { audience, repeats, ...legacy } = newDraft(new Date());
+  expect(audience).toEqual({ kind: "everyone" });
+  expect(repeats).toBeNull();
+  await keep(store, "posting.draft", { ...legacy, title: "Garden" }, 7);
+  await render(form(store));
+  await screen.findByDisplayValue("Garden");
+  expect(screen.getByText("Workers apply · One time · Everyone nearby")).toBeVisible();
+  await tap("More options");
+  expect(screen.queryByText(/Favorites first|Make them your regular|Repeats/)).toBeNull();
+  await tap("First come, first served");
+  expect(await newPostDraft(store).load()).toMatchObject({
+    title: "Garden",
+    hiringMode: "first_come",
+    audience: { kind: "everyone" },
+    repeats: null,
+  });
+});
+
+test.each([
+  { audience: favorite },
+  { repeats: "monthly" },
+  {
+    audience: { kind: "regulars", workerIds: [favorite.workerId], responseHours: 24 },
+    repeats: "weekly",
+  },
+])("an unsupported saved choice blocks automatic replacement: %j", async (choice) => {
+  const store = await open("unsupported-choice");
+  await keep(store, "posting.draft", { ...newDraft(new Date()), ...choice }, 7);
+  const write = jest.spyOn(store, "write");
+  await render(form(store, false, undefined, undefined, offer(store)));
+  await screen.findByText("Try again");
+  await tap("Try again");
+  await screen.findByText("Try again");
+  expect(screen.queryByText(question)).toBeNull();
+  expect(write).not.toHaveBeenCalled();
+});
+
+test("an existing favorite-only head start never displays as everyone nearby", async () => {
+  const store = await open("directed-edit");
+  const existing = prefill(store);
+  Object.assign(existing.draft, { audience: favorite });
+  await render(form(store, false, undefined, existing));
+  expect(screen.queryByText(/Everyone nearby/)).toBeNull();
+  expect(screen.getByRole("alert")).toBeVisible();
+});
+
+test("starting a directed prefill cannot overwrite an unfinished post", async () => {
+  const store = await open("directed-start");
+  const old = { ...newDraft(new Date()), title: "Garden" };
+  await newPostDraft(store).save(old);
+  const incoming = offer(store);
+  Object.assign(incoming.draft, { audience: favorite });
+  await render(form(store, false, undefined, undefined, incoming));
+  await screen.findByText(question);
+  await tap("Start this one");
+  expect(await newPostDraft(store).load()).toEqual(old);
+  expect(screen.getByText(words.actionFailed)).toBeVisible();
+  await tap("Keep it");
+  expect(screen.getByDisplayValue("Garden")).toBeVisible();
 });

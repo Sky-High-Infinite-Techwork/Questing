@@ -17,7 +17,7 @@ import { words } from "../../../ui/words";
 import { OptionsStep } from "../options/options-step";
 import { Hiring } from "./hiring";
 import { jobInstants } from "./job-days";
-import { type Draft, newDraft, newPostDraft } from "./draft";
+import { type Draft, hasSupportedChoices, newDraft, newPostDraft } from "./draft";
 import { JobFields, validPay } from "./job-fields";
 import type { Place } from "./place-lookup";
 import { Preview } from "./preview";
@@ -71,6 +71,8 @@ export function NewPost({ online, standing, existing, incoming }: Entry) {
   // Existing quests have their own owner. Never restore, save or clear the new-post slot here.
   if (existing) {
     if (existing.accountId !== store.accountId) return null;
+    if (!hasSupportedChoices(existing.draft))
+      return <Text accessibilityRole="alert">{words.actionFailed}</Text>;
     return (
       <Form
         key={JSON.stringify([store.accountId, existing.questId])}
