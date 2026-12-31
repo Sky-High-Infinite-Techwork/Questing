@@ -41,6 +41,11 @@ class QuickLookSetup(unittest.TestCase):
         (self.repo / ".gitignore").write_text(".env\n")
         (self.repo / ".env").write_text("PRIVATE=1\n")
         subprocess.run([GIT, "init", "-q", str(self.repo)], check=True, env=self.env)
+        self.track("app", ".gitignore")
+        (self.repo / "app/a file.txt").write_text("edited after staging\n")
+        (self.repo / "local.txt").write_text("untracked\n")
+        self.targets = self.top / "targets"
+        self.targets.mkdir()
         nested = self.repo / "nested"
         subprocess.run([GIT, "init", "-q", str(nested)], check=True, env=self.env)
         (nested / "other.txt").write_text("another project\n")
@@ -49,6 +54,9 @@ class QuickLookSetup(unittest.TestCase):
         subprocess.run([GIT, "-C", str(nested), *user, "commit", "-qm", "x"], check=True, env=self.env)
         self.block = self.top / "block.sh"
         self.block.write_text(setup_block())
+
+    def track(self, *paths):
+        subprocess.run([GIT, "-C", str(self.repo), "add", "--", *paths], check=True, env=self.env)
 
     def run_setup(self, tmpdir, folder=".", **stand_ins):
         """Runs the block. It must leave the repo's own files alone, however it ends."""
@@ -61,11 +69,20 @@ class QuickLookSetup(unittest.TestCase):
         done = subprocess.run(
             ["bash", str(self.block)], cwd=self.repo / folder, env=env, capture_output=True, text=True, timeout=60
         )
-        self.assertEqual(self.files(), before, "the setup changed the repo")
+        self.assertEqual(self.files(), before, "the setup changed the repo or a link target")
         return done
 
     def files(self):
-        return sorted(str(p) for p in self.repo.rglob("*") if ".git" not in p.relative_to(self.repo).parts)
+        snapshot = {}
+        for root in (self.repo, self.targets):
+            for path in root.rglob("*"):
+                if ".git" in path.relative_to(root).parts:
+                    continue
+                if path.is_symlink():
+                    snapshot[path] = ("link", os.readlink(path))
+                else:
+                    snapshot[path] = path.read_bytes() if path.is_file() else None
+        return snapshot
 
     def assert_ready(self, done, scratch):
         """The printed line must find the copy from a new terminal in another folder."""
@@ -79,9 +96,10 @@ class QuickLookSetup(unittest.TestCase):
         copy = Path(later.stdout.rstrip("\n"))
         self.assertEqual(copy.parent.parent, scratch)
         self.assertTrue((copy / "look.ts").is_file())
-        self.assertTrue((copy / "app/a file.txt").is_file())
-        for private in (".env", ".git", "nested"):
-            self.assertFalse((copy / private).exists(), private)
+        self.assertEqual((copy / "app/a file.txt").read_bytes(), b"edited after staging\n")
+        for private in (".env", ".git", "nested", "local.txt"):
+            self.assertFalse(os.path.lexists(copy / private), private)
+        return copy
 
     def assert_cleaned(self, done, scratch):
         self.assertNotEqual(done.returncode, 0)
@@ -90,6 +108,77 @@ class QuickLookSetup(unittest.TestCase):
 
     def test_full_path(self):
         self.assert_ready(self.run_setup(self.scratch), self.scratch)
+
+    def test_links_do_not_connect_the_copy_to_existing_files(self):
+        outputs = ("look.ts", "app/web-store.js", "app/metro.config.js", "texts.txt")
+        for name in (*outputs, "other"):
+            target = self.targets / Path(name).name
+            target.write_text("original\n")
+            (self.repo / name).symlink_to(target)
+        (self.targets / "installed").write_text("before install\n")
+        (self.repo / "node_modules").symlink_to(self.targets)
+        self.track(*outputs, "other", "node_modules")
+        npm = 'set -e\nmkdir -p node_modules\necho installed > node_modules/installed\n' + NPM
+        copy = self.assert_ready(self.run_setup(self.scratch, npm=npm), self.scratch)
+        self.assertFalse(any(p.is_symlink() for p in copy.rglob("*")))
+        self.assertFalse((copy / "other").exists())
+        self.assertEqual((copy / "node_modules/installed").read_text(), "installed\n")
+        for name in outputs:
+            self.assertTrue((copy / name).is_file(), name)
+
+    def test_linked_parent_and_replaced_file(self):
+        folder = self.repo / "folder"
+        folder.mkdir()
+        (folder / "file").write_text("tracked")
+        leaf = self.repo / "leaf"
+        leaf.write_text("tracked")
+        self.track("folder/file", "leaf")
+        folder.rename(self.targets / "folder")
+        folder.symlink_to(self.targets / "folder")
+        leaf.unlink()
+        leaf.symlink_to(self.targets / "folder/file")
+        copy = self.assert_ready(self.run_setup(self.scratch), self.scratch)
+        for path in ("folder", "leaf"):
+            self.assertFalse(os.path.lexists(copy / path))
+
+    def test_only_regular_files_in_both_index_and_worktree(self):
+        deleted = self.repo / "deleted"
+        deleted.touch()
+        pipe = self.repo / "pipe"
+        pipe.touch()
+        link = self.repo / "link"
+        link.symlink_to(deleted)
+        self.track("deleted", "pipe", "link")
+        deleted.unlink()
+        pipe.unlink()
+        os.mkfifo(pipe)
+        link.unlink()
+        link.write_text("still a link in the index")
+        copy = self.assert_ready(self.run_setup(self.scratch), self.scratch)
+        for name in ("deleted", "pipe", "link"):
+            self.assertFalse(os.path.lexists(copy / name))
+
+    def test_linked_app_config_stops_before_install(self):
+        config = self.repo / "app/app.config.ts"
+        target = self.targets / "config"
+        config.rename(target)
+        config.symlink_to(target)
+        done = self.run_setup(self.scratch, npm="echo unexpected-install; exit 1")
+        self.assert_cleaned(done, self.scratch)
+        self.assertNotIn("unexpected-install", done.stdout)
+
+    def test_install_must_leave_ordinary_output_paths(self):
+        target = self.targets / "marker"
+        target.write_text("unchanged")
+        for path in ("app/web-store.js", "app/metro.config.js", "look.ts", "texts.txt", "app/app.config.ts"):
+            with self.subTest(path=path):
+                npm = f'ln -sf "{target}" "{path}"'
+                self.assert_cleaned(self.run_setup(self.scratch, npm=npm), self.scratch)
+
+    def test_install_must_leave_app_in_the_copy(self):
+        (self.targets / "app.config.ts").write_bytes((self.repo / "app/app.config.ts").read_bytes())
+        npm = f'if [ "$1" = install ]; then mv app original && ln -s "{self.targets}" app; fi'
+        self.assert_cleaned(self.run_setup(self.scratch, npm=npm), self.scratch)
 
     def test_relative_path(self):
         self.assert_ready(self.run_setup("../scratch"), self.scratch)
@@ -116,7 +205,7 @@ class QuickLookSetup(unittest.TestCase):
 
     def test_early_failures_delete_the_copy(self):
         no_list = f'[ "$1" = ls-files ] && exit 1\nexec "{GIT}" "$@"'
-        for stand_in in ({"tar": FAIL}, {"mkdir": FAIL}, {"git": no_list}):
+        for stand_in in ({"python3": FAIL}, {"mkdir": FAIL}, {"git": no_list}):
             with self.subTest(stand_in=stand_in):
                 self.assert_cleaned(self.run_setup(self.scratch, **stand_in), self.scratch)
 

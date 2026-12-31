@@ -37,7 +37,7 @@ Any tool can follow these steps by hand. In Claude Code, `/run` helps drive them
 
 This is a fast look, not a phone. The real iPhone and Android checks, the simulated phones and the independent review all stay. The app doesn't support a browser, so the browser parts go in a scratch copy, never in the repo.
 
-1. Make the copy. It needs about 2 GB. Run this whole block from anywhere in the repo. It copies your files as they are now, without Git's data, ignored files like `.env`, or another Git project kept inside the repo. It writes nothing until it knows the copy is outside any Git repo. If anything goes wrong, it stops and deletes the unfinished copy.
+1. Make the copy. It needs about 2 GB. Run this whole block from anywhere in the repo. Use Bash and Python 3. The copy takes the current contents of tracked regular files only. Stage any new source files you need first. Links, files under linked folders, Git data, untracked files and nested projects stay out. It writes nothing until it knows the copy is outside any Git repo. If anything goes wrong, it stops and deletes the unfinished copy.
 
 ```bash
 LOOK=$(mktemp -d) && LOOK=$(CDPATH= cd "$LOOK" && pwd -P) # The full path, so it holds in any folder.
@@ -50,18 +50,71 @@ trap '[ $? = 0 ] || if rm -rf "${LOOK:?}"; then echo "Stopped. The unfinished co
 export TMPDIR=$(dirname "$LOOK") # The tools below break on a temp folder that isn't a full path.
 repo=$(git rev-parse --show-toplevel)
 cd "$repo"
-git ls-files -z -co --exclude-standard > "$LOOK/all"
-# Files and links only. A folder in this list is another Git project, and tar would copy all of it.
-while IFS= read -r -d '' file; do
-  if [ -f "$file" ] || [ -L "$file" ]; then printf '%s\0' "$file"; fi
-done < "$LOOK/all" > "$LOOK/files"
-tar --null -T "$LOOK/files" -cf "$LOOK/files.tar"
+git ls-files --stage -z > "$LOOK/all"
 mkdir "$LOOK/questing"
+python3 - "$LOOK" <<'PY'
+import os, shutil, stat, sys
+from pathlib import Path
+
+scratch = Path(sys.argv[1])
+# Open each component relative to its checked parent. Never follow a link, even for a read.
+def copy_file(path):
+    directory = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.parts[:-1]:
+            if not stat.S_ISDIR(os.stat(part, dir_fd=directory, follow_symlinks=False).st_mode):
+                return
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        if not stat.S_ISREG(os.stat(path.name, dir_fd=directory, follow_symlinks=False).st_mode):
+            return
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        return  # Deleted in the working tree.
+    finally:
+        os.close(directory)
+    with os.fdopen(fd, "rb") as source:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            raise SystemExit(f"Stopped: {path} changed during setup.")
+        target = scratch / "questing" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+        target.chmod(mode & 0o777)
+
+for entry in (scratch / "all").read_bytes().split(b"\0"):
+    if entry:
+        info, name = entry.split(b"\t", 1)
+        if info.split()[0] in (b"100644", b"100755"):
+            copy_file(Path(os.fsdecode(name)))
+PY
 cd "$LOOK/questing"
-tar -xf "$LOOK/files.tar"
+test -f app/app.config.ts
 npm ci --no-audit --no-fund
 npm install --no-save --no-audit --no-fund -w app react-native-web@0.22 react-dom@19.3.0 @expo/metro-runtime@58
-sed -i.bak 's/platforms: \["ios", "android"\]/platforms: ["ios", "android", "web"]/' app/app.config.ts
+# npm creates links of its own. Check the actual write paths again before generating anything.
+python3 - <<'PY'
+import stat
+from pathlib import Path
+
+if not stat.S_ISDIR(Path("app").lstat().st_mode):
+    raise SystemExit("Stopped: app must be a local directory.")
+config = Path("app/app.config.ts")
+texts = Path("texts.txt")
+for path in (config, texts, Path("app/web-store.js"), Path("app/metro.config.js"), Path("look.ts")):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        continue
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise SystemExit(f"Stopped: unsafe output at {path}.")
+config.write_text(config.read_text().replace('platforms: ["ios", "android"]', 'platforms: ["ios", "android", "web"]'))
+texts.touch(mode=0o600)
+texts.chmod(0o600)
+texts.write_bytes(b"")
+PY
 grep -q '"android", "web"' app/app.config.ts
 cat > app/web-store.js <<'EOF'
 export const AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY = 1;
@@ -146,7 +199,7 @@ printf 'Your copy is ready. In any other terminal, first run this line:\nLOOK=%q
 2. Start it in the background or its own terminal: `node "${LOOK:?}/questing/look.ts"`. Wait for the line that starts with "Ready." Type nothing into the app before that line. It means the app talks to the throwaway server, not to a real one. Only this computer can open the app, and no browser opens by itself. If it never comes, read the error, and check that nothing else uses port 8090.
 3. Open `http://localhost:8090` at 390 by 844 in Playwright's own Chromium, never your everyday browser. Before the first page, keep it on this computer: `await context.route((url) => url.hostname !== "localhost", (route) => route.abort())`.
 4. Walk the path your change is on, and look at the screenshots. Try the odd inputs too. Use only made-up details, like the number (307) 555-0123. The code lands in `texts.txt` in the copy. To see every shared part instead, put `EXPO_PUBLIC_QUESTING_GALLERY=1` in front of the start command.
-5. Fix things in the repo, then copy each changed file over, like `cp app/App.tsx "${LOOK:?}/questing/app/App.tsx"`. The screen updates by itself. When you're done, stop the program, then delete the folder the first step printed, by its full path. In the PR, say what you walked and what you saw.
+5. To try another edit, stop the program, make the change in the repo and repeat from step 1 with a fresh copy. After stopping each run, delete its printed folder by its full path. In the PR, say what you walked and what you saw.
 
 What a browser can't show: the camera, location, notifications, background sending, the phone's keyboard and encrypted storage, and how it feels. When you type, it also logs `currentlyFocusedInput is not a function` and a warning about controlled inputs. Those come from the browser, not from the phone app. Any other error is worth a look.
 

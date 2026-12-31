@@ -1,0 +1,1 @@
+- 2026-12-31 | what: writes in a temporary copy reached other files through links | why: the setup checked the destination folder but preserved links inside it | root cause: the copy had no rule for the type of each file and its parent folders before reading or writing | role: builder
