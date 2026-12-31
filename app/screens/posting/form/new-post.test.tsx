@@ -1,12 +1,15 @@
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { countUnsent } from "../../../outbox/things";
 import { keep } from "../../../store/kept";
 import { createPeopleStore, type Store } from "../../../store/people-store";
 import { newDraft, newPostDraft } from "./draft";
 import { StoreContext } from "../../../store/use-kept";
 import { ThemeProvider } from "../../../theme/theme";
+import { Sheet } from "../../../ui/sheet";
 import { ToastProvider } from "../../../ui/toast";
 import { words } from "../../../ui/words";
 import { type A17Standing, NewPost } from "./new-post";
@@ -64,17 +67,40 @@ const form = (
   standing: A17Standing | null = { accountId: store.accountId, status: "allowed" },
   existing?: ReturnType<typeof prefill>,
   incoming?: ReturnType<typeof offer>,
-) => (
-  <ThemeProvider>
-    <SafeAreaProvider>
-      <StoreContext value={store}>
-        <ToastProvider>
-          <NewPost online={online} standing={standing} existing={existing} incoming={incoming} />
-        </ToastProvider>
-      </StoreContext>
-    </SafeAreaProvider>
-  </ThemeProvider>
-);
+) => postView(store, { online, standing, existing, incoming });
+
+function postView(store: Store, props: ComponentProps<typeof NewPost>, sheet?: ReactNode) {
+  return (
+    <ThemeProvider>
+      <SafeAreaProvider>
+        <StoreContext value={store}>
+          <ToastProvider>
+            <NewPost {...props} />
+            {sheet}
+          </ToastProvider>
+        </StoreContext>
+      </SafeAreaProvider>
+    </ThemeProvider>
+  );
+}
+
+function withIdCheck(
+  store: Store,
+  online: boolean,
+  idCheck: ComponentProps<typeof NewPost>["idCheck"],
+  sheet?: ReactNode,
+) {
+  return postView(
+    store,
+    {
+      online,
+      standing: { accountId: store.accountId, status: "allowed" },
+      idCheck,
+    },
+    sheet,
+  );
+}
+
 async function enter(store: Store, online = false) {
   await render(form(store, online));
   await screen.findByText("When");
@@ -611,6 +637,136 @@ async function preview() {
   expect(screen.queryByText(/123 Sample|42\.72|110\.93/)).toBeNull();
   expect(screen.queryByLabelText(/123 Sample/)).toBeNull();
 }
+
+test("final Post only opens the ID sheet and closing it keeps every answer", async () => {
+  const store = await withJob("id-dismiss");
+  await screen.unmount();
+  const account = { accountId: store.accountId, isIdVerified: false };
+  const opened = jest.fn();
+  function WithSheet() {
+    const [shown, setShown] = useState(false);
+    const onVerifyId = () => {
+      opened();
+      setShown(true);
+    };
+    return withIdCheck(
+      store,
+      true,
+      { account, onVerifyId },
+      shown && (
+        <Sheet
+          isOpen
+          title="Test sheet"
+          onClose={() => {
+            setShown(false);
+          }}
+        >
+          {null}
+        </Sheet>
+      ),
+    );
+  }
+
+  await render(<WithSheet />);
+  await screen.findByText("When");
+  await tap("By the hour");
+  await typeIn("Whole dollars", "87");
+  await tap("Continue");
+  await fireEvent.press(screen.getByLabelText("Allow counter-offers"));
+  await tap("Continue");
+  const before = await newPostDraft(store).load();
+  expect(before).toMatchObject({ hourPay: "87", options: { counterOffersAllowed: false } });
+  expect(opened).not.toHaveBeenCalled();
+  const write = jest.spyOn(store, "write");
+  await tap("Post quest");
+  expect(screen.getByText("Test sheet")).toBeVisible();
+  await tap("Close");
+  expect(screen.queryByText("Test sheet")).toBeNull();
+  expect(screen.getByText("$87 per hour")).toBeVisible();
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(write).not.toHaveBeenCalled();
+  expect(await countUnsent(store)).toBe(0);
+  expect(await newPostDraft(store).load()).toEqual(before);
+  await tap("Back");
+  expect(screen.getByLabelText("Allow counter-offers")).not.toBeChecked();
+  await tap("Back");
+  expect(screen.getByDisplayValue("87")).toBeVisible();
+});
+
+test("final Post offline keeps Help local and reconnecting needs another tap", async () => {
+  const store = await withJob("id-offline");
+  const account = { accountId: store.accountId, isIdVerified: false };
+  const onVerifyId = jest.fn();
+  const view = (online: boolean) => withIdCheck(store, online, { account, onVerifyId });
+  await screen.rerender(view(false));
+  await tap("Help request");
+  await preview();
+  const before = await newPostDraft(store).load();
+  await tap("Post help request");
+  expect(screen.getByHintText(words.needsSignal)).toBeVisible();
+  await screen.rerender(view(true));
+  expect(screen.queryByHintText(words.needsSignal)).toBeNull();
+  expect(onVerifyId).not.toHaveBeenCalled();
+  expect(await countUnsent(store)).toBe(0);
+  await tap("Post help request");
+  expect(onVerifyId).toHaveBeenCalledTimes(1);
+  expect(onVerifyId).toHaveBeenCalledWith();
+  expect(await countUnsent(store)).toBe(0);
+  await screen.unmount();
+  await enter(store);
+  expect(await newPostDraft(store).load()).toEqual(before);
+  await preview();
+  expect(screen.getByText("Lend a hand")).toBeVisible();
+});
+
+test("final Post fails closed when account status changes or the handoff is missing", async () => {
+  const store = await withJob("id-change");
+  const onVerifyId = jest.fn();
+  const current = { accountId: store.accountId, isIdVerified: false };
+  const view = (account: typeof current | null) =>
+    withIdCheck(store, true, { account, onVerifyId });
+  await screen.rerender(view(current));
+  await preview();
+  expect(screen.getByText("Post quest")).toBeVisible();
+  for (const account of [
+    null,
+    { ...current, accountId: "other" },
+    { ...current, isIdVerified: true },
+  ]) {
+    await screen.rerender(view(account));
+    expect(screen.getByText("Look good?")).toBeVisible();
+    expect(screen.queryByText("Post quest")).toBeNull();
+  }
+  await screen.rerender(form(store, true));
+  expect(screen.queryByText("Post quest")).toBeNull();
+  expect(onVerifyId).not.toHaveBeenCalled();
+  expect(await countUnsent(store)).toBe(0);
+});
+
+test("final Post applies to new prefills only, never edits of an existing quest", async () => {
+  const store = await open("id-prefill");
+  const accountId = store.accountId;
+  const onVerifyId = jest.fn();
+  const props = {
+    online: true,
+    standing: { accountId, status: "allowed" as const },
+    idCheck: { account: { accountId, isIdVerified: false }, onVerifyId },
+  };
+  const existing = prefill(store, "Rake leaves");
+  existing.draft.jobType = "Yard cleanup";
+  existing.draft.place = saved;
+  await render(postView(store, { ...props, existing }));
+  await preview();
+  expect(screen.queryByText("Post quest")).toBeNull();
+  const incoming = offer(store);
+  Object.assign(incoming.draft, existing.draft);
+  await screen.rerender(postView(store, { ...props, incoming }));
+  await screen.findByText("When");
+  await preview();
+  await tap("Post quest");
+  expect(onVerifyId).toHaveBeenCalledTimes(1);
+  expect(await countUnsent(store)).toBe(0);
+});
 
 test("reopening Help offline keeps the paid draft preferences private", async () => {
   const store = await withJob("help-review");
