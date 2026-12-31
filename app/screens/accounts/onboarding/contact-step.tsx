@@ -1,7 +1,6 @@
 // Who to alert if a person ever presses SOS. It can wait.
 import { usPhone } from "@questing/shared/fields";
 import { requireNativeModule } from "expo";
-import { Directory, Paths } from "expo-file-system";
 import { useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, type TextInputInstance, View } from "react-native";
 import Svg, { Circle, Path } from "react-native-svg";
@@ -11,6 +10,7 @@ import { useTheme } from "../../../theme/theme";
 import { phoneDigits, showPhone } from "../signup/phone";
 import { NEW_STEPS, type Notice, StepFrame } from "../signup/step-frame";
 import { Field } from "../signup/text-field";
+import { deletePickedPhoto } from "./picked-photo";
 
 export interface Contact {
   name: string;
@@ -55,23 +55,30 @@ interface Picker {
   presentContactPickerAsync(): Promise<Picked | null>;
 }
 
-/**
- * The picker saves the person's photo in the app's cache, and nothing else ever takes it away. Never
- * throws, because the name and number still count. What is left goes after the next pick.
- */
-function deletePickedPhoto() {
-  try {
-    const folder = new Directory(Paths.cache, "Contacts");
-    if (folder.exists) folder.delete();
-  } catch {
-    // There is nothing for the person to do about it.
-  }
+/** What belongs to the character before it: skin tones, joiners, accents, flag tags and half a character. */
+const JOINS_ON = /^[\p{M}\p{Emoji_Modifier}\p{Cs}\u200d\u{e0020}-\u{e007f}]/u;
+const FLAG_LETTER = /^\p{Regional_Indicator}/u;
+const FLAG_LETTERS_AT_END = /\p{Regional_Indicator}+$/u;
+
+/** Cuts a name to what the contract takes, and never through the middle of an emoji. */
+function cutName(name: string) {
+  let end = LONGEST_NAME;
+  const isInside = () => {
+    const kept = name.slice(0, end);
+    const rest = name.slice(end);
+    if (JOINS_ON.test(rest) || kept.endsWith("\u200d")) return true;
+    // Two letters make one flag, so an odd one out has lost its other half.
+    const letters = FLAG_LETTERS_AT_END.exec(kept)?.[0] ?? "";
+    return FLAG_LETTER.test(rest) && Array.from(letters).length % 2 === 1;
+  };
+  while (end > 0 && isInside()) end -= 1;
+  return name.slice(0, end);
 }
 
 function pickedName(person: Picked) {
   const parts = [person.firstName, person.middleName, person.lastName, person.nameSuffix];
   const whole = parts.flatMap((part) => part?.trim() || []).join(" ");
-  return (whole || person.nickname?.trim() || person.company?.trim() || "").slice(0, LONGEST_NAME);
+  return cutName(whole || person.nickname?.trim() || person.company?.trim() || "");
 }
 
 // Validate the entire number. phoneDigits truncates pasted input and can turn
@@ -92,6 +99,8 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
   const phone = useRef<TextInputInstance>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [picking, setPicking] = useState(false);
+  // Two presses can land before `picking` turns the button off.
+  const isPicking = useRef(false);
   const missing = missingFrom(contact);
 
   function change(next: Partial<Contact>) {
@@ -100,6 +109,8 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
   }
 
   async function pickContact() {
+    if (isPicking.current) return;
+    isPicking.current = true;
     setPicking(true);
     try {
       // Expo 58's legacy iOS picker returns the chosen person directly.
@@ -124,6 +135,7 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
       });
     } finally {
       deletePickedPhoto();
+      isPicking.current = false;
       setPicking(false);
     }
   }

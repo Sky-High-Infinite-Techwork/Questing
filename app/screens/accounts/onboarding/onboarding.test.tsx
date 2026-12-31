@@ -321,6 +321,56 @@ test.each([
   expect(screen.getByDisplayValue("(307) 555-0142")).toBeVisible();
 });
 
+const woman = "\u{1f469}";
+test.each([
+  ["a simple emoji", woman],
+  ["a skin tone", `${woman}\u{1f3fd}`],
+  ["a family", `${woman}\u200d${woman}\u200d\u{1f467}`],
+  ["a heart with its color", "\u2764\ufe0f"],
+  ["a flag", "\u{1f1fa}\u{1f1f8}"],
+  ["a flag made of tags", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e007f}"],
+])("a long picked name keeps or drops %s, and never half of it", async (_, emoji) => {
+  await openContact();
+  for (let kept = 0; kept <= emoji.length; kept += 1) {
+    // The limit of 100 falls after this much of the last emoji.
+    const start = `${"a".repeat(100 - kept - emoji.length)}${emoji}`;
+    mockPickContact.mockResolvedValueOnce({
+      firstName: `${start}${emoji}b`,
+      phoneNumbers: [{ label: "mobile", number: "3075550142" }],
+    });
+    await tap(picker);
+    const name = kept === emoji.length ? start + emoji : start;
+    expect(screen.getByLabelText("Name")).toHaveProp("value", name);
+  }
+});
+
+test("two presses in the same instant open the picker once", async () => {
+  await openContact();
+  let answer: (person: unknown) => void = () => undefined;
+  mockPickContact.mockClear();
+  mockPickContact
+    .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    .mockRejectedValueOnce(new Error("The picker is already open"));
+  const button = screen.getByRole("button", { name: picker });
+  // fireEvent draws the screen after each press. A real finger can be faster than that.
+  const press = button.props.onClick as (event: object) => void;
+  await act(() => {
+    press({ stopPropagation: () => undefined });
+    press({ stopPropagation: () => undefined });
+  });
+  expect(mockPickContact).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/Couldn’t open that contact/)).toBeNull();
+  await act(() => {
+    answer({ ...person, phoneNumbers: [{ label: "mobile", number: "3075550142" }] });
+  });
+  expect(screen.getByDisplayValue("Alex Example")).toBeVisible();
+
+  // It opens again once the first one closed.
+  mockPickContact.mockReset().mockResolvedValueOnce(null);
+  await tap(picker);
+  expect(mockPickContact).toHaveBeenCalledTimes(1);
+});
+
 test("cancelling or declining leaves both fields alone and typing still works", async () => {
   await openContact();
   await type("Name", "Lee");

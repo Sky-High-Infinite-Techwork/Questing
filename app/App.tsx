@@ -1,10 +1,11 @@
 // The root of the phone app.
 import Constants from "expo-constants";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { BuildInfoProvider } from "./build-info/build-info";
 import { countUnsent } from "./outbox/things";
+import { deletePickedPhoto } from "./screens/accounts/onboarding/picked-photo";
 import { SignedIn } from "./session/joined/signed-in";
 import { createSignIn } from "./session/sign-in";
 import { SignInContext } from "./session/use-sign-in";
@@ -29,6 +30,8 @@ export default function App({ phonePeople, home = <Shell /> }: Props) {
   const [signIn] = useState(() =>
     createSignIn({ serverUrl, onKnown: (accountId) => void people.tidy(accountId) }),
   );
+  // The app may have stopped last time while the contact picker was open.
+  useEffect(deletePickedPhoto, []);
   return (
     <ThemeProvider>
       <BuildInfoProvider>

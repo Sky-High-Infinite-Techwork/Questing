@@ -94,6 +94,30 @@ test("a late answer for one person never signs out or shows up for the next", as
   expect(mockPhone.saved).toEqual({ session: wren, account });
 });
 
+test.each([
+  ["a failure", { ok: false, code: "server_error", message: "Try again." }],
+  ["no town yet", { ok: true, data: { ...accountOf(rowan, "Rowan"), town: null } }],
+  ["an account", { ok: true, data: accountOf(rowan, "Rowan") }],
+])("%s that comes too late for one person never moves the next one", async (_, late) => {
+  const waiting = holdServer();
+  mockPhone.saved = { session: rowan, account: null };
+  const signIn = newSignIn();
+  const opened = signIn.open();
+  await settle();
+  signIn.forget();
+  await settle();
+  await signIn.start(wren, "Wren");
+  const shown = jest.fn();
+  signIn.subscribe(shown);
+  expect(waiting.map(({ token }) => token)).toEqual(["Bearer rowan-token"]);
+  waiting[0]?.reply(late);
+  await opened;
+  await settle();
+  expect(shown).not.toHaveBeenCalled();
+  expect(signIn.getPlace()).toEqual({ at: "onboarding", firstName: "Wren" });
+  expect(mockPhone.saved).toEqual({ session: wren, account: null });
+});
+
 test("a new sign-in drops what was saved for the person before", async () => {
   mockPhone.saved = { session: rowan, account: accountOf(rowan, "Rowan") };
   const signIn = newSignIn();
