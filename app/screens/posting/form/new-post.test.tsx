@@ -7,7 +7,7 @@ import { StoreContext } from "../../../store/use-kept";
 import { ThemeProvider } from "../../../theme/theme";
 import { ToastProvider } from "../../../ui/toast";
 import { words } from "../../../ui/words";
-import { NewPost } from "./new-post";
+import { type A17Standing, NewPost } from "./new-post";
 import { Preview } from "./preview";
 import { findPlace } from "./place-lookup";
 
@@ -50,12 +50,16 @@ afterEach(async () => {
 });
 
 const tap = (name: string) => fireEvent.press(screen.getByRole("button", { name }));
-const form = (store: Store, online = false) => (
+const form = (
+  store: Store,
+  online = false,
+  standing: A17Standing | null = { accountId: store.accountId, status: "allowed" },
+) => (
   <ThemeProvider>
     <SafeAreaProvider>
       <StoreContext value={store}>
         <ToastProvider>
-          <NewPost online={online} />
+          <NewPost online={online} standing={standing} />
         </ToastProvider>
       </StoreContext>
     </SafeAreaProvider>
@@ -74,6 +78,41 @@ async function choose(address: string) {
   await tap("Save");
   expect(screen.getByText("Your place · Afton")).toBeVisible();
 }
+
+test.each(["paused", "closed", "unknown"] as const)(
+  "%s standing stops entry before draft or place access, even offline",
+  async (status) => {
+    const store = await open(status);
+    const read = jest.spyOn(store, "read");
+    const standing = { accountId: store.accountId, status };
+    await render(form(store, false, standing));
+    expect(read).not.toHaveBeenCalled();
+    await screen.rerender(form(store, true, standing));
+    expect(read).not.toHaveBeenCalled();
+    expect(screen.queryByText("When")).toBeNull();
+  },
+);
+
+test("losing standing hides the draft and a previous account cannot authorize entry", async () => {
+  const first = await open("standing-first");
+  const slot = newPostDraft(first);
+  await slot.save({ ...newDraft(new Date()), start: 600 });
+  await enter(first);
+  expect(screen.getByText("10:00 AM")).toBeVisible();
+  await screen.rerender(form(first, false, { accountId: first.accountId, status: "paused" }));
+  expect(screen.queryByText("10:00 AM")).toBeNull();
+  expect((await slot.load())?.start).toBe(600);
+
+  const second = await open("standing-second");
+  const read = jest.spyOn(second, "read");
+  await screen.rerender(form(second, true, { accountId: first.accountId, status: "allowed" }));
+  await screen.rerender(form(second, true, null));
+  expect(read).not.toHaveBeenCalled();
+  expect(screen.queryByText("When")).toBeNull();
+  await screen.rerender(form(second, true));
+  expect(await screen.findByText("When")).toBeVisible();
+  expect(screen.queryByText("Start over")).toBeNull();
+});
 
 test("offline edits survive closing and keep the rest of the draft until Start over", async () => {
   const store = await open("pat");
