@@ -749,3 +749,71 @@ test("starting a directed prefill cannot overwrite an unfinished post", async ()
   await tap("Keep it");
   expect(screen.getByDisplayValue("Garden")).toBeVisible();
 });
+
+test("offline prefill keeps Back edits and previews only the active paid or Help choices", async () => {
+  const store = await open("prefill-review");
+  const slot = newPostDraft(store);
+  const incoming = offer(store);
+  const { draft } = incoming;
+  draft.title = "Rake leaves";
+  draft.jobType = "Yard cleanup";
+  draft.place = saved;
+  draft.options.materials = "worker_buys";
+  await render(form(store, false, undefined, undefined, incoming));
+  await screen.findByText("When");
+  await preview();
+  expect(screen.getByText("Worker buys · I pay back")).toBeVisible();
+  expect(screen.getByText("Own materials OK")).toBeVisible();
+
+  await tap("Back");
+  await fireEvent.press(screen.getByLabelText("No materials needed"));
+  await fireEvent.press(screen.getByLabelText("Allow counter-offers"));
+  await tap("Back");
+  await tap("By the hour");
+  await typeIn("Whole dollars", "93");
+  async function checkPaid() {
+    await preview();
+    expect(screen.getByText("$93 per hour")).toBeVisible();
+    expect(screen.queryAllByText(/per job|counter|materials|pay back/i)).toHaveLength(0);
+  }
+  await checkPaid();
+  await screen.unmount();
+  const paid = {
+    ...draft,
+    payUnit: "hour",
+    hourPay: "93",
+    options: { ...draft.options, materials: "none", counterOffersAllowed: false },
+  };
+  expect(await slot.load()).toEqual(paid);
+  await enter(store);
+  await checkPaid();
+
+  await tap("Back");
+  await fireEvent.press(screen.getByLabelText("Allow counter-offers"));
+  await tap("Back");
+  await tap("Help request");
+  await tap("More options");
+  await tap("First come, first served");
+  await fireEvent.press(screen.getByLabelText("Workers can claim it on the way"));
+  async function checkHelp() {
+    await preview();
+    expect(screen.getByText("Lend a hand")).toBeVisible();
+    expect(screen.getByText("First worker there gets it")).toBeVisible();
+    expect(
+      screen.queryAllByText(
+        /\$|93|per hour|per job|counter|hold|fee|pay back|within|workers apply/i,
+      ),
+    ).toHaveLength(0);
+  }
+  await checkHelp();
+  await screen.unmount();
+  expect(await slot.load()).toEqual({
+    ...paid,
+    kind: "help",
+    options: { ...paid.options, counterOffersAllowed: true },
+    hiringMode: "first_come",
+    allowClaims: false,
+  });
+  await enter(store);
+  await checkHelp();
+});
