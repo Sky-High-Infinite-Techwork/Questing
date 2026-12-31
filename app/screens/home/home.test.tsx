@@ -214,6 +214,35 @@ test("no signal and nothing saved says both", async () => {
   expect(screen.getByText(offWords)).toBeVisible();
 });
 
+test("a pull with no saved answer replaces the first error with one loading card", async () => {
+  await open({ answers: [noSignal, "never"] });
+  await pull();
+  expect(screen.getByRole("progressbar", { name: "Loading your next step" })).toBeVisible();
+  expect(screen.getByText("Updating.")).toBeVisible();
+  expect(screen.queryByText(problemWords)).toBeNull();
+  expect(screen.queryByText(offWords)).toBeNull();
+});
+
+test("pulling again after a failed offline retry clears the warning and updates Home", async () => {
+  const { onFindWork } = await open({
+    saved: rowan,
+    answers: [noSignal, broken, loaded({ town: "Alpine" })],
+  });
+  expect(screen.getByText(offWords)).toBeVisible();
+  await pull();
+  await later(10);
+  expect(screen.queryByText(offWords)).toBeNull();
+  const warning = "Couldn’t update. Pull down to try again.";
+  expect(screen.getByText(warning)).toBeVisible();
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  await tap(/Find your first job\./);
+  expect(onFindWork).toHaveBeenCalledTimes(1);
+  await pull();
+  await later(10);
+  expect(screen.queryByText(warning)).toBeNull();
+  expect(screen.getByText("Jobs near Alpine are on the map.")).toBeVisible();
+});
+
 test("out of sight it stops asking, and asks again when it is back", async () => {
   const { load, hide, show } = await open({ saved: rowan, answers: [noSignal] });
   await hide();
