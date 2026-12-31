@@ -61,12 +61,13 @@ const form = (
   online = false,
   standing: A17Standing | null = { accountId: store.accountId, status: "allowed" },
   existing?: ReturnType<typeof prefill>,
+  incoming?: ReturnType<typeof offer>,
 ) => (
   <ThemeProvider>
     <SafeAreaProvider>
       <StoreContext value={store}>
         <ToastProvider>
-          <NewPost online={online} standing={standing} existing={existing} />
+          <NewPost online={online} standing={standing} existing={existing} incoming={incoming} />
         </ToastProvider>
       </StoreContext>
     </SafeAreaProvider>
@@ -270,6 +271,85 @@ test("a late read cannot replace another account’s fields", async () => {
 const typeIn = (label: string, value: string) =>
   fireEvent.changeText(screen.getByLabelText(label), value);
 const button = (name: string) => screen.getByRole("button", { name });
+const question = "You have an unfinished quest.";
+function offer(store: Store) {
+  return {
+    accountId: store.accountId,
+    requestId: "offer",
+    draft: {
+      ...newDraft(new Date()),
+      title: "New fence",
+      extraWorkId: "11111111-1111-4111-8111-111111111111",
+    },
+    onDismiss: jest.fn(),
+  };
+}
+
+test("dismiss and Keep it leave the unfinished quest and its expiry alone", async () => {
+  const store = await open("keep-new");
+  const unfinished = { ...newDraft(new Date()), title: "Garden", jobPay: "4." };
+  await newPostDraft(store).save(unfinished);
+  const write = jest.spyOn(store, "write");
+  const incoming = offer(store);
+  await render(form(store, false, undefined, undefined, incoming));
+  await screen.findByText(question);
+  expect(screen.getByText("Keep it, or start this one?")).toBeVisible();
+  expect(screen.queryByText("When")).toBeNull();
+  await tap("Close");
+  expect(incoming.onDismiss).toHaveBeenCalledTimes(1);
+  await screen.unmount();
+  await render(form(store, false, undefined, undefined, incoming));
+  await screen.findByText(question);
+  await tap("Keep it");
+  expect(screen.getByDisplayValue("Garden")).toBeVisible();
+  expect(button("Start over")).toBeVisible();
+  expect(write).not.toHaveBeenCalled();
+  expect(await newPostDraft(store).load()).toEqual(unfinished);
+});
+
+test("Start this one replaces only on a successful save and survives offline reopen", async () => {
+  const store = await open("start-new");
+  const slot = newPostDraft(store);
+  const old = { ...newDraft(new Date()), title: "Garden" };
+  await slot.save(old);
+  const incoming = offer(store);
+  await render(form(store, false, undefined, undefined, incoming));
+  await screen.findByText(question);
+  const write = jest.spyOn(store, "write");
+  write.mockRejectedValueOnce(new Error("Error code 13: database or disk is full"));
+  await tap("Start this one");
+  expect(screen.getByText(words.phoneFull)).toBeVisible();
+  expect(await slot.load()).toEqual(old);
+  await tap("Start this one");
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(screen.getByDisplayValue("New fence")).toBeVisible();
+  expect(await slot.load()).toEqual(incoming.draft);
+  await screen.unmount();
+  await enter(store);
+  expect(screen.getByDisplayValue("New fence")).toBeVisible();
+  await tap("Start over");
+  expect(await slot.load()).toBeNull();
+});
+
+test("new prefill needs matching standing and account, then starts directly in an empty slot", async () => {
+  const store = await open("new-owner");
+  const incoming = offer(store);
+  const read = jest.spyOn(store, "read");
+  await render(form(store, false, null, undefined, incoming));
+  expect(read).not.toHaveBeenCalled();
+  await screen.rerender(form(store, false, undefined, undefined, incoming));
+  expect(await screen.findByDisplayValue("New fence")).toBeVisible();
+  expect(await newPostDraft(store).load()).toEqual(incoming.draft);
+  await typeIn("What needs doing", "Edited");
+  await screen.rerender(form(store, true, undefined, undefined, offer(store)));
+  expect((await newPostDraft(store).load())?.title).toBe("Edited");
+  const other = await open("new-other");
+  const otherRead = jest.spyOn(other, "read");
+  await screen.rerender(form(other, false, undefined, undefined, incoming));
+  expect(otherRead).not.toHaveBeenCalled();
+  expect(screen.queryByDisplayValue("New fence")).toBeNull();
+  expect(await newPostDraft(other).load()).toBeNull();
+});
 
 test("prefilled edits leave the unfinished quest intact on offline reopen", async () => {
   const store = await open("prefill");

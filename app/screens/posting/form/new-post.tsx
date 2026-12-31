@@ -1,5 +1,5 @@
 import { jobPlace } from "@questing/shared/fields";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ScrollView, type ScrollViewInstance, View } from "react-native";
 import { z } from "zod";
 
@@ -9,6 +9,7 @@ import { useStore } from "../../../store/use-kept";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { Button } from "../../../ui/button";
+import { Sheet } from "../../../ui/sheet";
 import { SkeletonRows } from "../../../ui/skeleton";
 import { LoadProblem } from "../../../ui/states";
 import { useToast } from "../../../ui/toast";
@@ -47,13 +48,22 @@ export interface A17Standing {
   status: "allowed" | "paused" | "closed" | "unknown";
 }
 
+interface Incoming {
+  accountId: string;
+  // Stable across rerenders, distinct for each request to open a new post.
+  requestId: string;
+  draft: Draft;
+  onDismiss: () => void;
+}
+
 interface Entry {
+  incoming?: Incoming | undefined;
   online: boolean;
   standing: A17Standing | null;
   existing?: { accountId: string; questId: string; draft: Draft } | undefined;
 }
 
-export function NewPost({ online, standing, existing }: Entry) {
+export function NewPost({ online, standing, existing, incoming }: Entry) {
   const store = useStore();
   // A17 owns the first-tap decision and stop screen, including offline.
   // Never mount the draft and recent-place loader on another account's decision.
@@ -71,10 +81,24 @@ export function NewPost({ online, standing, existing }: Entry) {
       />
     );
   }
-  return <OpenForm key={store.accountId} store={store} online={online} />;
+  if (incoming && incoming.accountId !== store.accountId) return null;
+  return (
+    <OpenForm
+      key={JSON.stringify([store.accountId, incoming?.requestId])}
+      store={store}
+      online={online}
+      incoming={incoming}
+    />
+  );
 }
 
-function OpenForm({ store, online }: { store: Store; online: boolean }) {
+interface OpenProps {
+  store: Store;
+  online: boolean;
+  incoming: Incoming | undefined;
+}
+
+function OpenForm({ store, online, incoming }: OpenProps) {
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{ store: Store; answers: Answers | null }>();
   useEffect(() => {
@@ -108,8 +132,79 @@ function OpenForm({ store, online }: { store: Store; online: boolean }) {
         }}
       />
     );
+  if (incoming)
+    return (
+      <OpenIncoming store={store} online={online} incoming={incoming} initial={loaded.answers} />
+    );
   return (
     <Form initial={loaded.answers} accountId={store.accountId} store={store} online={online} />
+  );
+}
+
+function OpenIncoming({
+  store,
+  online,
+  incoming,
+  initial,
+}: OpenProps & { incoming: Incoming; initial: Answers }) {
+  const [choice, setChoice] = useState<Answers>();
+  const [result, setResult] = useState<KeepResult>();
+  const busy = useRef(false);
+  const [saving, setSaving] = useState(false);
+
+  // Replace in one write. Clearing first would lose the old answers on a full phone.
+  const [draft] = useState(incoming.draft);
+  const start = useCallback(() => {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    void newPostDraft(store)
+      .save(draft)
+      .then((outcome) => {
+        busy.current = false;
+        setSaving(false);
+        setResult(outcome);
+        if (outcome === "saved") setChoice({ draft, saved: initial.saved, restored: false });
+      });
+  }, [store, draft, initial.saved]);
+
+  useEffect(() => {
+    if (!initial.restored) start();
+  }, [initial.restored, start]);
+
+  if (choice)
+    return <Form initial={choice} accountId={store.accountId} store={store} online={online} />;
+  const error = result === "full" ? words.phoneFull : words.actionFailed;
+  if (!initial.restored && (!result || saving))
+    return <SkeletonRows count={2} label="Loading your quest" />;
+  return (
+    <Sheet
+      isOpen
+      title={initial.restored ? "You have an unfinished quest." : error}
+      {...(initial.restored ? { about: "Keep it, or start this one?" } : {})}
+      onClose={() => {
+        if (!busy.current) incoming.onDismiss();
+      }}
+    >
+      {initial.restored && (
+        <>
+          {result && <Text accessibilityRole="alert">{error}</Text>}
+          <Button
+            label="Keep it"
+            kind="plain"
+            isBusy={saving}
+            onPress={() => {
+              if (!busy.current) setChoice(initial);
+            }}
+          />
+        </>
+      )}
+      <Button
+        label={initial.restored ? "Start this one" : "Try again"}
+        isBusy={saving}
+        onPress={start}
+      />
+    </Sheet>
   );
 }
 
