@@ -1,6 +1,6 @@
 import { jobPlace } from "@questing/shared/fields";
 import { useEffect, useRef, useState } from "react";
-import { View } from "react-native";
+import { ScrollView, type ScrollViewInstance, View } from "react-native";
 import { z } from "zod";
 
 import { keep, type KeepResult, readKept } from "../../../store/kept";
@@ -13,8 +13,11 @@ import { SkeletonRows } from "../../../ui/skeleton";
 import { LoadProblem } from "../../../ui/states";
 import { useToast } from "../../../ui/toast";
 import { words } from "../../../ui/words";
+import { OptionsStep } from "../options/options-step";
+import { Hiring } from "./hiring";
+import { jobInstants } from "./job-days";
 import { type Draft, newDraft, newPostDraft } from "./draft";
-import { JobFields } from "./job-fields";
+import { JobFields, validPay } from "./job-fields";
 import type { Place } from "./place-lookup";
 import { WhenPlace } from "./when-place";
 
@@ -85,6 +88,10 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
   const toast = useToast();
   const slot = newPostDraft(store);
   const [answers, setAnswers] = useState(initial);
+  const scroll = useRef<ScrollViewInstance>(null);
+  const [second, setSecond] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [attempted, setAttempted] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [result, setResult] = useState<KeepResult>("saved");
   const [placeResult, setPlaceResult] = useState<KeepResult>("saved");
@@ -101,6 +108,7 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
   // The account database runs writes in order. Enqueue on the tap, even if we
   // leave immediately. Simply reopening must never renew the seven days.
   function change(patch: Partial<Draft>) {
+    if (patch.day || patch.start || patch.place) setProblem("");
     const next = { ...current.current, draft: { ...current.current.draft, ...patch } };
     void slot.save(next.draft).then(setResult);
     if (patch.place) {
@@ -120,11 +128,19 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
     if (outcome !== "saved") return;
     current.current = { draft: fresh(saved), saved, restored: false };
     setAnswers(current.current);
+    setSecond(false);
+    setAttempted(false);
+    setProblem("");
     toast("Started over");
   }
 
   return (
-    <View style={{ gap: 12 }}>
+    <ScrollView
+      ref={scroll}
+      key={second ? "options" : "details"}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{ gap: 12 }}
+    >
       {restored && (
         <View
           style={{
@@ -157,9 +173,28 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
       )}
       {clearing ? (
         <SkeletonRows count={2} label="Starting over" />
+      ) : second && draft.jobType ? (
+        <>
+          <Text kind="small">Step 2 of 3</Text>
+          <OptionsStep
+            job={{ jobType: draft.jobType, kind: draft.kind, hiringMode: draft.hiringMode }}
+            options={draft.options}
+            onChange={(patch) => {
+              change({ options: { ...current.current.draft.options, ...patch } });
+            }}
+          />
+          <Button
+            label="Back"
+            kind="plain"
+            onPress={() => {
+              setSecond(false);
+            }}
+          />
+        </>
       ) : (
         <>
-          <JobFields draft={draft} onChange={change} />
+          <Text kind="small">Step 1 of 3</Text>
+          <JobFields draft={draft} onChange={change} attempted={attempted} />
           <WhenPlace
             accountId={store.accountId}
             draft={draft}
@@ -167,8 +202,31 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
             online={online}
             onChange={change}
           />
+          <Hiring draft={draft} onChange={change} />
+          {problem && <Text accessibilityRole="alert">{problem}</Text>}
+          <Button
+            label="Continue"
+            onPress={() => {
+              setAttempted(true);
+              if (!draft.title.trim() || !draft.jobType || !validPay(draft)) {
+                scroll.current?.scrollTo({ y: 0 });
+                return;
+              }
+              if (Date.parse(jobInstants(draft).startsAt) <= Date.now()) {
+                setProblem("The start time passed. Pick a new time.");
+                return;
+              }
+              if (!draft.place) {
+                setProblem("Add the address");
+                return;
+              }
+              setProblem("");
+              setAttempted(false);
+              setSecond(true);
+            }}
+          />
         </>
       )}
-    </View>
+    </ScrollView>
   );
 }

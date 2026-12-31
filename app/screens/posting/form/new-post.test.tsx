@@ -10,6 +10,7 @@ import { words } from "../../../ui/words";
 import { NewPost } from "./new-post";
 import { findPlace } from "./place-lookup";
 
+jest.mock("../../../flags/use-feature", () => ({ useFeature: () => false }));
 jest.mock("./place-lookup", () => ({ findPlace: jest.fn() }));
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
 jest.mock(
@@ -303,4 +304,94 @@ test("help hides pay and retains incomplete amounts offline for this account onl
   await screen.rerender(form(await open("another")));
   await screen.findByText("When");
   expect(screen.getByDisplayValue("60")).toBeVisible();
+});
+
+async function withJob(account: string) {
+  const store = await open(account);
+  await newPostDraft(store).save({
+    ...newDraft(new Date()),
+    title: "Rake leaves",
+    jobType: "Yard cleanup",
+    place: saved,
+  });
+  await enter(store);
+  return store;
+}
+
+test("first come keeps a range offline but hides it when claiming is off", async () => {
+  const store = await withJob("claim");
+  expect(screen.getByText("Workers apply · One time · Everyone nearby")).toBeVisible();
+  await tap("More options");
+  await tap("First come, first served");
+  expect(screen.getByRole("button", { name: "10 min" })).toBeSelected();
+  await tap("30 min");
+  await fireEvent.press(screen.getByLabelText("Workers can claim it on the way"));
+  expect(screen.queryByText("First in line within")).toBeNull();
+  await tap("Continue");
+  expect(screen.getByText("Proof and offers")).toBeVisible();
+  expect(screen.queryByText("Allow counter-offers")).toBeNull();
+  await fireEvent.press(screen.getByLabelText("Written note when done"));
+  await screen.unmount();
+  await enter(store);
+  await tap("More options");
+  expect(screen.getByText("The first worker who gets there gets the job.")).toBeVisible();
+  await fireEvent.press(screen.getByLabelText("Workers can claim it on the way"));
+  expect(screen.getByRole("button", { name: "30 min" })).toBeSelected();
+  await tap("Continue");
+  expect(screen.getByLabelText("Written note when done")).not.toBeChecked();
+  await tap("Start over");
+  expect(screen.getByText("When")).toBeVisible();
+  expect(await newPostDraft(store).load()).toBeNull();
+});
+
+test("Help ignores incomplete pay and hides counters while Back preserves paid preferences", async () => {
+  const store = await withJob("offers");
+  await fireEvent.changeText(screen.getByLabelText("Whole dollars"), "");
+  await tap("Continue");
+  expect(screen.queryByText("Proof and offers")).toBeNull();
+  await tap("Help request");
+  await tap("Continue");
+  expect(screen.getByText("Proof and offers")).toBeVisible();
+  expect(screen.queryByText("Allow counter-offers")).toBeNull();
+  await tap("Back");
+  await tap("Paid job");
+  await fireEvent.changeText(screen.getByLabelText("Whole dollars"), "80");
+  await tap("Continue");
+  expect(screen.getByLabelText("Allow counter-offers")).toBeChecked();
+  await fireEvent.press(screen.getByLabelText("Allow counter-offers"));
+  await fireEvent.press(screen.getByLabelText("Before + after photos"));
+  expect((await newPostDraft(store).load())?.options).toMatchObject({
+    counterOffersAllowed: false,
+    proof: { photos: false, note: true },
+  });
+});
+
+test("Continue needs a title, a type and a place", async () => {
+  await enter(await open("empty"));
+  await tap("Continue");
+  expect(screen.getByText("Add a short title first")).toBeVisible();
+  await fireEvent.changeText(screen.getByLabelText("What needs doing"), "Something");
+  await tap("Continue");
+  expect(screen.getByText("Pick a job type")).toBeVisible();
+  await tap("Moving");
+  await tap("Continue");
+  expect(screen.getByRole("alert")).toHaveTextContent("Add the address");
+  expect(screen.queryByText("Proof and offers")).toBeNull();
+});
+
+test("a restored job with a past start stays editable on step one", async () => {
+  const store = await open("late");
+  await newPostDraft(store).save({
+    ...newDraft(new Date()),
+    day: "2020-01-01",
+    title: "Rake leaves",
+    jobType: "Yard cleanup",
+    place: saved,
+  });
+  await enter(store);
+  await tap("Continue");
+  expect(screen.getByText("The start time passed. Pick a new time.")).toBeVisible();
+  await tap("Tomorrow");
+  await tap("Continue");
+  expect(screen.getByText("Proof and offers")).toBeVisible();
 });
