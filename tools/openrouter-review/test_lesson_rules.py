@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "stage-metrics")]
 import lessons  # noqa: E402
 import limits  # noqa: E402
+import openrouter_review as review  # noqa: E402
 import sandbox  # noqa: E402
 
 PATH = "metrics/lessons/2026-12-30-605-edge.md"
@@ -43,16 +44,16 @@ class LessonRuleTests(unittest.TestCase):
                                "-c", "core.autocrlf=false"] + list(args), check=True, capture_output=True)
         return done.stdout.decode().strip()
 
-    def both(self, before, after):
-        """What the lessons command and the reviewer say about one lesson file, each with nothing when it is fine."""
+    def three(self, before, after, path=PATH):
+        """What the lessons command, the whole-file check and the screen say about one file, each with nothing when it is fine."""
         with tempfile.TemporaryDirectory() as folder:
             source = os.path.join(folder, "source")
             os.makedirs(os.path.join(source, "metrics", "lessons"))
             self.git(source, "init", "-q")
             versions = []
             for raw in (before, after):
-                for path, text in ((PATH, raw), ("LESSONS.md", b"# Lessons\n")):
-                    with open(os.path.join(source, path), "wb") as fh:
+                for name, text in {"LESSONS.md": b"# Lessons\n", path: raw}.items():
+                    with open(os.path.join(source, name), "wb") as fh:
                         fh.write(text)
                 self.git(source, "add", "-A")
                 self.git(source, "commit", "-qm", "x")
@@ -62,30 +63,46 @@ class LessonRuleTests(unittest.TestCase):
                 lessons.main(source)
             box = sandbox.Sandbox.__new__(sandbox.Sandbox)
             box.dir, box.repo = folder, os.path.join(folder, "repo")
+            whole = shown = ""
             try:
                 box._checkout(source, versions[1], versions[0])
             except sandbox.SandboxError as stopped:
-                return command.getvalue(), str(stopped)
-            return command.getvalue(), ""
+                whole = str(stopped)
+            try:  # the second decision reads the same diffs, whatever the first one said
+                review.check_allowed(box.diffs, ["Change"], {}, box.diffs)
+            except review.Stopped as stopped:
+                shown = str(stopped)
+            return command.getvalue(), whole, shown
 
-    def test_both_readers_say_the_same_about_every_kind_of_line_end_and_hidden_character(self):
-        fine, old = FINE.encode() + b"\n", FINE.encode().replace(b"a guess", b"no guess") + b"\n"
-        for raw in (fine, fine.replace(b"a guess", b"a\tguess")):
-            with self.subTest(raw):
-                self.assertEqual(self.both(old, raw), ("", ""))
-        for end in (b"\r\n", b"\r", b"\x00\n", b"\x0b\n", b"\x0c\n", b"\x1b\n", b"\x7f\n"):
-            with self.subTest(end):
-                words = "holds a Windows line end or another hidden character, on line 1"
-                command, reviewer = self.both(old, fine.replace(b"\n", end))
-                self.assertIn(words, command)
-                self.assertIn(words, reviewer)
+    def test_the_command_and_the_reviewer_have_one_rule_for_what_is_plain(self):
+        self.assertEqual(lessons.NOT_PLAIN.pattern, limits.NOT_PLAIN)
+        allowed = [chr(n) for n in range(sys.maxunicode + 1) if not lessons.NOT_PLAIN.search(chr(n))]
+        self.assertEqual(allowed, ["\t", "\n"] + [chr(n) for n in range(0x20, 0x7F)])
+        self.assertIn("|%s|" % limits.NOT_PLAIN, limits.PRIVATE.pattern)  # one of the things that the screen refuses
 
-    def test_a_hidden_character_far_from_the_change_stops_the_review(self):
+    def test_all_three_readers_agree_about_a_fault_near_the_change_and_far_from_it(self):
+        """The command and the whole-file check see a fault anywhere. The screen gets the diff, so it sees only a near one."""
         fine = FINE.encode() + b"\n"
-        for odd in (fine.replace(b"\n", b"\r\n"), fine.replace(b"a guess", b"a\x00guess")):
-            after = fine.replace(b"a guess", b"no guess") + fine * 7 + odd  # git shows three lines around a change
-            with self.subTest(odd):
-                self.assertIn("hidden character, on line 9, so take it out. Nothing was sent", self.both(fine * 8 + odd, after)[1])
+        edited = fine.replace(b"a guess", b"no guess")
+        for path in (PATH, "LESSONS.md"):
+            for raw in (fine, fine.replace(b"a guess", b"a\tguess")):
+                with self.subTest(path, raw=raw):
+                    self.assertEqual(self.three(edited, raw, path), ("", "", ""))
+            not_plain = "a Windows line end, a curly quote or another character that is not plain"
+            faults = [(fine.replace(b"\n", end), not_plain) for end in (b"\r\n", b"\r", b"\0\n", b"\x0b\n", b"\x7f\n")] + \
+                [(fine.replace(b"a tab", ("a%stab" % odd).encode()), not_plain) for odd in "\r\x1b\x85\x9f\xa0\u200b\u2028\u2029\u2019\ufeff"] + \
+                [(fine.replace(b"a tab", b"a \xff tab"), "a byte that is not text")]
+            for bad, what in faults if path == PATH else faults[::5]:  # each case makes a repo, so the second place gets fewer
+                with self.subTest(path, near=bad):
+                    command, whole, shown = self.three(edited, bad, path)
+                    self.assertIn("%s holds %s, on line 1\n" % (path, what), command)
+                    self.assertIn("%s holds %s, on line 1, so take it out. Nothing was sent" % (sandbox.quoted(path), what), whole)
+                    self.assertIn("may hold something private", shown)
+                with self.subTest(path, far=bad):  # git shows three lines around a change
+                    command, whole, shown = self.three(fine * 8 + bad, edited + fine * 7 + bad, path)
+                    self.assertIn("%s holds %s, on line 9\n" % (path, what), command)
+                    self.assertIn("%s holds %s, on line 9, so take it out. Nothing was sent" % (sandbox.quoted(path), what), whole)
+                    self.assertEqual(shown, "")
 
 
 if __name__ == "__main__":

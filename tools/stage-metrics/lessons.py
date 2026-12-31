@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 DUE = 3
 LINE = re.compile(r"- (\d{4}-\d\d-\d\d) \| what: (.+)")
 NAME = re.compile(r"\d{4}-\d\d-\d\d-\d+-[a-z0-9-]+\.md")
-HIDDEN = re.compile(rb"[\x00-\x08\x0b-\x1f\x7f]")  # every control character but a tab and a new line. sandbox.py has the same one.
+NOT_PLAIN = re.compile(r"[^\t\n -~]")  # all but plain keyboard characters. The outside reviewer has the same rule, in limits.py.
 
 
 def shown(name):
@@ -50,18 +50,15 @@ def read(root):
     def lines(*parts):
         """The lines of a file. A fault that stops the outside reviewer from reading it is said here too."""
         with open(os.path.join(root, *parts), "rb") as fh:
-            raw = fh.read()
-        try:
-            raw.decode("utf-8")
-        except UnicodeDecodeError as bad:
-            problems.append("%s holds a byte that is not text, on line %d" % (shown("/".join(parts)), raw.count(b"\n", 0, bad.start) + 1))
-        hidden = HIDDEN.search(raw)
-        if hidden:
-            problems.append("%s holds a Windows line end or another hidden character, on line %d"
-                            % (shown("/".join(parts)), raw.count(b"\n", 0, hidden.start()) + 1))
-        if raw and not raw.endswith(b"\n"):
+            text = fh.read().decode("utf-8", "surrogateescape")
+        odd = NOT_PLAIN.search(text)
+        if odd:
+            what = "a byte that is not text" if "\udc80" <= odd[0] <= "\udcff" else \
+                "a Windows line end, a curly quote or another character that is not plain"
+            problems.append("%s holds %s, on line %d" % (shown("/".join(parts)), what, text.count("\n", 0, odd.start()) + 1))
+        if text and not text.endswith("\n"):
             problems.append("%s has no new line at its end" % shown("/".join(parts)))
-        return re.split(r"\r\n|\r|\n", raw.decode("utf-8", "replace"))
+        return re.split(r"\r\n|\r|\n", text.encode("utf-8", "surrogateescape").decode("utf-8", "replace"))
 
     if plain(stat.S_ISREG, "file", "LESSONS.md"):
         older = [lesson for lesson in map(parse, lines("LESSONS.md")) if lesson]

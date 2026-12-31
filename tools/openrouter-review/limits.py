@@ -64,11 +64,12 @@ LESSON = re.compile(r"LESSONS\.md|metrics/lessons/.+")
 # What looks private in a lesson: an address, a link in any form, a phone number, a set value, a long code, or a character
 # that can hide a word. A dotted name counts as a link unless it ends like one of our files. The name of another lesson file is long too, but fine.
 OUR_FILES = r"(?:md|py|tsx?|jsx?|mjs|cjs|json|ya?ml|sh|css|html|sql|prisma|png|jpe?g|svg|txt|toml)"
+NOT_PLAIN = r"[^\t\n -~]"  # all but plain keyboard characters. tools/stage-metrics/lessons.py has the same rule.
 PRIVATE = re.compile(
     r"@|//|\\|\]\s*[(\[:]|<\S|&#?\w+;|%[0-9A-Fa-f]{2}|(?i:(?<![\w-])[a-z][a-z+.-]*:(?=[a-z/?#])|(?<![a-z])(tel|sms|mailto|data):)|"
     r"\d+\.\d+\.\d+\.\d+|(?i:(?<![\w.-])(?![\w.-]*\." + OUR_FILES + r"(?![\w/-]|[.?#]\w))[\w.-]*[\w-]\.[a-z][\w-]+)|"
     r"\+?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}(?!\d)|\d{6}|(?i:key|secret|token|passw(or)?d|pwd|credentials?)[\"'`]?\s*[:=]|"
-    r"(?<![\w+/=-])(?!\d{4}-\d\d-\d\d-\d+-[a-z-]+(?![\w+/=-]))(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])[\w+/=-]{20,}|[^\t -~]|"
+    r"(?<![\w+/=-])(?!\d{4}-\d\d-\d\d-\d+-[a-z-]+(?![\w+/=-]))(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])[\w+/=-]{20,}|" + NOT_PLAIN + r"|"
     r"(?i:\d+ [\w. ]{1,30}\b(street|st|road|rd|lane|ln|avenue|ave|drive|dr|highway|hwy|way|court|ct)\b)|"
     # An address of a machine, a site name with its dots hidden, a word spelled out with gaps, and a key told in words.
     r"::|(?i:(?<![\w:])([0-9a-f]{1,4}:){3,}[0-9a-f])|(?i:[\[({] ?(\.|dot) ?[\])}]|(?<!\w)www(?!\w))|"

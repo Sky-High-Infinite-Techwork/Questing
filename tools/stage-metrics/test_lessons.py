@@ -142,7 +142,7 @@ class LessonTests(unittest.TestCase):
 
     def test_every_kind_of_line_end_is_read_and_only_the_plain_one_is_fine(self):
         path = "metrics/lessons/2026-12-30-10-a.md"
-        said = "Fix this: %s holds a Windows line end or another hidden character, on line 1\n" % path
+        said = "Fix this: %s holds a Windows line end, a curly quote or another character that is not plain, on line 1\n" % path
         for end, err in ((b"\n", ""), (b"\r\n", said), (b"\r", said + "Fix this: %s has no new line at its end\n" % path)):
             with self.subTest(end):
                 with open(os.path.join(self.root, path), "wb") as fh:
