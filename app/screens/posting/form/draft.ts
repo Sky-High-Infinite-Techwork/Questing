@@ -3,6 +3,7 @@ import {
   materialsPlan,
   payUnit,
   questKind,
+  repeatRule,
   toolSource,
 } from "@questing/shared/choices";
 import { id, jobPlace } from "@questing/shared/fields";
@@ -13,6 +14,7 @@ import { z } from "zod";
 import { keep, readKept } from "../../../store/kept";
 import type { Store } from "../../../store/people-store";
 import { LONGEST_TOOL, MOST_TOOLS, newOptions, type Options } from "../options/options";
+import { headStarts, postingFeatures } from "./reach";
 import { jobDays } from "./job-days";
 
 const options: z.ZodType<Options> = z.object({
@@ -34,11 +36,24 @@ const minute = z
   .min(jobHours.earliestStart * 60)
   .max(jobHours.latestEnd * 60)
   .multipleOf(jobHours.leastMinutes);
-// Older drafts omitted both fields. With favorites and regulars off, only
-// these choices match the summary we can show.
+// Older drafts omitted both fields. Never turn an unsupported audience into
+// a public post or quietly lose a repeat when reopening a draft.
 const supportedChoices = z.object({
-  audience: z.strictObject({ kind: z.literal("everyone") }).default({ kind: "everyone" }),
-  repeats: z.null().default(null),
+  audience: z
+    .discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("everyone") }),
+      z.strictObject({
+        kind: z.literal("favorites_first"),
+        headStartHours: z.literal(headStarts),
+        workerId: z.null(),
+      }),
+    ])
+    .refine((value) => value.kind === "everyone" || postingFeatures().favorites)
+    .default({ kind: "everyone" }),
+  repeats: repeatRule
+    .nullable()
+    .refine((value) => value === null || postingFeatures().regulars)
+    .default(null),
 });
 
 export function hasSupportedChoices(draft: Draft) {
