@@ -385,6 +385,57 @@ test.each<[string, Record<string, string>, string]>([
   expect(screen.getByLabelText("Name")).toHaveProp("value", shown);
 });
 
+// Letters and pictures made of several pieces. Node's own Unicode splitter says where each one ends.
+const PIECES = {
+  "plain letter": "a",
+  // Starts with a vowel on purpose. Unicode glues a joiner to a consonant after it, but the letter
+  // before it is already whole, so there the app keeps more than the splitter would.
+  "Malayalam name ending in a joiner": "\u0d05\u0d30\u0d41\u0d23\u0d4d\u200d",
+  "letter and accent": "e\u0301",
+  "Thai letter and vowel": "\u0e01\u0e33",
+  "Lao letter and vowel": "\u0e81\u0eb3",
+  "Japanese half-width letters and marks": "\uff76\uff9e\uff8a\uff9f",
+  "Korean letter in three pieces": "\u1112\u1161\u11ab",
+  picture: "\u{1f642}",
+  "heart with its style mark": "\u2764\ufe0f",
+  "skin tone": "\u{1f469}\u{1f3fd}",
+  family: "\u{1f469}\u{1f3fd}\u200d\u{1f469}\u200d\u{1f467}",
+  "heart joined to a picture": "\u2764\ufe0f\u200d\u{1f525}",
+  flag: "\u{1f1fa}\u{1f1f8}",
+  "flag made of tags": "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+  keycap: "1\ufe0f\u20e3",
+};
+
+/** The most whole characters that fit in 100. */
+function wholeCharacters(name: string) {
+  let kept = "";
+  for (const { segment } of new Intl.Segmenter("en").segment(name)) {
+    if (kept.length + segment.length > 100) break;
+    kept += segment;
+  }
+  return kept;
+}
+
+test.each(Object.entries(PIECES))(
+  "a long picked name keeps every whole character that fits: %s, then anything",
+  async (_, first) => {
+    await openContact();
+    for (const [next, second] of Object.entries(PIECES)) {
+      // The limit lands after every part of the first one, and just inside the second.
+      for (let fits = 1; fits <= first.length + 1; fits += 1) {
+        const firstName = `${"a".repeat(100 - fits)}${first}${second}aaa`;
+        mockPickContact.mockResolvedValueOnce({
+          firstName,
+          phoneNumbers: [{ label: "mobile", number: "3075550142" }],
+        });
+        await tap(picker);
+        const shown = screen.getByLabelText("Name").props.value as string;
+        expect({ next, fits, shown }).toEqual({ next, fits, shown: wholeCharacters(firstName) });
+      }
+    }
+  },
+);
+
 test("two presses in the same instant open the picker once", async () => {
   await openContact();
   let answer: (person: unknown) => void = () => undefined;

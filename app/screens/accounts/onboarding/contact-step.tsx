@@ -55,9 +55,14 @@ interface Picker {
   presentContactPickerAsync(): Promise<Picked | null>;
 }
 
-/** What belongs to the character before it: skin tones, joiners, accents, flag tags and half a character. */
-const JOINS_ON = /^[\p{M}\p{Emoji_Modifier}\p{Cs}\u200d\u{e0020}-\u{e007f}]/u;
+/**
+ * What belongs to the character before it: skin tones, joiners, accents, flag tags, half a
+ * character, and the Korean, Thai, Lao and Japanese pieces that Unicode doesn't count as marks.
+ */
+const JOINS_ON =
+  /^[\p{M}\p{Emoji_Modifier}\p{Cs}\u200d\u{e0020}-\u{e007f}\u1160-\u11ff\u0e33\u0eb3\uff9e\uff9f]/u;
 const PICTURE = /^\p{Extended_Pictographic}/u;
+const PICTURE_AND_JOINER_AT_END = /\p{Extended_Pictographic}[\p{M}\p{Emoji_Modifier}]*\u200d$/u;
 const HALF_A_PAIR = /^\p{Cs}/u;
 const FLAG_LETTER = /^\p{Regional_Indicator}/u;
 const FLAG_LETTERS_AT_END = /\p{Regional_Indicator}+$/u;
@@ -74,8 +79,8 @@ function cutName(name: string) {
     const rest = name.slice(end);
     if (JOINS_ON.test(rest)) return true;
     // A joiner also ends whole letters in some languages, like Malayalam. It only
-    // holds two halves together when a picture follows.
-    if (kept.endsWith("\u200d") && PICTURE.test(rest)) return true;
+    // holds two halves together with a picture on both sides.
+    if (PICTURE.test(rest) && PICTURE_AND_JOINER_AT_END.test(kept)) return true;
     // Two letters make one flag, so an odd one out has lost its other half.
     const letters = FLAG_LETTERS_AT_END.exec(kept)?.[0] ?? "";
     return FLAG_LETTER.test(rest) && Array.from(letters).length % 2 === 1;
