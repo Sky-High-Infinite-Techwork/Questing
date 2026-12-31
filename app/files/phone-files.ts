@@ -2,6 +2,10 @@
 // belong to, and copies of ones they opened, so those show with no signal. Each has a row and a file.
 // The file is written before its row and deleted after it, so a row never promises a file that isn't
 // there, and `tidyFiles` clears what a dead battery left behind.
+//
+// The rows are encrypted. The photos are not, because an image on a screen needs a plain file. The
+// phone keeps other apps out of this folder, and deleting is the only control we add: the whole
+// folder goes with the person's saved things, and one copy goes when the server says no.
 import { randomUUID } from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
 import { z } from "zod";
@@ -24,8 +28,6 @@ export interface PhoneFile {
   /** Its owner made it here, and the server hasn't accepted anything that uses it yet. */
   readonly isWaiting: boolean;
   readonly size: number;
-  /** When the server last said that this person may see it. */
-  readonly checkedAt: number;
 }
 
 const rowSchema = z
@@ -34,14 +36,12 @@ const rowSchema = z
     file_id: z.string().nullable(),
     is_waiting: z.number(),
     size: z.number(),
-    checked_at: z.number(),
   })
   .transform((row): PhoneFile => ({
     id: row.id,
     fileId: row.file_id,
     isWaiting: row.is_waiting === 1,
     size: row.size,
-    checkedAt: row.checked_at,
   }));
 
 type AddResult = { ok: true; id: string } | { ok: false; why: "full" | "failed" };
@@ -61,7 +61,7 @@ export async function addPhoto(store: FileStore, content: Uint8Array): Promise<A
   try {
     makeFolder(store);
     await onDisk(store, id).write(content);
-    await addRow(store, { id, fileId: null, isWaiting: true, size: content.length, checkedAt: 0 });
+    await addRow(store, { id, fileId: null, isWaiting: true, size: content.length });
     return { ok: true, id };
   } catch {
     deleteFromDisk(store, [id]);
@@ -75,7 +75,7 @@ export const isNearlyFull = () => Paths.availableDiskSpace < 25 * MEGABYTE;
 /** For a copy that `onDisk(store, fileId)` holds already. Older copies go when it doesn't fit. */
 export async function addCopy(store: FileStore, fileId: string): Promise<void> {
   const { size } = onDisk(store, fileId);
-  await addRow(store, { id: fileId, fileId, isWaiting: false, size, checkedAt: Date.now() });
+  await addRow(store, { id: fileId, fileId, isWaiting: false, size });
   await makeRoom(store);
 }
 
@@ -83,20 +83,16 @@ export function makeFolder(store: Pick<Store, "folder">): void {
   folderOf(store).create({ idempotent: true, intermediates: true });
 }
 
-function addRow(
-  store: FileStore,
-  { id, fileId, isWaiting, size, checkedAt }: PhoneFile,
-): Promise<void> {
+function addRow(store: FileStore, { id, fileId, isWaiting, size }: PhoneFile): Promise<void> {
   return store.write(({ run }) =>
     run(
-      `INSERT OR REPLACE INTO files (id, file_id, is_waiting, size, opened_at, checked_at)
-      VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO files (id, file_id, is_waiting, size, opened_at)
+      VALUES (?, ?, ?, ?, ?)`,
       id,
       fileId,
       Number(isWaiting),
       size,
       Date.now(),
-      checkedAt,
     ),
   );
 }
@@ -117,11 +113,9 @@ export async function markSent(store: FileStore, id: string, fileId: string): Pr
 }
 
 export async function markOpened(store: FileStore, id: string): Promise<void> {
-  await store.write(({ run }) => run("UPDATE files SET opened_at = ? WHERE id = ?", now(), id));
-}
-
-export async function markChecked(store: FileStore, id: string): Promise<void> {
-  await store.write(({ run }) => run("UPDATE files SET checked_at = ? WHERE id = ?", now(), id));
+  await store.write(({ run }) =>
+    run("UPDATE files SET opened_at = ? WHERE id = ?", Date.now(), id),
+  );
 }
 
 /** The text in the ? uses the file, by either of its names. */
@@ -136,12 +130,7 @@ const isNeeded = `(EXISTS (SELECT 1 FROM outbox WHERE stage != 'done' AND ${name
 export async function keepAsCopies(store: FileStore, input: unknown): Promise<void> {
   const text = JSON.stringify(input);
   await store.write(({ run }) =>
-    run(
-      `UPDATE files SET is_waiting = 0, checked_at = ? WHERE ${isIn} AND NOT ${isNeeded}`,
-      now(),
-      text,
-      text,
-    ),
+    run(`UPDATE files SET is_waiting = 0 WHERE ${isIn} AND NOT ${isNeeded}`, text, text),
   );
   await makeRoom(store);
 }
@@ -212,5 +201,3 @@ async function select(
   const rows = await read(`SELECT * FROM files WHERE ${where}`, ...values);
   return rows.map((row) => rowSchema.parse(row));
 }
-
-const now = () => Date.now();

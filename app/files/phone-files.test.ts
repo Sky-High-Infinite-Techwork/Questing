@@ -73,6 +73,25 @@ test("a full phone says so, and nothing half-saved stays", async () => {
   expect(await store.read("SELECT * FROM files")).toEqual([]);
 });
 
+test("photos from before a newer app stay", async () => {
+  const folder = newFolder();
+  const key = "ab".repeat(32);
+  const older = await openDatabase(folder, key, steps.slice(0, 5));
+  await older.write(({ run }) => run("INSERT INTO files VALUES ('old', NULL, 1, 3, 1, 0)"));
+  await older.close();
+  const newer = await openDatabase(folder, key, steps);
+  const kept = { folder: new Directory(`file://${folder}`), read: newer.read, write: newer.write };
+  makeFolder(kept);
+  await onDisk(kept, "old").write(picture);
+  expect(await findFile(kept, "old")).toEqual({
+    id: "old",
+    fileId: null,
+    isWaiting: true,
+    size: 3,
+  });
+  await newer.close();
+});
+
 test("the oldest copies go when they no longer fit, and one that a form uses stays", async () => {
   await copy("used", 120);
   await keep({ photo: "used" });

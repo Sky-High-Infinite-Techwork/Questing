@@ -165,6 +165,21 @@ test("a link that ended gets one new one, and then the person is told", async ()
   expect(proofsRan()).toHaveLength(2);
 });
 
+test("a photo is never sent to an address that isn't our server's", async () => {
+  const link = {
+    fileId: "f0000000-0000-4000-8000-000000000009",
+    uploadUrl: "https://elsewhere.test/photo",
+    uploadHeaders: {},
+    expiresAt: "2027-01-04T19:00:00Z",
+  };
+  server.says({ ok: true, data: link });
+  const id = await photo();
+  await saveProof(id);
+  expect(states()).toEqual(["refused"]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(await findFile(store, id)).not.toBeNull();
+});
+
 test("a store that is closed for a while is tried again, and after five times the person is told", async () => {
   server.says(...Array.from({ length: 5 }, () => refusal("provider_unavailable")));
   await saveProof(await photo());

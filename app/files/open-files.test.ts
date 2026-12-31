@@ -15,7 +15,6 @@ jest.mock("expo-crypto", () => {
   return { randomUUID };
 });
 
-const HOUR = 60 * 60 * 1000;
 const pat = "0b4a2f0e-7d0f-4d5e-9d0c-3f6f5f0a1b2c";
 const fileId = "f0000000-0000-4000-8000-000000000001";
 const picture = new Uint8Array([1, 2, 3]);
@@ -53,11 +52,6 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
-function pass(ms: number) {
-  const now = Date.now() + ms;
-  jest.spyOn(Date, "now").mockReturnValue(now);
-}
-
 test("a photo is loaded once, and after that it opens with no signal", async () => {
   expect(files.look(fileId)).toEqual({ status: "opening" });
   await files.load(fileId);
@@ -89,7 +83,7 @@ test("a load that stopped halfway leaves nothing that shows", async () => {
     url: string,
     options: Parameters<typeof fetch>[1],
   ) => {
-    if (url.startsWith("https://store.test")) throw new TypeError("Network request failed");
+    if (url.startsWith(`${server.address}/files/`)) throw new TypeError("Network request failed");
     return fetch(url, options);
   }) as typeof globalThis.fetch);
   await files.load(fileId);
@@ -97,17 +91,25 @@ test("a load that stopped halfway leaves nothing that shows", async () => {
   expect(await findFile(store, fileId)).toBeNull();
 });
 
-test("after a day the server is asked again, and a no takes the copy from the phone", async () => {
+test("each time it opens the server is asked, while the copy shows, and isn't loaded again", async () => {
   await files.load(fileId);
-  pass(23 * HOUR);
-  await files.load(fileId);
-  expect(server.asked).toHaveLength(1);
-  pass(2 * HOUR);
-  await files.load(fileId);
-  await files.load(fileId);
-  expect(server.asked).toHaveLength(2);
+  server.holds = true;
+  const loading = files.load(fileId);
+  while (server.asked.length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+  expect(files.look(fileId)).toMatchObject({ status: "ready" });
+  server.letGo();
+  await loading;
+  expect(files.look(fileId)).toMatchObject({ status: "ready" });
+  expect(server.asked.map(({ name }) => name)).toEqual(["openFile", "openFile"]);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
 
-  pass(25 * HOUR);
+test("only a no takes the copy from the phone, even one that was loaded a moment ago", async () => {
+  await files.load(fileId);
+  server.hasSignal = false;
+  await files.load(fileId);
+  expect(files.look(fileId)).toMatchObject({ status: "ready" });
+  server.hasSignal = true;
   server.says(refusal("server_error"));
   await files.load(fileId);
   expect(files.look(fileId)).toMatchObject({ status: "ready" });
@@ -117,7 +119,7 @@ test("after a day the server is asked again, and a no takes the copy from the ph
   expect(onDisk(store, fileId).exists).toBe(false);
 });
 
-test("a photo that waits to be sent shows, and nobody is asked about it", async () => {
+test("a photo that waits to be sent shows, and nobody is asked about it until it was", async () => {
   const added = await addPhoto(store, picture);
   if (!added.ok) throw new Error(added.why);
   const { id } = added;
@@ -125,10 +127,12 @@ test("a photo that waits to be sent shows, and nobody is asked about it", async 
   await files.load(id);
   expect(files.look(id)).toEqual({ status: "ready", uri: onDisk(store, id).uri });
   await markSent(store, id, fileId);
+  await files.load(id);
+  expect(server.asked).toEqual([]);
   await keepAsCopies(store, { fileId });
   await files.load(fileId);
   expect(files.look(fileId)).toEqual({ status: "ready", uri: onDisk(store, id).uri });
-  expect(server.asked).toEqual([]);
+  expect(server.asked.map(({ input }) => input)).toEqual([{ fileId }]);
 });
 
 test("a store that is closed for a while is not the same as a photo that is gone", async () => {
@@ -137,17 +141,20 @@ test("a store that is closed for a while is not the same as a photo that is gone
   expect(files.look(fileId)).toEqual({ status: "failed", why: "failed" });
 });
 
-test("a link that isn't safe is not used", async () => {
-  const link = {
-    contentType: "image/jpeg",
-    openUrl: "http://localhost:1/photo",
-    expiresAt: "2027-01-04T19:00:00Z",
-  };
-  server.says({ ok: true, data: link });
-  await files.load(fileId);
-  expect(files.look(fileId)).toEqual({ status: "failed", why: "failed" });
-  expect(fetch).toHaveBeenCalledTimes(1);
-});
+test.each(["http://localhost:1/photo", "https://elsewhere.test/photo"])(
+  "a link to %s is not used",
+  async (openUrl) => {
+    const link = {
+      contentType: "image/jpeg",
+      openUrl,
+      expiresAt: "2027-01-04T19:00:00Z",
+    };
+    server.says({ ok: true, data: link });
+    await files.load(fileId);
+    expect(files.look(fileId)).toEqual({ status: "failed", why: "failed" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
 
 test.each([
   ["not_signed_in", onSignInEnded],

@@ -11,14 +11,10 @@ import {
   findFile,
   isNearlyFull,
   makeFolder,
-  markChecked,
   markOpened,
   onDisk,
 } from "./phone-files";
 import { checkedLink, transfer } from "./private-link";
-
-/** How long a copy shows before the server is asked again whether this person may still see it. */
-const DAY = 24 * 60 * 60 * 1000;
 
 export type OpenedFile =
   /** Looking on the phone, for a moment. Show nothing yet, so a loading shape doesn't flash. */
@@ -108,19 +104,18 @@ export function openFiles({
         show(entry, { status: "ready", uri: onDisk(store, file.id).uri });
         await markOpened(store, file.id);
       }
-      const isFresh = Math.abs(Date.now() - file.checkedAt) < DAY;
-      if (file.isWaiting || file.fileId === null || isFresh) return;
+      if (file.isWaiting || file.fileId === null) return;
     } else if (entry.shown.status !== "failed" || entry.shown.why === "failed") {
       // With no signal the app tries again by itself, so that stays until there is an answer.
       show(entry, { status: "loading" });
     }
 
+    // Asked each time, a copy that shows already too, because this person may have lost the right to it.
     const fileId = file?.fileId ?? entry.id;
     const answer = await send("openFile", { fileId });
     if (isOver()) return;
     if (answer.ok) {
-      if (file) await markChecked(store, file.id);
-      else await loadCopy(entry, fileId, answer.data.openUrl);
+      if (!file) await loadCopy(entry, fileId, answer.data.openUrl);
       return;
     }
     if (gone.has(answer.code)) {
