@@ -69,7 +69,7 @@ export function Hiring({
               {draft.allowClaims && (
                 <View style={row}>
                   {claimRanges.map((minutes) =>
-                    choice(`${minutes} min`, draft.claimRange === minutes, () => {
+                    choice(String(minutes) + " min", draft.claimRange === minutes, () => {
                       onChange({ claimRange: minutes });
                     }),
                   )}
