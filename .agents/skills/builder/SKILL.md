@@ -29,6 +29,53 @@ When you think the work is done, run this before you call the PR ready. Full ste
    If you changed a tool or a workflow, also try to break it the way a checker will. List everything it reads from outside: GitHub answers, files, settings and command output. For each one, try it missing, empty, the wrong type, with extra text, and changed between the read and the write. Then run it twice, and stop it halfway. Use made-up answers and a scratch folder for all of this, never the live service. When an action needs something the tool can't read, the action must stop. When the tool can do without it, it says it couldn't read it, or follows its written fallback. Either way, never report that a check passed when it couldn't be read. Add a test for each case that matters, and keep the tests that are there.
 4. Mark the PR ready only when all of it is clean. Record the proof in the PR: the full commit SHA, the commands and results, and what you found and fixed.
 
+## A quick look at a screen change
+
+When your change shows on a screen, look at it in a browser as part of step 3 of the pre-flight check. In Claude Code, `/run` and `/verify` can drive it. In any other tool, follow the same steps by hand. Tests read the words on a screen. They can miss words nobody can see.
+
+This is a fast look, not a phone. The real iPhone and Android checks, the simulated phones and the independent review all stay. The app doesn't support a browser, so work in a scratch copy and never commit these edits.
+
+1. Make the copy, with the browser parts added. It needs about 2 GB. Run this from the repo, after `npm ci`:
+
+```bash
+LOOK=$(mktemp -d)/questing && cp -r . "$LOOK" && cd "$LOOK"
+npm install --no-save --no-audit --no-fund -w app react-native-web@0.22 react-dom@19.3.0 @expo/metro-runtime@58
+sed -i.bak 's/platforms: \["ios", "android"\]/platforms: ["ios", "android", "web"]/' app/app.config.ts
+cat > app/web-store.js <<'EOF'
+export const AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY = 1;
+export const getItemAsync = async (key) => localStorage.getItem(key);
+export const setItemAsync = async (key, value) => localStorage.setItem(key, value);
+export const deleteItemAsync = async (key) => localStorage.removeItem(key);
+EOF
+cat > app/metro.config.js <<'EOF'
+const config = require("expo/metro-config").getDefaultConfig(__dirname);
+config.resolver.assetExts.push("wasm");
+config.resolver.resolveRequest = (context, name, platform) =>
+  platform === "web" && name === "expo-secure-store"
+    ? { type: "sourceFile", filePath: `${__dirname}/web-store.js` }
+    : context.resolveRequest(context, name, platform);
+module.exports = config;
+EOF
+cat > look-server.ts <<'EOF'
+// A throwaway database, then the real server on it. Ctrl+C stops both.
+import { execSync, spawn } from "node:child_process";
+import { startPostgres } from "./tests/journeys/postgres.ts";
+const postgres = await startPostgres();
+process.on("exit", () => postgres.stop());
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit());
+const env = { ...process.env, DATABASE_URL: postgres.url, QUESTING_SITE: "test", QUESTING_TEXTS_FILE: `${import.meta.dirname}/texts.txt` };
+execSync("npx prisma migrate deploy", { cwd: "server", env, stdio: "inherit" });
+spawn("npm", ["run", "server"], { env, stdio: "inherit" }).on("exit", () => process.exit());
+EOF
+```
+
+2. Start both, each in the background or its own terminal: `node look-server.ts`, and `cd app && npx expo start --web --port 8090`. Don't set `CI=1`. With it, Expo keeps showing the old code after an edit. Wait until ports 3000 and 8090 answer.
+3. Open `http://localhost:8090` at 390 by 844 in Playwright's Chromium, launched with `args: ["--disable-web-security"]`. The app and the server are on two ports, and the server lets no other site in. Use that flag only here.
+4. Walk the path your change is on, and look at the screenshots. Try the odd inputs too. For a sign-up, use a made-up number like (307) 555-0123. The code lands in `texts.txt`. To see every shared part instead, start Expo with `EXPO_PUBLIC_QUESTING_GALLERY=1`.
+5. Make later edits in both places, or copy the changed file over. Then stop both programs and delete the copy. In the PR, say what you walked and what you saw.
+
+What a browser can't show: the camera, location, notifications, background sending, the phone's keyboard and encrypted storage, and how it feels. When you type, it also logs `currentlyFocusedInput is not a function` and a warning about controlled inputs. Those come from the browser, not from the phone app. Any other error is worth a look.
+
 ## Build habits
 
 - Before you retry a failed command, change something. After 2 identical failures, log it and try another way.

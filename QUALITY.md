@@ -157,7 +157,7 @@ When you think the work is done, do this quick check before you call the PR read
 
 1. Rerun the checks. Run the same checks the merge will run, on your own machine, on the exact commit you will push. For a part PR, that is the soft checks. For a section PR into main, that is the medium and full checks. For any other PR into main, that is the soft and full checks. Run all of them, the app's too, also when you changed only a tool. Only a change to nothing but Markdown files skips the heavy ones, as the merge does. If your branch is behind its target branch, bring in the latest target branch first, so you test what the merge will really see.
 2. Confirm it is done. Reread your own diff against the part's finished result and its acceptance list. Check every item is really built, and nothing extra was added.
-3. Hunt for bugs. Look again at the edge cases, the error paths, and the "Common AI mistakes to catch" list above.
+3. Hunt for bugs. Look again at the edge cases, the error paths, and the "Common AI mistakes to catch" list above. If a screen changed, walk it in a browser too, with the steps under "A quick look at a screen change" in the [builder skill](.agents/skills/builder/SKILL.md). A real phone is still checked separately.
 4. Fix what you find, then run the pre-flight check again from step 1.
 5. Mark the PR ready only when all of it is clean.
 6. Record the proof in the PR: the full commit SHA, the commands you ran and their results, each acceptance item marked done, and what the bug hunt found and fixed.
