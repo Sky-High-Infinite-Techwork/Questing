@@ -75,7 +75,10 @@ async function pass(ms: number) {
   await settle();
 }
 
-/** Like `pass`, but the phone sleeps: the clock jumps, and tries happen only in the last 5 minutes. */
+/**
+ * Like `pass`, but the phone sleeps: the clock jumps, and tries happen only in the last 5 minutes.
+ * The jump moves only the clock. A timer that was due during it goes off that much later.
+ */
 async function sleep(ms: number) {
   const awake = Math.min(ms, 300 * SECOND);
   jest.setSystemTime(Date.now() + ms - awake);
@@ -206,6 +209,19 @@ test("with no signal it tries less and less often, and at once when something ch
   outbox.tryNow();
   await settle();
   expect(server.ran).toHaveLength(2);
+});
+
+test("a thousand tries with no signal change nothing, and it still goes once", async () => {
+  server.hasSignal = false;
+  const tries = jest.spyOn(globalThis, "fetch");
+  await eta(fence, 10);
+  await pass(1000 * 300 * SECOND);
+  expect(tries.mock.calls.length).toBeGreaterThan(1000);
+  expect(states()).toEqual(["waiting"]);
+  server.hasSignal = true;
+  await pass(300 * SECOND);
+  expect(minutesRan()).toEqual([10]);
+  expect(outbox.list()).toEqual([]);
 });
 
 test("a hotel's sign-in page is not our server", async () => {
@@ -342,13 +358,13 @@ test("an unsure one past its limit that did go through is shown as done", async 
 
 test("anything asks first after 30 days, whatever its limit", async () => {
   server.hasSignal = false;
-  await eta(fence, 1);
+  await eta(lawn, 1);
   await apply(9999);
   await settle();
   await sleep(29 * 24 * HOUR);
-  expect(states()).toEqual(["waiting", "held"]);
+  expect(states()).toEqual(["waiting", "waiting"]);
   await sleep(2 * 24 * HOUR);
-  expect(states()[0]).toBe("asking");
+  expect(states()).toEqual(["asking", "asking"]);
 });
 
 test("after five slips by the server the person is told, and it keeps trying the same id", async () => {

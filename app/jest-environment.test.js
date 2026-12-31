@@ -1,0 +1,46 @@
+/* global expect, test */
+const { spawnSync } = require("node:child_process");
+const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+
+const files = {
+  "long-timer": `test("passes", () => { setTimeout(() => {}, 30000); });`,
+  interval: `test("passes", () => { setInterval(() => {}, 10); });`,
+  "failed-too": `test("fails", () => { setTimeout(() => {}, 30000); throw new Error("real fault"); });`,
+  "short-timer": `test("passes", () => { setTimeout(() => {}, 16); });`,
+  cleared: `test("passes", () => { clearTimeout(setTimeout(() => {}, 30000)); });`,
+  "let-go": `test("passes", () => { setTimeout(() => {}, 30000).unref(); });`,
+  pretend: `test("passes", () => { jest.useFakeTimers(); setTimeout(() => {}, 30000); });`,
+};
+
+test("a test file that leaves a timer running fails, and says where it started", () => {
+  const folder = mkdtempSync(join(tmpdir(), "timers-"));
+  try {
+    for (const [name, text] of Object.entries(files))
+      writeFileSync(join(folder, `${name}.test.js`), text);
+    const config = {
+      rootDir: folder,
+      testEnvironment: require.resolve("./jest-environment"),
+      transform: {},
+    };
+    const jest = require.resolve("jest/bin/jest");
+    const { stdout } = spawnSync(
+      process.execPath,
+      [jest, "--ci", "--json", "--runInBand", "--forceExit", "--config", JSON.stringify(config)],
+      { cwd: folder, encoding: "utf8" },
+    );
+    const { testResults } = JSON.parse(stdout);
+    const messageOf = (name) =>
+      testResults.find((file) => file.name.endsWith(`${name}.test.js`))?.message;
+    for (const name of ["long-timer", "interval", "failed-too"]) {
+      expect(messageOf(name)).toContain("left a timer running");
+      expect(messageOf(name)).toContain(`${name}.test.js:1:`);
+    }
+    expect(messageOf("failed-too")).toContain("real fault");
+    for (const name of ["short-timer", "cleared", "let-go", "pretend"])
+      expect(messageOf(name)).toBe("");
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
