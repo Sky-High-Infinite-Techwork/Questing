@@ -195,6 +195,7 @@ async function tapsWith(
         serverUrl: "",
         databaseUrl: "",
         textsFile: join(folder, "texts"),
+        emailsFile: join(folder, "emails"),
         serverLog: () => "",
         stop: () => undefined,
       },

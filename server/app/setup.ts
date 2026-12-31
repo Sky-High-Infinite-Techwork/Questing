@@ -1,14 +1,22 @@
 // What the action route and the jobs route share. A request started by one can be finished by the other.
 import { connectDatabase } from "../prisma/client.ts";
 import { createAccountActions } from "../src/accounts/actions.ts";
+import { createEmailActions } from "../src/accounts/contact/change-email.ts";
+import { createEmailJobs } from "../src/accounts/contact/email-notices.ts";
+import { createNumberActions, createNumberJobs } from "../src/accounts/contact/change-number.ts";
+import { createPhoneActions } from "../src/accounts/contact/signed-in-phones.ts";
 import { createSignOutActions } from "../src/accounts/end-key/sign-out.ts";
 import { createIdActions } from "../src/accounts/id/actions.ts";
 import { createOnboardingActions } from "../src/accounts/onboarding.ts";
+import { createStandingActions } from "../src/accounts/standing/actions.ts";
+import type { EndOpenPosts } from "../src/accounts/standing/change-standing.ts";
 import type { RegisteredActions } from "../src/actions/handlers.ts";
 import { repeatActions } from "../src/actions/repeat/take-back.ts";
 import { fileActions, type FileSetup } from "../src/files/files.ts";
 import { flagActions } from "../src/flags/load-flags.ts";
 import { readFlags } from "../src/flags/read-flags.ts";
+import { chooseEmail } from "../src/services/email/email.ts";
+import { limitTime } from "../src/services/email/time-limit.ts";
 import { standInFiles } from "../src/services/files/stand-in.ts";
 import { chooseTexts } from "../src/services/sms/texts.ts";
 import { deliverToInbox } from "./test-inbox/inbox.ts";
@@ -34,17 +42,35 @@ export const files: FileSetup = {
 
 // Only a test server gets the stand-in. Any other refuses every code with "We couldn't text you".
 const sms = chooseTexts(process.env, deliverToInbox(process.env, db));
+/** The only one on this server, because the stand-in remembers which emails it sent. */
+const email = limitTime(chooseEmail(process.env));
 // The real ID provider replaces this. Until then every check gets "We couldn't reach the ID check".
 const noIdProvider = () => Promise.reject(new Error("There is no ID provider yet"));
 const identity = { openPage: noIdProvider, newestCheck: noIdProvider, forget: noIdProvider };
+
+/** Without it, no account can be closed. If it ever changes, closed numbers can sign up again. */
+export const numberKey = process.env.QUESTING_NUMBER_KEY;
+
+/** Posting replaces this with its own. Until then there are no posts to take down. */
+export const endOpenPosts: EndOpenPosts = () => Promise.resolve();
+
+/** Tells a person that their number or email changed, and clears old ones away. */
+export const contactJobs = {
+  ...createNumberJobs({ db, sms, clock }),
+  ...createEmailJobs({ db, email, clock }),
+};
 
 /** Each section adds its registered actions here. */
 export const actions: RegisteredActions = {
   ...repeatActions(db),
   ...flagActions(flags),
-  ...createAccountActions({ db, sms, clock }),
+  ...createAccountActions({ db, sms, clock, numberKey }),
+  ...createNumberActions({ db, sms, clock, numberKey }),
+  ...createEmailActions({ db, email, clock, publicUrl }),
+  ...createPhoneActions({ db, clock }),
   ...createSignOutActions(db),
   ...createOnboardingActions(db),
+  ...createStandingActions(db),
   ...createIdActions({ db, identity, clock }),
   // Each section that has files adds its rule for who may open them.
   ...fileActions({ ...files, openRules: [] }),

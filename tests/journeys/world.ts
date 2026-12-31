@@ -30,6 +30,8 @@ export interface World {
   readonly databaseUrl: string;
   /** Where the server's stand-in puts each text. There is no file until the first one. */
   readonly textsFile: string;
+  /** The same for each email. */
+  readonly emailsFile: string;
   /** What the server has printed so far. */
   readonly serverLog: () => string;
   readonly stop: () => void;
@@ -64,9 +66,11 @@ export async function startWorld(
   settings: Record<string, string> = {},
 ): Promise<World> {
   const postgres = await startPostgres();
-  // Outside the folders a run keeps as proof, so no code is ever uploaded.
-  const texts = mkdtempSync(join(tmpdir(), "texts-"));
-  const textsFile = join(texts, "texts.jsonl");
+  // Outside the folders a run keeps as proof, so no code or link is ever uploaded. Each world makes its
+  // own folder that only this user can open, so nothing else can be at these names already.
+  const sent = mkdtempSync(join(tmpdir(), "sent-"));
+  const textsFile = join(sent, "texts.jsonl");
+  const emailsFile = join(sent, "emails.jsonl");
   let running: ReturnType<typeof spawn> | undefined;
   const stop = () => {
     process.off("exit", stop);
@@ -74,7 +78,7 @@ export async function startWorld(
     running?.kill("SIGKILL");
     running = undefined;
     postgres.stop();
-    rmSync(texts, { recursive: true, force: true });
+    rmSync(sent, { recursive: true, force: true });
   };
   process.on("exit", stop);
   // Being stopped, like with Ctrl+C, skips "exit" unless we ask for it.
@@ -100,13 +104,14 @@ export async function startWorld(
         // File links lead back through the relay, so losing the signal stops them too.
         QUESTING_PUBLIC_URL: `http://localhost:${String(relayPort)}`,
         QUESTING_TEXTS_FILE: textsFile,
+        QUESTING_EMAILS_FILE: emailsFile,
         ...settings,
       }),
     });
     running = child;
     const { url: serverUrl, log } = await whenAnswering("The server", child, "/build");
     console.info(`Journey world: server ${serverUrl}, database ${postgres.url}`);
-    return { serverUrl, databaseUrl: postgres.url, textsFile, serverLog: log, stop };
+    return { serverUrl, databaseUrl: postgres.url, textsFile, emailsFile, serverLog: log, stop };
   } catch (error) {
     stop();
     throw error;
