@@ -1,0 +1,1 @@
+- 2026-12-31 | what: setup steps in a skill were made to run in a copy, but if making the copy failed the rest carried on and would have changed the real checkout | why: only the first line was guarded, and the steps were tried only when everything worked | root cause: written steps for a terminal were not tried with each step failing, as code would be | role: builder

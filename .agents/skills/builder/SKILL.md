@@ -31,16 +31,33 @@ When you think the work is done, run this before you call the PR ready. Full ste
 
 ## A quick look at a screen change
 
-When your change shows on a screen, look at it in a browser as part of step 3 of the pre-flight check. In Claude Code, `/run` and `/verify` can drive it. In any other tool, follow the same steps by hand. Tests read the words on a screen. They can miss words nobody can see.
+When your change shows on a screen, look at it in a browser as part of step 3 of the pre-flight check. Tests read the words on a screen. They can miss words nobody can see.
 
-This is a fast look, not a phone. The real iPhone and Android checks, the simulated phones and the independent review all stay. The app doesn't support a browser, so work in a scratch copy and never commit these edits.
+Any tool can follow these steps by hand. In Claude Code, `/run` helps drive them. `/verify` has not been tried on these steps yet, because the cloud session that wrote them didn't offer it. Without either one, these steps by hand are enough. Say in the PR which one you used.
 
-1. Make the copy, with the browser parts added. It needs about 2 GB. Run this from the repo, after `npm ci`:
+This is a fast look, not a phone. The real iPhone and Android checks, the simulated phones and the independent review all stay. The app doesn't support a browser, so the browser parts go in a scratch copy, never in the repo.
+
+1. Make the copy. It needs about 2 GB. Run this whole block from anywhere in the repo. It copies your files as they are now, without Git's data or ignored files like `.env`. It stops at the first thing that goes wrong, and it changes nothing until it knows it is out of the repo.
 
 ```bash
-LOOK=$(mktemp -d)/questing && cp -r . "$LOOK" && cd "$LOOK"
+LOOK=$(mktemp -d)
+(
+set -eu
+repo=$(git rev-parse --show-toplevel)
+cd "$repo"
+git ls-files -z -co --exclude-standard > "${LOOK:?}/all"
+while IFS= read -r -d '' file; do
+  if [ -e "$file" ]; then printf '%s\0' "$file"; fi
+done < "$LOOK/all" > "$LOOK/files"
+tar --null -T "$LOOK/files" -cf "$LOOK/files.tar"
+mkdir "$LOOK/questing"
+cd "$LOOK/questing"
+if git rev-parse --git-dir 2>/dev/null; then echo "Stopped: $PWD is inside a Git repo."; exit 1; fi
+tar -xf ../files.tar
+npm ci --no-audit --no-fund
 npm install --no-save --no-audit --no-fund -w app react-native-web@0.22 react-dom@19.3.0 @expo/metro-runtime@58
 sed -i.bak 's/platforms: \["ios", "android"\]/platforms: ["ios", "android", "web"]/' app/app.config.ts
+grep -q '"android", "web"' app/app.config.ts
 cat > app/web-store.js <<'EOF'
 export const AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY = 1;
 export const getItemAsync = async (key) => localStorage.getItem(key);
@@ -48,31 +65,80 @@ export const setItemAsync = async (key, value) => localStorage.setItem(key, valu
 export const deleteItemAsync = async (key) => localStorage.removeItem(key);
 EOF
 cat > app/metro.config.js <<'EOF'
+const http = require("node:http");
 const config = require("expo/metro-config").getDefaultConfig(__dirname);
 config.resolver.assetExts.push("wasm");
 config.resolver.resolveRequest = (context, name, platform) =>
   platform === "web" && name === "expo-secure-store"
     ? { type: "sourceFile", filePath: `${__dirname}/web-store.js` }
     : context.resolveRequest(context, name, platform);
+// The app and the server share one address, so the browser keeps its safety checks on.
+config.server.enhanceMiddleware = (expo) => (request, response, next) => {
+  if (!/^\/(actions|build|files)(\/|\?|$)/.test(request.url)) return expo(request, response, next);
+  const { url: path, method, headers } = request;
+  const onward = http.request({ host: "127.0.0.1", port: process.env.LOOK_PORT, path, method, headers }, (answer) => {
+    response.writeHead(answer.statusCode, answer.headers);
+    answer.pipe(response);
+  });
+  onward.on("error", () => response.destroy());
+  request.pipe(onward);
+};
 module.exports = config;
 EOF
-cat > look-server.ts <<'EOF'
-// A throwaway database, then the real server on it. Ctrl+C stops both.
+cat > look.ts <<'EOF'
+// A throwaway database, the real server on it, and the app in front. Ctrl+C stops all three.
 import { execSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { startPostgres } from "./tests/journeys/postgres.ts";
+import { freePort, waitUntil } from "./tests/journeys/wait.ts";
+const here = import.meta.dirname;
+const app = "http://localhost:8090";
+const mark = randomBytes(20).toString("hex");
+// Expo's usual cache is shared, and can hand back an app that was built for another server.
+const cache = `${here}/../cache-${mark}`;
+mkdirSync(cache);
+const port = String(await freePort());
 const postgres = await startPostgres();
-process.on("exit", () => postgres.stop());
-for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit());
-const env = { ...process.env, DATABASE_URL: postgres.url, QUESTING_SITE: "test", QUESTING_TEXTS_FILE: `${import.meta.dirname}/texts.txt` };
-execSync("npx prisma migrate deploy", { cwd: "server", env, stdio: "inherit" });
-spawn("npm", ["run", "server"], { env, stdio: "inherit" }).on("exit", () => process.exit());
+const started: number[] = [];
+process.on("exit", () => {
+  for (const pid of started) try { process.kill(-pid); } catch {} // It had already stopped.
+  postgres.stop();
+});
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(1));
+// Only these settings get through. Yours could name a real server or a real account.
+const { PATH, HOME, EXPO_PUBLIC_QUESTING_GALLERY = "" } = process.env;
+const env = {
+  PATH, HOME, TMPDIR: cache, EXPO_PUBLIC_QUESTING_GALLERY, LOOK_PORT: port, DATABASE_URL: postgres.url,
+  QUESTING_SITE: "test", QUESTING_APP: "test", QUESTING_SERVER_URL: app, QUESTING_COMMIT: mark,
+  QUESTING_TEXTS_FILE: `${here}/texts.txt`,
+};
+const start = (folder: string, command: string) => {
+  const child = spawn(command, { cwd: `${here}/${folder}`, env, shell: true, detached: true, stdio: ["ignore", "inherit", "inherit"] });
+  if (child.pid) started.push(child.pid);
+  child.on("exit", () => process.exit(1));
+};
+execSync("npx prisma migrate deploy", { cwd: `${here}/server`, env, stdio: "inherit" });
+start("server", `npm run dev -- -H 127.0.0.1 -p ${port}`);
+start("app", "npx expo start --web --port 8090");
+// The mark is new each time, so only our own server, and an app built just now, can have it.
+const read = (path: string) => fetch(app + path).then((reply) => reply.text()).catch(() => "");
+await waitUntil("the app to reach its own server", 180_000, async () => (await read("/build")).includes(mark));
+const script = /<script src="([^"]+)"/.exec(await read("/"))?.[1]?.replaceAll("&amp;", "&");
+const built = script ? await read(script) : "";
+if (!built.includes(`\\"commit\\":\\"${mark}\\",\\"serverUrl\\":\\"${app}\\"`)) {
+  throw new Error("Stopped: the app in the browser isn't set to use the test server.");
+}
+console.log(`Ready. ${app} reaches only the test server in ${here}`);
 EOF
+echo "Your copy is ready in $LOOK. In any other terminal, first run: LOOK=$LOOK"
+)
 ```
 
-2. Start both, each in the background or its own terminal: `node look-server.ts`, and `cd app && npx expo start --web --port 8090`. Don't set `CI=1`. With it, Expo keeps showing the old code after an edit. Wait until ports 3000 and 8090 answer.
-3. Open `http://localhost:8090` at 390 by 844 in Playwright's Chromium, launched with `args: ["--disable-web-security"]`. The app and the server are on two ports, and the server lets no other site in. Use that flag only here.
-4. Walk the path your change is on, and look at the screenshots. Try the odd inputs too. For a sign-up, use a made-up number like (307) 555-0123. The code lands in `texts.txt`. To see every shared part instead, start Expo with `EXPO_PUBLIC_QUESTING_GALLERY=1`.
-5. Make later edits in both places, or copy the changed file over. Then stop both programs and delete the copy. In the PR, say what you walked and what you saw.
+2. Start it in the background or its own terminal: `node "${LOOK:?}/questing/look.ts"`. Wait for the line that starts with "Ready." Type nothing into the app before that line. It means the app talks to the throwaway server, not to a real one. If it never comes, read the error, and check that nothing else uses port 8090.
+3. Open `http://localhost:8090` at 390 by 844 in Playwright's own Chromium, never your everyday browser. Before the first page, keep it on this computer: `await context.route((url) => url.hostname !== "localhost", (route) => route.abort())`.
+4. Walk the path your change is on, and look at the screenshots. Try the odd inputs too. Use only made-up details, like the number (307) 555-0123. The code lands in `texts.txt` in the copy. To see every shared part instead, put `EXPO_PUBLIC_QUESTING_GALLERY=1` in front of the start command.
+5. Fix things in the repo, then copy each changed file over, like `cp app/App.tsx "${LOOK:?}/questing/app/App.tsx"`. The screen updates by itself. When you're done, stop the program, then delete the folder the first step printed, by its full path. In the PR, say what you walked and what you saw.
 
 What a browser can't show: the camera, location, notifications, background sending, the phone's keyboard and encrypted storage, and how it feels. When you type, it also logs `currentlyFocusedInput is not a function` and a warning about controlled inputs. Those come from the browser, not from the phone app. Any other error is worth a look.
 
