@@ -115,6 +115,35 @@ test("a photo of theirs is never deleted to make room, and is a copy once it was
   expect(await findFile(store, id)).toMatchObject({ isWaiting: false });
 });
 
+test("an accepted photo counts as a copy before it is marked as one", async () => {
+  const id = await photo();
+  await store.write(({ run }) =>
+    run(
+      `INSERT INTO outbox (request_id, action, input, happened_at, words, refreshes, limit_ms, ask_at,
+        stage, reason, errors) VALUES ('', 'addProof', ?, '', '', '', 0, 0, 'done', '', 0)`,
+      JSON.stringify({ photo: id }),
+    ),
+  );
+  expect(await findFile(store, id)).toMatchObject({ isWaiting: false });
+  await deleteUnneeded(store, { photo: id });
+  later(2);
+  await tidyFiles(store);
+  expect(await findFile(store, id)).not.toBeNull();
+  await copy("big", 299);
+  await copy("bigger", 299);
+  expect(await findFile(store, id)).toBeNull();
+});
+
+test("an accepted photo is a copy, and stays while a form still uses it", async () => {
+  const id = await photo();
+  await keep({ photos: [id] });
+  await keepAsCopies(store, { photo: id });
+  expect(await findFile(store, id)).toMatchObject({ isWaiting: false });
+  await copy("big", 299);
+  await copy("bigger", 299);
+  expect(await findFile(store, id)).not.toBeNull();
+});
+
 test("a photo that a form still uses stays when what it was in goes", async () => {
   const [used, unused] = [await photo(), await photo()];
   await keep({ photos: [used] });

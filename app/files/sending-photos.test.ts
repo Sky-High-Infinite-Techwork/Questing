@@ -7,7 +7,8 @@ import { openOutbox, type Outbox } from "../outbox/outbox";
 import { type Database, openDatabase } from "../store/database";
 import { newFolder } from "../store/fake-sqlite";
 import { steps } from "../store/tables";
-import { addPhoto, type FileStore, findFile } from "./phone-files";
+import { type Files, openFiles } from "./open-files";
+import { addPhoto, type FileStore, findFile, onDisk } from "./phone-files";
 
 jest.mock("expo-sqlite", () => jest.requireActual<object>("../store/fake-sqlite"));
 jest.mock("expo-file-system", () => jest.requireActual<object>("../store/fake-files"));
@@ -66,6 +67,40 @@ async function pass(ms: number) {
 }
 
 const picture = new Uint8Array([1, 2, 3]);
+
+/** Photos as the screens open them, with these showing. */
+function openPhotos(...ids: string[]): Files {
+  const photos = openFiles({
+    store,
+    signIn: { accountId: pat, token: "pat-token" },
+    serverUrl: server.address,
+    onSignInEnded: jest.fn(),
+    onUpdateNeeded: jest.fn(),
+  });
+  for (const id of ids) photos.watch(id, () => {});
+  return photos;
+}
+
+const timesOpened = () => server.asked.filter(({ name }) => name === "openFile").length;
+
+/** The save that marks an accepted photo as a copy fails until this is restored. */
+function failToMarkCopies() {
+  const { write } = store;
+  return jest.spyOn(store, "write").mockImplementation((change) =>
+    write((inside) =>
+      change({
+        ...inside,
+        run: (sql, ...values) =>
+          sql.includes("SET is_waiting = 0")
+            ? Promise.reject(new Error("The phone couldn't save."))
+            : inside.run(sql, ...values),
+      }),
+    ),
+  );
+}
+
+const keepInForm = (fileId: string) =>
+  store.write(({ run }) => run("INSERT INTO kept VALUES ('form', ?, 1e15)", fileId));
 
 async function photo(content = picture) {
   const added = await addPhoto(store, content);
@@ -273,4 +308,97 @@ test("a photo that is gone from the phone is said to be gone", async () => {
     at: "refused",
     reason: expect.stringContaining("isn’t on this phone") as string,
   });
+});
+
+describe.each(["its name here", "the server's name"])("a photo that shows, by %s", (name) => {
+  const nameOf = (id: string) => (name === "its name here" ? id : (proofsRan()[0] ?? id));
+
+  test("is asked about once it was accepted, also when the phone couldn't mark it as a copy", async () => {
+    const id = await photo();
+    const photos = openPhotos(id);
+    await photos.load(id);
+    const failing = failToMarkCopies();
+    await saveProof(id);
+    expect(proofsRan()).toHaveLength(1);
+    expect(await store.read("SELECT stage FROM outbox")).toEqual([{ stage: "done" }]);
+    const shown = nameOf(id);
+    photos.watch(shown, () => {});
+    expect(timesOpened()).toBe(0);
+    await photos.load(shown);
+    expect(timesOpened()).toBe(1);
+    expect(photos.look(shown)).toMatchObject({ status: "ready" });
+
+    failing.mockRestore();
+    await pass(5 * SECOND);
+    expect(await store.read("SELECT * FROM outbox")).toEqual([]);
+    expect(await store.read("SELECT is_waiting FROM files")).toEqual([{ is_waiting: 0 }]);
+    await photos.load(shown);
+    expect(timesOpened()).toBe(2);
+    server.files.clear();
+    await photos.load(shown);
+    expect(photos.look(shown)).toEqual({ status: "gone" });
+    expect(onDisk(store, id).exists).toBe(false);
+    photos.close();
+  });
+
+  test("goes from the phone after a no, while it still isn't marked as a copy", async () => {
+    const id = await photo();
+    failToMarkCopies();
+    await saveProof(id);
+    const shown = nameOf(id);
+    const photos = openPhotos(shown);
+    server.files.clear();
+    await photos.load(shown);
+    expect(photos.look(shown)).toEqual({ status: "gone" });
+    expect(onDisk(store, id).exists).toBe(false);
+    photos.close();
+  });
+
+  test("is asked about once it was accepted, also when a form still uses it", async () => {
+    const id = await photo();
+    await keepInForm(id);
+    await saveProof(id);
+    expect(outbox.list()).toEqual([]);
+    const shown = nameOf(id);
+    const photos = openPhotos(shown);
+    await photos.load(shown);
+    expect(timesOpened()).toBe(1);
+    expect(photos.look(shown)).toMatchObject({ status: "ready" });
+    photos.close();
+  });
+});
+
+test("a photo that was sent stays and isn't asked about while its proof has no answer", async () => {
+  const { fetch } = server;
+  let isLost = true;
+  jest.spyOn(globalThis, "fetch").mockImplementation((async (url: string, options: object) => {
+    if (url.endsWith("addProof") && isLost) throw new TypeError("Network request failed");
+    return fetch(url, options);
+  }) as typeof globalThis.fetch);
+  const id = await photo();
+  await saveProof(id);
+  const fileId = [...server.files.keys()][0] ?? "";
+  expect(await store.read("SELECT stage FROM outbox")).toEqual([{ stage: "sent" }]);
+  const photos = openPhotos(id, fileId);
+  for (const name of [id, fileId]) {
+    await photos.load(name);
+    expect(photos.look(name)).toMatchObject({ status: "ready" });
+  }
+  expect(timesOpened()).toBe(0);
+  isLost = false;
+  await pass(60 * SECOND);
+  expect(proofsRan()).toEqual([fileId]);
+  await photos.load(id);
+  expect(timesOpened()).toBe(1);
+  photos.close();
+});
+
+test("an accepted photo the server has lost waits again when something new sends it", async () => {
+  const id = await photo();
+  await saveProof(id);
+  const [fileId = ""] = proofsRan();
+  server.says(refusal("file_missing", "Send it again."));
+  server.filesStandStill = true;
+  await saveProof(fileId);
+  expect(await findFile(store, id)).toMatchObject({ isWaiting: true, fileId: null });
 });

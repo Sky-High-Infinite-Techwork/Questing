@@ -26,7 +26,7 @@ export interface PhoneFile {
   readonly id: string;
   /** The server's name for it. Null until it was sent. */
   readonly fileId: string | null;
-  /** Its owner made it here, and the server hasn't accepted anything that uses it yet. */
+  /** Its owner made it here, and as far as this phone knows, nothing that uses it was accepted yet. */
   readonly isWaiting: boolean;
   readonly size: number;
 }
@@ -127,19 +127,28 @@ const namedIn = (column: string) =>
 const isNeeded = `(EXISTS (SELECT 1 FROM outbox WHERE stage != 'done' AND ${namedIn("input")})
   OR EXISTS (SELECT 1 FROM kept WHERE ${namedIn("value")}))`;
 
-/** The server accepted this input, so its photos are now copies like any other. */
+/**
+ * The server hasn't accepted anything that uses it. A thing in the outbox is "done" before its photos
+ * are marked as copies, and that second save can fail, so both are asked. Always use this, never the
+ * column alone.
+ */
+const isWaiting = `(is_waiting = 1
+  AND NOT EXISTS (SELECT 1 FROM outbox WHERE stage = 'done' AND ${namedIn("input")}))`;
+
+/**
+ * The server accepted this input, so its photos are now copies like any other. One that a form or
+ * another thing still uses is too. It only stays when room runs out.
+ */
 export async function keepAsCopies(store: FileStore, input: unknown): Promise<void> {
   const text = JSON.stringify(input);
-  await store.write(({ run }) =>
-    run(`UPDATE files SET is_waiting = 0 WHERE ${isIn} AND NOT ${isNeeded}`, text, text),
-  );
+  await store.write(({ run }) => run(`UPDATE files SET is_waiting = 0 WHERE ${isIn}`, text, text));
   await makeRoom(store);
 }
 
 /** The person removed or changed what used them, and they were never accepted. */
 export function deleteUnneeded(store: FileStore, input: unknown): Promise<void> {
   const text = JSON.stringify(input);
-  return deleteWhere(store, `is_waiting = 1 AND ${isIn} AND NOT ${isNeeded}`, text, text);
+  return deleteWhere(store, `${isWaiting} AND ${isIn} AND NOT ${isNeeded}`, text, text);
 }
 
 /** The server said this person may not see it. Without its file it is gone, even if its row stays. */
@@ -150,7 +159,7 @@ export function deleteDenied(store: FileStore, id: string): Promise<void> {
 
 /** Adds up from the last one opened, and deletes from where they no longer fit. */
 function makeRoom(store: FileStore): Promise<void> {
-  const copies = `is_waiting = 0 AND NOT ${isNeeded}`;
+  const copies = `NOT ${isWaiting} AND NOT ${isNeeded}`;
   return deleteWhere(
     store,
     `id IN (SELECT id FROM (
@@ -163,10 +172,10 @@ function makeRoom(store: FileStore): Promise<void> {
 /** Call it when the store opens, before anything adds a photo. */
 export async function tidyFiles(store: FileStore): Promise<void> {
   // A day, so nothing that a screen is still working with can go.
-  const forgotten = `is_waiting = 1 AND opened_at < ? AND NOT ${isNeeded}`;
+  const forgotten = `${isWaiting} AND opened_at < ? AND NOT ${isNeeded}`;
   await deleteWhere(store, forgotten, Date.now() - DAY);
   // Their files are gone, so they would only take up room that other copies could use.
-  for (const { id } of await select(store, "is_waiting = 0")) {
+  for (const { id } of await select(store, `NOT ${isWaiting}`)) {
     if (!onDisk(store, id).exists) await deleteWhere(store, "id = ?", id);
   }
   const known = new Set((await select(store, "true")).map(({ id }) => `${id}.jpg`));
@@ -205,6 +214,9 @@ async function select(
   where: string,
   ...values: (string | number)[]
 ): Promise<PhoneFile[]> {
-  const rows = await read(`SELECT * FROM files WHERE ${where}`, ...values);
+  const rows = await read(
+    `SELECT id, file_id, size, ${isWaiting} AS is_waiting FROM files WHERE ${where}`,
+    ...values,
+  );
   return rows.map((row) => rowSchema.parse(row));
 }
