@@ -47,11 +47,30 @@ export interface A17Standing {
   status: "allowed" | "paused" | "closed" | "unknown";
 }
 
-export function NewPost({ online, standing }: { online: boolean; standing: A17Standing | null }) {
+interface Entry {
+  online: boolean;
+  standing: A17Standing | null;
+  existing?: { accountId: string; questId: string; draft: Draft } | undefined;
+}
+
+export function NewPost({ online, standing, existing }: Entry) {
   const store = useStore();
   // A17 owns the first-tap decision and stop screen, including offline.
   // Never mount the draft and recent-place loader on another account's decision.
   if (standing?.accountId !== store.accountId || standing.status !== "allowed") return null;
+  // Existing quests have their own owner. Never restore, save or clear the new-post slot here.
+  if (existing) {
+    if (existing.accountId !== store.accountId) return null;
+    return (
+      <Form
+        key={JSON.stringify([store.accountId, existing.questId])}
+        initial={{ draft: existing.draft, saved: [], restored: false }}
+        accountId={store.accountId}
+        store={null}
+        online={online}
+      />
+    );
+  }
   return <OpenForm key={store.accountId} store={store} online={online} />;
 }
 
@@ -89,13 +108,25 @@ function OpenForm({ store, online }: { store: Store; online: boolean }) {
         }}
       />
     );
-  return <Form initial={loaded.answers} store={store} online={online} />;
+  return (
+    <Form initial={loaded.answers} accountId={store.accountId} store={store} online={online} />
+  );
 }
 
-function Form({ initial, store, online }: { initial: Answers; store: Store; online: boolean }) {
+function Form({
+  initial,
+  accountId,
+  store,
+  online,
+}: {
+  initial: Answers;
+  accountId: string;
+  store: Store | null;
+  online: boolean;
+}) {
   const { colors } = useTheme();
   const toast = useToast();
-  const slot = newPostDraft(store);
+  const slot = store && newPostDraft(store);
   const [answers, setAnswers] = useState(initial);
   const scroll = useRef<ScrollViewInstance>(null);
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -119,8 +150,8 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
   function change(patch: Partial<Draft>) {
     if (patch.day || patch.start || patch.place) setProblem("");
     const next = { ...current.current, draft: { ...current.current.draft, ...patch } };
-    void slot.save(next.draft).then(setResult);
-    if (patch.place) {
+    if (slot) void slot.save(next.draft).then(setResult);
+    if (store && patch.place) {
       next.saved = remember(patch.place, next.saved);
       void keep(store, places, next.saved, lifetimeDays).then(setPlaceResult);
     }
@@ -129,6 +160,7 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
   }
 
   async function reset() {
+    if (!slot) return;
     setClearing(true);
     const outcome = await slot.clear();
     if (!mounted.current) return;
@@ -223,7 +255,7 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
           <Text kind="small">Step 1 of 3</Text>
           <JobFields draft={draft} onChange={change} attempted={attempted} />
           <WhenPlace
-            accountId={store.accountId}
+            accountId={accountId}
             draft={draft}
             saved={saved}
             online={online}

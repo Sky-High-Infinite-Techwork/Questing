@@ -52,16 +52,21 @@ afterEach(async () => {
 });
 
 const tap = (name: string) => fireEvent.press(screen.getByRole("button", { name }));
+function prefill(store: Store, title = "Existing quest") {
+  return { accountId: store.accountId, questId: title, draft: { ...newDraft(new Date()), title } };
+}
+
 const form = (
   store: Store,
   online = false,
   standing: A17Standing | null = { accountId: store.accountId, status: "allowed" },
+  existing?: ReturnType<typeof prefill>,
 ) => (
   <ThemeProvider>
     <SafeAreaProvider>
       <StoreContext value={store}>
         <ToastProvider>
-          <NewPost online={online} standing={standing} />
+          <NewPost online={online} standing={standing} existing={existing} />
         </ToastProvider>
       </StoreContext>
     </SafeAreaProvider>
@@ -265,6 +270,66 @@ test("a late read cannot replace another account’s fields", async () => {
 const typeIn = (label: string, value: string) =>
   fireEvent.changeText(screen.getByLabelText(label), value);
 const button = (name: string) => screen.getByRole("button", { name });
+
+test("prefilled edits leave the unfinished quest intact on offline reopen", async () => {
+  const store = await open("prefill");
+  const unfinished = {
+    ...newDraft(new Date()),
+    title: "Still writing",
+    jobPay: "4.",
+    place: saved,
+  };
+  await newPostDraft(store).save(unfinished);
+  const write = jest.spyOn(store, "write");
+  await render(form(store, false, undefined, prefill(store)));
+  await screen.findByDisplayValue("Existing quest");
+  expect(screen.queryByText("Start over")).toBeNull();
+  await typeIn("What needs doing", "Changed locally");
+  expect(screen.getByDisplayValue("Changed locally")).toBeVisible();
+  await screen.unmount();
+  expect(write).not.toHaveBeenCalled();
+  await enter(store);
+  expect(screen.getByDisplayValue("Still writing")).toBeVisible();
+  expect(await newPostDraft(store).load()).toEqual(unfinished);
+});
+
+test("prefill requires current standing and belongs to just one account", async () => {
+  const first = await open("prefill-owner");
+  const existing = prefill(first);
+  await render(form(first, false, { accountId: first.accountId, status: "paused" }, existing));
+  expect(screen.queryByDisplayValue("Existing quest")).toBeNull();
+  await screen.rerender(form(first, false, undefined, existing));
+  await screen.findByDisplayValue("Existing quest");
+  const second = await open("prefill-other");
+  await screen.rerender(form(second, false, undefined, existing));
+  expect(screen.queryByText("When")).toBeNull();
+  await screen.rerender(form(second));
+  await screen.findByText("When");
+  expect(screen.queryByDisplayValue("Existing quest")).toBeNull();
+  expect(await newPostDraft(second).load()).toBeNull();
+});
+
+test("a late draft load cannot replace a prefilled quest or its edits", async () => {
+  const store = await open("prefill-late");
+  const { promise, resolve } = Promise.withResolvers<void>();
+  jest.spyOn(store, "read").mockImplementationOnce(async () => {
+    await promise;
+    return [{ value: JSON.stringify({ ...newDraft(new Date()), title: "Late draft" }) }];
+  });
+  await render(form(store));
+  await screen.rerender(form(store, false, undefined, prefill(store)));
+  await screen.findByDisplayValue("Existing quest");
+  await typeIn("Details", "Keep this edit");
+  await act(async () => {
+    resolve();
+    await promise;
+  });
+  expect(screen.getByDisplayValue("Keep this edit")).toBeVisible();
+  await screen.rerender(form(store, false, undefined, prefill(store, "Other quest")));
+  await screen.findByDisplayValue("Other quest");
+  expect(screen.queryByDisplayValue("Keep this edit")).toBeNull();
+  expect(await newPostDraft(store).load()).toBeNull();
+});
 
 test("offline title suggestions follow edits until a manual choice, even after reopening", async () => {
   const store = await open("writer");
