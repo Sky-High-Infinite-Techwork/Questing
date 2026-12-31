@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a fix went back for review without its lesson | why: preflight covered the original task but missed the fix round rule | root cause: nobody matched each distinct finding to a new lesson in the same PR diff, and the reader only checks files that exist | role: builder
