@@ -19,6 +19,7 @@ import { jobInstants } from "./job-days";
 import { type Draft, newDraft, newPostDraft } from "./draft";
 import { JobFields, validPay } from "./job-fields";
 import type { Place } from "./place-lookup";
+import { Preview } from "./preview";
 import { WhenPlace } from "./when-place";
 
 const places = "posting.places";
@@ -89,7 +90,7 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
   const slot = newPostDraft(store);
   const [answers, setAnswers] = useState(initial);
   const scroll = useRef<ScrollViewInstance>(null);
-  const [second, setSecond] = useState(false);
+  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [problem, setProblem] = useState("");
   const [attempted, setAttempted] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -128,7 +129,7 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
     if (outcome !== "saved") return;
     current.current = { draft: fresh(saved), saved, restored: false };
     setAnswers(current.current);
-    setSecond(false);
+    setStep(1);
     setAttempted(false);
     setProblem("");
     toast("Started over");
@@ -137,7 +138,7 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
   return (
     <ScrollView
       ref={scroll}
-      key={second ? "options" : "details"}
+      key={step}
       keyboardShouldPersistTaps="handled"
       contentContainerStyle={{ gap: 12 }}
     >
@@ -173,7 +174,19 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
       )}
       {clearing ? (
         <SkeletonRows count={2} label="Starting over" />
-      ) : second && draft.jobType ? (
+      ) : step === 3 && draft.jobType ? (
+        <>
+          <Text kind="small">Step 3 of 3</Text>
+          <Preview draft={draft} jobType={draft.jobType} />
+          <Button
+            label="Back"
+            kind="plain"
+            onPress={() => {
+              setStep(2);
+            }}
+          />
+        </>
+      ) : step === 2 && draft.jobType ? (
         <>
           <Text kind="small">Step 2 of 3</Text>
           <OptionsStep
@@ -184,10 +197,16 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
             }}
           />
           <Button
+            label="Continue"
+            onPress={() => {
+              setStep(3);
+            }}
+          />
+          <Button
             label="Back"
             kind="plain"
             onPress={() => {
-              setSecond(false);
+              setStep(1);
             }}
           />
         </>
@@ -222,7 +241,7 @@ function Form({ initial, store, online }: { initial: Answers; store: Store; onli
               }
               setProblem("");
               setAttempted(false);
-              setSecond(true);
+              setStep(2);
             }}
           />
         </>
