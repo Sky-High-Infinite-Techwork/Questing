@@ -1,0 +1,1 @@
+- 2027-01-01 | what: dropping a trailing space in a name left the paste test green | why: the display matcher normalizes edge spaces | root cause: the test used a normalized display comparison for a value that had to be preserved exactly | role: builder
