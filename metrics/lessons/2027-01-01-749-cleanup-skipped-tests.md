@@ -1,0 +1,1 @@
+- 2027-01-01 | what: failure to close a tool or save proof skipped later journeys | why: cleanup exceptions escaped the loop | root cause: reporting and running the next test shared one failure path | role: builder
