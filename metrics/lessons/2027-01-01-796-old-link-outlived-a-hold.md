@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a link made before a hold still opened the photo after it | why: the hold was checked when a link is made and not when it is opened | root cause: my list of places covered the code that makes links and not what people already have in hand | role: builder | again: 2027-01-01-796-held-photo-still-opened.md

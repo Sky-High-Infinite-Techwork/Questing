@@ -18,7 +18,7 @@ import { refuse } from "../actions/refuse.ts";
 import { inTransaction } from "../actions/repeat/request.ts";
 import type { JobKind } from "../jobs/run-jobs.ts";
 import { schedule } from "../jobs/schedule.ts";
-import type { Services } from "../services/slots.ts";
+import type { FileOpener, Services } from "../services/slots.ts";
 
 const hour = 60 * 60_000;
 const linkMs = hour;
@@ -83,10 +83,11 @@ export function fileActions({
           where: { id: fileId, arrivedAt: { not: null } },
           include: { contentCheck: { select: photoAnswer } },
         });
-        if (!file || !(await mayOpen(file, accountId, openRules))) return refuse("not_found");
+        const opener = file && (await findOpener(file, accountId, openRules));
+        if (!opener) return refuse("not_found");
         const expiresAt = new Date(clock().getTime() + linkMs);
         const openUrl = await askStore(store, (each) =>
-          each.linkToOpen(file.storageKey, expiresAt),
+          each.linkToOpen(file.storageKey, expiresAt, opener),
         );
         if (!openUrl) return cannotOpen;
         const contentType = contracts.photoType.parse(file.contentType);
@@ -121,17 +122,28 @@ async function isOnQuest(db: PrismaClient, questId: string, accountId: string): 
   return count === 1;
 }
 
-async function mayOpen(
+/** Null when this person may not open it. */
+async function findOpener(
   { contentCheck, ...file }: StoredFile & { readonly contentCheck: PhotoAnswer | null },
   accountId: string,
   openRules: readonly OpenRule[],
-): Promise<boolean> {
-  // A held photo is for admins only, so this isn't the way to open it, not even for its owner.
-  if (contentCheck?.heldAt) return false;
-  if (file.ownerId === accountId) return true;
-  if (contentCheck?.urgent) return false;
-  for (const allows of openRules) if (await allows(file, accountId)) return true;
-  return false;
+): Promise<FileOpener | null> {
+  const opener = file.ownerId === accountId ? "owner" : "other";
+  if (isShut(contentCheck, opener)) return null;
+  if (opener === "owner") return opener;
+  for (const allows of openRules) if (await allows(file, accountId)) return opener;
+  return null;
+}
+
+/**
+ * Whether an admin's hold or an urgent mark shuts a photo. A held one is for admins only, so it is
+ * shut for its owner too. Ask it when a link is made, and again each time one is opened.
+ */
+export function isShut(
+  saved: Pick<ContentCheck, "urgent" | "heldAt"> | null,
+  opener: FileOpener,
+): boolean {
+  return saved !== null && (saved.heldAt !== null || (saved.urgent && opener !== "owner"));
 }
 
 /** Null when the store is missing or doesn't answer. */
@@ -189,7 +201,9 @@ type PhotoAnswer = Pick<ContentCheck, keyof typeof photoAnswer>;
  * What the saved answer means. A hold or an urgent mark comes first, then an admin's answer, then the
  * check's. An "unchecked" photo may still be checked. A "stopped" one is never sent out again.
  */
-export function readStanding(saved: PhotoAnswer | null): "unchecked" | "passed" | "stopped" {
+export function readStanding(
+  saved: (Omit<PhotoAnswer, "heldAt"> & { readonly heldAt: Date | string | null }) | null,
+): "unchecked" | "passed" | "stopped" {
   if (saved?.urgent || saved?.heldAt) return "stopped";
   if (saved && saved.letUp !== null) return saved.letUp ? "passed" : "stopped";
   if (!saved?.answer) return "unchecked";

@@ -25,10 +25,8 @@ const fine = { answer: "fine" };
 type Fixture = Parameters<Parameters<typeof withTestDatabase>[0]>[0];
 type World = ReturnType<typeof makeWorld>;
 
-function checkTest(name: string, run: (world: World) => Promise<void>) {
-  return test(name, { timeout: 60_000 }, (t) =>
-    withTestDatabase((fixture) => run(makeWorld(fixture, t))),
-  );
+function checkTest(name: string, run: (world: World) => Promise<void>, timeout = 60_000) {
+  return test(name, { timeout }, (t) => withTestDatabase((fixture) => run(makeWorld(fixture, t))));
 }
 
 function makeWorld({ db, poster, worker }: Fixture, t: TestContext) {
@@ -579,3 +577,222 @@ await checkTest("of two answers at the same moment, a no counts", async (world) 
     assert.equal(codeOf(await check([title])), expected, JSON.stringify(versions));
   }
 });
+
+/** One call the check makes: to the database, the store or the service. Times count up by one. */
+interface Call {
+  readonly name: string;
+  readonly args: string;
+  readonly began: number;
+  ended: number;
+}
+
+/** Calls inside one save share its connection, so nothing else can reach the database then. */
+type Visit = (call: Call, when: "before" | "after", isInsideSave: boolean) => Promise<void>;
+
+/** Notes every call to these, whatever the check is built from, and stops before and after each. */
+function makeWatcher(visit: Visit) {
+  const calls: Call[] = [];
+  const running = new Set<Promise<unknown>>();
+  let time = 0;
+  const tick = () => (time += 1);
+  const watch = <Target extends object>(target: Target, isInsideSave = false): Target =>
+    new Proxy(target, {
+      get: (_, name) => {
+        const value: unknown = Reflect.get(target, name, target);
+        if (typeof value === "object" && value !== null) return watch(value, isInsideSave);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          const run = async () => {
+            const call: Call = {
+              name: String(name),
+              args: JSON.stringify(args),
+              began: tick(),
+              ended: Infinity,
+            };
+            calls.push(call);
+            await visit(call, "before", isInsideSave);
+            const [work, ...rest] = args;
+            const sent =
+              typeof work === "function"
+                ? [(tx: object) => (work as (tx: object) => unknown)(watch(tx, true)), ...rest]
+                : args;
+            const answer: unknown = await Reflect.apply(value, target, sent);
+            call.ended = tick();
+            await visit(call, "after", isInsideSave);
+            return answer;
+          };
+          const promise = run();
+          running.add(promise);
+          void promise.catch(() => undefined).finally(() => running.delete(promise));
+          return promise;
+        };
+      },
+    });
+  return {
+    calls,
+    tick,
+    watch,
+    /** Resolves once nothing is left running, also work the check no longer waits for. */
+    settle: async () => {
+      do {
+        await Promise.allSettled(running);
+        await wait(0);
+      } while (running.size > 0);
+    },
+  };
+}
+
+const sends = ["scoreWords", "scorePhoto"];
+const saves = ["createMany", "updateMany", "$transaction"];
+
+// The whole check, stopped before and after every call it makes, with one thing changed there. The
+// calls are counted, so a call that is added later is tried too.
+for (const { which, rows } of [
+  { which: "one new photo", rows: [false] },
+  { which: "one that waits for its answer", rows: [true] },
+  { which: "one of each", rows: [false, true] },
+]) {
+  await checkTest(
+    `a change at any moment counts from then on, ${which}`,
+    async (world) => {
+      const isPair = rows.length > 1;
+      const { db, poster, worker, services, moderation, addPhoto, agree, check, take } = world;
+      moderation.leavesOurServer = true;
+      const at = new Date("2027-01-04T18:00:00Z");
+      const marks = {
+        held: { heldAt: at, heldById: worker.id },
+        urgent: { urgent: true },
+        "refused by an admin": { letUp: false, lookedAt: at, lookedById: worker.id },
+      };
+      const from = { accountId: poster.id, place: "post" as const };
+      const waitMs = 98_765;
+      const realTimeout = globalThis.setTimeout;
+
+      /** Runs one check, and changes one thing at the stop with this number. */
+      const tryOne = async (stop: number, change: string) => {
+        await agree(agreementVersion);
+        const old = await addPhoto();
+        const fresh = [];
+        for (const hasRow of rows) fresh.push({ ...(await addPhoto()), hasRow });
+        const answered = { answer: "fine" as const, rulesVersion, answeredAt: at };
+        await db.contentCheck.create({ data: { ...from, fileId: old.id, ...answered } });
+        for (const { id, hasRow } of fresh) {
+          if (hasRow) await db.contentCheck.create({ data: { ...from, fileId: id } });
+        }
+        const photos = [old, ...fresh];
+        const [kind = "", index = "0"] = change.split(" on photo ");
+        const marked = photos[Number(index)] ?? old;
+        const mark = Object.entries(marks).find(([name]) => name === kind)?.[1];
+
+        let runOut: () => void = () => undefined;
+        globalThis.setTimeout = ((work: () => void, ms?: number, ...rest: unknown[]) => {
+          if (ms !== waitMs) return realTimeout(work, ms, ...rest);
+          runOut = work;
+          return undefined;
+        }) as typeof setTimeout;
+        let stops = 0;
+        let changedAt = Infinity;
+        let about = "";
+        const watcher = makeWatcher(async (call, when, isInsideSave) => {
+          stops += 1;
+          if (stops !== stop) return;
+          about = `${change}, ${when} ${call.name}, stop ${String(stop)}`;
+          if (isInsideSave && change !== "late") return;
+          // Long enough for a question asked at the same time to get its answer first.
+          await wait(10);
+          if (change === "late") runOut();
+          else if (mark) {
+            await db.contentCheck.upsert({
+              where: { fileId: marked.id },
+              create: { ...from, fileId: marked.id, ...mark },
+              update: mark,
+            });
+          } else await agree(null);
+          changedAt = watcher.tick();
+        });
+        try {
+          const code = codeOf(
+            await check(
+              [title],
+              photos.map(({ id }) => id),
+              {
+                db: watcher.watch(db),
+                store: watcher.watch(services.files),
+                moderation: { leavesOurServer: true, ...watchScorers(watcher, services) },
+                waitMs,
+              },
+            ),
+          );
+          await watcher.settle();
+          return { code, calls: watcher.calls, changedAt, stops, about, photos, marked };
+        } finally {
+          globalThis.setTimeout = realTimeout;
+        }
+      };
+
+      const { stops: most, code: unchanged } = await tryOne(0, "nothing");
+      assert.equal(unchanged, "fine");
+      assert.ok(most >= 16, `only ${String(most)} stops`);
+      const changes = ["taken back", "late"];
+      for (const kind of Object.keys(marks)) {
+        for (const index of [0, ...rows.map((_, each) => each + 1)]) {
+          changes.push(`${kind} on photo ${String(index)}`);
+        }
+      }
+      for (const change of changes) {
+        for (let stop = 1; stop <= most; stop += 1) {
+          const { code, calls, changedAt, about, photos, marked } = await tryOne(stop, change);
+          if (changedAt === Infinity) continue;
+          const isLate = change === "late";
+          const isMark = change.includes("photo");
+          // One question at a time, so a change made before its answer is in must be seen. With two
+          // photos another question may be under way, so then it must have started later.
+          const sees = (call: Call) => (isPair ? call.began : call.ended) > changedAt;
+          const asked = calls.filter(({ name }) => !sends.includes(name) && !saves.includes(name));
+          for (const send of calls.filter(({ name }) => sends.includes(name))) {
+            const photo = photos.find(({ content }) => send.args === JSON.stringify([content]));
+            const others = photos.filter((each) => each !== photo);
+            const isAbout = ({ args }: Call) =>
+              (photo && args.includes(photo.id)) || !others.some(({ id }) => args.includes(id));
+            const isSeen = asked.some(
+              (each) =>
+                each.name !== "read" && isAbout(each) && sees(each) && each.ended < send.began,
+            );
+            const isStopped = isLate
+              ? send.began > changedAt
+              : isSeen && (!isMark || photo === marked);
+            assert.ok(!isStopped, `${about}: sent ${photo ? "a photo" : "the words"}`);
+          }
+          // Saying fine is a promise that takeFile keeps, up to the last look.
+          if (isMark && asked.some(sees)) assert.equal(code, "photo_not_allowed", about);
+          if (isLate && calls.some(({ began }) => began > changedAt)) {
+            assert.equal(code, "not_checked_yet", about);
+          }
+          for (const photo of photos) {
+            const isUsable = await take(photo.id, "must_have_passed");
+            if (isMark && photo === marked) assert.equal(isUsable, false, about);
+            else if (code === "fine") assert.equal(isUsable, true, about);
+            if (isLate && photo !== photos[0]) {
+              const inTime = calls.some(
+                ({ name, ended }) => saves.includes(name) && ended < changedAt,
+              );
+              assert.ok(!isUsable || inTime, `${about}: saved too late`);
+            }
+          }
+        }
+      }
+    },
+    // A few hundred checks.
+    180_000,
+  );
+}
+
+function watchScorers(
+  { watch }: Pick<ReturnType<typeof makeWatcher>, "watch">,
+  { moderation }: Pick<World["services"], "moderation">,
+) {
+  return watch({
+    scoreWords: (text: string) => moderation.scoreWords(text),
+    scorePhoto: (photo: Uint8Array) => moderation.scorePhoto(photo),
+  });
+}

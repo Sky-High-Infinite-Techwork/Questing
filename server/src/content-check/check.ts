@@ -5,7 +5,8 @@ import { contentReasonLines } from "@questing/shared/content-reasons";
 
 import { describeSafely } from "../actions/describe-safely.ts";
 import { refuse } from "../actions/refuse.ts";
-import { fileMissing, type FileSetup, photoAnswer, readStanding } from "../files/files.ts";
+import { inTransaction } from "../actions/repeat/request.ts";
+import { fileMissing, type FileSetup, readStanding } from "../files/files.ts";
 import type { Services } from "../services/slots.ts";
 import { judgePhoto, judgeWords, rulesVersion, type Verdict, whenNotSure } from "./rules.ts";
 
@@ -121,24 +122,17 @@ async function decide(
   deadline: Deadline,
 ): Promise<Answer<Refused>> {
   const ids = [...new Set(fileIds)];
-  const files = await deadline.within(
-    setup.db.storedFile.findMany({
-      where: { id: { in: ids }, ownerId: accountId, arrivedAt: { not: null } },
-      select: { id: true, storageKey: true, contentCheck: { select: photoAnswer } },
-    }),
-  );
-  if (files.length !== ids.length) return { answer: "refused", failure: fileMissing };
-  if (files.some(({ contentCheck }) => readStanding(contentCheck) === "stopped")) return badPhoto;
-
+  const lookNow = (at: readonly string[]) => deadline.within(look(setup, accountId, at));
   const text = words
     .map((box) => box.text.trim())
     .filter((typed) => typed !== "")
     .join("\n");
-  // A photo that passed is never sent again.
-  const photos = files.filter(({ contentCheck }) => readStanding(contentCheck) === "unchecked");
-  if (text === "" && photos.length === 0) return fine;
 
-  if (!(await deadline.within(maySend(setup, accountId)))) return notAgreed;
+  const before = await lookNow(ids);
+  if (before.refusal) return before.refusal;
+  // A photo that passed is never sent again.
+  if (text === "" && before.unchecked.length === 0) return fine;
+  if (!before.isAgreed) return notAgreed;
   if (text !== "") {
     deadline.mustBeOpen();
     const verdict = await deadline.within(
@@ -149,7 +143,7 @@ async function decide(
 
   // Each photo has the deadline to itself, so a silent one can't hide what another one said.
   const checks = await Promise.allSettled(
-    photos.map((photo) =>
+    before.unchecked.map((photo) =>
       deadline.within(checkOnePhoto(setup, { accountId, place }, photo, deadline)),
     ),
   );
@@ -161,22 +155,78 @@ async function decide(
   if (waiting) return waiting;
   const failed = checks.find((each) => each.status === "rejected");
   if (failed) throw failed.reason;
+
+  // Any photo can be held or refused while the words or another photo were looked at, also one that
+  // passed long ago. So all of them are read once more, together, before this says fine.
+  const after = await lookNow(ids);
+  if (after.refusal) return after.refusal;
+  if (after.unchecked.length > 0) throw new Error("The answer on a photo is gone");
   return fine;
 }
 
+interface Look {
+  /** Set when one of the photos is missing, held, urgent or refused. */
+  readonly refusal: Answer<"photo_not_allowed" | "file_missing"> | null;
+  /** The photos that still need an answer. */
+  readonly unchecked: readonly { readonly id: string; readonly storageKey: string }[];
+  /** Whether what this person sends may go to the service. */
+  readonly isAgreed: boolean;
+}
+
 /**
- * Whether what this person sends may go to the service now. Ask it right before every call, because
- * they can take their yes back at any time. That stops the next call, not one that is under way.
+ * The one place that says what may be sent and what has passed. The yes and the photos' saved answers
+ * come from one question to the database, so they are true at the same moment. Anything may change
+ * after it, so ask again right before every call to the service, with no other wait in between. A
+ * change stops the next call, not one that is under way.
  */
-async function maySend({ db, moderation }: ContentCheckSetup, accountId: string): Promise<boolean> {
-  if (!moderation.leavesOurServer) return true;
-  // The newest answer counts. Of two at the very same moment, a no comes first, then the older words.
-  const newest = await db.checkAgreement.findFirst({
-    where: { accountId },
-    orderBy: [{ answeredAt: "desc" }, { version: { sort: "asc", nulls: "first" } }],
-    select: { version: true },
-  });
-  return newest?.version === agreementVersion;
+async function look(
+  { db, moderation }: ContentCheckSetup,
+  accountId: string,
+  ids: readonly string[],
+): Promise<Look> {
+  // The newest answer about the yes counts. Of two at the very same moment, a no comes first, then
+  // the older words.
+  const [now] = await db.$queryRaw<[{ version: number | null; photos: SavedPhoto[] | null }]>`
+    SELECT
+      (
+        SELECT "version" FROM "CheckAgreement" WHERE "accountId" = ${accountId}::uuid
+        ORDER BY "answeredAt" DESC, "version" ASC NULLS FIRST LIMIT 1
+      ) AS "version",
+      (
+        SELECT json_agg(json_build_object(
+          'id', "StoredFile"."id",
+          'storageKey', "StoredFile"."storageKey",
+          'saved', CASE WHEN "ContentCheck"."id" IS NOT NULL THEN json_build_object(
+            'answer', "ContentCheck"."answer",
+            'letUp', "ContentCheck"."letUp",
+            'urgent', "ContentCheck"."urgent",
+            'heldAt', "ContentCheck"."heldAt"
+          ) END
+        ))
+        FROM "StoredFile" LEFT JOIN "ContentCheck" ON "ContentCheck"."fileId" = "StoredFile"."id"
+        WHERE "StoredFile"."id" = ANY(${ids}::uuid[])
+          AND "StoredFile"."ownerId" = ${accountId}::uuid
+          AND "StoredFile"."arrivedAt" IS NOT NULL
+      ) AS "photos"`;
+  const photos = now.photos ?? [];
+  const standings = photos.map(({ saved }) => readStanding(saved));
+  const isMissing = photos.length !== ids.length;
+  return {
+    refusal: isMissing
+      ? { answer: "refused", failure: fileMissing }
+      : standings.includes("stopped")
+        ? badPhoto
+        : null,
+    unchecked: photos.filter((_, index) => standings[index] === "unchecked"),
+    isAgreed: !moderation.leavesOurServer || now.version === agreementVersion,
+  };
+}
+
+interface SavedPhoto {
+  readonly id: string;
+  readonly storageKey: string;
+  /** It comes as JSON, so a moment is text. */
+  readonly saved: Parameters<typeof readStanding>[0];
 }
 
 /**
@@ -188,43 +238,57 @@ async function checkOnePhoto(
   from: Pick<Sent<[]>, "accountId" | "place">,
   { id, storageKey }: { readonly id: string; readonly storageKey: string },
   deadline: Deadline,
-): Promise<Answer<"photo_not_allowed">> {
-  const { db, store, clock, moderation } = setup;
-  const findStanding = async () =>
-    readStanding(await db.contentCheck.findUnique({ where: { fileId: id }, select: photoAnswer }));
+): Promise<Answer<"photo_not_allowed" | "file_missing">> {
+  const { store, moderation } = setup;
   if (!store) throw new Error("There is no file store");
   const photo = await store.read(storageKey);
   if (!photo) throw new Error("The store has lost a photo");
 
-  const [before, isAgreed] = await Promise.all([findStanding(), maySend(setup, from.accountId)]);
-  if (before !== "unchecked") return before === "passed" ? fine : badPhoto;
-  if (!isAgreed) return notAgreed;
+  const before = await look(setup, from.accountId, [id]);
+  if (before.refusal) return before.refusal;
+  if (before.unchecked.length === 0) return fine;
+  if (!before.isAgreed) return notAgreed;
   deadline.mustBeOpen();
   const verdict = await timed("photo", async () => judgePhoto(await moderation.scorePhoto(photo)));
-  deadline.mustBeOpen();
 
   const isBad = isRefused(verdict, whenNotSure.photo);
-  if (!isBad) {
-    // Saved at once, so a later try doesn't send it again.
-    const { answer, reason } = verdict;
+  // Saved at once, so a later try doesn't send it again.
+  if (!isBad) await saveAnswer(setup, { ...from, fileId: id }, verdict, deadline);
+  const after = await look(setup, from.accountId, [id]);
+  if (after.refusal) return after.refusal;
+  if (after.unchecked.length === 0) return fine;
+  if (isBad) return badPhoto;
+  throw new Error("The answer on a photo wasn't saved");
+}
+
+/**
+ * Saves it whole or not at all. The database can make a save wait for another one, so the deadline is
+ * asked before each step and once more at the end, and an answer that is late by then is undone.
+ */
+async function saveAnswer(
+  { db, clock }: ContentCheckSetup,
+  about: Pick<Sent<[]>, "accountId" | "place"> & { readonly fileId: string },
+  { answer, reason }: Verdict,
+  deadline: Deadline,
+): Promise<void> {
+  deadline.mustBeOpen();
+  await inTransaction(db, async (tx) => {
     const now = clock();
     const answered = { answer, reason, rulesVersion, answeredAt: now };
-    const { count } = await db.contentCheck.createMany({
-      data: { ...from, fileId: id, ...answered, createdAt: now },
+    deadline.mustBeOpen();
+    const { count } = await tx.contentCheck.createMany({
+      data: { ...about, ...answered, createdAt: now },
       skipDuplicates: true,
     });
+    deadline.mustBeOpen();
+    if (count > 0) return;
     // There is a row already. Only one that still waits for its answer gets this one.
-    if (count === 0) {
-      await db.contentCheck.updateMany({
-        where: { fileId: id, answer: null, letUp: null, urgent: false, heldAt: null },
-        data: answered,
-      });
-    }
-  }
-  const after = await findStanding();
-  if (after === "passed") return fine;
-  if (after === "stopped" || isBad) return badPhoto;
-  throw new Error("The answer on a photo wasn't saved");
+    await tx.contentCheck.updateMany({
+      where: { fileId: about.fileId, answer: null, letUp: null, urgent: false, heldAt: null },
+      data: answered,
+    });
+    deadline.mustBeOpen();
+  });
 }
 
 const fine = { answer: "fine" } as const;

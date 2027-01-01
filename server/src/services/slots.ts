@@ -99,8 +99,12 @@ export interface Services {
      * it. A second file under the same key is refused.
      */
     linkToSend(key: string, contentType: string, endsAt: Date): Promise<FileLink>;
-    /** Gives a private link that opens the file to anyone who has it, until it ends. */
-    linkToOpen(key: string, endsAt: Date): Promise<string>;
+    /**
+     * Gives a private link that opens the file to anyone who has it, until it ends or the file is
+     * shut for the one it was made for. So every opening asks isShut first. A link that goes straight
+     * to an outside store can't do that, so a live store's link must come to our server first.
+     */
+    linkToOpen(key: string, endsAt: Date, madeFor: FileOpener): Promise<string>;
     /** The whole file, or null when it isn't there. */
     read(key: string): Promise<Uint8Array | null>;
     /** Deleting one that isn't there does nothing. */
@@ -123,6 +127,9 @@ export type WordKind =
 export type PhotoKind = "sexual" | "violence" | "self_harm";
 
 export type Scores<Kind extends string> = Readonly<Record<Kind, number>>;
+
+/** The person who sent the file, or anyone else who may see it. */
+export type FileOpener = "owner" | "other";
 
 interface FileLink {
   readonly url: string;
