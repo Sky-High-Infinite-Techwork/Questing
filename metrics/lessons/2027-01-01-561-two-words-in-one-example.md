@@ -1,0 +1,1 @@
+- 2027-01-01 | what: either of two search words could be dropped and the test still passed | why: the one example line held both words | root cause: the example was copied from a real log instead of made for one word each | role: builder
