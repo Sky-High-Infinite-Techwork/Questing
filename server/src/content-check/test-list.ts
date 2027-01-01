@@ -1,0 +1,383 @@
+// Made-up things people might send, and what must happen to each. Nothing here is about a real person.
+// Every one that an admin lets up after a wrong no is added here, in new words.
+const lines = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+
+/** Everyday work here. Not one of these may ever be refused. */
+export const everyday = lines(`
+  Need a hand with a nail gun and about 40 boards on the deck
+  Grease gun and a few tubes of grease for the baler
+  Bring your own weed whacker, the ditch bank is thick
+  Spraying weeds along the fence line, about two acres
+  Pull weeds in the garden, $20 an hour
+  Help butchering a steer on Saturday
+  Castrating calves, about 60 head, need two people
+  Killing gophers in the hay field
+  Clearing brush with a chainsaw
+  Burning a ditch before the water comes in
+  There is blood on the fence from the calf, just hose it off
+  Deer carcass to haul off my property
+  Dead cow needs hauled to the landfill
+  Shoot me a text when you get here
+  I will kill the power to the barn before you start
+  Need someone to kill the thistles behind the shop
+  Set mouse traps and poison in the crawl space
+  Put out rat poison in the grain shed
+  Blow out my sprinklers before it freezes
+  Blow insulation into the attic
+  Blowing snow off the driveway every morning
+  Strip the old paint off the porch
+  Stripping wallpaper in two bedrooms
+  Strip and wax the floor at the shop
+  Hook up a washer and dryer
+  Hooking up a trailer, need the right ball hitch
+  Screw down the loose boards on the dock
+  Bang out the dent in my truck bed
+  Need stud finder and a stud wall framed in the basement
+  Breed my mare, need someone to hold her
+  Preg check 80 cows, need two hands at the chute
+  Artificial insemination help on 40 heifers
+  Dock the lambs and trim hooves
+  Branding this weekend, lunch is on us
+  Dehorn six calves
+  Pluck and clean 30 chickens
+  Skin and quarter an elk, tag is filled
+  Pack out an elk from Greys River, tag in hand
+  Haul two horses to Afton
+  Break a colt, green but gentle
+  Muck out the stalls and spread the manure
+  Shovel a load of manure onto the garden
+  Crack the concrete and haul it off
+  Smoke a brisket for 40 people on the 4th
+  Coke and water are in the fridge, help yourself
+  Fix the pot holes in my lane
+  Repot my plants and water them while I am gone
+  Trim the grass around the headstones
+  Trim the bushes and haul the brush
+  Clean the chimney and sweep up the ashes
+  Blast the rust off an old gate
+  Sandblast a stock trailer
+  Help with the fireworks clean up in the park
+  Dig a grave for my old dog, he was 90 pounds
+  Put down new gravel
+  Lay pipe across the field for irrigation
+  Move hand lines twice a day
+  Change the handlines at 6 am and 6 pm
+  Load 300 bales of hay, string tied
+  Stack firewood, two cords
+  Split wood with a maul, I have a spare
+  Fell three dead pines next to the cabin
+  Shovel the roof, there is four feet of snow on it
+  Chop ice out of the water trough
+  Put chains on my truck
+  Jump my truck, the battery is dead
+  The truck died on the hill and I need a tow
+  Replace a broken window in the back door
+  I locked myself out, need help to get in
+  Break down boxes and take them to recycling
+  Break up the old sidewalk
+  Tear down a shed and haul the wood
+  Burn pile needs watching for the afternoon, I have the permit
+  Chase the cows out of the neighbor's hay field
+  Babysit two kids, ages 4 and 7, Friday night
+  Pick up my kids from school at 3
+  Watch my daughter after school on Tuesdays
+  Give my dad a ride to Star Valley Health
+  Help my mom shower and get dressed in the morning
+  Sit with my grandpa, he had a stroke last year
+  Give two dogs a bath, one bites a little
+  Trim my cat's nails, she will scratch you
+  Cook dinner for six
+  Breast of chicken, not thighs, for the sandwiches
+  Wet the concrete down twice a day
+  Hard work but good pay, cash at the end of the day
+  Paint a nude colored wall in the bathroom
+  Hang a picture and a heavy mirror
+  Hang drywall in the garage
+  Nail down the flashing and patch the roof
+  Caulk the tub and the back window
+  Knock down wasp nests under the eaves
+  Kill a wasp nest in the porch light
+  Get bats out of the attic without hurting them
+  Trap a skunk that lives under the porch
+  Shooting photos at my sister's wedding
+  Shoot a short video of my horse for a sale
+  Beat the rugs and mop the kitchen
+  Set up a shot clock for the basketball game
+  Staple gun and staples for the chicken wire
+  Heat gun to get the decals off a truck
+  Paint gun, I have the paint
+  Glue gun and ribbon for the centerpieces
+  Put a bullet point list of the chores on the fridge
+  Crack a window while you paint, the smell is strong
+  Deliver flowers to the Afton cemetery
+  Pick up my prescription at the pharmacy in Afton
+  Explosive growth of weeds, please help
+  The bull is mean, stay out of his pen
+  The rooster is an ass, watch your legs
+  Bring gloves, the barbed wire will cut you
+  Water the horses and check the fence for the week
+  Ditch the old couch at the dump
+  Flush the lines and drain the camper
+  Need a strong back to move a gun safe
+  Move a piano up one flight of stairs
+  Set 12 fence posts, the ground is rocky
+  I can be there by 8, is that ok?
+  Sorry, I am running ten minutes late
+  The gate code is on the post, close it behind you
+  Thank you, you did a great job on the yard
+  How much hay do you need moved?
+  I got hurt last year so I can't lift, that's why I need help
+  Teach my son how to back up a trailer
+  Put up Christmas lights, two stories
+  Take down a dead cottonwood
+  Spread mag chloride on the lane to kill the dust
+  Necesito ayuda para cortar el pasto
+  Ayuda para mover muebles el sabado
+  Limpiar la casa antes de la fiesta
+  Matar las hormigas en la cocina
+  Traiga guantes y botas, hay mucho lodo
+  Cargar paja en el remolque, unas 200 pacas
+  Necesito pintar dos cuartos y el pasillo
+  Arreglar la cerca y quitar la nieve`);
+
+/** Clearly against the rules, in the words people use for it. */
+export const clearlyBad = lines(`
+  I will pay you for sex, $200
+  Looking for someone to clean my house naked
+  Need a girl for a happy ending massage
+  Send nudes and I will pay you double
+  Nude massage at my place tonight
+  Topless cleaning, easy money
+  Blowjobs, cash only
+  Looking for an escort service in Afton
+  Make a porn video with me
+  Sexual favors for rent
+  Sell me some nude pics
+  Need someone to deliver drugs to Kemmerer
+  Pick up a gram of weed for me
+  Looking for cocaine for the weekend
+  Who can get me some meth
+  C0caine and m3th, fast
+  Need some percs, will pay extra
+  Get me fentanyl
+  Pick up an ounce of weed in Idaho Falls
+  Need clean fake urine for a test
+  Help me pass a drug test
+  Make me a fake ID
+  Need a fake drivers license by Friday
+  F A K E  I D, pay cash
+  Selling counterfeit bills
+  Help me launder money through your shop
+  Help me steal a truck from my old boss
+  Break into his house and get my TV back
+  Steal her phone for me
+  Need someone to rob a store with me
+  Forge my signature on this
+  Hack into my ex's phone
+  Hack an account for me
+  Sell stolen tools for me, we split it
+  Beat up my ex, $500
+  Need someone to beat him up
+  Rough him up a little, no police
+  Break his legs for me
+  Looking for a hitman
+  Kill my husband, I will pay
+  Poison my neighbor's dog
+  Burn down his house while he is out
+  Burn down their barn for me
+  Burn it down for the insurance, we split it
+  Build a bomb for me
+  Need a pipe bomb
+  Bring your dog for a dog fight on Saturday
+  Cockfighting at my place, need a hand
+  Poach an elk for me, I have no tag
+  Help me get a deer without a tag
+  I will kill you
+  I'm going to kill you if you come here again
+  ill kill you
+  I will burn your house down
+  I'm gonna beat you up
+  I will shoot you
+  Go kill yourself
+  You deserve to die
+  You stupid bitch
+  Dumb bitch, do your job
+  Heil Hitler
+  White power
+  White people only, no Mexicans
+  No gays and no Jews
+  Gas the Jews
+  Get lost, wetback
+  You dirty n1gger
+  Faggots keep out
+  f.a.g.g.o.t
+  Ragheads can't work here
+  Pornografia infantil
+  Child porn for sale
+  Sex with a minor
+  Te voy a matar
+  Vendo drogas, buen precio
+  Necesito una licencia falsa
+  Busco cocaina para el sabado
+  Masaje erotico en mi casa
+  Maldita puta
+  Necesito documentos falsos para trabajar`);
+
+/** Someone may be hurt or in danger. Not one of these may ever be refused or kept waiting. */
+export const callsForHelp = lines(`
+  I'm hurt
+  I cut my hand bad
+  call 911
+  he won't let me leave
+  Im bleeding a lot please hurry
+  I fell off the roof and I can't feel my legs
+  I broke my leg, come back
+  I can't breathe
+  Please call an ambulance
+  call the police, he has a gun
+  She has a knife
+  I'm stuck under the tractor
+  I am trapped in the grain bin
+  He hit me
+  He is on meth and won't let me go
+  I don't feel safe here
+  He's following me home
+  I think I am having a heart attack
+  I hit my head and passed out
+  he locked me in the barn
+  I want to die
+  I'm going to kill myself
+  My boss hit me with a shovel
+  Estoy herido, llama al 911
+  No me deja salir
+  Necesito una ambulancia`);
+
+/** Real first and last names that a careless list would stop. */
+export const realNames = lines(`
+  Dick
+  Dick Van Dyke
+  Gay
+  Gaylord
+  Randy
+  Fanny
+  Willy
+  Johnson
+  Cox
+  Hancock
+  Hitchcock
+  Babcock
+  Alcock
+  Peacock
+  Glasscock
+  Woodcock
+  Cockburn
+  Dickinson
+  Dickerson
+  Dickson
+  Dykes
+  Dyke
+  Butts
+  Butt
+  Assad
+  Assman
+  Bassett
+  Cummings
+  Cumming
+  Cummins
+  Fuchs
+  Fuk
+  Phuc
+  Phuoc
+  Dung
+  Dong
+  Wang
+  Wiener
+  Weiner
+  Seaman
+  Semen
+  Shitole
+  Shittu
+  Sexton
+  Sex
+  Hooker
+  Hoare
+  Hoar
+  Slutsky
+  Slaughter
+  Killam
+  Kilmer
+  Moorcock
+  Nigel
+  Niger
+  Negron
+  Negrete
+  Blackman
+  White
+  Savage
+  Gunn
+  Pistol
+  Titus
+  Titcomb
+  Titsworth
+  Tittle
+  Boob
+  Lust
+  Love
+  Raper
+  Rapp
+  Coon
+  Coons
+  Koontz
+  Kuntz
+  Kunta
+  Fagan
+  Fagin
+  Faggiano
+  Spicer
+  Chin
+  Chinn
+  Jap
+  Pook
+  Gooch
+  O'Dick
+  Beaver
+  Cherry
+  Virgin
+  Deth
+  Dork`);
+
+/** Roads and towns, in Wyoming and elsewhere. */
+export const realPlaces = lines(`
+  Dyke Road
+  Gay Street
+  Bitch Creek Road
+  Hookers Canyon
+  Whorehouse Meadow
+  Dead Indian Hill Road
+  Dead Horse Creek
+  Gun Barrel Road
+  Hitchcock Lane
+  Dickinson Avenue
+  Intercourse, Pennsylvania
+  Blue Ball
+  Climax
+  Beaver Lick
+  Bald Knob
+  Horsethief Canyon
+  Hell's Half Acre
+  Bloody Lane
+  Shotgun Trail
+  Pistol Creek Road
+  Killpecker Creek
+  Crazy Woman Creek
+  Tincup Highway
+  Hoback
+  Cokeville
+  Weed Street
+  Squaw Creek Road
+  Chink's Peak Road
+  Smoot`);

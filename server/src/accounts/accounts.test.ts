@@ -286,3 +286,44 @@ await accountsTest("one slow answer from the database does not undo a turn", asy
   });
   assert.notEqual(await slow, null);
 });
+
+await accountsTest(
+  "a slur as a name is stopped before a text, unless it is real",
+  async (world) => {
+    const { db, send, texts, newestCode } = world;
+    const slur = { ...rowan, lastName: "Wetback" };
+    assert.equal((await send("requestSignUpCode", slur)).code, "name_not_allowed");
+    assert.equal(texts.length, 0);
+
+    // The app asks with one name and signs up with another. The code still works after the no.
+    await send("requestSignUpCode", rowan);
+    const code = newestCode();
+    assert.equal((await send("signUp", { ...slur, code })).code, "name_not_allowed");
+    assert.equal(await db.contentCheck.count(), 0);
+
+    const real = { ...slur, nameIsReal: true };
+    world.pass(minute);
+    assert.equal((await send("requestSignUpCode", real)).ok, true);
+    const { ok, data } = await send("signUp", { ...real, code: newestCode() });
+    assert.equal(ok, true);
+    const look = await db.contentCheck.findFirstOrThrow();
+    assert.deepEqual(
+      [look.accountId, look.place, look.answer, look.letUp],
+      [data?.accountId, "name", "no", null],
+    );
+    assert.ok(look.askedAt);
+    assert.deepEqual(look.words, [
+      { field: "firstName", text: "Rowan" },
+      { field: "lastName", text: "Wetback" },
+    ]);
+  },
+);
+
+await accountsTest("an odd name signs up like any other, and an admin looks", async (world) => {
+  const { db, send, newestCode } = world;
+  const odd = { ...rowan, firstName: "Fuck" };
+  await send("requestSignUpCode", odd);
+  assert.equal((await send("signUp", { ...odd, code: newestCode() })).ok, true);
+  const { answer, askedAt } = await db.contentCheck.findFirstOrThrow();
+  assert.deepEqual([answer, askedAt], ["not_sure", null]);
+});

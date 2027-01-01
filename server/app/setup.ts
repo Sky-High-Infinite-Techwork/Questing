@@ -50,8 +50,11 @@ const email = limitTime(chooseEmail(process.env));
 const noIdProvider = () => Promise.reject(new Error("There is no ID provider yet"));
 const identity = { openPage: noIdProvider, newestCheck: noIdProvider, forget: noIdProvider };
 
+/** Without it, nothing anyone types can be checked, so it all waits. */
+const wordKey = process.env.QUESTING_CONTENT_KEY;
+
 /** For every section that saves words or photos other people see. They check them with checkContent. */
-const contentCheck = { ...files, moderation: chooseModeration(process.env) };
+const contentCheck = { ...files, moderation: chooseModeration(process.env), wordKey };
 
 /** Without it, no account can be closed. If it ever changes, closed numbers can sign up again. */
 export const numberKey = process.env.QUESTING_NUMBER_KEY;
@@ -69,7 +72,7 @@ export const contactJobs = {
 export const actions: RegisteredActions = {
   ...repeatActions(db),
   ...flagActions(flags),
-  ...createAccountActions({ db, sms, clock, numberKey }),
+  ...createAccountActions({ db, sms, clock, numberKey, wordKey }),
   ...createNumberActions({ db, sms, clock, numberKey }),
   ...createEmailActions({ db, email, clock, publicUrl }),
   ...createPhoneActions({ db, clock }),

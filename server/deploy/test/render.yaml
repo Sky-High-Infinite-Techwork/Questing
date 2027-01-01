@@ -41,6 +41,9 @@ services:
       # Render makes this up once and keeps it. Closed accounts' numbers are marked with it.
       - key: QUESTING_NUMBER_KEY
         generateValue: true
+      # The same, for the marks of words that were refused or that an admin looked at.
+      - key: QUESTING_CONTENT_KEY
+        generateValue: true
       - key: NODE_VERSION
         value: 22.23.5
       - key: PORT

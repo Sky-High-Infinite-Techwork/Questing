@@ -1,114 +1,23 @@
 // What checkContent answers, exactly what it sends out, and that nobody's words reach the logs.
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 
-import { photoType } from "@questing/shared/actions/files";
 import { withoutHiddenDetails } from "@questing/shared/photo";
 
-import { withTestDatabase } from "../../../tests/database.ts";
+import { makeCheckTest, numberOf, type World } from "../../../tests/content-check.ts";
 import { photoWithLocation } from "../../../tests/photo-with-location.ts";
-import { fakeServices } from "../../../tests/services.ts";
-import { sendTap } from "../actions/repeat/send-tap.ts";
-import { fileJobs, takeFile } from "../files/files.ts";
+import { fileJobs } from "../files/files.ts";
 import { runJobs } from "../jobs/run-jobs.ts";
 import { chooseModeration } from "../services/moderation/moderation.ts";
-import { contentCheckActions } from "./actions.ts";
-import { agreementVersion, checkContent, type ContentCheckSetup } from "./check.ts";
 import { rulesVersion } from "./rules.ts";
+import { agreementVersion } from "./service.ts";
 
-const day = 24 * 60 * 60_000;
-const cleanPhoto = withoutHiddenDetails(photoWithLocation()) ?? new Uint8Array();
+const hour = 60 * 60_000;
+const day = 24 * hour;
 const title = { field: "title", text: "Mow the lawn" };
 const fine = { answer: "fine" };
-
-type Fixture = Parameters<Parameters<typeof withTestDatabase>[0]>[0];
-type World = ReturnType<typeof makeWorld>;
-
-function checkTest(name: string, run: (world: World) => Promise<void>, timeout = 60_000) {
-  return test(name, { timeout }, (t) => withTestDatabase((fixture) => run(makeWorld(fixture, t))));
-}
-
-function makeWorld({ db, poster, worker }: Fixture, t: TestContext) {
-  const logged: string[] = [];
-  for (const method of ["error", "info"] as const) {
-    t.mock.method(console, method, (...words: unknown[]) => void logged.push(words.join(" ")));
-  }
-  const { services, moderation, offline, stored } = fakeServices();
-  let now = new Date("2027-01-04T19:00:00Z");
-  const setup: ContentCheckSetup = {
-    db,
-    store: services.files,
-    clock: () => now,
-    moderation: services.moderation,
-  };
-  let photosMade = 0;
-  return {
-    db,
-    poster,
-    worker,
-    logged,
-    services,
-    moderation,
-    offline,
-    stored,
-    setup,
-    check: (
-      words: readonly { field: string; text: string }[],
-      fileIds: readonly string[] = [],
-      change: Partial<ContentCheckSetup> = {},
-    ) =>
-      checkContent(
-        { ...setup, ...change },
-        { accountId: poster.id, place: "post", words, fileIds },
-      ),
-    agree: async (version: number | null) => {
-      now = new Date(now.getTime() + 1000);
-      await db.checkAgreement.create({ data: { accountId: poster.id, version, answeredAt: now } });
-    },
-    /** A photo that got here. Each has its own bytes, so a test can tell which one was sent. */
-    addPhoto: async (arrivedAt: Date | null = now) => {
-      photosMade += 1;
-      const storageKey = `photo-${String(photosMade)}`;
-      const content = new Uint8Array([...cleanPhoto, photosMade]);
-      stored.set(storageKey, content);
-      const data = {
-        ownerId: poster.id,
-        storageKey,
-        contentType: "image/jpeg",
-        sizeBytes: content.length,
-        createdAt: now,
-        arrivedAt,
-      };
-      return { ...(await db.storedFile.create({ data })), content };
-    },
-    take: (id: string, check: Parameters<typeof takeFile>[1]["check"]) =>
-      db.$transaction((tx) =>
-        takeFile(tx, {
-          id,
-          ownerId: poster.id,
-          questId: null,
-          contentTypes: photoType.options,
-          check,
-          now,
-        }),
-      ),
-    checkPhoto: async (as: string, input: object) =>
-      sendTap(
-        {
-          db,
-          clock: setup.clock,
-          actions: contentCheckActions(setup),
-          findPerson: (accountId) => Promise.resolve({ accountId, sessionId: "one" }),
-        },
-        { name: "checkPhoto", input, id: null, at: null, as },
-      ),
-    runJobsAfter: async (ms: number) => {
-      now = new Date(now.getTime() + ms);
-      await runJobs({ db, kinds: fileJobs(setup), clock: setup.clock });
-    },
-  };
-}
+const checkTest = makeCheckTest(test);
 
 await checkTest("fine words go up, and are neither saved nor logged", async (world) => {
   const { db, poster, logged, moderation, check } = world;
@@ -118,7 +27,10 @@ await checkTest("fine words go up, and are neither saved nor logged", async (wor
   assert.deepEqual(moderation.asked, ["Mow the lawn\nRake"]);
   assert.equal(await db.contentCheck.count(), 0);
   const log = logged.join("\n");
-  assert.match(log, /^Checked words: fine in \d+ ms, rules 1$/m);
+  assert.match(
+    log,
+    new RegExp(`^Checked words: fine in \\d+ ms, rules ${String(rulesVersion)}$`, "m"),
+  );
   assert.ok(!/lawn|rake/i.test(log) && !log.includes(poster.id));
 });
 
@@ -131,7 +43,7 @@ await checkTest("nothing to check is fine, without asking anyone", async (world)
 });
 
 await checkTest("refused words say why, and their photo is never looked at", async (world) => {
-  const { moderation, addPhoto, check, db } = world;
+  const { db, poster, moderation, addPhoto, check } = world;
   const photo = await addPhoto();
   moderation.words = { illegal: 0.95 };
   assert.deepEqual(await check([title], [photo.id]), {
@@ -143,7 +55,13 @@ await checkTest("refused words say why, and their photo is never looked at", asy
     },
   });
   assert.deepEqual(moderation.asked, [title.text]);
-  assert.equal(await db.contentCheck.count(), 0);
+  const [saved, ...others] = await db.contentCheck.findMany();
+  assert.deepEqual(others, []);
+  assert.deepEqual(saved?.words, [title]);
+  assert.deepEqual(
+    [saved.accountId, saved.place, saved.answer, saved.reason, saved.fileId],
+    [poster.id, "post", "no", "illegal_or_unsafe", null],
+  );
 });
 
 await checkTest("when it isn't sure, words go up and a photo stays back", async (world) => {
@@ -168,7 +86,7 @@ await checkTest("a photo that passed can be used, and is never sent again", asyn
   const photo = await addPhoto();
   assert.equal(await take(photo.id, "must_have_passed"), false);
   assert.deepEqual(await check([], [photo.id, photo.id]), fine);
-  assert.deepEqual(moderation.asked, [photo.content]);
+  assert.deepEqual(await Promise.all(moderation.asked.map(numberOf)), [photo.number]);
   const saved = await db.contentCheck.findUniqueOrThrow({ where: { fileId: photo.id } });
   assert.equal(saved.answer, "fine");
   assert.equal(saved.rulesVersion, rulesVersion);
@@ -183,7 +101,7 @@ await checkTest("a section that accepts a photo unchecked has to say so", async 
   assert.equal(await take(photo.id, "must_have_passed"), false);
   assert.equal(await take(photo.id, "checked_after"), true);
   assert.equal(await take((await addPhoto()).id, "not_checked"), true);
-  assert.equal(await take((await addPhoto(null)).id, "not_checked"), false);
+  assert.equal(await take((await addPhoto({ arrivedAt: null })).id, "not_checked"), false);
 });
 
 await checkTest(
@@ -202,10 +120,10 @@ await checkTest(
     const half = {
       moderation: {
         ...services.moderation,
-        scorePhoto: (photo: Uint8Array) =>
-          photo.at(-1) === good.content.at(-1)
-            ? services.moderation.scorePhoto(photo)
-            : Promise.reject(new Error(`no answer about ${title.text}`)),
+        scorePhoto: async (photo: Uint8Array) => {
+          if ((await numberOf(photo)) === good.number) return services.moderation.scorePhoto(photo);
+          throw new Error(`no answer about ${title.text}`);
+        },
       },
     };
     assert.deepEqual(await check([title], [good.id, lost.id], half), waiting);
@@ -216,7 +134,7 @@ await checkTest(
     // The next try asks only about the other one.
     moderation.asked.length = 0;
     assert.deepEqual(await check([], [good.id, lost.id]), fine);
-    assert.deepEqual(moderation.asked, [lost.content]);
+    assert.deepEqual(await Promise.all(moderation.asked.map(numberOf)), [lost.number]);
 
     // An error can repeat what was sent, so its message is never logged.
     assert.ok(logged.some((line) => line.includes("can't answer")));
@@ -230,10 +148,10 @@ await checkTest("a refused photo is an answer, even when another got none", asyn
   const answer = await check([], [lost.id, bad.id], {
     moderation: {
       ...services.moderation,
-      scorePhoto: (photo) =>
-        photo.at(-1) === bad.content.at(-1)
-          ? Promise.resolve({ sexual: 1, violence: 0, self_harm: 0 })
-          : Promise.reject(new Error("no answer")),
+      scorePhoto: async (photo) => {
+        if ((await numberOf(photo)) === bad.number) return { sexual: 1, violence: 0, self_harm: 0 };
+        throw new Error("no answer");
+      },
     },
   });
   assert.equal(answer.answer, "refused");
@@ -275,7 +193,8 @@ await checkTest("nothing leaves our server without a yes to the newest words", a
 
   await agree(agreementVersion);
   assert.equal(await asks(), "fine");
-  assert.deepEqual(moderation.asked, [title.text, photo.content]);
+  const [words, picture = "", ...others] = moderation.asked;
+  assert.deepEqual([words, await numberOf(picture), others], [title.text, photo.number, []]);
 
   // Taking it back stops the next one.
   await agree(null);
@@ -287,7 +206,7 @@ await checkTest("a photo that isn't theirs, or didn't get here, is missing", asy
   const { db, worker, moderation, addPhoto, check } = world;
   const theirs = await addPhoto();
   await db.storedFile.update({ where: { id: theirs.id }, data: { ownerId: worker.id } });
-  for (const { id } of [theirs, await addPhoto(null)]) {
+  for (const { id } of [theirs, await addPhoto({ arrivedAt: null })]) {
     const answer = await check([title], [id]);
     assert.equal(answer.answer === "refused" && answer.failure.code, "file_missing");
   }
@@ -295,35 +214,36 @@ await checkTest("a photo that isn't theirs, or didn't get here, is missing", asy
 });
 
 await checkTest("the app can check a photo before the person sends anything", async (world) => {
-  const { db, poster, worker, moderation, stored, checkPhoto, take } = world;
-  const file = await db.storedFile.create({
-    data: {
-      ownerId: poster.id,
-      storageKey: "early",
-      contentType: "image/jpeg",
-      sizeBytes: cleanPhoto.length,
-    },
-  });
-  const input = { fileId: file.id, place: "post", words: [title] };
-  assert.equal((await checkPhoto(poster.id, input)).code, "file_missing");
+  const { db, poster, worker, moderation, stored, send, take } = world;
+  const cleanPhoto = withoutHiddenDetails(photoWithLocation()) ?? new Uint8Array();
+  const data = { ownerId: poster.id, contentType: "image/jpeg", sizeBytes: cleanPhoto.length };
+  const file = await db.storedFile.create({ data: { ...data, storageKey: "early" } });
+  const check = (as: string, text: string) =>
+    send(as, "checkPhoto", { fileId: file.id, place: "post", words: [{ field: "title", text }] });
+  assert.equal((await check(poster.id, "Mow")).code, "file_missing");
   stored.set("early", cleanPhoto);
-  assert.equal((await checkPhoto(worker.id, input)).code, "file_missing");
+  assert.equal((await check(worker.id, "Mow")).code, "file_missing");
 
   moderation.words = { hate: 1 };
-  assert.equal((await checkPhoto(poster.id, input)).code, "words_not_allowed");
+  assert.equal((await check(poster.id, "Something hateful")).code, "words_not_allowed");
+  // They are still typing, so what isn't sure yet isn't put on the admin list.
+  moderation.words = { hate: 0.5 };
+  assert.deepEqual((await check(poster.id, "Something odd")).data, { fileId: file.id });
+  assert.equal(await db.contentCheck.count({ where: { answer: "not_sure" } }), 0);
+  assert.equal(await take(file.id, "must_have_passed"), true);
+
+  const other = await world.addPhoto();
   moderation.words = {};
   moderation.photo = { sexual: 1 };
-  assert.equal((await checkPhoto(poster.id, input)).code, "photo_not_allowed");
-  moderation.photo = {};
-  assert.deepEqual((await checkPhoto(poster.id, input)).data, { fileId: file.id });
-  assert.equal(await take(file.id, "must_have_passed"), true);
+  const input = { fileId: other.id, place: "post", words: [] };
+  assert.equal((await send(poster.id, "checkPhoto", input)).code, "photo_not_allowed");
 });
 
 await checkTest("an unused photo goes after 7 days, unless an admin may need it", async (world) => {
-  const { db, poster, worker, stored, addPhoto, check, runJobsAfter } = world;
+  const { db, poster, worker, stored, addPhoto, check, setup, pass } = world;
   const [passed, refused, held] = [await addPhoto(), await addPhoto(), await addPhoto()];
-  const urgent = await addPhoto();
-  assert.deepEqual(await check([], [passed.id, held.id, urgent.id]), fine);
+  const [urgent, waiting, takenDown] = [await addPhoto(), await addPhoto(), await addPhoto()];
+  assert.deepEqual(await check([], [passed.id, held.id, urgent.id, takenDown.id]), fine);
   await db.contentCheck.update({ where: { fileId: urgent.id }, data: { urgent: true } });
   const answered = { rulesVersion, answeredAt: new Date() };
   await db.contentCheck.create({
@@ -340,16 +260,25 @@ await checkTest("an unused photo goes after 7 days, unless an admin may need it"
     where: { fileId: held.id },
     data: { heldAt: new Date(), heldById: worker.id },
   });
-  await runJobsAfter(8 * day);
+  await db.contentCheck.create({
+    data: { accountId: poster.id, place: "post", fileId: waiting.id },
+  });
+  await db.contentCheck.update({
+    where: { fileId: takenDown.id },
+    data: { letUp: false, lookedAt: new Date(), lookedById: worker.id },
+  });
+  pass(8 * day);
+  await runJobs({ db, kinds: fileJobs(setup), clock: setup.clock });
   const left = await db.storedFile.findMany({ select: { id: true } });
-  assert.deepEqual(left.map(({ id }) => id).sort(), [refused.id, held.id, urgent.id].sort());
-  assert.equal(await db.contentCheck.count(), 3);
+  const kept = [refused, held, urgent, waiting, takenDown];
+  assert.deepEqual(left.map(({ id }) => id).sort(), kept.map(({ id }) => id).sort());
+  assert.equal(await db.contentCheck.count(), kept.length);
   assert.ok(!stored.has(passed.storageKey));
   assert.ok(stored.has(refused.storageKey));
 });
 
 /** What a check came to, in one word. */
-const codeOf = (answer: Awaited<ReturnType<typeof checkContent>>) =>
+const codeOf = (answer: Awaited<ReturnType<World["check"]>>) =>
   answer.answer === "fine" ? "fine" : answer.failure.code;
 
 /** A wait that a test starts and ends by hand. */
@@ -378,6 +307,7 @@ await checkTest("one clear no wins over every other answer, in both orders", asy
     fails: () => Promise.reject(new Error("no answer")),
     silent: () => new Promise<never>(() => undefined),
   };
+  const kept = { fine: "fine", no: "no", unsure: "not_sure", fails: undefined, silent: undefined };
   const kinds = Object.keys(says) as (keyof typeof says)[];
   const pairs = [];
   for (const first of kinds)
@@ -387,8 +317,9 @@ await checkTest("one clear no wins over every other answer, in both orders", asy
   // All at once, so the silent ones share one wait.
   await Promise.all(
     pairs.map(async ({ said, photos }) => {
-      const scorePhoto = (sent: Uint8Array) => {
-        const kind = said[photos.findIndex(({ content }) => content.at(-1) === sent.at(-1))];
+      const scorePhoto = async (sent: Uint8Array) => {
+        const number = await numberOf(sent);
+        const kind = said[photos.findIndex((photo) => photo.number === number)];
         return says[kind ?? "silent"]();
       };
       const answer = await check(
@@ -402,7 +333,8 @@ await checkTest("one clear no wins over every other answer, in both orders", asy
       assert.equal(codeOf(answer), expected, said.join(" and "));
       for (const [index, { id }] of photos.entries()) {
         const saved = await db.contentCheck.findUnique({ where: { fileId: id } });
-        assert.equal(saved?.answer, said[index] === "fine" ? "fine" : undefined, said.join());
+        // Each answer is kept, whatever the other photo got.
+        assert.equal(saved?.answer, kept[said[index] ?? "silent"], said.join());
       }
     }),
   );
@@ -443,7 +375,7 @@ function everySavedAnswer(adminId: string) {
 }
 
 await checkTest("the check, the saved answer and using a photo always agree", async (world) => {
-  const { db, poster, worker, moderation, addPhoto, check, take } = world;
+  const { db, poster, worker, moderation, addPhoto, pass, check, take } = world;
   const cases = everySavedAnswer(worker.id);
   assert.equal(cases.length, 48);
   for (const { name, isLocked, letUp, answer, row } of cases) {
@@ -451,6 +383,8 @@ await checkTest("the check, the saved answer and using a photo always agree", as
       const photo = await addPhoto();
       await db.contentCheck.create({ data: { accountId: poster.id, fileId: photo.id, ...row } });
       moderation.asked.length = 0;
+      // Or the hourly limit stops this test.
+      pass(hour);
       moderation.photo = service === "no" ? { sexual: 1 } : {};
       const isOpen = !isLocked && letUp === null && answer === "pending";
       const isGood = isOpen ? service === "fine" : !isLocked && (letUp ?? answer === "fine");
@@ -459,18 +393,21 @@ await checkTest("the check, the saved answer and using a photo always agree", as
       assert.equal(code, isGood ? "fine" : "photo_not_allowed", about);
       assert.equal(await take(photo.id, "must_have_passed"), isGood, about);
       // Only a photo that still waits for an answer is ever sent.
-      assert.equal(moderation.asked.includes(photo.content), isOpen, about);
+      const sent = moderation.asked.filter((each) => typeof each !== "string");
+      const numbers = await Promise.all(sent.map(numberOf));
+      assert.deepEqual(numbers, isOpen ? [photo.number] : [], about);
       const saved = await db.contentCheck.findUniqueOrThrow({ where: { fileId: photo.id } });
       const unchanged = answer === "pending" ? null : answer;
-      assert.equal(saved.answer, isOpen && isGood ? "fine" : unchanged, about);
+      assert.equal(saved.answer, isOpen ? service : unchanged, about);
     }
   }
 });
 
 await checkTest("an answer saved while the service looks is the one that counts", async (world) => {
-  const { db, poster, worker, services, addPhoto, check, take } = world;
+  const { db, poster, worker, services, addPhoto, pass, check, take } = world;
   for (const { name, isLocked, letUp, answer, row } of everySavedAnswer(worker.id)) {
     for (const sexual of [0, 1]) {
+      pass(hour);
       const photo = await addPhoto();
       const scorePhoto = async () => {
         await db.contentCheck.create({ data: { accountId: poster.id, fileId: photo.id, ...row } });
@@ -582,12 +519,19 @@ await checkTest("of two answers at the same moment, a no counts", async (world) 
 interface Call {
   readonly name: string;
   readonly args: string;
+  readonly sent: readonly unknown[];
   readonly began: number;
+  /**
+   * The transaction it is part of. Its calls share one connection, so nothing else can reach the
+   * database then.
+   */
+  readonly save: Call | null;
   ended: number;
+  /** How many rows it saved, for a call that says so. */
+  count: number;
 }
 
-/** Calls inside one save share its connection, so nothing else can reach the database then. */
-type Visit = (call: Call, when: "before" | "after", isInsideSave: boolean) => Promise<void>;
+type Visit = (call: Call, when: "before" | "after") => Promise<void>;
 
 /** Notes every call to these, whatever the check is built from, and stops before and after each. */
 function makeWatcher(visit: Visit) {
@@ -595,30 +539,34 @@ function makeWatcher(visit: Visit) {
   const running = new Set<Promise<unknown>>();
   let time = 0;
   const tick = () => (time += 1);
-  const watch = <Target extends object>(target: Target, isInsideSave = false): Target =>
+  const watch = <Target extends object>(target: Target, save: Call | null = null): Target =>
     new Proxy(target, {
       get: (_, name) => {
         const value: unknown = Reflect.get(target, name, target);
-        if (typeof value === "object" && value !== null) return watch(value, isInsideSave);
+        if (typeof value === "object" && value !== null) return watch(value, save);
         if (typeof value !== "function") return value;
         return (...args: unknown[]) => {
           const run = async () => {
             const call: Call = {
               name: String(name),
               args: JSON.stringify(args),
+              sent: args,
               began: tick(),
+              save,
               ended: Infinity,
+              count: 0,
             };
             calls.push(call);
-            await visit(call, "before", isInsideSave);
+            await visit(call, "before");
             const [work, ...rest] = args;
             const sent =
               typeof work === "function"
-                ? [(tx: object) => (work as (tx: object) => unknown)(watch(tx, true)), ...rest]
+                ? [(tx: object) => (work as (tx: object) => unknown)(watch(tx, call)), ...rest]
                 : args;
             const answer: unknown = await Reflect.apply(value, target, sent);
             call.ended = tick();
-            await visit(call, "after", isInsideSave);
+            call.count = (answer as { count?: number } | null)?.count ?? 0;
+            await visit(call, "after");
             return answer;
           };
           const promise = run();
@@ -643,7 +591,11 @@ function makeWatcher(visit: Visit) {
 }
 
 const sends = ["scoreWords", "scorePhoto"];
-const saves = ["createMany", "updateMany", "$transaction"];
+/** A call that saves a photo's answer. */
+const saves = ["createMany", "updateMany"];
+/** A call that looks something up, outside a transaction. */
+const isLook = ({ name, save }: Call) =>
+  !save && ![...sends, "read", "create", "$transaction"].includes(name);
 
 // The whole check, stopped before and after every call it makes, with one thing changed there. The
 // calls are counted, so a call that is added later is tried too.
@@ -656,7 +608,8 @@ for (const { which, rows } of [
     `a change at any moment counts from then on, ${which}`,
     async (world) => {
       const isPair = rows.length > 1;
-      const { db, poster, worker, services, moderation, addPhoto, agree, check, take } = world;
+      const { db, poster, worker, services, moderation, addPhoto, agree, pass, check, take } =
+        world;
       moderation.leavesOurServer = true;
       const at = new Date("2027-01-04T18:00:00Z");
       const marks = {
@@ -665,11 +618,10 @@ for (const { which, rows } of [
         "refused by an admin": { letUp: false, lookedAt: at, lookedById: worker.id },
       };
       const from = { accountId: poster.id, place: "post" as const };
-      const waitMs = 98_765;
-      const realTimeout = globalThis.setTimeout;
-
       /** Runs one check, and changes one thing at the stop with this number. */
       const tryOne = async (stop: number, change: string) => {
+        // Or the hourly limit stops this test.
+        pass(hour);
         await agree(agreementVersion);
         const old = await addPhoto();
         const fresh = [];
@@ -684,23 +636,18 @@ for (const { which, rows } of [
         const marked = photos[Number(index)] ?? old;
         const mark = Object.entries(marks).find(([name]) => name === kind)?.[1];
 
-        let runOut: () => void = () => undefined;
-        globalThis.setTimeout = ((work: () => void, ms?: number, ...rest: unknown[]) => {
-          if (ms !== waitMs) return realTimeout(work, ms, ...rest);
-          runOut = work;
-          return undefined;
-        }) as typeof setTimeout;
+        const time = holdDeadline();
         let stops = 0;
         let changedAt = Infinity;
         let about = "";
-        const watcher = makeWatcher(async (call, when, isInsideSave) => {
+        const watcher = makeWatcher(async (call, when) => {
           stops += 1;
           if (stops !== stop) return;
           about = `${change}, ${when} ${call.name}, stop ${String(stop)}`;
-          if (isInsideSave && change !== "late") return;
+          if (call.save && change !== "late") return;
           // Long enough for a question asked at the same time to get its answer first.
           await wait(10);
-          if (change === "late") runOut();
+          if (change === "late") time.runOut();
           else if (mark) {
             await db.contentCheck.upsert({
               where: { fileId: marked.id },
@@ -719,18 +666,25 @@ for (const { which, rows } of [
                 db: watcher.watch(db),
                 store: watcher.watch(services.files),
                 moderation: { leavesOurServer: true, ...watchScorers(watcher, services) },
-                waitMs,
+                waitMs: time.waitMs,
               },
             ),
           );
           await watcher.settle();
           return { code, calls: watcher.calls, changedAt, stops, about, photos, marked };
         } finally {
-          globalThis.setTimeout = realTimeout;
+          time.restore();
         }
       };
 
-      const { stops: most, code: unchanged } = await tryOne(0, "nothing");
+      const { stops: most, code: unchanged, calls: normal } = await tryOne(0, "nothing");
+      // This database answers one question at a time, so the lock can't be seen at work here. Only
+      // that each save takes it first, after the one that sets its time limits.
+      const inSaves = normal.filter(({ save }) => save);
+      const firsts = [...new Set(inSaves.map(({ save }) => save))].map(
+        (save) => inSaves.filter((each) => each.save === save)[1]?.name,
+      );
+      assert.deepEqual(firsts, Array(rows.length).fill("$executeRaw"));
       assert.equal(unchanged, "fine");
       assert.ok(most >= 16, `only ${String(most)} stops`);
       const changes = ["taken back", "late"];
@@ -748,15 +702,16 @@ for (const { which, rows } of [
           // One question at a time, so a change made before its answer is in must be seen. With two
           // photos another question may be under way, so then it must have started later.
           const sees = (call: Call) => (isPair ? call.began : call.ended) > changedAt;
-          const asked = calls.filter(({ name }) => !sends.includes(name) && !saves.includes(name));
+          const looks = calls.filter(isLook);
           for (const send of calls.filter(({ name }) => sends.includes(name))) {
-            const photo = photos.find(({ content }) => send.args === JSON.stringify([content]));
+            const [picture] = send.sent;
+            const number = picture instanceof Uint8Array ? await numberOf(picture) : null;
+            const photo = photos.find((each) => each.number === number);
             const others = photos.filter((each) => each !== photo);
             const isAbout = ({ args }: Call) =>
               (photo && args.includes(photo.id)) || !others.some(({ id }) => args.includes(id));
-            const isSeen = asked.some(
-              (each) =>
-                each.name !== "read" && isAbout(each) && sees(each) && each.ended < send.began,
+            const isSeen = looks.some(
+              (each) => isAbout(each) && sees(each) && each.ended < send.began,
             );
             const isStopped = isLate
               ? send.began > changedAt
@@ -764,7 +719,7 @@ for (const { which, rows } of [
             assert.ok(!isStopped, `${about}: sent ${photo ? "a photo" : "the words"}`);
           }
           // Saying fine is a promise that takeFile keeps, up to the last look.
-          if (isMark && asked.some(sees)) assert.equal(code, "photo_not_allowed", about);
+          if (isMark && looks.some(sees)) assert.equal(code, "photo_not_allowed", about);
           if (isLate && calls.some(({ began }) => began > changedAt)) {
             assert.equal(code, "not_checked_yet", about);
           }
@@ -773,8 +728,13 @@ for (const { which, rows } of [
             if (isMark && photo === marked) assert.equal(isUsable, false, about);
             else if (code === "fine") assert.equal(isUsable, true, about);
             if (isLate && photo !== photos[0]) {
+              // With two photos, the time can run out while the other one's save is being finished.
               const inTime = calls.some(
-                ({ name, ended }) => saves.includes(name) && ended < changedAt,
+                ({ name, args, count, ended, save }) =>
+                  saves.includes(name) &&
+                  args.includes(photo.id) &&
+                  count > 0 &&
+                  (isPair ? ended : (save?.ended ?? Infinity)) < changedAt,
               );
               assert.ok(!isUsable || inTime, `${about}: saved too late`);
             }
@@ -785,6 +745,64 @@ for (const { which, rows } of [
     // A few hundred checks.
     180_000,
   );
+}
+
+await checkTest("words that are saved too late are not saved", async (world) => {
+  const { db, services, moderation, pass, check } = world;
+  /** Lets the time run out at the stop with this number. */
+  const tryOne = async (stop: number) => {
+    pass(hour);
+    await db.contentCheck.deleteMany();
+    const time = holdDeadline();
+    let stops = 0;
+    const watcher = makeWatcher(async () => {
+      stops += 1;
+      if (stops !== stop) return;
+      time.runOut();
+      await wait(1);
+    });
+    try {
+      const answer = await check([title], [], {
+        db: watcher.watch(db),
+        moderation: { leavesOurServer: false, ...watchScorers(watcher, services) },
+        waitMs: time.waitMs,
+      });
+      await watcher.settle();
+      return { code: codeOf(answer), stops, saved: await db.contentCheck.count() };
+    } finally {
+      time.restore();
+    }
+  };
+  for (const score of [0.5, 1]) {
+    moderation.words = { violence: score };
+    const { stops: most, saved: normal } = await tryOne(0);
+    assert.equal(normal, 1);
+    for (let stop = 1; stop <= most; stop += 1) {
+      const { code, saved } = await tryOne(stop);
+      assert.equal(code, "not_checked_yet");
+      // At the last stop the save was finished already.
+      assert.equal(saved, stop === most ? 1 : 0, `stop ${String(stop)} of ${String(most)}`);
+    }
+  }
+});
+
+/** Holds back the timer of the check's deadline, so a test picks the moment it runs out. */
+function holdDeadline() {
+  const waitMs = 98_765;
+  const realTimeout = globalThis.setTimeout;
+  const time = {
+    waitMs,
+    runOut: (): void => undefined,
+    restore: () => {
+      globalThis.setTimeout = realTimeout;
+    },
+  };
+  globalThis.setTimeout = ((work: () => void, ms?: number, ...rest: unknown[]) => {
+    if (ms !== waitMs) return realTimeout(work, ms, ...rest);
+    time.runOut = work;
+    return undefined;
+  }) as typeof setTimeout;
+  return time;
 }
 
 function watchScorers(
