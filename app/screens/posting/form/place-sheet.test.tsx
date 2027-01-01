@@ -1,6 +1,7 @@
 import { fireEvent, screen } from "@testing-library/react-native";
 import { Platform } from "react-native";
 
+import { phoneLookup } from "../../../location/address-lookup";
 import { show } from "../../../ui/testing";
 import { findPlace } from "./place-lookup";
 import { PlaceSheet } from "./place-sheet";
@@ -52,7 +53,7 @@ test("explains Android permission before Save and keeps the address on refusal",
   expect(screen.getByText(/Allow location/)).toBeVisible();
   expect(pick).not.toHaveBeenCalled();
   await tap("Use where I am now");
-  expect(findPlace).toHaveBeenLastCalledWith(saved.address, "Afton", "here");
+  expect(findPlace).toHaveBeenLastCalledWith(saved.address, "Afton", "here", phoneLookup);
   expect(pick).toHaveBeenCalledWith(saved);
 });
 

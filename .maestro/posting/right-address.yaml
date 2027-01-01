@@ -1,0 +1,18 @@
+# On the place sheet, after a wrong address. ADDRESS is found, and the form takes it.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: 'Where is the job\?'
+- tapOn: "Address"
+- eraseText: 20
+- runFlow:
+    file: ../type-name.yaml
+    env:
+      BOX: job-address
+      NAME: ${ADDRESS}
+- tapOn: 'Where is the job\?'
+- tapOn: "Save"
+- extendedWaitUntil:
+    visible: "Your place · Afton"
+    timeout: 40000

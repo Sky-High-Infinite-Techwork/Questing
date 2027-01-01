@@ -1,0 +1,43 @@
+# Four addresses the lookup has no good answer for. None of them is used. app/journey/address-stand-in.ts
+# says what each one gets.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Step . of 3, .*"
+- scrollUntilVisible:
+    element: "Add the address"
+    centerElement: true
+- tapOn: "Add the address"
+- extendedWaitUntil:
+    visible: 'Where is the job\?'
+    timeout: 20000
+- tapOn: "Town"
+- tapOn: "Afton"
+- tapOn: "Address"
+# Only the town.
+- runFlow:
+    file: wrong-address.yaml
+    env:
+      ADDRESS: "14 Test Lane"
+# Another street.
+- tapOn: "Address"
+- eraseText: 20
+- runFlow:
+    file: wrong-address.yaml
+    env:
+      ADDRESS: "16 Test Lane"
+# Nothing.
+- tapOn: "Address"
+- eraseText: 20
+- runFlow:
+    file: wrong-address.yaml
+    env:
+      ADDRESS: "18 Test Lane"
+# The lookup itself fails.
+- tapOn: "Address"
+- eraseText: 20
+- runFlow:
+    file: wrong-address.yaml
+    env:
+      ADDRESS: "20 Test Lane"

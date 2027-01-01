@@ -1,8 +1,8 @@
 import type { QuestDetails } from "@questing/shared/actions/posting";
 import { isInServiceArea, type ServiceTown } from "@questing/shared/service-area";
-import { geocodeAsync, reverseGeocodeAsync } from "expo-location";
 import { Platform } from "react-native";
 
+import { type AddressLookup, phoneLookup } from "../../../location/address-lookup";
 import { readOnce } from "../../../location/read-once";
 import { askForLocation } from "../../../permissions/ask-phone";
 
@@ -44,6 +44,7 @@ export async function findPlace(
   address: string,
   town: ServiceTown,
   source: "here" | "address",
+  { geocodeAsync, reverseGeocodeAsync }: AddressLookup = phoneLookup,
 ): Promise<Place | "permission" | "settings" | "missing" | "unclear"> {
   const entered = { address: address.trim(), town, state: "WY" };
   if (!entered.address || entered.address.length > 200) return "missing";

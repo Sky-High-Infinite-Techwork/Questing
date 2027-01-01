@@ -1,0 +1,16 @@
+# Types ADDRESS on the open place sheet, and the app says it can't find it. The sheet stays open.
+appId: ${APP_ID}
+---
+- runFlow:
+    file: ../type-name.yaml
+    env:
+      BOX: job-address
+      NAME: ${ADDRESS}
+# What was said about the address before this one is gone.
+- assertNotVisible: "We couldn.t find that address.*"
+# Plain words, so this only puts the keyboard away.
+- tapOn: 'Where is the job\?'
+- tapOn: "Save"
+- extendedWaitUntil:
+    visible: "We couldn.t find that address.*"
+    timeout: 40000

@@ -1,0 +1,15 @@
+# From Home to the Posted side of Your quests.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/home.yaml
+- tapOn: "Home"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Quests"
+- tapOn: "Posted.*"
+- extendedWaitUntil:
+    visible:
+      text: "Posted.*"
+      selected: true
+    timeout: 20000

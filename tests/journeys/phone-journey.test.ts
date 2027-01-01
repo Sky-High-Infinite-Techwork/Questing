@@ -164,6 +164,7 @@ async function tapsWith(
       textsFile: join(folder, "texts"),
       emailsFile: join(folder, "emails"),
       serverLog: () => "",
+      serverLater: () => Promise.reject(new Error("There is no later server here.")),
       stop: () => undefined,
     };
     const next = () => {
@@ -764,6 +765,7 @@ async function watch(phone: keyof typeof phones, screens: readonly Buffer[]) {
         textsFile: "",
         emailsFile: "",
         serverLog: () => "",
+        serverLater: () => Promise.reject(new Error("There is no later server here.")),
         stop: () => undefined,
       },
       relay: createRelay("http://127.0.0.1:1", 1),

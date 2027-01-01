@@ -1,7 +1,8 @@
 import { serviceTowns, type ServiceTown } from "@questing/shared/service-area";
-import { useEffect, useRef, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import { Linking, Platform, View } from "react-native";
 
+import { AddressLookupContext } from "../../../location/address-lookup";
 import { Text } from "../../../theme/text";
 import { Button } from "../../../ui/button";
 import { Field } from "../../../ui/field";
@@ -26,6 +27,7 @@ interface Props {
 
 // Mount a fresh sheet each time Change is tapped. Closing it cancels even a late phone answer.
 export function PlaceSheet({ saved, online, onClose, onPick }: Props) {
+  const lookup = use(AddressLookupContext);
   const [address, setAddress] = useState("");
   const [town, setTown] = useState<ServiceTown | null>(null);
   const [picking, setPicking] = useState(false);
@@ -62,7 +64,7 @@ export function PlaceSheet({ saved, online, onClose, onPick }: Props) {
     pending.current = ticket;
     setBusy(true);
     setProblem(null);
-    const result = await findPlace(address, town, source);
+    const result = await findPlace(address, town, source, lookup);
     if (pending.current !== ticket) return;
     pending.current = null;
     setBusy(false);

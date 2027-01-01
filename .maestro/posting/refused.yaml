@@ -1,0 +1,16 @@
+# The server said no to the post that waited. The screen says why, and the post is kept on the Posted side.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: "That didn.t send."
+    timeout: 120000
+- assertVisible: "The start time passed. Pick a new time."
+- tapOn: "That didn.t send."
+- scrollUntilVisible:
+    element: "See it in Your quests"
+- tapOn: "See it in Your quests"
+- scrollUntilVisible:
+    element: "Fix, ${TITLE}"
+- assertVisible: ".*The start time passed. Pick a new time."
