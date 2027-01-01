@@ -94,7 +94,9 @@ const packageList = "PackageList(this).packages.apply {";
 /** Puts modules/keep-typing ahead of React Native's own box on Android, which takes the first one it finds. */
 export function putOurBoxFirst(mainApplication: string): string {
   if (mainApplication.split(packageList).length !== 2) {
-    throw new Error(`Expo's MainApplication no longer has one "${packageList}", so boxes lose letters.`);
+    throw new Error(
+      `Expo's MainApplication no longer has one "${packageList}", so boxes lose letters.`,
+    );
   }
   const ours = "com.skyhighinfinitetechwork.questing.keeptyping.KeepTypingPackage()";
   return mainApplication.replace(packageList, `${packageList}\n          add(0, ${ours})`);

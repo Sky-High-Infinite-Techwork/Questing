@@ -116,7 +116,11 @@ for r in range(rounds):
         sh("shell", f"kill -STOP {p}; input tap {start[0]} {start[1]}; sleep 0.8; kill -CONT {p}")
     else: tap(start)
     time.sleep(4)
-    sh("shell", "input", "text", "Robin"); time.sleep(1.5)
+    if "check" in mode:
+        m = subprocess.run(["maestro", "test", "-e", "NAME=Robin", "-e", f"APP_ID={APP}", ".maestro/type-name.yaml"], capture_output=True, text=True)
+        print(f"{mode} {r}: the taps", "PASSED" if m.returncode == 0 else "FAILED", flush=True)
+        if r < 2: print(m.stdout[-1500:], m.stderr[-500:], flush=True)
+    else: sh("shell", "input", "text", "Robin"); time.sleep(1.5)
     log = sh("logcat", "-d")
     drops = len(re.findall(r"Session id mismatch.*commitText", log))
     other = len(re.findall(r"Session id mismatch", log)) - drops

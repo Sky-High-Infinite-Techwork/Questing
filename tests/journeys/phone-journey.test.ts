@@ -57,11 +57,12 @@ require("node:readline").createInterface(process.stdin).on("line", async (line) 
   console.log(JSON.stringify({ jsonrpc: "2.0", id, ...part }));
 });`;
 
-/** A stand-in for the iPhone's log. It says what the taps put in "phone-says", until it is stopped. */
+/** A stand-in for each phone's log. It says what the taps put in "phone-says", until it is stopped. */
 const phoneLogStandIn = `#!${process.execPath}
 const fs = require("node:fs");
 const { join } = require("node:path");
-if (process.argv.slice(2).join(" ") !== "simctl spawn none log stream --style syslog") process.exit(1);
+const asked = ["simctl spawn none log stream --style syslog", "-s none logcat -T 1"];
+if (!asked.includes(process.argv.slice(2).join(" "))) process.exit(1);
 fs.appendFileSync(join(__dirname, "phone-logs"), process.pid + "\\n");
 const says = join(__dirname, "phone-says");
 setInterval(() => {
@@ -83,7 +84,7 @@ interface Seen {
   readonly asked: string[];
   /** How often Maestro was started. */
   readonly starts: number;
-  /** The process of each iPhone log that was started. */
+  /** The process of each phone log that was started. */
   readonly logs: number[];
 }
 
@@ -141,7 +142,8 @@ async function tapsWith(
       standIn(runner, `http://127.0.0.1:${String(port)}`, taps),
     );
     chmodSync(join(folder, "maestro"), 0o755);
-    writeFileSync(join(folder, "xcrun"), phoneLogStandIn, { mode: 0o755 });
+    for (const program of ["xcrun", "adb"])
+      writeFileSync(join(folder, program), phoneLogStandIn, { mode: 0o755 });
     process.env.PATH = `${folder}${delimiter}${path}`;
     if (code) writeFileSync(join(folder, "texts"), JSON.stringify({ phone: "+13075550120", code }));
     await relay.open();
@@ -413,6 +415,20 @@ await test("taps that fail on the iPhone say what its keyboard did", async () =>
   assert.match(printed, /what the keyboard did\n01:08:36\.510 iOS TOOK THE KEYBOARD AWAY/);
 });
 
+await test("taps that fail on Android say when it threw letters away (issue 715)", async () => {
+  const printed = await printedBy(() =>
+    tapsWith(
+      `const from = (tag) => "12-31 23:52:49.085 14185 14185 W " + tag + ": ";
+      const lost = "Session id mismatch header.sessionId: 0 currentSessionId: 1 while calling " +
+        "android.view.inputmethod.RemoteInputConnectionImpl.lambda$commitText$17:639";
+      const quiet = Array(100).fill(from("Other") + "a later line\\n").join("");
+      ${phoneLogs(`from("RemoteInputConnectionImpl") + lost + "\\n" + quiet`)}
+      return "Not there";`,
+    ),
+  );
+  assert.match(printed, /what the keyboard did\n23:52:49\.085 Android THREW A LETTER AWAY/);
+});
+
 await test("the iPhone's log is saved for each file of taps, without the code, and then stopped", async () => {
   const code = "482913";
   const saved: string[] = [];
@@ -425,7 +441,9 @@ await test("the iPhone's log is saved for each file of taps, without the code, a
     },
     look: (first) => {
       for (const name of ["1-smoke-tabs", "2-smoke-home"])
-        saved.push(readFileSync(join(first, "..", `${name}.yaml`, "device-simulator.log"), "utf8"));
+        saved.push(
+          readFileSync(join(first, "..", `${name}.yaml`, "phone-during-taps.log"), "utf8"),
+        );
     },
   });
   assert.deepEqual(
@@ -488,7 +506,7 @@ await test("an iPhone log that breaks says so, and never makes a left box pass",
     };
     while (isThere()) await wait();`;
   const printed = await printedBy(() => tapsWith(kill, { kind: "iphone" }));
-  assert.match(printed, /device-simulator\.log stopped too early: it ended with SIGKILL/);
+  assert.match(printed, /phone-during-taps\.log stopped too early: it ended with SIGKILL/);
   assert.doesNotMatch(printed, /Error/);
   await assert.rejects(tapsWith(kill + boxLeft([]), { kind: "iphone" }), appFault);
 });
@@ -675,7 +693,7 @@ for (const [ending, error] of [
     if (ending === "fail") assert.match(printed, /failed\. No \[code\] on the screen/);
     assert.ok(!`${printed}${proof}${files.join()}`.includes(code));
     // No picture is left.
-    const always = ["answer.json", "maestro.log", "typed-[code].log"];
+    const always = ["answer.json", "maestro.log", "phone-during-taps.log", "typed-[code].log"];
     assert.deepEqual(files, ending === "fail" ? [...always, "screen.json"].sort() : always);
   });
 }

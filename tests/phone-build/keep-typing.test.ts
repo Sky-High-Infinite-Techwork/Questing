@@ -1,12 +1,14 @@
-// The iPhone app changes one hidden step of React Native, so that fast typing keeps every letter.
-// app/modules/keep-typing does nothing when that step is gone. If this fails after an update, prove on
-// the simulated iPhone that fast typing still keeps every letter.
+// Both apps change one hidden step of React Native, so that no typed letter gets lost. If this fails after an
+// update, React Native changed near that step. On the iPhone app/modules/keep-typing then does nothing. Prove on
+// both simulated phones that typing still keeps every letter before you change the words below.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { putOurBoxFirst } from "../../app/app.config.ts";
 
 const app = fileURLToPath(new URL("../../app/", import.meta.url));
 const reactNative = dirname(
@@ -18,7 +20,7 @@ async function assertHas(path: string, parts: string[]) {
   for (const part of parts) assert.ok(code.includes(part), `React Native no longer has: ${part}`);
 }
 
-test("React Native still has the step that keep-typing changes", async () => {
+test("on the iPhone, React Native still has the step that keep-typing changes", async () => {
   await assertHas("React/Fabric/Mounting/ComponentViews/TextInput/RCTTextInputComponentView.mm", [
     "- (BOOL)_textOf:(NSAttributedString *)newText equals:(NSAttributedString *)oldText",
     "*_backedTextInputView;",
@@ -26,9 +28,59 @@ test("React Native still has the step that keep-typing changes", async () => {
   ]);
 });
 
-test("React Native still calls its hidden mark by the same name", async () => {
+test("on the iPhone, React Native still calls its hidden mark by the same name", async () => {
   await assertHas(
     "ReactCommon/react/renderer/textlayoutmanager/platform/ios/react/renderer/textlayoutmanager/RCTAttributedTextUtils.h",
     ['RCTAttributedStringEventEmitterKey = @"EventEmitter"'],
   );
+});
+
+const android = "ReactAndroid/src/main/java/com/facebook/react";
+
+test("on Android, React Native still writes an empty text into an empty box", async () => {
+  await assertHas(`${android}/views/textinput/ReactEditText.kt`, [
+    "    if (reactTextUpdate.text.length == 0) {\n      text = null\n",
+  ]);
+  await assertHas(`${android}/views/textinput/ReactTextInputManager.kt`, [
+    "public open class ReactTextInputManager",
+    "  override fun updateExtraData(view: ReactEditText, extraData: Any) {",
+    "view.maybeSetTextFromState(extraData)",
+  ]);
+});
+
+test("on Android, React Native still sets up a new box with the steps that keep-typing copied", async () => {
+  const path = `${android}/views/textinput/ReactTextInputManager.kt`;
+  const code = await readFile(join(reactNative, path), "utf8");
+  const [, steps] = /fun createViewInstance\(.*?\{\n(.*?)\n  \}\n/s.exec(code) ?? [];
+  assert.equal(
+    steps?.replace(/^ *\/\/.*\n/gm, ""),
+    `    val editText = ReactEditText(context)
+    val inputType = editText.inputType
+    editText.inputType = inputType and (InputType.TYPE_TEXT_FLAG_MULTI_LINE.inv())
+    editText.returnKeyType = "done"
+    editText.layoutParams =
+        ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+    return editText`,
+  );
+});
+
+test("on Android, React Native still takes the first box it finds, and ours goes first", async () => {
+  await assertHas(`${android}/runtime/ReactInstance.kt`, [
+    `      for (reactPackage in reactPackages) {
+        if (reactPackage is ViewManagerOnDemandReactPackage) {
+          val viewManager = reactPackage.createViewManager(context, viewManagerName)
+          if (viewManager != null) {`,
+  ]);
+  const before =
+    "PackageList(this).packages.apply {\n          // add(MyReactNativePackage())\n        }";
+  assert.match(
+    putOurBoxFirst(before),
+    /packages\.apply \{\n +add\(0, com\.skyhighinfinitetechwork\.questing\.keeptyping\.KeepTypingPackage\(\)\)\n/,
+  );
+  // A build must not go on without our box, or letters get lost again and nothing says so.
+  assert.throws(() => putOurBoxFirst("PackageList(this).packages"), /no longer has one/);
+  assert.throws(() => putOurBoxFirst(before + before), /no longer has one/);
 });

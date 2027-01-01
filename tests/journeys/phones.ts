@@ -42,13 +42,13 @@ export interface Phone {
   readonly smallPicture: (file: string) => Buffer | undefined;
   /** False when the phone isn't listed as ready to use. It may be off or offline, and this can't say which, or why. */
   readonly isOn: () => boolean;
-  /** What the phone itself logged. Empty where `saveLog` saves it during each file of taps. */
+  /** What the phone still has of its own log. Empty on the iPhone, whose log is far too long to ask for. */
   readonly log: () => string;
   /**
-   * Saves what the phone logs from now on to this file, until what it gives back is called. Only the iPhone
-   * needs it, because its log is far too long to ask for afterwards. It never changes how the taps end.
+   * Saves what the phone logs from now on to this file, until what it gives back is called. Asked for afterwards,
+   * the moment that matters is often gone, also on Android (issue 715). It never changes how the taps end.
    */
-  readonly saveLog?: (file: string) => () => Promise<void>;
+  readonly saveLog: (file: string) => () => Promise<void>;
   /** What the phone says about the app stopping by itself. It never holds more than made-up people. */
   readonly whyAppStopped: () => string;
   /**
@@ -186,6 +186,8 @@ export const phones = {
       smallPicture: () => undefined,
       isOn: () => run("adb", "devices").includes(`${device}\tdevice`),
       log: () => adb("logcat", "-d").toString(),
+      // "-T 1" leaves out all but one line of what came before.
+      saveLog: (file) => saveOutput(file, "adb", "-s", device, "logcat", "-T", "1"),
       whyAppStopped: () => {
         const stops = adb("shell", "dumpsys", "activity", "exit-info", appId).toString();
         const tags = /\b(AndroidRuntime|DEBUG|ReactNativeJS|WM-\w+|lowmemorykiller|lmkd)\b/;

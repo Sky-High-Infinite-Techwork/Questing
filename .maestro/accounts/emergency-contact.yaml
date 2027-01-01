@@ -50,7 +50,10 @@ appId: ${APP_ID}
     commands:
       - assertNotVisible: "Pick from my contacts"
       - tapOn: "Name"
-      - inputText: "Maria Ellis"
+      - runFlow:
+          file: ../type-name.yaml
+          env:
+            NAME: "Maria Ellis"
       - tapOn: "Phone"
       - inputText: "3075550142"
       # The brackets come when the box is left.

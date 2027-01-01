@@ -1,5 +1,5 @@
-// Reads what the keyboard did out of the log the run saves of the simulated iPhone. The runs are public,
-// so what comes out never has a letter that was typed.
+// Reads what the keyboard did out of the log the run saves of the simulated phone. The runs are public, so what
+// comes out never has a letter that was typed. Most of this is about the iPhone. Android is at the end.
 import { appId } from "./phones.ts";
 
 /** One line of the phone's log. A long message goes on over more lines, which have no time of their own. */
@@ -78,9 +78,41 @@ function momentsIn(log: string): Moment[] {
   return moments;
 }
 
-/** When each box got and lost focus, how long each letter took to go in, and what the keyboard did. */
-export const keyboardStory = (log: string): string[] =>
-  momentsIn(log).map(({ clock, what }) => `${clock} ${what}`);
+const androidLine = /^\d\d-\d\d (\d\d:\d\d:\d\d\.\d{3}) +\d+ +\d+ [A-Z] ([^:]+?) *: (.*)$/;
+
+function whatAndroidDid(from: string, words: string): string | undefined {
+  if (from === "AndroidIME") {
+    return words.includes("startInput()") ? "the keyboard starts on a box" : undefined;
+  }
+  if (from === "RemoteInputConnectionImpl") {
+    // The other calls that come this way carry no letter.
+    return /^Session id mismatch .*(?:commit|setComposing)Text\b/.test(words)
+      ? "Android THREW A LETTER AWAY. The app wrote in the box while the keyboard was starting (issue 715)"
+      : undefined;
+  }
+  if (from !== "ImeTracker" || !words.startsWith(`${appId}:`)) return undefined;
+  if (words.includes("onRequestShow at ORIGIN_CLIENT")) return "a box asks for the keyboard";
+  if (words.endsWith(": onShown")) return "the keyboard is there";
+  return words.endsWith(": onHidden") ? "the keyboard is gone" : undefined;
+}
+
+function androidStory(log: string): string[] {
+  return log.split(/\r?\n/).flatMap((line) => {
+    const [, clock, from, words] = androidLine.exec(line) ?? [];
+    if (clock === undefined || from === undefined || words === undefined) return [];
+    const what = whatAndroidDid(from, words);
+    return what === undefined ? [] : [`${clock} ${what}`];
+  });
+}
+
+/**
+ * On the iPhone: when each box got and lost focus, how long each letter took to go in, and what the keyboard did.
+ * On Android: when a box asked for the keyboard, when it came, and each letter that Android threw away.
+ */
+export const keyboardStory = (log: string): string[] => [
+  ...momentsIn(log).map(({ clock, what }) => `${clock} ${what}`),
+  ...androidStory(log),
+];
 
 const day = 24 * 3600;
 /** From one time to a later one, also over midnight. */

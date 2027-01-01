@@ -1,0 +1,9 @@
+# Types NAME into the box that was tapped, and waits until the box has all of it. Android once threw every letter
+# away here (issue 715). So this never types it again: an empty box is a fault in the app, and the taps stop here,
+# while the phone's log still says why.
+appId: ${APP_ID}
+---
+- inputText: ${NAME}
+- extendedWaitUntil:
+    visible: ${NAME}
+    timeout: 20000

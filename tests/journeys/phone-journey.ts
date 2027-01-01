@@ -62,10 +62,12 @@ interface Setup {
   readonly proof: string;
 }
 
-/** What the phone itself logged during the taps. Only the simulated iPhone has this log. */
-function phoneLog(folder: string): string | undefined {
-  const file = join(folder, "device-simulator.log");
-  return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+const phoneLogFile = "phone-during-taps.log";
+
+/** What the phone itself logged during the taps. */
+function phoneLog(folder: string): string {
+  const file = join(folder, phoneLogFile);
+  return existsSync(file) ? readFileSync(file, "utf8") : "";
 }
 
 /** Puts the end of Maestro's logs in the run's log, so nobody has to download anything to see them. */
@@ -121,9 +123,7 @@ function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): 
     "what the app asked during these taps",
     asked.map(({ method, path, cameAt, ended }) => `${method} ${path} at ${cameAt}, ${ended}`),
   );
-  // Only the simulated iPhone's log says what its keyboard did.
-  const log = phoneLog(folder);
-  if (log !== undefined) print("what the keyboard did", keyboardStory(log));
+  print("what the keyboard did", keyboardStory(phoneLog(folder)));
   // A picture shows what the words can't, like a step that is there but can't be seen.
   const picture = globSync("**/*.png", { cwd: folder }).sort().at(-1);
   if (picture === undefined) return;
@@ -173,7 +173,7 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
       };
       let ending;
       try {
-        stopLog = phone.saveLog?.(join(out, "device-simulator.log"));
+        stopLog = phone.saveLog(join(out, phoneLogFile));
         const logs = maestro.logsOfFirstStart();
         if (logs !== undefined) watching = phone.watchFirstStart?.(out, logs);
         const given = { ...values, APP_ID: appId, BOX_LEFT: url };
@@ -215,7 +215,7 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
     if (!ending.isGood)
       await stopJourney(`The taps in .maestro/${file} failed. ${hide(ending.reason)}`);
     if (ending.leftAt.length === 0) return;
-    const log = phoneLog(out) ?? "";
+    const log = phoneLog(out);
     if (!iosTookEveryBox(log, ending.leftAt))
       await stopJourney(
         `A box in .maestro/${file} was left before the taps left it, and the phone's log doesn't say iOS did it. So look for a fault in the app.`,

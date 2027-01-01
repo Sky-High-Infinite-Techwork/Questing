@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { parseAllDocuments } from "yaml";
 
 import { iosTookEveryBox, keyboardStory } from "./keyboard-log.ts";
 
@@ -140,6 +141,38 @@ await test("other apps, other lines and the same box again say nothing", () => {
   ]);
 });
 
+await test("the log of an Android box that stayed empty says where the letters went (issue 715)", () => {
+  // Lines from the run that failed, 53055142936.
+  const android = (time: string, from: string, words: string) =>
+    `12-31 23:52:${time}  1512  1512 I ${from}: ${words}`;
+  const refused = (call: string) =>
+    `Session id mismatch header.sessionId: 0 currentSessionId: 1 while calling android.view.inputmethod.RemoteInputConnectionImpl.lambda$${call}`;
+  const log = [
+    "--------- beginning of main",
+    android(
+      "44.486",
+      "ImeTracker",
+      `${testApp}:c2b6a266: onRequestShow at ORIGIN_CLIENT reason SHOW_SOFT_INPUT fromUser false`,
+    ),
+    android("44.500", "ImeTracker", "com.other.app:c2b6a266: onShown"),
+    android("44.665", "AndroidIME", "InputBundleManager.startInput():361 startInput() with kzp[]"),
+    android("44.700", "AndroidIME", "another line"),
+    android("44.714", "RemoteInputConnectionImpl", refused("requestCursorUpdates$41:1103")),
+    android("45.038", "ImeTracker", `${testApp}:25b9a364: onShown`),
+    android("49.085", "RemoteInputConnectionImpl", refused("commitText$17:639")),
+    android("50.000", "ImeTracker", `${testApp}:25b9a364: onHidden`),
+  ];
+  const story = [
+    "23:52:44.486 a box asks for the keyboard",
+    "23:52:44.665 the keyboard starts on a box",
+    "23:52:45.038 the keyboard is there",
+    "23:52:49.085 Android THREW A LETTER AWAY. The app wrote in the box while the keyboard was starting (issue 715)",
+    "23:52:50.000 the keyboard is gone",
+  ];
+  assert.deepEqual(keyboardStory(log.join("\n")), story);
+  assert.deepEqual(keyboardStory(log.join("\r\n")), story);
+});
+
 await test("every file of taps types a phone number through type-phone-number.yaml", () => {
   const folder = join(import.meta.dirname, "../../.maestro");
   // Without this the run would never hear that a box was left.
@@ -153,4 +186,38 @@ await test("every file of taps types a phone number through type-phone-number.ya
     const typesOne = /inputText: *["']?\$\{(?:PHONE|NOT_MADE_UP|NUMBER)\}/;
     assert.doesNotMatch(readFileSync(join(folder, file), "utf8"), typesOne, file);
   }
+});
+
+type Step = string | Readonly<Record<string, unknown>>;
+
+/** Every step that types, with the step after it, also inside steps that hold more steps. */
+function typingIn(steps: readonly Step[]): [typed: string, next: Step | undefined][] {
+  return steps.flatMap((step, at) => {
+    if (typeof step === "string") return [];
+    const inside = Object.values(step).flatMap((value) => {
+      const { commands } = (value ?? {}) as { commands?: Step[] };
+      return commands === undefined ? [] : typingIn(commands);
+    });
+    return "inputText" in step ? [[String(step["inputText"]), steps[at + 1]], ...inside] : inside;
+  });
+}
+
+await test("every file of taps waits for what it typed, so a lost letter fails right there (issue 715)", () => {
+  const folder = join(import.meta.dirname, "../../.maestro");
+  let found = 0;
+  for (const file of globSync("**/*.yaml", { cwd: folder })) {
+    const steps: unknown = parseAllDocuments(readFileSync(join(folder, file), "utf8"))
+      .at(-1)
+      ?.toJS();
+    if (!Array.isArray(steps)) continue;
+    for (const [typed, next] of typingIn(steps as Step[])) {
+      found += 1;
+      const visible = (next as { extendedWaitUntil?: { visible?: string } } | undefined)
+        ?.extendedWaitUntil?.visible;
+      // The sixth number of a code sends it, and then the box is gone.
+      const shows = typed === "${CODE}" ? "${THEN}" : typed;
+      assert.ok(visible?.startsWith(shows), `${file} types ${typed} and doesn't wait for it`);
+    }
+  }
+  assert.ok(found >= 4, `only ${String(found)} found`);
 });
