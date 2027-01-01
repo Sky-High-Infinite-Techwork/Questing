@@ -40,10 +40,25 @@ const jobClock = new Intl.DateTimeFormat("en-US", {
 // hours share that offset, even when the end falls on the next UTC date.
 export function jobInstants({ day, start, end }: { day: string; start: number; end: number }) {
   const noon = Date.parse(day + "T12:00:00Z");
-  const parts = jobClock.formatToParts(noon);
-  const field = (name: string) => Number(parts.find((part) => part.type === name)?.value);
-  const localMinutes = field("hour") * 60 + field("minute");
+  const localMinutes = clockMinutes(new Date(noon));
   const instant = (minutes: number) =>
     new Date(noon + (minutes - localMinutes) * 60_000).toISOString();
   return { startsAt: instant(start), endsAt: instant(end) };
+}
+
+/** The other way around: the day and minutes the form shows for a saved quest. */
+export function jobTimes({ startsAt, endsAt }: { startsAt: string; endsAt: string }) {
+  const start = new Date(startsAt);
+  return {
+    day: jobDays(start).today,
+    start: clockMinutes(start),
+    end: clockMinutes(new Date(endsAt)),
+  };
+}
+
+/** Minutes since midnight where the job is. */
+export function clockMinutes(time: Date) {
+  const parts = jobClock.formatToParts(time);
+  const field = (name: string) => Number(parts.find((part) => part.type === name)?.value);
+  return field("hour") * 60 + field("minute");
 }

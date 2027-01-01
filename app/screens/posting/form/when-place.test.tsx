@@ -100,6 +100,8 @@ test("the latest window ends on the same job day", async () => {
   expect(button("Starts 30 minutes later")).toBeDisabled();
   expect(button("Ends 30 minutes later")).toBeDisabled();
   await tap("Starts 30 minutes earlier");
+  expect(screen.getByText("30 min window")).toBeVisible();
+  await tap("Ends 30 minutes later");
   expect(screen.getByText("1 hr window")).toBeVisible();
 });
 
@@ -108,6 +110,22 @@ test.each([
   ["2026-11-01", "2026-11-01T12:00:00.000Z", "2026-11-02T06:00:00.000Z"],
 ])("Denver job hours on clock change day %s", (day, startsAt, endsAt) => {
   expect(jobInstants({ day, start: 300, end: 1380 })).toEqual({ startsAt, endsAt });
+});
+
+test("moving the start keeps how long the job is, up to the end of the day", async () => {
+  await show(<Form start={540} end={720} />);
+  await tap("Starts 30 minutes later");
+  expect(screen.getByText("9:30 AM")).toBeVisible();
+  expect(screen.getByText("12:30 PM")).toBeVisible();
+  expect(screen.getByText("3 hr window")).toBeVisible();
+});
+
+test("Today is off once it is too late to start a job today", async () => {
+  // 11 PM in Denver.
+  jest.setSystemTime(new Date("2028-02-01T06:00:00Z"));
+  await show(<Form />);
+  expect(button("Today")).toBeDisabled();
+  expect(button("Tomorrow")).toBeEnabled();
 });
 
 test("the selected job date stays fixed across Denver midnight", async () => {

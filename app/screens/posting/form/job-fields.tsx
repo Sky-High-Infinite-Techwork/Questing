@@ -1,3 +1,4 @@
+import { jobSuggestions } from "@questing/shared/job-suggestions";
 import { jobTypes, type JobType } from "@questing/shared/job-types";
 import { isWholeDollarsWithin, payLimits } from "@questing/shared/posting-limits";
 import { useState, type ReactNode } from "react";
@@ -8,24 +9,7 @@ import { useTheme } from "../../../theme/theme";
 import { Button } from "../../../ui/button";
 import { Field } from "../../../ui/field";
 import type { Draft } from "./draft";
-
-const keywords: Record<JobType, string> = {
-  Landscaping: "yard lawn mow garden weed tree trim hedge plant mulch",
-  "Yard cleanup": "rake leaves leaf debris brush yard bag haul",
-  "Snow removal": "snow shovel plow driveway ice roof sidewalk",
-  Moving: "move moving couch sofa furniture boxes lift truck load unload",
-  "General labor": "haul lift labor carry dig help load",
-  Handyman: "fix repair install hang assemble mount door shelf",
-  Fencing: "fence post rail gate",
-  Painting: "paint stain wall shed deck trim",
-  Cleaning: "clean gutter wash window dust vacuum garage",
-  Firewood: "firewood split stack wood cord",
-  "Farm and ranch": "hay bale barn cattle horse feed ranch farm",
-  "Pet care": "dog cat pet walk feed sit",
-  "Tech help": "phone computer tv wifi setup set up printer laptop email",
-  Errands: "grocery groceries pickup pick drop errand deliver store",
-  Childcare: "kids babysit babysitting child children nanny",
-};
+import { type PostedQuest, useLockedChoice } from "./locks";
 
 function suggestions(title: string) {
   const words = title
@@ -34,7 +18,7 @@ function suggestions(title: string) {
     .filter((word) => word.length > 2);
   return jobTypes
     .map((type) => {
-      const keys = keywords[type].split(" ");
+      const keys = jobSuggestions[type].titleWords;
       const score = words.filter((word) =>
         keys.some(
           (key) =>
@@ -52,45 +36,11 @@ function suggestions(title: string) {
 interface Props {
   draft: Draft;
   onChange: (patch: Partial<Draft>) => void;
+  /** Set for a quest that is already up, where some answers can't change. */
+  posted: PostedQuest | null;
 }
 
 const row = { flexDirection: "row", flexWrap: "wrap", gap: 8 } as const;
-
-export function choice(label: string, selected: boolean, onPress: () => void) {
-  return <Choice key={label} label={label} selected={selected} onPress={onPress} />;
-}
-
-function Choice({
-  label,
-  selected,
-  onPress,
-}: {
-  label: string;
-  selected: boolean;
-  onPress: () => void;
-}) {
-  const { colors } = useTheme();
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected }}
-      onPress={onPress}
-      style={{
-        minHeight: 48,
-        justifyContent: "center",
-        paddingHorizontal: 14,
-        borderRadius: 16,
-        borderWidth: 1,
-        borderColor: selected ? colors.accent : colors.line,
-        backgroundColor: selected ? colors.accentSoft : colors.surface,
-      }}
-    >
-      <Text color={selected ? "accentText" : "ink"} weight="semibold">
-        {label}
-      </Text>
-    </Pressable>
-  );
-}
 
 export function validPay(draft: Draft) {
   if (draft.kind === "help") return true;
@@ -98,7 +48,8 @@ export function validPay(draft: Draft) {
   return /^\d+$/.test(value) && isWholeDollarsWithin(Number(value) * 100, payLimits[draft.payUnit]);
 }
 
-function Pay({ draft, onChange }: Props) {
+function Pay({ draft, onChange, posted }: Props) {
+  const lockedChoice = useLockedChoice({ draft, onChange, posted });
   const { payUnit } = draft;
   const job = payUnit === "job";
   const limits = payLimits[payUnit];
@@ -141,12 +92,8 @@ function Pay({ draft, onChange }: Props) {
     <>
       <Text weight="bold">Pay</Text>
       <View style={row}>
-        {choice("By the job", job, () => {
-          onChange({ payUnit: "job" });
-        })}
-        {choice("By the hour", !job, () => {
-          onChange({ payUnit: "hour" });
-        })}
+        {lockedChoice("By the job", job, { payUnit: "job" })}
+        {lockedChoice("By the hour", !job, { payUnit: "hour" })}
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         {adjust(false)}
@@ -176,7 +123,8 @@ export const places = {
   P12Slot: (): ReactNode => null,
 };
 
-export function JobFields({ draft, onChange, attempted }: Props & { attempted: boolean }) {
+export function JobFields({ draft, onChange, posted, attempted }: Props & { attempted: boolean }) {
+  const lockedChoice = useLockedChoice({ draft, onChange, posted });
   const { title, jobType, kind } = draft;
   const [query, setQuery] = useState("");
   const [all, setAll] = useState(false);
@@ -189,14 +137,13 @@ export function JobFields({ draft, onChange, attempted }: Props & { attempted: b
       !suggested.includes(type) &&
       (!search ||
         type.toLowerCase().includes(search) ||
-        keywords[type].split(" ").some((word) => word.startsWith(search))),
+        jobSuggestions[type].titleWords.some((word) => word.startsWith(search))),
   );
   const shown = search || all ? matches : matches.slice(0, 8);
   if (jobType && !search && !suggested.includes(jobType) && !shown.includes(jobType))
     shown[7] = jobType;
   function chip(type: JobType) {
-    return choice(type, type === jobType, () => {
-      onChange({ jobType: type, suggestedType: false });
+    return lockedChoice(type, type === jobType, { jobType: type, suggestedType: false }, () => {
       setQuery("");
     });
   }
@@ -209,12 +156,8 @@ export function JobFields({ draft, onChange, attempted }: Props & { attempted: b
     <>
       <Text weight="bold">Quest type</Text>
       <View style={row}>
-        {choice("Paid job", kind === "paid", () => {
-          onChange({ kind: "paid" });
-        })}
-        {choice("Help request", kind === "help", () => {
-          onChange({ kind: "help" });
-        })}
+        {lockedChoice("Paid job", kind === "paid", { kind: "paid" })}
+        {lockedChoice("Help request", kind === "help", { kind: "help" })}
       </View>
       <Text kind="small">
         {kind === "help"
@@ -281,7 +224,7 @@ export function JobFields({ draft, onChange, attempted }: Props & { attempted: b
           }}
         />
       )}
-      {kind === "paid" && <Pay draft={draft} onChange={onChange} />}
+      {kind === "paid" && <Pay draft={draft} onChange={onChange} posted={posted} />}
     </>
   );
 }

@@ -6,12 +6,7 @@ jest.mock("expo-secure-store", () =>
   jest.requireActual<object>("../../../store/fake-secure-store"),
 );
 jest.mock("expo-file-system", () => jest.requireActual<object>("../../../store/fake-files"));
-jest.mock("expo-crypto", () => {
-  let made = 0;
-  return {
-    getRandomBytesAsync: (size: number) => Promise.resolve(new Uint8Array(size).fill(++made)),
-  };
-});
+jest.mock("expo-crypto", () => jest.requireActual<object>("../../../store/fake-crypto"));
 
 const people = createPeopleStore(() => Promise.resolve(0));
 async function open(account: string) {

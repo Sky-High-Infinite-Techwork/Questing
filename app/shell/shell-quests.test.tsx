@@ -12,6 +12,8 @@ import type { Outbox } from "../outbox/outbox";
 import { OutboxProvider } from "../outbox/use-outbox";
 import { ThemeProvider } from "../theme/theme";
 import { ToastProvider } from "../ui/toast";
+import type { Store } from "../store/people-store";
+import { StoreContext } from "../store/use-kept";
 import type { Routes } from "./routes";
 import { Shell } from "./shell";
 
@@ -23,7 +25,7 @@ jest.mock(
   () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
 );
 jest.mock("../session/use-sign-in", () => ({ useSignIn: () => ({ place: { at: "home" } }) }));
-// The form isn't built, so a stand-in Home opens the screen the form will.
+// A stand-in Home opens the posted screen at once. The form that leads there has its own tests.
 jest.mock("../screens/home/home", () => ({ Home: () => <MockHome /> }));
 
 const HOUR = 3_600_000;
@@ -111,12 +113,27 @@ const refused = {
 
 const saved = { status: "ready", data: { posts: [post], nextCursor: null }, update: null };
 const opening = { status: "opening" };
+const standingAs = (standing: string) => ({
+  status: "ready",
+  data: { standing },
+  update: "noSignal",
+});
+let account = standingAs("fine");
 const reads = {
-  look: (_name: string, input: string) => (input.includes("active") ? saved : opening),
+  look: (name: string, input: string) => {
+    if (name === "loadMyAccount") return account;
+    return input.includes("active") ? saved : opening;
+  },
   watch: () => () => undefined,
   load: () => Promise.resolve(),
   refresh: () => Promise.resolve(),
 } as unknown as Reads;
+// Nothing is kept on this phone yet.
+const store = {
+  accountId: "pat",
+  read: () => Promise.resolve([]),
+  write: () => Promise.resolve(),
+} as unknown as Store;
 const waiting = [refused];
 const outbox = {
   list: () => waiting,
@@ -127,13 +144,16 @@ const outbox = {
 
 beforeEach(async () => {
   jest.useFakeTimers();
+  account = standingAs("fine");
   await render(
     <ThemeProvider>
       <SafeAreaProvider>
         <ToastProvider>
           <ReadsContext value={reads}>
             <OutboxProvider outbox={outbox}>
-              <Shell />
+              <StoreContext value={store}>
+                <Shell />
+              </StoreContext>
             </OutboxProvider>
           </ReadsContext>
         </ToastProvider>
@@ -177,6 +197,16 @@ test.each([
   await openPosted();
   await press("button", button);
   expect(top()).toEqual({ name, params });
+});
+
+test("a paused person sees why instead of the form, also with no signal", async () => {
+  await openPosted();
+  account = standingAs("paused");
+  await press("button", "Post a quest");
+  expect(screen.getByTestId("account page")).toBeVisible();
+  expect(screen.queryByLabelText("Step 1 of 3, Details")).toBeNull();
+  await press("button", "Close");
+  expect(screen.getByRole("tab", { name: "Posted" })).toBeSelected();
 });
 
 test("after posting, See it in Your quests leads to Posted, with nothing left to go back to", async () => {

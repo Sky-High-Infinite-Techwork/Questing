@@ -32,6 +32,10 @@ export interface Waiting {
   readonly state: State;
 }
 
+/** While it is on its way, or no answer came, changing it could do it twice. */
+export const isOnItsWay = ({ state }: Waiting): boolean =>
+  state.at === "sending" || state.at === "unsure";
+
 export function isPastLimit(thing: Thing, now: number): boolean {
   return now >= thing.askAt;
 }

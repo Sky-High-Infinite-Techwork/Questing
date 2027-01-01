@@ -12,7 +12,8 @@ import { Sheet } from "../../../ui/sheet";
 import { SwitchRow } from "../options/rows";
 import type { Draft } from "./draft";
 import { jobDays } from "./job-days";
-import { choice } from "./job-fields";
+import { choice } from "./choice";
+import { lockWords, type PostedQuest, useLockedChoice } from "./locks";
 import {
   audienceLabels,
   headStartLabels,
@@ -31,10 +32,13 @@ const row = { flexDirection: "row", flexWrap: "wrap", gap: 8 } as const;
 export function Hiring({
   draft,
   onChange,
+  posted,
 }: {
   draft: Draft;
   onChange: (patch: Partial<Draft>) => void;
+  posted: PostedQuest | null;
 }) {
+  const lockedChoice = useLockedChoice({ draft, onChange, posted });
   const [expanded, setExpanded] = useState(false);
 
   const { audience, repeats } = draft;
@@ -63,17 +67,15 @@ export function Hiring({
         <>
           <Text weight="bold">How workers get it</Text>
           <View style={row}>
-            {choice("Workers apply", !first, () => {
-              onChange({ hiringMode: "apply" });
-            })}
-            {choice("First come, first served", first, () => {
-              onChange({ hiringMode: "first_come" });
-            })}
+            {lockedChoice("Workers apply", !first, { hiringMode: "apply" })}
+            {lockedChoice("First come, first served", first, { hiringMode: "first_come" })}
           </View>
           {first && (
             <>
               <Text kind="small">
-                This can’t be changed after you post. You can cancel the job.
+                {posted?.first.hiringMode === "first_come"
+                  ? lockWords.firstCome
+                  : "This can’t be changed after you post. You can cancel the job."}
               </Text>
               <SwitchRow
                 label="Workers can claim it on the way"

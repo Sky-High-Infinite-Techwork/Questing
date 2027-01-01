@@ -23,7 +23,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { BuildLine } from "../build-info/build-line";
 import { ReadsContext } from "../data/use-read";
+import { AccountPage } from "../screens/accounts/standing/account-page";
+import { useStanding } from "../screens/accounts/standing/use-standing";
 import { Home } from "../screens/home/home";
+import { FormFrame } from "../screens/posting/form/form-frame";
+import { PostQuest } from "../screens/posting/form/post-quest";
 import { Posted } from "../screens/posting/posted/posted";
 import { Quest } from "../screens/quest/quest";
 import { Quests } from "../screens/quests/quests";
@@ -56,13 +60,9 @@ export function Shell() {
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Tabs" component={Tabs} />
         <Stack.Screen name="Quest" component={QuestOverTabs} />
+        <Stack.Screen name="PostQuest" component={PostQuestOverTabs} />
         <Stack.Screen name="QuestPosted" component={QuestPosted} />
         <Stack.Group screenOptions={{ headerShown: true, headerBackTitle: "Back" }}>
-          <Stack.Screen
-            name="PostQuest"
-            component={ComingSoonOverTabs}
-            options={{ title: "Post a quest" }}
-          />
           <Stack.Screen
             name="YourPost"
             component={ComingSoonOverTabs}
@@ -161,6 +161,35 @@ function QuestOverTabs({ navigation, route }: NativeStackScreenProps<Routes, "Qu
         navigation.popTo("Tabs", { screen: "Map" });
       }}
       isPaused={!useIsFocused()}
+    />
+  );
+}
+
+/** The post is saved on this phone, so this too waits until a person is signed in. */
+function PostQuestOverTabs(screen: NativeStackScreenProps<Routes, "PostQuest">) {
+  return use(ReadsContext) ? <OpenPostQuest {...screen} /> : <ComingSoon />;
+}
+
+/** A paused or closed person sees why instead of the form, also with no signal. */
+function OpenPostQuest({ navigation, route }: NativeStackScreenProps<Routes, "PostQuest">) {
+  const { place } = useSignIn();
+  if (useStanding() !== "fine")
+    return (
+      <FormFrame onClose={navigation.goBack} isPage>
+        <AccountPage />
+      </FormFrame>
+    );
+  return (
+    <PostQuest
+      outboxId={route.params?.outboxId}
+      account={place.at === "home" ? place.account : null}
+      onClose={navigation.goBack}
+      onPosted={(posted) => {
+        navigation.replace("QuestPosted", posted);
+      }}
+      onVerifyId={() => {
+        navigation.navigate("VerifyId");
+      }}
     />
   );
 }

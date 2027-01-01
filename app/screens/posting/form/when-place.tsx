@@ -8,7 +8,7 @@ import { useTheme } from "../../../theme/theme";
 import { Button } from "../../../ui/button";
 import { CalendarSheet } from "./calendar-sheet";
 import type { Draft } from "./draft";
-import { jobDays } from "./job-days";
+import { clockMinutes, jobDays } from "./job-days";
 import type { Place } from "./place-lookup";
 import { PlaceSheet } from "./place-sheet";
 
@@ -34,10 +34,7 @@ export const dateLabel = new Intl.DateTimeFormat("en-US", {
 function duration(minutes: number) {
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  return [
-    hours ? `${String(hours)} ${hours === 1 ? "hr" : "hrs"}` : "",
-    rest ? `${String(rest)} min` : "",
-  ]
+  return [hours ? `${String(hours)} hr` : "", rest ? `${String(rest)} min` : ""]
     .filter(Boolean)
     .join(" ");
 }
@@ -106,7 +103,10 @@ export function WhenPlace(props: Props) {
 function FieldsForAccount({ draft: { day, start, end, place }, saved, online, onChange }: Props) {
   const { colors } = useTheme();
   const [sheet, setSheet] = useState<"calendar" | "place" | null>(null);
-  const days = jobDays(useNow(false));
+  const now = useNow(false);
+  const days = jobDays(now);
+  // The last start of the day is half an hour before the last end.
+  const isTodayOver = clockMinutes(now) >= last - step;
   function close() {
     setSheet(null);
   }
@@ -114,11 +114,12 @@ function FieldsForAccount({ draft: { day, start, end, place }, saved, online, on
     onChange({ day: next });
     close();
   }
-  function chip(label: string, selected: boolean, press: () => void) {
+  function chip(label: string, selected: boolean, press: () => void, disabled = false) {
     return (
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ selected }}
+        disabled={disabled}
+        accessibilityState={{ selected, disabled }}
         onPress={press}
         style={[
           styles.control,
@@ -130,7 +131,7 @@ function FieldsForAccount({ draft: { day, start, end, place }, saved, online, on
           },
         ]}
       >
-        <Text kind="label" color={selected ? "accentText" : "ink"}>
+        <Text kind="label" color={disabled ? "disabled" : selected ? "accentText" : "ink"}>
           {label}
         </Text>
       </Pressable>
@@ -141,9 +142,14 @@ function FieldsForAccount({ draft: { day, start, end, place }, saved, online, on
     <View style={{ gap: 12 }}>
       <Text kind="heading">When</Text>
       <View style={styles.row}>
-        {chip("Today", day === days.today, () => {
-          pick(jobDays(new Date()).today);
-        })}
+        {chip(
+          "Today",
+          day === days.today,
+          () => {
+            pick(jobDays(new Date()).today);
+          },
+          isTodayOver,
+        )}
         {chip("Tomorrow", day === days.tomorrow, () => {
           pick(jobDays(new Date()).tomorrow);
         })}
@@ -158,7 +164,8 @@ function FieldsForAccount({ draft: { day, start, end, place }, saved, online, on
           min={first}
           max={last - step}
           change={(next) => {
-            onChange({ start: next, end: Math.max(end, next + step) });
+            // Moving the start keeps the job as long as it was, until the day runs out.
+            onChange({ start: next, end: Math.min(last, next + end - start) });
           }}
         />
         <Time

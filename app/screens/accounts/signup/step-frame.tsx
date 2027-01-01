@@ -1,6 +1,6 @@
 // What every step after the welcome shares: the way back, the progress line, the words at the top,
 // and the button at the foot.
-import { type ComponentProps, createContext, type ReactNode, use, useEffect, useRef } from "react";
+import { type ComponentProps, createContext, type ReactNode, use, useEffect } from "react";
 import {
   AccessibilityInfo,
   Animated,
@@ -8,12 +8,8 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
-  ScrollView,
-  type ScrollViewInstance,
   StyleSheet,
-  TextInput,
   View,
-  type ViewInstance,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -21,6 +17,7 @@ import { useSpring } from "../../../theme/motion";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { Arrive } from "../../../ui/arrive";
+import { TypingScroll } from "../../../ui/typing-scroll";
 import { Icon } from "./icons";
 import { MainButton } from "./main-button";
 
@@ -128,7 +125,7 @@ export function StepFrame(props: Props) {
         </View>
       </View>
       {/* The key opens each step at its top, and moves it in. */}
-      <StepScroll key={at}>
+      <TypingScroll key={at} style={styles.body}>
         <Arrive from={from} style={{ gap }}>
           {props.picture}
           <View style={styles.words}>
@@ -141,48 +138,12 @@ export function StepFrame(props: Props) {
           </View>
           {props.children}
         </Arrive>
-      </StepScroll>
+      </TypingScroll>
       <View style={[styles.foot, { paddingBottom: bottom + 12 }]}>
         {notice && <NoticeLine notice={notice} />}
         {props.button && <MainButton {...props.button} />}
       </View>
     </KeyboardAvoidingView>
-  );
-}
-
-/** Scrolls, and keeps the box a person types in above the keyboard. */
-function StepScroll({ children }: { children: ReactNode }) {
-  const scroll = useRef<ScrollViewInstance>(null);
-  const content = useRef<ViewInstance>(null);
-  const scrolled = useRef(0);
-
-  /** The keyboard takes the bottom of the screen, so this runs each time it opens. */
-  function showTyping(height: number) {
-    const box = TextInput.State.currentlyFocusedInput();
-    if (!box || !content.current) return;
-    box.measureLayout(content.current, (_left, top, _width, boxHeight) => {
-      const needed = top + boxHeight + ROOM_UNDER_TYPING - height;
-      if (needed > scrolled.current) scroll.current?.scrollTo({ y: needed });
-    });
-  }
-
-  return (
-    <ScrollView
-      ref={scroll}
-      style={styles.screen}
-      keyboardShouldPersistTaps="handled"
-      scrollEventThrottle={16}
-      onScroll={({ nativeEvent }) => {
-        scrolled.current = nativeEvent.contentOffset.y;
-      }}
-      onLayout={({ nativeEvent }) => {
-        showTyping(nativeEvent.layout.height);
-      }}
-    >
-      <View ref={content} style={styles.body}>
-        {children}
-      </View>
-    </ScrollView>
   );
 }
 
@@ -203,9 +164,6 @@ function NoticeLine({ notice }: { notice: Notice }) {
     </Text>
   );
 }
-
-/** Enough to see what is under the box too. */
-const ROOM_UNDER_TYPING = 80;
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },

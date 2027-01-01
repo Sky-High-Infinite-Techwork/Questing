@@ -24,12 +24,6 @@ export function describeWaiting(
   return { title: name.charAt(0).toUpperCase() + name.slice(1), about: words.savedHere };
 }
 
-export const checkingWords = "We’re checking if this went through.";
-
-/** While it is on its way, or no answer came, changing it could post it twice. */
-export const isOnItsWay = ({ state }: Waiting): boolean =>
-  state.at === "sending" || state.at === "unsure";
-
 export function waitingStanding({ since, state }: Waiting, now: Date): Standing {
   switch (state.at) {
     case "waiting":
@@ -41,7 +35,7 @@ export function waitingStanding({ since, state }: Waiting, now: Date): Standing 
     case "sending":
       return { words: words.sending, color: "accentText" };
     case "unsure":
-      return { words: checkingWords, color: "help" };
+      return { words: words.checking, color: "help" };
     case "failed":
       return { words: words.sendFailed, color: "danger" };
     case "refused":
