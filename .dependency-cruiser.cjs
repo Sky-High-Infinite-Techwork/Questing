@@ -38,6 +38,13 @@ module.exports = {
       to: { path: "^app/screens/", pathNot: "^app/screens/$1/" },
     },
     {
+      name: "map-library-stays-in-its-folder",
+      comment: "Only the map's own folder uses the map library, so it can be changed in one place.",
+      severity: "error",
+      from: { pathNot: "^(app/screens/map/canvas/|node_modules/)" },
+      to: { path: "^node_modules/@maplibre/maplibre-react-native/" },
+    },
+    {
       name: "server-sections-stay-apart",
       comment:
         "A server section does not import another section. The shared tools are the exceptions: outside services, the way to answer actions, timed jobs, notifications and files.",
