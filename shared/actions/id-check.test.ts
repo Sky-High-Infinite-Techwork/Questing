@@ -23,7 +23,16 @@ const needsIdCheck = [
 ];
 
 /** An emergency must always get through, so these may never move to the list above. */
-const safety = ["checkIn", "reportAccident", "sendSilentPanic", "startTripShare"];
+const safety = [
+  "checkIn",
+  "endAlert",
+  "loadSafety",
+  "reportAccident",
+  "sendSilentPanic",
+  "sendTripPlace",
+  "startTripShare",
+  "stopTripShare",
+];
 
 const openToAnyone = [
   // Signing up, signing in and your own account.

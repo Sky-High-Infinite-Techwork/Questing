@@ -14,9 +14,13 @@ export const accountStanding = z.enum(["fine", "paused", "closed"]);
 export const worksWhenClosed = [
   // Safety never depends on who the person is.
   "checkIn",
+  "endAlert",
+  "loadSafety",
   "reportAccident",
   "sendSilentPanic",
+  "sendTripPlace",
   "startTripShare",
+  "stopTripShare",
   // Reading why, and the one appeal.
   "appealClosing",
   "loadMyStanding",
