@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AccessibilityInfo } from "react-native";
 
 import { ThemeProvider } from "../../../theme/theme";
+import { CHECK, outlines } from "../../../ui/testing";
 import { type Contact, ContactStep } from "./contact-step";
 
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
@@ -91,6 +92,18 @@ test("a half-filled contact can still be skipped", async () => {
   await tap("Skip for now");
   expect(onSkip).toHaveBeenCalledTimes(1);
   expect(onNext).not.toHaveBeenCalled();
+});
+
+test("only the picked relationship has a check, so it shows without color", async () => {
+  await open();
+  const all = ["Parent", "Partner", "Friend", "Sibling"];
+  for (const name of all) expect(outlines("radio", name)).toEqual([]);
+  for (const picked of all) {
+    await pick(picked);
+    for (const name of all) {
+      expect(outlines("radio", name)).toEqual(name === picked ? [CHECK] : []);
+    }
+  }
 });
 
 // The taps on the phones look at a box by its name here, so a name elsewhere on the screen never counts.

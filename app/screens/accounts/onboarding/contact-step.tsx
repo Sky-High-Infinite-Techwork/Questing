@@ -8,6 +8,7 @@ import Svg, { Circle, Path } from "react-native-svg";
 
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
+import { PickedMark } from "../../../ui/picked-mark";
 import { phoneDigits, showPhone } from "../signup/phone";
 import { NEW_STEPS, type Notice, StepFrame } from "../signup/step-frame";
 import { Field } from "../signup/text-field";
@@ -230,6 +231,7 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
               <Text weight="bold" color={isPicked ? "accentText" : "ink"}>
                 {relationship}
               </Text>
+              {isPicked && <PickedMark />}
             </Pressable>
           );
         })}
