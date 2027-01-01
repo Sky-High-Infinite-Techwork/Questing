@@ -81,8 +81,9 @@ if mode == "who":
         threading.Thread(target=lambda: [out.append((time.time(), l)) for l in j.stdout], daemon=True).start()
         def say(w): j.stdin.write(w + "\n"); j.stdin.flush()
         time.sleep(3)
-        say("stop in android.view.inputmethod.RemoteInputConnectionImpl.scheduleInvalidateInput")
-        say("stop in android.view.inputmethod.InputMethodManager.startInputInner")
+        say("stop in android.view.inputmethod.RemoteInputConnectionImpl.scheduleInvalidateInput()")
+        time.sleep(1)
+        say("stop in android.view.inputmethod.RemoteInputConnectionImpl.scheduleInvalidateInput(boolean)")
         time.sleep(2)
         def pump(seconds):
             end, seen = time.time() + seconds, len(out)
@@ -90,6 +91,7 @@ if mode == "who":
                 time.sleep(0.15)
                 if any("Breakpoint hit" in l for _, l in out[seen:]):
                     seen = len(out); say("where"); time.sleep(0.5); say("cont")
+        print("".join(l for _, l in out)[-1500:])
         sh("logcat", "-c")
         print(f"##### round {r}: open sign-up", flush=True); mark = len(out)
         tap(start); pump(20)
