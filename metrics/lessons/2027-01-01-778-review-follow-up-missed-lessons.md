@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a review follow-up went to review without individual lesson files | why: the prior findings came through a follow-up issue and were summarized in the pull request body | root cause: pre-flight did not trace the fix back to the findings that opened the job | role: builder | again: 2027-01-01-741-job-from-a-review-had-no-lessons

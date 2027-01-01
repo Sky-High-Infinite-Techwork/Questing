@@ -6,7 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
+from pathlib import Path
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,6 +30,21 @@ def lock(**licenses):
 # The lockfile the audit tests ask about: "good", and every package audit() can name.
 LOCK = lock(good="MIT", **{"secret-pkg-%s-%d" % (level, n): "MIT" for level in mh.LEVELS for n in range(3)})
 IN_LOCK = len(json.loads(LOCK)["packages"]) - 1
+
+
+@contextmanager
+def package_files(package=b"{}", lockfile=LOCK.encode("utf-8")):
+    """Run from a temporary repo, leaving out either file when its contents are None."""
+    home = os.getcwd()
+    with tempfile.TemporaryDirectory() as repo:
+        for name, contents in (("package.json", package), ("package-lock.json", lockfile)):
+            if contents is not None:
+                (Path(repo) / name).write_bytes(contents)
+        os.chdir(repo)
+        try:
+            yield
+        finally:
+            os.chdir(home)
 
 
 def audit(critical=0, high=0, moderate=0, low=0, info=0, packages=IN_LOCK, named=None, node=None, **summary):
@@ -358,7 +374,8 @@ class AuditTests(unittest.TestCase):
                 self.assertEqual(len(asked), len(answers), trouble)
 
     def test_npm_error_without_code_has_no_placeholder(self):
-        for error in ({}, {"code": None}, {"code": ""}):
+        for error in ({}, {"code": None}, {"code": ""}, {"code": "  "}, {"code": 7}, {"code": ["ENETDOWN"]},
+                      {"code": True}):
             with self.subTest(error=error):
                 self.assertEqual(read(json.dumps({"error": error})),
                                  (mh.NOT_RUN, "npm audit answered with an error."))
@@ -403,6 +420,9 @@ class AuditTests(unittest.TestCase):
         (state, _), asked = self.ask(control(), audit())
         self.assertEqual(state, mh.OK)
         self.assertEqual([a[2] for a in asked], [mh.KNOWN_BAD_LOCK, json.loads(LOCK)])
+        _, files, _, _ = asked[1]
+        self.assertEqual({os.path.basename(path): text for path, text in files.items() if path.endswith(".json")},
+                         {"package.json": "{}", "package-lock.json": LOCK})
         self.assertEqual(self.ask(control(), audit(high=1))[0][0], mh.RED)
         two = {"minimist": "critical", "other": "critical"}
         lying = json.loads(control())
@@ -473,6 +493,52 @@ class AuditTests(unittest.TestCase):
         mh.check_npm_can_look_up(packages)  # It holds to our own rules, so it is a fair test of the real lockfile.
 
 
+class FileInputTests(unittest.TestCase):
+    def test_run_audit_reports_each_unreadable_file_without_npm(self):
+        for argument, name in (("package", "package.json"), ("lockfile", "package-lock.json")):
+            for contents in (None, b"\xff"):
+                with self.subTest(file=name, contents=contents), package_files(**{argument: contents}):
+                    with mock.patch.object(mh, "ask_npm") as ask_npm:
+                        self.assertEqual(mh.run_audit(), (mh.NOT_RUN, f"{name} could not be read."))
+                    ask_npm.assert_not_called()
+
+    def test_both_checks_report_the_exact_layout_failure(self):
+        packages = json.loads(lock(good="MIT"))["packages"]
+        cases = (
+            ("not a list of packages", {"node_modules/good": []}),
+            ("not clear if it is a link", {"node_modules/@questing/app": {"resolved": "app", "link": False}}),
+            ("not a clear name", {"node_modules/good": {"name": "", "version": "1.0.0"}}),
+            ("unsupported workspace path", {"": {"workspaces": ["app/*"]}}),
+            ("not a local workspace", {"app": {"name": "@questing/app", "resolved": "elsewhere"}}),
+            ("no link for the workspace name", {"app": {"version": "0.0.0"}}),
+            ("duplicate workspace name", {"": {"workspaces": ["app", "lib"]}, "lib": {"name": "@questing/App"}}),
+            ("noncanonical package path", {"lib/../good": {}}),
+            ("ambiguous package path", {"APP": {"name": "@questing/app"}}),
+            ("not a matching workspace link", {"node_modules/@questing/app": {"resolved": "other", "link": True}}),
+        )
+        failures = [(json.dumps({"packages": {**packages, **changed}}),
+                     f"package-lock.json: {reason}.") for reason, changed in cases]
+        failures.append(("{}", "package-lock.json has an invalid or unsupported package layout."))
+        for lockfile, message in failures:
+            with self.subTest(message=message), package_files(lockfile=lockfile.encode("utf-8")):
+                with mock.patch.object(mh, "ask_npm") as ask_npm:
+                    self.assertEqual(mh.run_audit(), (mh.NOT_RUN, message))
+                ask_npm.assert_not_called()
+                self.assertEqual(mh.run_licenses(), (mh.NOT_RUN, message))
+
+    def test_only_audit_requires_a_whole_version(self):
+        lockfile = b'{"packages": {"": {}, "node_modules/good": {"version": "1", "license": "MIT"}}}'
+        with package_files(lockfile=lockfile):
+            with mock.patch.object(mh, "ask_npm") as ask_npm:
+                self.assertEqual(mh.run_audit(),
+                                 (mh.NOT_RUN, "package-lock.json: npm would skip a package without a whole version."))
+            ask_npm.assert_not_called()
+            self.assertEqual(mh.run_licenses(), (mh.OK, "1 packages checked. Every license is allowed."))
+
+    def test_layout_error_is_a_value_error(self):
+        self.assertTrue(issubclass(mh.LockLayoutError, ValueError))
+
+
 class LicenseTests(unittest.TestCase):
     def test_a_workspace_can_get_its_name_from_an_exact_folder_and_link(self):
         for folder in ("app", "lib/app"):
@@ -525,17 +591,8 @@ class LicenseTests(unittest.TestCase):
 
     def test_run_licenses_reports_an_unreadable_file(self):
         for content in (None, b"\xff"):
-            with self.subTest(content=content), tempfile.TemporaryDirectory() as folder:
-                path = os.path.join(folder, "package-lock.json")
-                if content is not None:
-                    with open(path, "wb") as file:
-                        file.write(content)
-                here = os.getcwd()
-                os.chdir(folder)
-                try:
-                    self.assertEqual(mh.run_licenses(), (mh.NOT_RUN, "package-lock.json could not be read."))
-                finally:
-                    os.chdir(here)
+            with self.subTest(content=content), package_files(lockfile=content):
+                self.assertEqual(mh.run_licenses(), (mh.NOT_RUN, "package-lock.json could not be read."))
 
     def test_allowed_and_dual_licenses(self):
         for text in ("MIT", "MPL-2.0", "(MIT OR GPL-2.0)", "GPL-2.0 OR MIT", "MIT and ISC"):
@@ -736,8 +793,9 @@ class FinishTests(unittest.TestCase):
         for state, code in ((mh.OK, 0), (mh.RED, 1), (mh.NOT_RUN, 1)):
             with tempfile.TemporaryDirectory() as folder:
                 path = os.path.join(folder, "out")
-                with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": path}), redirect_stdout(io.StringIO()):
+                with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": path}), redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(mh.finish((state, "line")), code)
+                self.assertEqual(out.getvalue(), f"{state}: line\n")
                 with open(path, encoding="utf-8") as file:
                     self.assertEqual(file.read(), "state=%s\n" % state)
 

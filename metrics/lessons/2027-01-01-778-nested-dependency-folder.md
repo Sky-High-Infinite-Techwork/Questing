@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a test missed a nested dependency folder in a workspace path | why: the fixture used the dependency folder only as the first segment | root cause: the path rule was not tested at every position it covers | role: builder

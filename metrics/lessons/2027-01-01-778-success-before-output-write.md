@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the job printed success before its workflow output failed | why: the log was written before the workflow state | root cause: the error path for an unwritable output was not part of the success test | role: builder
