@@ -15,6 +15,7 @@ import { ToastProvider } from "../../ui/toast";
 import type { Session } from "../phone-store";
 import { useSignIn } from "../use-sign-in";
 import { createJoin } from "./join";
+import { takeOver } from "./while-away";
 
 interface Props {
   people: PeopleStore;
@@ -49,8 +50,12 @@ function OneSignIn({ session, people, serverUrl, children }: Props & { session: 
   const joined = useSyncExternalStore(join.watch, join.look);
 
   useEffect(() => {
+    const giveBack = takeOver(join);
     void join.open();
-    return join.close; // By now the screens are gone.
+    return () => {
+      giveBack(); // By now the screens are gone.
+      join.close();
+    };
   }, [join]);
 
   switch (joined.at) {
