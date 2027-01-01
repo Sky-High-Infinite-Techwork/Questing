@@ -9,9 +9,9 @@ import Svg, { Circle, Path } from "react-native-svg";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { ChoicePill } from "../../../ui/choice-pill";
+import { Field } from "../../../ui/field";
 import { phoneDigits, showPhone } from "../signup/phone";
 import { NEW_STEPS, type Notice, StepFrame } from "../signup/step-frame";
-import { Field } from "../signup/text-field";
 
 export interface Contact {
   name: string;

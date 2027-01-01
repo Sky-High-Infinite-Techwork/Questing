@@ -6,7 +6,7 @@ import { type JobType, jobTypes as workTypes } from "@questing/shared/job-types"
 
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
-import { Icon } from "../signup/icons";
+import { Icon } from "../../../ui/icon";
 import { NEW_STEPS, type Notice, StepFrame } from "../signup/step-frame";
 import { CheckBox } from "./check-box";
 import { Picture, type PictureName } from "./pictures";

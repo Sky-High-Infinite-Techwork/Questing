@@ -15,6 +15,7 @@ import { ToastProvider } from "../../ui/toast";
 import type { Session } from "../phone-store";
 import { useSignIn } from "../use-sign-in";
 import { createJoin } from "./join";
+import { NeverSent } from "./never-sent";
 import { takeOver } from "./while-away";
 
 interface Props {
@@ -75,14 +76,19 @@ function OneSignIn({ session, people, serverUrl, children }: Props & { session: 
         />
       );
     case "open": {
-      const { store, reads, outbox, files, send } = joined.things;
+      const { store, reads, outbox, files, send, neverSent } = joined.things;
       return (
         <StoreContext value={store}>
           <ReadsContext value={reads}>
             <OutboxProvider outbox={outbox}>
               <FilesContext value={files}>
                 <SendContext value={send}>
-                  <ToastProvider>{children}</ToastProvider>
+                  <ToastProvider>
+                    {children}
+                    {neverSent > 0 && (
+                      <NeverSent count={neverSent} onRead={() => void join.toldNeverSent()} />
+                    )}
+                  </ToastProvider>
                 </SendContext>
               </FilesContext>
             </OutboxProvider>

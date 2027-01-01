@@ -5,12 +5,12 @@ import { ActivityIndicator, StyleSheet, View } from "react-native";
 
 import { askForLocation, askForNotifications } from "../permissions/ask-phone";
 import { Onboarding } from "../screens/accounts/onboarding/onboarding";
-import { MainButton, SecondButton } from "../screens/accounts/signup/main-button";
 import { SignUp } from "../screens/accounts/signup/sign-up";
 import { useSignIn } from "../session/use-sign-in";
 import { UpdateNeeded } from "../store/screens/cannot-go-on";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
+import { Button } from "../ui/button";
 
 const askPhone = { location: askForLocation, notifications: askForNotifications };
 
@@ -123,8 +123,8 @@ function Stuck({ why, onRetry, onLogIn }: StuckProps) {
           {about}
         </Text>
       </View>
-      <MainButton label="Try again" onPress={onRetry} />
-      {why === "store shut" && <SecondButton label="Log in again" onPress={onLogIn} />}
+      <Button label="Try again" onPress={onRetry} />
+      {why === "store shut" && <Button kind="second" label="Log in again" onPress={onLogIn} />}
     </View>
   );
 }
