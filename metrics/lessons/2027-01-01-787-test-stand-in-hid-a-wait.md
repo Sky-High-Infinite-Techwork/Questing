@@ -1,0 +1,1 @@
+- 2027-01-01 | what: nothing would notice if the phone run's app waited again for an answer that never comes | why: its tests put in a storage check that was already done, and the phone run always refused connections at once | root cause: "no signal" was only tried as a quick refusal, never as a connection that hangs | role: builder
