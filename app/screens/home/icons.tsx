@@ -14,18 +14,6 @@ const shapes = {
       <Path d="M15.4 5.8 20 3.9c1-.4 2 .3 2 1.4v12c0 .6-.4 1.2-1 1.4l-5.6 2.1z" fill={color} />
     </>
   ),
-  noSignal: ({ color }) => (
-    <>
-      <Line
-        d="M4.5 12.8a11 11 0 0 1 4-2.4M12.3 9.5a11 11 0 0 1 7.2 3.3M1.8 9a15 15 0 0 1 4-2.7M10 5a15 15 0 0 1 12.2 4M8.3 16.5a5.5 5.5 0 0 1 7.4 0"
-        color={color}
-        width={2.4}
-        opacity={0.5}
-      />
-      <Path d="M10.3 20a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0z" fill={color} />
-      <Line d="M3.5 3l17 17.5" color={color} width={2.6} />
-    </>
-  ),
   plus: ({ color }) => <Line d="M12 5v14M5 12h14" color={color} width={2.8} />,
   right: ({ color }) => <Line d="m9.5 6 6 6-6 6" color={color} width={2.6} />,
   shield: ({ color }) => (
@@ -41,17 +29,6 @@ const shapes = {
     <CutOut id="shieldCheck" d="M8.3 12l2.6 2.6 4.9-5" width={2.3}>
       <Path d={SHIELD} fill={color} />
     </CutOut>
-  ),
-  updating: ({ color }) => (
-    <>
-      <Line d="M20 11a8 8 0 0 0-14.3-4.5L4 8.3M4 3.7v4.6h4.6" color={color} width={2.6} />
-      <Line
-        d="M4 13a8 8 0 0 0 14.3 4.5L20 15.7M20 20.3v-4.6h-4.6"
-        color={color}
-        width={2.6}
-        opacity={0.6}
-      />
-    </>
   ),
   warning: ({ color }) => (
     <CutOut id="warning" d="M12 8.6v4.6M12 17h.01" width={2.6}>
@@ -78,10 +55,9 @@ interface LineProps {
   d: string;
   color: string;
   width: number;
-  opacity?: number;
 }
 
-function Line({ d, color, width, opacity = 1 }: LineProps) {
+function Line({ d, color, width }: LineProps) {
   return (
     <Path
       d={d}
@@ -90,7 +66,6 @@ function Line({ d, color, width, opacity = 1 }: LineProps) {
       strokeWidth={width}
       strokeLinecap="round"
       strokeLinejoin="round"
-      opacity={opacity}
     />
   );
 }

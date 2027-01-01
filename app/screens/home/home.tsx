@@ -1,7 +1,6 @@
 // Home, the screen a signed-in person lands on: who they are, and the one thing to do next.
 // Later sections add their own cards here. Until then Home leaves each one out.
-import { useEffect } from "react";
-import { AccessibilityInfo, Platform, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 
 import { SkyScreen } from "../../look/sky-screen";
 import { SkyText } from "../../look/sky-text";
@@ -9,7 +8,8 @@ import { useNow } from "../../look/use-view";
 import { Logo } from "../../theme/logo";
 import { Text } from "../../theme/text";
 import { useTheme } from "../../theme/theme";
-import { Icon, type IconName } from "./icons";
+import { StatusLine } from "../../ui/status-line";
+import { Icon } from "./icons";
 import { NextStep, NextStepLoading, NextStepProblem } from "./next-step";
 import { type Account, type LoadAccount, useAccount } from "./use-account";
 
@@ -32,6 +32,10 @@ export function Home({ account, load, onLoaded, onFindWork, onPostQuest, ...prop
   const { colors } = useTheme();
   const { last, isPulled, onPull } = useAccount({ load, onLoaded, isPaused: props.isPaused });
 
+  // Without a saved account the next-step card already explains a failed load.
+  const updateFailed = last === "failed" && account !== null;
+  const status = last === "no signal" ? "noSignal" : updateFailed ? "failed" : null;
+
   return (
     <SkyScreen
       // The live weather feed is not built yet, so the sky follows the season and the hour.
@@ -48,7 +52,7 @@ export function Home({ account, load, onLoaded, onFindWork, onPostQuest, ...prop
         <View style={styles.heading}>
           <Greeting account={account} isPaused={props.isPaused} />
           {account && <Badges isIdVerified={account.isIdVerified} onVerifyId={props.onVerifyId} />}
-          <StatusLine status={isPulled ? "updating" : last} hasAccount={account !== null} />
+          <StatusLine status={isPulled ? "updating" : status} isOnSky />
         </View>
       }
       endSpace={props.endSpace}
@@ -133,43 +137,6 @@ function Badges({ isIdVerified, onVerifyId }: BadgesProps) {
   );
 }
 
-const statusLines: Record<"updating" | "no signal" | "failed", { icon: IconName; words: string }> =
-  {
-    updating: { icon: "updating", words: "Updating." },
-    "no signal": {
-      icon: "noSignal",
-      words: "No signal. We’ll try again when you’re back online.",
-    },
-    failed: { icon: "warning", words: "Couldn’t update. Pull down to try again." },
-  };
-
-interface StatusProps {
-  status: keyof typeof statusLines | "loaded" | null;
-  hasAccount: boolean;
-}
-
-/** Says how the last update went, out loud too for a person using a screen reader. */
-function StatusLine({ status, hasAccount }: StatusProps) {
-  // With nothing to update yet, the card below already says that loading failed.
-  const isQuiet = status === null || status === "loaded" || (status === "failed" && !hasAccount);
-  const line = isQuiet ? null : statusLines[status];
-  const words = line?.words;
-  useEffect(() => {
-    // Android reads a live region by itself.
-    if (Platform.OS === "ios" && words) AccessibilityInfo.announceForAccessibility(words);
-  }, [words]);
-
-  if (!line) return null;
-  return (
-    <View accessible accessibilityLiveRegion="polite" style={styles.status}>
-      <Icon name={line.icon} color="#FFFFFF" size={16} />
-      <Text kind="small" weight="semibold" style={styles.statusWords}>
-        {line.words}
-      </Text>
-    </View>
-  );
-}
-
 function PostQuest({ onPress }: { onPress: () => void }) {
   const { colors } = useTheme();
   return (
@@ -211,18 +178,6 @@ const styles = StyleSheet.create({
   // Tall enough to tap, without pushing the lines around it apart.
   badgeButton: { paddingVertical: 12, marginVertical: -12 },
   underline: { textDecorationLine: "underline" },
-  status: {
-    alignSelf: "flex-start",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginTop: 4,
-    paddingVertical: 9,
-    paddingHorizontal: 13,
-    borderRadius: 14,
-    backgroundColor: "rgba(4, 12, 28, 0.5)",
-  },
-  statusWords: { flexShrink: 1, color: "#FFFFFF" },
   post: { flexDirection: "row", alignItems: "center", gap: 14, padding: 18, borderRadius: 26 },
   plus: {
     width: 46,
