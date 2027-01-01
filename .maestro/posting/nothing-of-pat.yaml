@@ -7,7 +7,7 @@ appId: ${APP_ID}
     file: ../open-tab.yaml
     env:
       TAB: "Quests"
-- tapOn: "Posted"
+- tapOn: "Posted.*"
 - extendedWaitUntil:
     visible: "You haven.t posted a quest yet.*"
     timeout: 20000

@@ -4,6 +4,9 @@ appId: ${APP_ID}
 - launchApp:
     stopApp: false
 - tapOn: "Step . of 3, .*"
+# The form can be at its top or scrolled down. From the place, which comes after the day, the day is up.
+- scrollUntilVisible:
+    element: "Your place · Afton"
 - scrollUntilVisible:
     element: "Tomorrow"
     direction: UP
