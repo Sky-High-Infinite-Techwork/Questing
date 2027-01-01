@@ -10,6 +10,8 @@ const files = {
   chained: `test("passes", () => { setTimeout(() => { setTimeout(() => {}, 30000); }, 100); });`,
   "chained-interval": `test("passes", () => { setTimeout(() => { setInterval(() => {}, 30000); }, 100); });`,
   late: `test("passes", () => { new Promise(setImmediate).then(() => new Promise(setImmediate)).then(() => new Promise(setImmediate)).then(() => { setTimeout(() => {}, 30000); }); });`,
+  // Hold the second turn past the initial 20 ms check. The third starts the leak.
+  "busy-late": `test("passes", () => { setImmediate(() => setImmediate(() => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30); setImmediate(() => setTimeout(() => {}, 30000)); })); });`,
   many: `test("passes", () => { for (let i = 0; i < 50; i++) setTimeout(() => {}, 30000); });`,
   "failed-too": `test("fails", () => { setTimeout(() => {}, 30000); throw new Error("real fault"); });`,
   "short-timer": `test("passes", () => { setTimeout(() => {}, 16); });`,
@@ -43,6 +45,7 @@ test("a test file that leaves a timer running fails, and says where it started",
       "chained",
       "chained-interval",
       "late",
+      "busy-late",
       "many",
       "failed-too",
     ]) {

@@ -1,6 +1,7 @@
 // The place each app test file runs in: jest-expo's own, plus one check at the end of the file.
 // A timer left running holds Jest's worker open, or goes off while another file is being tested.
 const { createHook } = require("node:async_hooks");
+const { setImmediate: nextTurn } = require("node:timers/promises");
 
 const Environment = require(require("jest-expo/jest-preset").testEnvironment);
 
@@ -49,12 +50,16 @@ module.exports = class extends Environment {
     // A timer that was let go with unref() holds nothing open.
     const left = () => [...this.timers.values()].filter(({ timer }) => timer.hasRef());
     // React Native's own test animations leave timers of 16 ms, so short ones get time to end.
-    // The first pause is for every file, because work that is still going can start a timer late.
-    let waited = 0;
-    do {
+    // A busy worker can spend that whole pause before a queued chain starts its timer.
+    // Give the three immediate turns in the late case time to run alongside the pause.
+    const firstPause = this.pause();
+    for (let turn = 0; turn < 3; turn++) await nextTurn();
+    await firstPause;
+    let waited = PAUSE_MS;
+    while (left().length && waited < LONGEST_WAIT_MS) {
       await this.pause();
       waited += PAUSE_MS;
-    } while (left().length && waited < LONGEST_WAIT_MS);
+    }
     if (!left().length) return;
     // Each place once: a loop can leave thousands of timers.
     const places = new Set(left().map(({ started }) => placeOf(started)));
