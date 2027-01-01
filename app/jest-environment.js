@@ -31,6 +31,8 @@ const placesOf = (entries) => [...new Set(entries.map(placeOf))].join("\n\n");
 module.exports = class extends Environment {
   timers = new Map();
   immediates = new Map();
+  // Every timer and immediate, our own too. Each starts a fresh callback.
+  starters = new Set();
   isOurs = false;
   // The immediate that ran last. What it starts is the next turn of its chain.
   running = null;
@@ -41,17 +43,27 @@ module.exports = class extends Environment {
   // Jest's own --detectOpenHandles watches the same way, but it doesn't see these timers.
   watch = createHook({
     init: (id, type, _trigger, handle) => {
+      if (type === "Immediate" || type === "Timeout") this.starters.add(id);
       if (this.isOurs) return;
       if (type === "Immediate") this.follow(id, handle);
       if (type === "Timeout") this.timers.set(id, { handle, started: new Error("started") });
     },
-    // A promise or a file read in between doesn't end a chain. A timer does, and is waited for itself.
+    // Limits are judged on what ran. One that is scheduled and then cancelled is not a turn.
+    // A promise in between doesn't end a chain. A timer does, and is waited for itself.
     before: (id) => {
-      if (this.immediates.has(id)) this.running = this.immediates.get(id);
-      else if (this.timers.has(id)) this.running = null;
+      if (!this.starters.has(id)) return;
+      this.running = this.immediates.get(id) ?? null;
+      if (this.running?.turn > MAX_CHAIN_TURNS) this.flag();
+    },
+    // After the callback, and after a promise it kept waiting, so a slow last one counts too.
+    after: () => {
+      if (!this.running || this.endedAt === null) return;
+      const since = Math.max(this.running.since, this.endedAt);
+      if (performance.now() - since >= LONGEST_CHAIN_MS) this.flag();
     },
     // Called after the callback ran, and also when it was cancelled.
     destroy: (id) => {
+      this.starters.delete(id);
       this.timers.delete(id);
       this.immediates.delete(id);
     },
@@ -73,16 +85,20 @@ module.exports = class extends Environment {
   }
 
   // Each immediate carries its own place in its chain. Counting our own waits instead would miss the
-  // turns that a quiet machine fits into a pause.
+  // turns that a quiet machine fits into a pause. It also carries where the chain began, because a
+  // shared helper that schedules every later turn says nothing about which test to fix.
   follow(id, handle) {
-    const now = performance.now();
-    const { turn, since } = this.running ?? { turn: 0, since: now };
-    const entry = { handle, started: new Error("started"), turn: turn + 1, since };
-    this.immediates.set(id, entry);
-    // While tests run, a long chain is their own business.
-    if (this.endedAt === null) return;
-    const isTooSlow = now - Math.max(since, this.endedAt) >= LONGEST_CHAIN_MS;
-    if (entry.turn > MAX_CHAIN_TURNS || isTooSlow) this.overrun ??= entry;
+    const { turn, since, started } = this.running ?? {
+      turn: 0,
+      since: performance.now(),
+      started: new Error("started"),
+    };
+    this.immediates.set(id, { handle, turn: turn + 1, since, started });
+  }
+
+  // While tests run, a long chain is their own business.
+  flag() {
+    if (this.endedAt !== null) this.overrun ??= this.running;
   }
 
   /** Lets waiting immediates run, and the ones they start, until they end or pass a limit. */
@@ -116,7 +132,7 @@ module.exports = class extends Environment {
       for (const { handle } of this.immediates.values()) clearImmediate(handle);
       state.unhandledErrors.push(
         new Error(
-          `This test file is still scheduling immediates. End the chain. Started here:\n${placeOf(this.overrun)}`,
+          `This test file is still scheduling immediates, or ran them for too long. End the chain. Started here:\n${placeOf(this.overrun)}`,
         ),
       );
     }

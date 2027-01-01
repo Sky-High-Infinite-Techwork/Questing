@@ -43,9 +43,33 @@ const files = {
   "at-limit": inTest(chain(10000)),
   "too-long": inTest(chain(10001)),
   "too-long-in-pause": inTest(inPause(chain(10001))),
-  // Few turns, past the limit on time.
-  "too-slow": inTest(chain(4, block(700))),
-  "too-slow-in-pause": inTest(inPause(chain(4, block(700)))),
+  // Few turns, and only the last callback goes past the limit on time. What a promise runs counts too.
+  "last-too-slow": inTest(chain(3, block(700))),
+  "last-too-slow-in-pause": inTest(inPause(chain(3, block(700)))),
+  "last-promise-too-slow": inTest(
+    `(async () => { for (let turn = 0; turn < 3; turn++) { await new Promise(setImmediate); ${block(700)}; } })();`,
+  ),
+  "slow-enough": inTest(chain(2, block(500))),
+  // The chain is short. The timer before it took the time, and is not part of it.
+  "after-slow-timer": inTest(
+    `setImmediate(() => {}); setTimeout(() => { ${block(1300)}; ${chain(2, block(500))} }, 5);`,
+  ),
+  // Line 2 schedules every turn but the first. Line 6 is the one to fix.
+  "shared-helper": `function again(work) {
+  setImmediate(work);
+}
+test("passes", () => {
+  const spin = () => again(spin);
+  setImmediate(spin);
+});`,
+  // One that never runs is not a turn.
+  "cancelled-at-limit": inTest(
+    chain(10000, "if (turn === 9999) clearImmediate(setImmediate(() => {}))"),
+  ),
+  // The chain ended long before this slow file read, so the read is not part of it.
+  "slow-read": inTest(
+    `setImmediate(() => {}); setTimeout(() => {}, 300); const end = Date.now() + 100; const read = () => require("fs").readFile(__filename, () => { if (Date.now() < end) read(); else { ${block(2100)}; } }); read();`,
+  ),
   // A promise in between doesn't start a new chain.
   "promise-chain": inTest(
     "(async () => { for (let turn = 0; turn < 10001; turn++) await new Promise(setImmediate); })();",
@@ -114,13 +138,16 @@ test("a test file that leaves a timer running fails, and says where it started",
     "endless",
     "too-long",
     "too-long-in-pause",
-    "too-slow",
-    "too-slow-in-pause",
+    "last-too-slow",
+    "last-too-slow-in-pause",
+    "last-promise-too-slow",
     "promise-chain",
   ]) {
     expect(messageOf(name)).toContain("still scheduling immediates");
     expect(messageOf(name)).toContain(`/${name}.test.js:1:`);
   }
+  expect(messageOf("shared-helper")).toContain("still scheduling immediates");
+  expect(messageOf("shared-helper")).toContain("/shared-helper.test.js:6:");
   for (const { name, message } of testResults) {
     for (const other of Object.keys(files)) {
       if (basename(name) !== `${other}.test.js`)
@@ -137,6 +164,10 @@ test("a test file that leaves a timer running fails, and says where it started",
     "pretend",
     "cancelled",
     "at-limit",
+    "cancelled-at-limit",
+    "slow-enough",
+    "after-slow-timer",
+    "slow-read",
     "timer-between",
     "earlier-tests",
     "slow-test",
