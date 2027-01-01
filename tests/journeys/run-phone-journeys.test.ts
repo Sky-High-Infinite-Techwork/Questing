@@ -236,6 +236,7 @@ const run = async (index, halfway, mode = "fail") => {
     if (after.includes("throwing journey error")) assert.match(after, /Code \[code\] didn't work|codes unreadable/, why);
     assert.doesNotMatch(after.split("::error::")[0], /couldn't close cleanly|Couldn't save the proof/, why);
   }
+  if (calls[index-1] === "writeFileSync answer.json") assert.doesNotMatch(printed, /The taps in .* failed/, why);
   assert.ok(printed.includes("Code [code] didn't work."), why);
   return calls;
 };
@@ -247,7 +248,8 @@ const reports = ["writeFileSync answer.json", "writeFileSync screen.json", "read
 if (process.argv[2] === "iphone") reports.push("async xcrun", "readFileSync first-start.txt");
 for (const name of reports) {
   assert.ok(taps.includes(name), name);
-  await run(taps.indexOf(name) + 1, true, "taps");
+  // A report is read when hiding codes, again when printing and again when saving proof.
+  for (const [i, call] of taps.entries()) if (call === name) await run(i + 1, true, "taps");
 }
 const passing = await run(0, false, "pass");
 for (const name of ["writeFileSync server.log", "writeFileSync relay.json", "writeFileSync phone.log", "cpSync proof", "rmSync maestro"]) {
@@ -255,6 +257,9 @@ for (const name of ["writeFileSync server.log", "writeFileSync relay.json", "wri
   await run(passing.indexOf(name) + 1, false, "pass");
 }
 // The last read precedes stopping the world. The read after spawning Maestro guards its stderr.
+const firstSave = passing.indexOf("writeFileSync server.log");
+const lost = await run(passing.lastIndexOf("readFileSync texts", firstSave) + 1, false, "pass");
+assert.equal(lost.filter(name => name === "maestro").length, 2, "restart after losing codes");
 await run(passing.lastIndexOf("readFileSync texts") + 1, false, "pass");
 await run(passing.indexOf("readFileSync texts", passing.indexOf("maestro")) + 1, false, "pass");
 const baseline = await run(0, false);
