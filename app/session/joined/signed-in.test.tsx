@@ -1,6 +1,6 @@
 // The whole app with two people on one phone. The phone's store, database and files are real enough to
 // keep things between them, and the server knows each sign-in by its own token.
-import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, userEvent } from "@testing-library/react-native";
 import { Directory, Paths } from "expo-file-system";
 import { use, useEffect } from "react";
 import { AccessibilityInfo, Text } from "react-native";
@@ -334,6 +334,62 @@ test("signing out with no signal wipes the phone, and ends only that sign-in lat
   expect([...ended]).toEqual([first, second]);
   await logIn(robin);
   expect(have().outbox.list()).toEqual([]);
+});
+
+describe("things that never sent, after more than 30 days signed out", () => {
+  /** They come back after `days`, with the app started again in between. */
+  async function comeBackAfter(days: number, ...questIds: string[]) {
+    await openApp();
+    const first = await logIn(robin);
+    heldToken = first;
+    for (const questId of questIds) await save(questId);
+    // The sign-in ends before the saves are answered, so they stay.
+    heldToken = null;
+    await endOnServer(first);
+    await screen.unmount();
+    jest.setSystemTime(Date.now() + days * 24 * 60 * 60_000);
+    await openApp();
+    await logIn(robin);
+  }
+  const title = /never sent, because you were signed out for more than 30 days\./;
+
+  test("they hear how many, until they close it, and not again", async () => {
+    await comeBackAfter(31, fence, lawn);
+    expect(screen.getByRole("header", { name: title })).toHaveTextContent(/^2 things never/);
+    expect(screen.getByText("They’re gone from this phone.")).toBeVisible();
+
+    // The app stops before they close it, so it is said again.
+    await screen.unmount();
+    await openApp();
+    await userEvent.press(screen.getByRole("button", { name: "Got it" }));
+    await settle();
+    expect(screen.queryByRole("header", { name: title })).toBeNull();
+
+    await screen.unmount();
+    await openApp();
+    expect(screen.getByText("Signed-in screens")).toBeVisible();
+    expect(screen.queryByRole("header", { name: title })).toBeNull();
+  });
+
+  test("one thing reads as one thing", async () => {
+    await comeBackAfter(31, fence);
+    expect(screen.getByRole("header", { name: title })).toHaveTextContent(/^1 thing never/);
+    expect(screen.getByText("It’s gone from this phone.")).toBeVisible();
+  });
+
+  test("when the phone can't save that they know, it closes and they go on", async () => {
+    await comeBackAfter(31, fence);
+    secureStore.isShut = true;
+    await tap("Got it");
+    expect(screen.queryByRole("header", { name: title })).toBeNull();
+    expect(screen.getByText("Signed-in screens")).toBeVisible();
+  });
+
+  test("within 30 days nothing is lost, and nothing is said", async () => {
+    await comeBackAfter(29, fence);
+    expect(screen.getByText("Signed-in screens")).toBeVisible();
+    expect(screen.queryByRole("header", { name: title })).toBeNull();
+  });
 });
 
 describe("signing out with things waiting", () => {

@@ -42,7 +42,7 @@ export function closeForWakeUp(): void {
 
 /** For `setUpWakeUps`. Null when nobody is signed in, or only a newer app can send. */
 export async function findOutbox(
-  people: Pick<PeopleStore, "open" | "lock" | "wipe">,
+  people: Pick<PeopleStore, "open" | "lock" | "wipe" | "toldThem">,
   serverUrl: string,
 ): Promise<Outbox | null> {
   if (!current) {
