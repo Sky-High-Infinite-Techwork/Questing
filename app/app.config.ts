@@ -207,8 +207,7 @@ export function appConfig(env: Env): ExpoConfig {
       updateUrl: readUpdateUrl(env.QUESTING_UPDATE_URL),
     },
   };
-  const typed = keepTyping(config);
-  return serverUrl?.startsWith("http:") ? allowPlainHttp(typed) : typed;
+  return serverUrl?.startsWith("http:") ? allowPlainHttp(config) : config;
 }
 
-export default appConfig(process.env);
+export default keepTyping(appConfig(process.env));

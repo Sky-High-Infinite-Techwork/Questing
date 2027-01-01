@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { putOurBoxFirst } from "../../app/app.config.ts";
+import config, { putOurBoxFirst } from "../../app/app.config.ts";
 
 const app = fileURLToPath(new URL("../../app/", import.meta.url));
 const reactNative = dirname(
@@ -80,6 +80,9 @@ test("on Android, React Native still takes the first box it finds, and ours goes
     putOurBoxFirst(before),
     /packages\.apply \{\n +add\(0, com\.skyhighinfinitetechwork\.questing\.keeptyping\.KeepTypingPackage\(\)\)\n/,
   );
+  // The step that puts it there is in every build.
+  const { mods } = config as { mods?: { android?: { mainApplication?: unknown } } };
+  assert.ok(mods?.android?.mainApplication);
   // A build must not go on without our box, or letters get lost again and nothing says so.
   assert.throws(() => putOurBoxFirst("PackageList(this).packages"), /no longer has one/);
   assert.throws(() => putOurBoxFirst(before + before), /no longer has one/);
