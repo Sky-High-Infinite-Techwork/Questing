@@ -1,0 +1,1 @@
+- 2027-01-01 | what: nothing failed when the phone's missing log or missing report ended the run | why: the two guards were older code, and only their comment was touched | root cause: the test list came from the job's items, not from each way a step beside them can fail | role: builder

@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a search that broke was told as nothing was found, and lines found in a half-read log were thrown away | why: every result but found was treated the same | root cause: only the reading was checked for errors, not the search after it | role: builder

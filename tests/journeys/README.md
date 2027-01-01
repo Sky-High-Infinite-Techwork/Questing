@@ -121,7 +121,7 @@ export async function seed(db: Database): Promise<void> {
 
 ## When a phone check is red
 
-1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "wasn't listed as available" can point to GitHub's machine, but that is a guess until step 3 proves it.
+1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "wasn't listed as ready" can point to GitHub's machine, but that is a guess until step 3 proves it.
 2. The pictures, Maestro's answer to each file of taps (`answer.json`), and the server, relay and phone logs are at the bottom of the run's page for 14 days.
    A journey's files get there only once its sign-in codes are hidden in them. So when the run itself breaks in the middle of a journey, that journey has none.
    If the iPhone never got to its first tap, look in the log for "the phone during Maestro's first start". The run watches that start and writes down what the phone's home screen was doing while Maestro waited for it (issue 373, cause not proven yet). Copy that part to the issue.
