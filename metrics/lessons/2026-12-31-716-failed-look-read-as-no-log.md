@@ -1,0 +1,1 @@
+- 2026-12-31 | what: if looking for the speed history failed, the tool took it for no history, and the save then replaced every finished row | why: `os.path.exists` answers no when the look itself fails, and the test that fails every file step didn't count that look | root cause: a failed check was read as "nothing there" | role: builder

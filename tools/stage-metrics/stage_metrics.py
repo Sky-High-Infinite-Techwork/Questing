@@ -375,11 +375,18 @@ def merge_order(row):
 
 
 def load_rows(log_path):
-    """Every readable row, oldest merge first. A line that isn't a whole row is skipped and reported, never fatal."""
-    if not log_path or not os.path.exists(log_path):
+    """Every readable row, oldest merge first. A line that isn't a whole row is skipped and reported, never fatal.
+
+    Only a log that isn't there counts as empty. One that can't be read raises, or the next save would replace it.
+    """
+    if not log_path:
+        return []
+    try:
+        fh = open(log_path, encoding="utf-8", errors="replace")
+    except FileNotFoundError:
         return []
     rows, unreadable = [], 0
-    with open(log_path, encoding="utf-8", errors="replace") as fh:
+    with fh:
         for line in fh:
             if not line.strip():
                 continue
@@ -401,12 +408,12 @@ def append_row_idempotent(log_path, row):
     """Add the row unless its PR is already there.
 
     The whole log is written to a second file that then takes its place, so a write that stops partway leaves the
-    old log as it was. It also drops unreadable lines, which the workflow would take for a PR already measured.
+    old log as it was. It also drops unreadable lines, which the workflow would take for a PR already measured,
+    even when this PR is in the log already.
     """
     rows = load_rows(log_path)
-    if any(r.get("pr") == row.get("pr") for r in rows):
-        return rows
-    rows.append(row)
+    if not any(r.get("pr") == row.get("pr") for r in rows):
+        rows.append(row)
     rows.sort(key=merge_order)
     os.makedirs(os.path.dirname(log_path) or ".", exist_ok=True)
     partial = log_path + ".partial"

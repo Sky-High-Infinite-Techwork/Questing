@@ -243,6 +243,9 @@ class Tests(unittest.TestCase):
                         got, said = self.quietly(sm.load_rows, log)
                         self.assertEqual(got, rows)
                         self.assertIn("Skipped %d unreadable" % copies, said)
+                        # Measuring a PR that is already there clears the bad line too.
+                        self.quietly(sm.append_row_idempotent, log, rows[0])
+                        self.assertEqual(self.quietly(sm.load_rows, log), (rows, ""))
                         self.check_log_after(log, rows, dict(self.rows(9)[-1]))
 
     def test_a_merge_time_of_the_wrong_type_does_not_break_the_order(self):
@@ -256,7 +259,7 @@ class Tests(unittest.TestCase):
 
     def test_every_step_of_a_save_can_fail_or_stop_halfway(self):
         """Fail each file step in turn, before it does anything and after half or all of its work."""
-        real_open, real_replace, real_dirs = builtins.open, os.replace, os.makedirs
+        real_open, real_replace, real_dirs, real_stat = builtins.open, os.replace, os.makedirs, os.stat
         rows, new = self.rows(2), dict(self.rows(9)[-1])
 
         def save(log, fail_at=None, done=0.0):
@@ -287,6 +290,7 @@ class Tests(unittest.TestCase):
                 return step("open", lambda part: File(real_open(path, *args, **kw)) if part == 1.0 else None)
 
             with mock.patch.object(builtins, "open", fake_open), \
+                    mock.patch.object(os, "stat", lambda *a, **k: step("stat", lambda part: real_stat(*a, **k))), \
                     mock.patch.object(os, "makedirs", lambda *a, **k: step("makedirs", lambda part: part and real_dirs(*a, **k))), \
                     mock.patch.object(os, "replace", lambda a, b: step("replace", lambda part: part == 1.0 and real_replace(a, b))):
                 try:
@@ -308,11 +312,16 @@ class Tests(unittest.TestCase):
             for done in (0.0, 0.1, 0.5, 0.9, 1.0):
                 with self.subTest(step=name, fail_at=fail_at, done=done), tempfile.TemporaryDirectory() as td:
                     log = fresh(td)
+                    with real_open(log, "rb") as fh:
+                        before = fh.read()
                     save(log, fail_at, done)
                     # No half-written row may reach the log at all.
                     got, said = self.quietly(sm.load_rows, log)
                     self.assertEqual(said, "")
                     self.assertIn(got, (rows, rows + [new]))
+                    if got == rows:
+                        with real_open(log, "rb") as fh:
+                            self.assertEqual(fh.read(), before)
                     self.check_log_after(log, rows, new)
 
 
