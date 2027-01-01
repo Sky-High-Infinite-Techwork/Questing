@@ -107,3 +107,6 @@ export const themeColors: Record<ShownMode, Colors> = {
     cardGradient: "linear-gradient(180deg, #182B4B, #12213B 80%)",
   },
 };
+
+/** The ground on the map before its picture arrives. The same as the land in server/maps/style/colors.ts. */
+export const mapLand: Record<ShownMode, string> = { light: "#EAF0F7", dark: "#0B1626" };
