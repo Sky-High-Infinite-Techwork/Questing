@@ -27,7 +27,12 @@ const maestro = createMaestro(device);
 function busiest(): string {
   let list: string;
   try {
-    list = execFileSync("ps", ["-A", "-o", "pcpu=,comm="], { encoding: "utf8" });
+    list = execFileSync("ps", ["-A", "-o", "pcpu=,comm="], {
+      encoding: "utf8",
+      stdio: "pipe",
+      timeout: 5_000,
+      killSignal: "SIGKILL",
+    });
   } catch {
     // Only a help for reading the log. It must never stop a run or take the place of a journey's error.
     return "What this machine is busy with couldn't be read.";
@@ -47,19 +52,41 @@ const files = globSync("*/*.phone.ts", { cwd: import.meta.dirname }).sort();
 if (files.length === 0) throw new Error("No phone journeys were found, so nothing was proven.");
 console.info(`Phone journeys on ${kind}:\n${files.map((file) => `- ${file}`).join("\n")}`);
 
+async function closeMaestro() {
+  try {
+    await maestro.close();
+  } catch {
+    process.exitCode = 1;
+    console.error("Maestro couldn't close cleanly.");
+  }
+}
+
+function readCodes(): readonly string[] | undefined {
+  try {
+    return maestro.codes();
+  } catch {
+    process.exitCode = 1;
+    return undefined;
+  }
+}
+
 const runJourney = async (file: string): Promise<void> => {
-  console.info(`\n=== ${file}\n${busiest()}`);
+  console.info(`\n=== ${file}`);
   // Each journey gets its own world and a clean app, so their order never matters.
   const { folder, save } = hiddenProof(join(proof, file.replaceAll("/", "-")));
   const world = await startWorld();
   const relay = createRelay(world.serverUrl);
+  const hide = (words: string) => hideCodes(words, maestro.codes());
   try {
     const tools = phoneTools({ maestro, phone, world, relay, proof: folder });
+    if (maestro.canPublish) console.info(hide(busiest()));
     if (file === files[0] && phone.firstTaps !== undefined) {
       await tools.taps(phone.firstTaps);
-      console.info(busiest());
+      console.info(hide(busiest()));
       const seconds = await waitForCalm();
-      console.info(`Waited ${String(seconds)} s for this machine to calm down.\n${busiest()}`);
+      console.info(
+        `Waited ${String(seconds)} s for this machine to calm down.\n${hide(busiest())}`,
+      );
     }
     // Before the phone gets busy with a new app, so the app never waits for a server that is still starting.
     const firstWork = await doFirstWork(world.serverUrl);
@@ -75,43 +102,79 @@ const runJourney = async (file: string): Promise<void> => {
   } catch (error) {
     // The other journeys still run, so one red run shows everything that is broken.
     process.exitCode = 1;
-    console.error(busiest());
-    const hide = (words: string) => hideCodes(words, maestro.codes());
-    console.error(hide(failedLine(phone, kind, file, error)));
-    console.error(hide(inspect(error)));
-    try {
-      // Printed too, because the job's log is the only proof a cloud session can read.
-      console.error(hide(phone.whyAppStopped()));
-    } catch {
-      console.error("The phone gave no report about the app.");
+    const codes = readCodes();
+    if (codes !== undefined && maestro.canPublish) {
+      console.error(hideCodes(busiest(), codes));
+      console.error(hideCodes(failedLine(phone, kind, file, error), codes));
+      console.error(hideCodes(inspect(error), codes));
+      try {
+        console.error(hideCodes(phone.whyAppStopped(), codes));
+      } catch {
+        console.error("The phone gave no report about the app.");
+      }
+      console.error(hideCodes(`What the server printed:\n${world.serverLog()}`, codes));
+    } else {
+      // Even a parse error may quote a text. Keep the journey and the kind of failure, never its words.
+      const type =
+        error instanceof SyntaxError
+          ? "SyntaxError"
+          : error instanceof TypeError
+            ? "TypeError"
+            : "Error";
+      console.error(
+        `::error::${file} failed on ${kind}. ${type}: codes unreadable, details withheld.`,
+      );
     }
-    // The server logs no names, numbers or messages. This says why the app got "Something went wrong".
-    console.error(hide(`What the server printed:\n${world.serverLog()}`));
-    // The next journey gets a new Maestro, so nothing left over from this one can fail it too.
-    await maestro.close();
+    await closeMaestro();
   } finally {
-    // Stopping the world takes its texts away.
-    const codes = maestro.codes();
-    writeFileSync(join(folder, "server.log"), world.serverLog());
-    writeFileSync(
-      join(folder, "relay.json"),
-      JSON.stringify({ seen: relay.seen, buildAnswers: relay.buildAnswers }, null, 2),
-    );
-    await relay.close();
-    world.stop();
-    try {
-      writeFileSync(join(folder, "phone.log"), phone.log());
-    } catch {
-      // This can't say why. The rest of the proof is still saved.
-      console.error("The phone gave no log.");
+    // The world takes its texts away on stop. Without them, even late Maestro output is unsafe.
+    const codes = readCodes();
+    if (codes === undefined) {
+      maestro.withholdOutput();
+      console.error(
+        "Sign-in codes couldn't be read. Proof withheld. Later tool output and proof withheld too.",
+      );
+      await closeMaestro();
     }
-    save(codes);
+    try {
+      await relay.close();
+    } finally {
+      world.stop();
+    }
+    if (codes !== undefined && maestro.canPublish) {
+      try {
+        writeFileSync(join(folder, "server.log"), world.serverLog());
+        writeFileSync(
+          join(folder, "relay.json"),
+          JSON.stringify({ seen: relay.seen, buildAnswers: relay.buildAnswers }, null, 2),
+        );
+        let log;
+        try {
+          log = phone.log();
+        } catch {
+          console.error("The phone gave no log.");
+        }
+        if (log !== undefined) writeFileSync(join(folder, "phone.log"), log);
+        save(codes);
+      } catch {
+        process.exitCode = 1;
+        console.error(`Couldn't save the proof for ${file}.`);
+      }
+    }
   }
 };
 
 try {
   for (const file of files) await runJourney(file);
+} catch (error) {
+  // A world that won't stop isn't safe to reuse.
+  process.exitCode = 1;
+  try {
+    if (maestro.canPublish) console.error(hideCodes(inspect(error), maestro.codes()));
+    else console.error("The run stopped. Sign-in codes unreadable, details withheld.");
+  } catch {
+    console.error("The run stopped. Sign-in codes unreadable, details withheld.");
+  }
 } finally {
-  // This run can't end while Maestro is open. One that breaks must not leave it open on the phone either.
-  await maestro.close();
+  await closeMaestro();
 }

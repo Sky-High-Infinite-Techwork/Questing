@@ -1,0 +1,1 @@
+- 2026-12-30 | what: npm audit said 0 problems for a package with a broken version, and the health check called it ok | why: npm leaves such a package out of its question but still counts it | root cause: we trusted the tool's count as proof that it looked; now we check that every package can be looked up before we ask | role: builder
