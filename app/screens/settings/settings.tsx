@@ -13,6 +13,7 @@ import { Empty, LoadProblem } from "../../ui/states";
 import { Contact, type ContactFixture } from "./account/contact";
 import { Help, SupportLink } from "./help/help";
 import { Permissions } from "./permissions/permissions";
+import { OfflineSignOut, type SignOutFixture } from "./sign-out/sign-out";
 import { SignedInPhones, type PhoneList } from "./signed-in-phones";
 
 const legal = ["Terms of Service", "Privacy Policy", "Community guidelines"] as const;
@@ -39,6 +40,7 @@ interface Props {
   retrySettings?: () => void;
   offline?: boolean;
   account?: string;
+  signOut?: SignOutFixture;
   phoneList?: PhoneList;
   email?: ContactFixture;
   phone?: ContactFixture & { account: string; standing: z.infer<typeof accountStanding> };
@@ -56,6 +58,7 @@ export function Settings({
   retrySettings,
   offline,
   account,
+  signOut,
   phoneList,
   email,
   phone,
@@ -129,6 +132,10 @@ export function Settings({
             {links("Help and support", ...legal, "About Questing")}
             {page === "Settings" && links("Signed-in phones")}
             {report}
+            {page === "Settings" &&
+              offline === true &&
+              account?.trim() &&
+              signOut?.account === account && <OfflineSignOut {...signOut} />}
             {details}
           </>
         );
