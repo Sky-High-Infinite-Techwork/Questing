@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the test missed a raw read error when printing a report | why: it broke only the first read | root cause: reading to hide codes and reading to print looked like the same step | role: builder
