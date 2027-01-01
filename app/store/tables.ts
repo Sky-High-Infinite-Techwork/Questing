@@ -38,4 +38,6 @@ export const steps: readonly string[] = [
     checked_at INTEGER NOT NULL
   )`,
   "ALTER TABLE outbox ADD COLUMN sent_files_again INTEGER NOT NULL DEFAULT 0",
+  // Why the check on words and photos stopped it. Null when it didn't.
+  "ALTER TABLE outbox ADD COLUMN stopped TEXT",
 ];

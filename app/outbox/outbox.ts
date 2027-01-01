@@ -35,6 +35,13 @@ const didNothing: ReadonlySet<string> = new Set<CommonFailure>([
   "too_many_tries",
 ]);
 
+/** With these, others may go past it. */
+const refusedByCheck: ReadonlySet<string> = new Set([
+  "words_not_allowed",
+  "photo_not_allowed",
+  "name_not_allowed",
+]);
+
 interface OutboxSetup {
   readonly store: Pick<Store, "accountId" | "folder" | "read" | "write">;
   /** The sign-in of the person the store belongs to. Everything is sent with it, whoever comes next. */
@@ -53,8 +60,11 @@ type SaveResult =
   /** "full" means the phone has no space left. */
   { ok: true; id: number } | { ok: false; why: "full" | "failed" };
 
-/** Nothing changed unless it says "saved". "too late" means it is on its way, or already went. */
-type ChangeResult = "saved" | "full" | "failed" | "too late";
+/**
+ * Nothing changed unless it says "saved". "too late" means it is on its way, or already went. "no
+ * signal" is only for an unchecked one, because the server has to let go of it first.
+ */
+type ChangeResult = "saved" | "full" | "failed" | "too late" | "no signal";
 
 type RemoveResult =
   /** It never ran, and it never will. */
@@ -78,7 +88,9 @@ export interface Outbox {
   readonly subscribe: (onChange: () => void) => () => void;
   /** The last try got no answer, and the next one hasn't had one yet. */
   readonly hasNoSignal: () => boolean;
-  /** Only for one that never left the phone or was refused. It keeps its place. */
+  /**
+   * Only for one that never left the phone, was refused, or couldn't be checked. It keeps its place.
+   */
   readonly change: <Name extends QueuedAction>(
     id: number,
     action: Name,
@@ -88,6 +100,8 @@ export interface Outbox {
   readonly remove: (id: number) => Promise<RemoveResult>;
   /** "Try again" and "Send it". */
   readonly retry: (id: number) => Promise<ChangeResult>;
+  /** The person said yes to the check on words and photos, so all that waited for that goes. */
+  readonly saidYes: () => Promise<void>;
   /** Something changed for the better, such as the app coming to the front or the network returning. */
   readonly tryNow: () => void;
   /** Nothing is sent or saved after this. An answer still on its way is dropped, and asked for again. */
@@ -120,6 +134,8 @@ export async function openOutbox({
   const pausedThings = new Map<number, Pause>();
   let noSignal: Pause | null = null;
   let slowDownUntil = 0;
+  /** How often the person said yes to the check while this was open. */
+  let yeses = 0;
   let isStopped = false;
   /** Asked again after every wait, because it can change during one. */
   const isOver = () => isStopped;
@@ -166,7 +182,9 @@ export async function openOutbox({
       if (from <= now && busy.size < MOST_AT_ONCE) void whileBusy(thing.id, () => handle(thing));
     }
     // One that reaches its limit starts asking, and nothing else would show that.
-    const limits = things.filter(({ stage }) => stage === "new").map(({ askAt }) => askAt);
+    const limits = things
+      .filter(({ stage }) => stage === "new" || stage === "unchecked")
+      .map(({ askAt }) => askAt);
     const later = [...waiting.map(({ from }) => from), ...limits].filter((time) => time > now);
     if (later.length === 0) return;
     timer = setTimeout(
@@ -203,7 +221,7 @@ export async function openOutbox({
     if (!(await hasSignal()) || isOver()) return;
     const thing = await withFilesSent(before);
     if (!thing || isOver()) return;
-    if (thing.stage === "sent" && isPastLimit(thing, Date.now())) {
+    if (thing.stage !== "new" && isPastLimit(thing, Date.now())) {
       const wasRefused = await stopLateOne(thing);
       if (!wasRefused) return;
     }
@@ -212,6 +230,7 @@ export async function openOutbox({
     onTheirWay.add(thing.id);
     show();
     const { requestId, happenedAt } = thing;
+    const yesesBefore = yeses;
     // The types checked the input when it was saved. It goes out exactly as it was.
     const input = thing.input as ActionInput<ContractOf<QueuedAction>>;
     const answer = await send(thing.action, input, { requestId, happenedAt });
@@ -234,11 +253,19 @@ export async function openOutbox({
         return;
       case "no_signal":
         return;
+      case "not_checked_yet":
+        pause(thing);
+        await saved.markUnchecked(store, thing, "not_checked");
+        return;
+      case "check_not_agreed":
+        // A yes that came while this was on its way still counts.
+        await saved.markUnchecked(store, thing, yeses > yesesBefore ? "not_checked" : "no_yes");
+        return;
       case "file_missing":
         if (await saved.sendFilesAgain(store, thing)) return;
         break;
     }
-    await saved.markRefused(store, thing, answer.message);
+    await saved.markRefused(store, thing, answer.message, refusedByCheck.has(answer.code));
   }
 
   /**
@@ -390,11 +417,40 @@ export async function openOutbox({
     await deleteUnneeded(store, thing.input).catch(() => null); // A later start tidies them.
   }
 
+  async function change(id: number, action: QueuedAction, input: unknown): Promise<ChangeResult> {
+    const find = () => things.find((one) => one.id === id && one.action === action);
+    // One that waits for the check may be on its way again.
+    while (find()?.stopped && busy.has(id)) await busy.get(id)?.catch(() => null);
+    const thing = find();
+    if (thing?.stage !== "unchecked") {
+      return edit(thing, (one) => saved.changeInput(store, one, input));
+    }
+    // Busy until the new words are saved, so the old ones can't go in between.
+    return whileBusy(id, async () => {
+      const answer = await letGoOf(thing).catch(() => "failed" as const);
+      if (answer !== "let go") return answer;
+      pausedThings.delete(id);
+      return edit(thing, (one) => saved.changeUnchecked(store, one, input));
+    });
+  }
+
   async function retry(id: number): Promise<ChangeResult> {
     const thing = things.find((one) => one.id === id);
-    if (thing?.stage !== "sent") return edit(thing, (one) => saved.startAgain(store, one));
+    if (thing?.stopped === "no_yes" && thing.stage === "unchecked") {
+      return edit(thing, (one) => saved.checkAgain(store, one));
+    }
+    if (thing?.stage !== "sent" && thing?.stage !== "unchecked") {
+      return edit(thing, (one) => saved.startAgain(store, one));
+    }
     tryNow(); // It may have gone through, so it keeps its request id.
     return "saved";
+  }
+
+  async function saidYes(): Promise<void> {
+    yeses += 1;
+    await saved.checkAllAgain(store).catch(() => null); // Each can still be tried by itself.
+    await reload();
+    tryNow();
   }
 
   async function remove(id: number): Promise<RemoveResult> {
@@ -403,7 +459,8 @@ export async function openOutbox({
     const thing = things.find((one) => one.id === id);
     if (!thing || thing.stage === "done") return "too late";
     try {
-      if (thing.stage === "sent") return await whileBusy(id, () => removeSent(thing));
+      if (thing.stage === "sent" || thing.stage === "unchecked")
+        return await whileBusy(id, () => removeSent(thing));
       const isGone = await saved.deleteUnsent(store, thing);
       if (isGone) await letFilesGo(thing);
       await reload();
@@ -414,14 +471,19 @@ export async function openOutbox({
     }
   }
 
-  async function removeSent(thing: Thing): Promise<RemoveResult> {
+  /** "let go" means the server never ran it, and never will. */
+  async function letGoOf(thing: Thing): Promise<"let go" | "too late" | "no signal" | "failed"> {
     if (!(await hasSignal())) return "no signal";
     const outcome = await takeBack(thing);
     if (outcome === null) return noSignal ? "no signal" : "failed";
-    if (outcome === "already_done") {
-      await saved.markDone(store, thing);
-      return "too late";
-    }
+    if (outcome !== "already_done") return "let go";
+    await saved.markDone(store, thing);
+    return "too late";
+  }
+
+  async function removeSent(thing: Thing): Promise<RemoveResult> {
+    const answer = await letGoOf(thing);
+    if (answer !== "let go") return answer;
     await saved.deleteAnswered(store, thing);
     await letFilesGo(thing);
     return "removed";
@@ -442,13 +504,10 @@ export async function openOutbox({
       listeners.add(onChange);
       return () => listeners.delete(onChange);
     },
-    change: (id, action, input) =>
-      edit(
-        things.find((thing) => thing.id === id && thing.action === action),
-        (thing) => saved.changeInput(store, thing, input),
-      ),
+    change,
     remove,
     retry,
+    saidYes,
     tryNow,
     close: stop,
   };
@@ -456,5 +515,7 @@ export async function openOutbox({
 
 function canGo(thing: Thing, now: number): boolean {
   if (thing.stage === "new") return !isPastLimit(thing, now);
+  // Past its limit it goes only to be taken back.
+  if (thing.stage === "unchecked") return thing.stopped !== "no_yes" || isPastLimit(thing, now);
   return thing.stage !== "refused";
 }

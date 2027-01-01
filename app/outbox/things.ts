@@ -43,10 +43,17 @@ const rowSchema = z
     /**
      * new: it never left the phone.
      * sent: it may have reached the server, and no final answer came.
+     * unchecked: the server answered that it couldn't check it, and did nothing. An earlier try that
+     * got no answer may still go through.
      * refused: the server said no, and `reason` says why.
      * done: it went through, and the screens haven't loaded the news yet.
      */
-    stage: z.enum(["new", "sent", "refused", "done"]),
+    stage: z.enum(["new", "sent", "unchecked", "refused", "done"]),
+    /**
+     * Why the check on words and photos stopped it: it can't answer now, the person hasn't said yes
+     * to it, or it said no. It stays while the same thing is tried again.
+     */
+    stopped: z.enum(["not_checked", "no_yes", "refused"]).nullable(),
     reason: z.string(),
     errors: z.number(),
     sent_files_again: z.number(),
@@ -62,6 +69,7 @@ const rowSchema = z
     refreshes: row.refreshes,
     askAt: row.ask_at,
     stage: row.stage,
+    stopped: row.stopped,
     reason: row.reason,
     /** How many times in a row the server slipped. */
     errors: row.errors,
@@ -132,8 +140,10 @@ export async function countUnsent(database: Pick<Store, "read">): Promise<number
 const from = {
   /** The phone knows the server never did it. */
   notDone: "stage IN ('new', 'refused')",
-  notAnswered: "stage IN ('new', 'sent')",
+  notAnswered: "stage IN ('new', 'sent', 'unchecked')",
   sent: "stage = 'sent'",
+  unchecked: "stage = 'unchecked'",
+  tried: "stage IN ('sent', 'unchecked')",
   any: "true",
 };
 
@@ -143,7 +153,7 @@ function change(
   { id, requestId }: Pick<Thing, "id" | "requestId">,
   stages: keyof typeof from,
   statement: string,
-  ...values: (string | number)[]
+  ...values: (string | number | null)[]
 ): Promise<boolean> {
   return database.write(async ({ read, run }) => {
     const isHere = `id = ? AND request_id = ? AND ${from[stages]}`;
@@ -190,7 +200,7 @@ export function sendFilesAgain(database: Database, thing: Thing): Promise<boolea
       await run("UPDATE files SET file_id = NULL WHERE id = ?", String(id));
     }
     await run(
-      `UPDATE outbox SET stage = 'new', errors = 0, sent_files_again = 1, request_id = ?, input = ?
+      `UPDATE outbox SET stage = 'new', stopped = NULL, errors = 0, sent_files_again = 1, request_id = ?, input = ?
       WHERE id = ? AND request_id = ? AND ${from.sent}`,
       randomUUID(),
       input,
@@ -201,42 +211,76 @@ export function sendFilesAgain(database: Database, thing: Thing): Promise<boolea
   });
 }
 
-export const markRefused = (database: Database, thing: Thing, reason: string) =>
-  change(
-    database,
-    thing,
-    "notAnswered",
-    "UPDATE outbox SET stage = 'refused', errors = 0, reason = ?",
-    reason,
-  );
-
-export const markDone = (database: Database, thing: Thing) =>
-  change(database, thing, "sent", "UPDATE outbox SET stage = 'done'");
-
-/** The server will never run the old request id, so the thing is new again. It still asks first. */
-export const markTakenBack = (database: Database, thing: Thing) =>
+/** The server couldn't check it, so it did nothing. Its request id stays. */
+export const markUnchecked = (
+  database: Database,
+  thing: Thing,
+  stopped: "not_checked" | "no_yes",
+) =>
   change(
     database,
     thing,
     "sent",
+    "UPDATE outbox SET stage = 'unchecked', errors = 0, stopped = ?",
+    stopped,
+  );
+
+/** The person wants this one tried again, such as after saying yes to the check. */
+export const checkAgain = (database: Database, thing: Thing) =>
+  change(database, thing, "unchecked", "UPDATE outbox SET stopped = 'not_checked'");
+
+/** The person said yes to the check, so nothing waits for that any more. */
+export const checkAllAgain = (database: Database) =>
+  database.write(({ run }) =>
+    run("UPDATE outbox SET stopped = 'not_checked' WHERE stage = 'unchecked'"),
+  );
+
+export const markRefused = (database: Database, thing: Thing, reason: string, isByCheck = false) =>
+  change(
+    database,
+    thing,
+    "notAnswered",
+    "UPDATE outbox SET stage = 'refused', errors = 0, reason = ?, stopped = ?",
+    reason,
+    isByCheck ? "refused" : null,
+  );
+
+export const markDone = (database: Database, thing: Thing) =>
+  change(database, thing, "tried", "UPDATE outbox SET stage = 'done'");
+
+/**
+ * The server will never run the old request id, so the thing is new again. It still asks first. One
+ * that the check stopped still lets others past while it asks.
+ */
+export const markTakenBack = (database: Database, thing: Thing) =>
+  change(
+    database,
+    thing,
+    "tried",
     "UPDATE outbox SET stage = 'new', errors = 0, request_id = ?",
     randomUUID(),
   );
 
-const freshStart = `UPDATE outbox SET stage = 'new', errors = 0, reason = '', sent_files_again = 0,
+const freshStart = `UPDATE outbox SET stage = 'new', stopped = NULL, errors = 0, reason = '', sent_files_again = 0,
   ask_at = ? + limit_ms, request_id = ?`;
 
+const changeFrom =
+  (stages: keyof typeof from) => (database: Database, thing: Thing, input: unknown) =>
+    change(
+      database,
+      thing,
+      stages,
+      `${freshStart}, input = ?`,
+      Date.now(),
+      randomUUID(),
+      JSON.stringify(input),
+    );
+
 /** The person changed it. It keeps its place in line. */
-export const changeInput = (database: Database, thing: Thing, input: unknown) =>
-  change(
-    database,
-    thing,
-    "notDone",
-    `${freshStart}, input = ?`,
-    Date.now(),
-    randomUUID(),
-    JSON.stringify(input),
-  );
+export const changeInput = changeFrom("notDone");
+
+/** The same for an unchecked one. Only once the server will never run the old request id. */
+export const changeUnchecked = changeFrom("unchecked");
 
 /** The person wants it sent after all: it was refused, or it waited too long. */
 export const startAgain = (database: Database, thing: Thing) =>

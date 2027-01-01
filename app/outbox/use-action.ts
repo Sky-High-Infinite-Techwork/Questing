@@ -18,6 +18,8 @@ const sameNextTime: ReadonlySet<string> = new Set([
   "too_many_tries",
   "not_signed_in",
   "update_needed",
+  "not_checked_yet",
+  "check_not_agreed",
 ]);
 
 interface Try<Name extends ActionName> {
