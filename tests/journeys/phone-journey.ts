@@ -1,22 +1,13 @@
 // The steps a phone journey is made of. A journey file exports `journey`, and the same file runs on
 // both phones.
-import {
-  existsSync,
-  globSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { type FirstStart, firstStartFile } from "./first-start.ts";
 import { hideCodes, hideCodesIn } from "./hide-codes.ts";
-import { iosTookEveryBox, keyboardStory, safePhoneLog } from "./keyboard-log.ts";
+import { iosTookEveryBox, keyboardStory } from "./keyboard-log.ts";
 import { listenForLeftBoxes } from "./left-boxes.ts";
 import type { Maestro } from "./maestro.ts";
 import { appId, type Phone } from "./phones.ts";
@@ -71,37 +62,10 @@ interface Setup {
   readonly proof: string;
 }
 
-const phoneLogFile = "phone-during-taps.log";
-
-/**
- * Saves what the phone itself logs during the taps. It can hold anything that was typed, in any form, so it stays
- * in a folder that GitHub never sees. `stop` takes that folder away again and gives its words.
- */
-function recordPhone(phone: Phone) {
-  const folder = mkdtempSync(join(tmpdir(), "phone-log-"));
-  const file = join(folder, phoneLogFile);
-  const remove = () => {
-    rmSync(folder, { recursive: true, force: true });
-  };
-  try {
-    const stopSaving = phone.saveLog(file);
-    return {
-      stop: async () => {
-        try {
-          await stopSaving();
-          return readFileSync(file, "utf8");
-        } catch (error) {
-          console.error(`The phone's log can't be read: ${String(error)}`);
-          return "";
-        } finally {
-          remove();
-        }
-      },
-    };
-  } catch (error) {
-    remove();
-    throw error;
-  }
+/** What the phone itself logged during the taps. Only the simulated iPhone has this log. */
+function phoneLog(folder: string): string | undefined {
+  const file = join(folder, "device-simulator.log");
+  return existsSync(file) ? readFileSync(file, "utf8") : undefined;
 }
 
 /** Puts the end of Maestro's logs in the run's log, so nobody has to download anything to see them. */
@@ -148,12 +112,7 @@ function wordsOnScreen(folder: string): string[] {
 }
 
 /** Says what the screen showed and what the app asked for, so a failed run can be understood from its log. */
-function printWhatHappened(
-  folder: string,
-  asked: Relay["seen"],
-  phone: Phone,
-  phoneLog: string,
-): void {
+function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): void {
   const print = (title: string, lines: string[]) => {
     console.error(`--- ${title}\n${lines.length > 0 ? lines.join("\n") : "nothing"}`);
   };
@@ -162,7 +121,9 @@ function printWhatHappened(
     "what the app asked during these taps",
     asked.map(({ method, path, cameAt, ended }) => `${method} ${path} at ${cameAt}, ${ended}`),
   );
-  print("what the keyboard did", keyboardStory(phoneLog));
+  // Only the simulated iPhone's log says what its keyboard did.
+  const log = phoneLog(folder);
+  if (log !== undefined) print("what the keyboard did", keyboardStory(log));
   // A picture shows what the words can't, like a step that is there but can't be seen.
   const picture = globSync("**/*.png", { cwd: folder }).sort().at(-1);
   if (picture === undefined) return;
@@ -195,15 +156,11 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
     };
     const start = async () => {
       const { url, leftAt, stop } = await listenForLeftBoxes();
-      let recording: ReturnType<typeof recordPhone> | undefined;
-      let phoneLog = "";
+      let stopLog: (() => Promise<void>) | undefined;
       let watching: FirstStart | undefined;
       /** The recording can hold a code too, so codes are hidden after it. If it breaks, they still are. */
       const finish = async (isGood: boolean) => {
-        if (recording !== undefined) {
-          phoneLog = await recording.stop();
-          save(phoneLogFile, safePhoneLog(phoneLog));
-        }
+        await stopLog?.();
         try {
           if (watching === undefined) return;
           console.info(await watching.stop());
@@ -216,7 +173,7 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
       };
       let ending;
       try {
-        recording = recordPhone(phone);
+        stopLog = phone.saveLog?.(join(out, "device-simulator.log"));
         const logs = maestro.logsOfFirstStart();
         if (logs !== undefined) watching = phone.watchFirstStart?.(out, logs);
         const given = { ...values, APP_ID: appId, BOX_LEFT: url };
@@ -231,7 +188,7 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
       }
       save("answer.json", ending.answer);
       await finish(ending.isGood);
-      return { ...ending, leftAt, phoneLog };
+      return { ...ending, leftAt };
     };
     let ending = await start();
     // Only when no tap was tried, so starting again can't hide a tap that failed. Taps that found a box left
@@ -252,18 +209,19 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
       }
       save("screen.json", (await maestro.look().catch(() => undefined)) ?? "");
       printLogs(out);
-      printWhatHappened(out, relay.seen.slice(askedBefore), phone, ending.phoneLog);
+      printWhatHappened(out, relay.seen.slice(askedBefore), phone);
       throw new Error(problem);
     };
     if (!ending.isGood)
       await stopJourney(`The taps in .maestro/${file} failed. ${hide(ending.reason)}`);
     if (ending.leftAt.length === 0) return;
-    if (!iosTookEveryBox(ending.phoneLog, ending.leftAt))
+    const log = phoneLog(out) ?? "";
+    if (!iosTookEveryBox(log, ending.leftAt))
       await stopJourney(
         `A box in .maestro/${file} was left before the taps left it, and the phone's log doesn't say iOS did it. So look for a fault in the app.`,
       );
     console.error(
-      `::warning::iOS took the keyboard away, because the app was busy for too long (issue 573). Every number was kept.\n${keyboardStory(ending.phoneLog).join("\n")}`,
+      `::warning::iOS took the keyboard away, because the app was busy for too long (issue 573). Every number was kept.\n${keyboardStory(log).join("\n")}`,
     );
   };
   return {

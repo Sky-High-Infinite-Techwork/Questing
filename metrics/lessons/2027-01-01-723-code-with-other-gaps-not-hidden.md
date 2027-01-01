@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a code with two spaces, a tab or a special space in it was not hidden | why: only one plain space was allowed between its numbers | root cause: the forms were picked as examples, not tried all | role: builder | again: 2027-01-01-723-raw-phone-log-was-kept

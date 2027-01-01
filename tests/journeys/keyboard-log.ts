@@ -1,5 +1,5 @@
-// Reads what the keyboard did out of the log the run saves of the simulated phone. The runs are public, so what
-// comes out never has a letter that was typed. Most of this is about the iPhone. Android is at the end.
+// Reads what the keyboard did out of the log the run saves of the simulated iPhone. The runs are public,
+// so what comes out never has a letter that was typed.
 import { appId } from "./phones.ts";
 
 /** One line of the phone's log. A long message goes on over more lines, which have no time of their own. */
@@ -78,83 +78,9 @@ function momentsIn(log: string): Moment[] {
   return moments;
 }
 
-const androidLine = /^\d\d-\d\d (\d\d:\d\d:\d\d\.\d{3}) +(\d+) +\d+ [A-Z] ([^:]+?) *: (.*)$/;
-/** Android writes this in the app's own process, so it also says which process is ours. */
-const asksForKeyboard = "onRequestShow at ORIGIN_CLIENT";
-/** The other calls that come this way carry no letter. */
-const refusedText =
-  /^Session id mismatch header\.sessionId: (\d+) currentSessionId: (\d+) .*(?:commit|setComposing)Text\b/;
-
-interface AndroidLine {
-  readonly clock: string;
-  readonly process: string;
-  readonly from: string;
-  readonly words: string;
-}
-
-/** Says only what Android wrote, never why. `ours` has each process our app had. */
-function whatAndroidDid({ process, from, words }: AndroidLine, ours: ReadonlySet<string>) {
-  if (from === "AndroidIME") {
-    // The keyboard is an app of its own, and serves every other app too.
-    return words.includes("startInput()") ? "the keyboard starts on a box of some app" : undefined;
-  }
-  if (from === "RemoteInputConnectionImpl") {
-    const [, sent, current] = refusedText.exec(words) ?? [];
-    if (sent === undefined || current === undefined) return undefined;
-    const numbers = `It came with session ${sent}, and the box was at ${current}`;
-    if (ours.has(process)) return `OUR APP'S BOX REFUSED TEXT from the keyboard. ${numbers}`;
-    // A log that began after our app asked for the keyboard can't say whose box this is.
-    return ours.size === 0
-      ? `a box refused text from the keyboard, and this log can't say whose. ${numbers}`
-      : undefined;
-  }
-  if (from !== "ImeTracker" || !words.startsWith(`${appId}:`)) return undefined;
-  if (words.includes(asksForKeyboard)) return "a box asks for the keyboard";
-  if (words.endsWith(": onShown")) return "the keyboard is there";
-  return words.endsWith(": onHidden") ? "the keyboard is gone" : undefined;
-}
-
-function androidStory(log: string): string[] {
-  const lines = log.split(/\r?\n/).flatMap((line): AndroidLine[] => {
-    const [, clock, process, from, words] = androidLine.exec(line) ?? [];
-    return clock && process && from && words ? [{ clock, process, from, words }] : [];
-  });
-  const ours = new Set(
-    lines
-      .filter(
-        ({ from, words }) =>
-          from === "ImeTracker" && words.startsWith(`${appId}:`) && words.includes(asksForKeyboard),
-      )
-      .map(({ process }) => process),
-  );
-  return lines.flatMap((line) => {
-    const what = whatAndroidDid(line, ours);
-    return what === undefined ? [] : [`${line.clock} ${what}`];
-  });
-}
-
-/**
- * On the iPhone: when each box got and lost focus, how long each letter took to go in, and what the keyboard did.
- * On Android: when a box asked for the keyboard, when it came, and each time a box refused text from it.
- */
-export const keyboardStory = (log: string): string[] => [
-  ...momentsIn(log).map(({ clock, what }) => `${clock} ${what}`),
-  ...androidStory(log),
-];
-
-/**
- * What may be kept of the phone's log. The log itself can hold anything that was typed, in any form, so nothing
- * of it is copied: this has only our own words for the lines we know, with their times.
- */
-export function safePhoneLog(log: string): string {
-  const story = keyboardStory(log);
-  const lines = log.split("\n").length - 1;
-  return [
-    `The phone wrote ${String(lines)} lines. They can hold what was typed, so only this is kept of them:`,
-    ...(story.length > 0 ? story : ["nothing about the keyboard"]),
-    "",
-  ].join("\n");
-}
+/** When each box got and lost focus, how long each letter took to go in, and what the keyboard did. */
+export const keyboardStory = (log: string): string[] =>
+  momentsIn(log).map(({ clock, what }) => `${clock} ${what}`);
 
 const day = 24 * 3600;
 /** From one time to a later one, also over midnight. */

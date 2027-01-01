@@ -98,8 +98,7 @@ appId: ${APP_ID}
 - Type with a plain `inputText`. Maestro sends the first letter and then the rest at once, like a very fast person, so it also shows that the app keeps every letter. A missing letter is a fault in the app: don't type slower or type it again.
 - Type words with `type-name.yaml` and a phone number with `type-phone-number.yaml`, and give each the `testID` of the box as `BOX`. They wait until that box has what was typed. Otherwise a lost letter only fails the run much later, far from the cause. Only the box itself counts, because a name can be elsewhere on the screen, and keyboards offer it above their keys, also when the box is empty. `keyboard-log.test.ts` lets no other file type, except the one for the code.
 - When a slow Mac keeps the app busy for about 5 seconds in the middle of a letter, iOS closes the keyboard by itself (issue 573). No number is lost, but the box shows brackets early. The taps tell the run so, by asking `BOX_LEFT`, which every file of taps is given. That passes only when the phone's own log says iOS closed that very box. Each box needs its own proof. If the log doesn't say so, the run fails, because then the app may have closed its own box. A missing log, or one that stops too early, counts as no proof.
-- When taps fail, the job log has "what the keyboard did". On the iPhone: when each box got and lost focus, how long each letter took, and whether iOS took the keyboard away. On Android: when a box asked for the keyboard, when it came, and each time our box refused text from it (issue 715). It never shows a letter.
-- What the phone itself logs during the taps can hold anything that was typed, in any form. So it is kept outside the proof and thrown away after the taps. `phone-during-taps.log` has only our own words about the lines we know (`safePhoneLog`). Never save or print more of a phone's log.
+- When taps fail on the iPhone, the job log has "what the keyboard did": when each box got and lost focus, how long each letter took, and whether iOS took the keyboard away. It never shows a letter.
 - The runs are public. The runner takes every texted code out of the log and the saved files, and drops the pictures Maestro took during taps that were given a code. It can't see a code in a picture you take, so never call `pictures` while a code is on the screen.
 - If your section changes the first screen a new phone shows, change `.maestro/smoke/welcome.yaml`.
 
@@ -123,7 +122,7 @@ export async function seed(db: Database): Promise<void> {
 ## When a phone check is red
 
 1. Open the run on GitHub. The failed step says what went wrong. "The phone didn't start" and "wasn't listed as available" can point to GitHub's machine, but that is a guess until step 3 proves it.
-2. The pictures, Maestro's answer to each file of taps (`answer.json`), the server and relay logs, and what the keyboard did are at the bottom of the run's page for 14 days.
+2. The pictures, Maestro's answer to each file of taps (`answer.json`), and the server, relay and phone logs are at the bottom of the run's page for 14 days.
    A journey's files get there only once its sign-in codes are hidden in them. So when the run itself breaks in the middle of a journey, that journey has none.
    If the iPhone never got to its first tap, look in the log for "the phone during Maestro's first start". The run watches that start and writes down what the phone's home screen was doing while Maestro waited for it (issue 373, cause not proven yet). Copy that part to the issue.
    If Android's taps fail with "Maestro Android driver did not start up in time", look for "Maestro's helper:" in the log. The helper on the phone says there why it stopped. `maestro.ts` says which port it uses.

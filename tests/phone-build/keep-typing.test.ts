@@ -80,38 +80,91 @@ test("on Android, React Native still takes the first box it finds, and ours goes
     putOurBoxFirst(before),
     /packages\.apply \{\n +add\(0, com\.skyhighinfinitetechwork\.questing\.keeptyping\.KeepTypingPackage\(\)\)\n/,
   );
-  // The step that puts it there is in every build.
-  const { mods } = config as { mods?: { android?: { mainApplication?: unknown } } };
-  assert.ok(mods?.android?.mainApplication);
+  // Every build takes that step.
+  const { mods } = config as {
+    mods?: { android?: { mainApplication?: (app: object) => Promise<{ modResults: unknown }> } };
+  };
+  const built = await mods?.android?.mainApplication?.({
+    modRequest: {},
+    modResults: { contents: before },
+  });
+  assert.deepEqual(built?.modResults, { contents: putOurBoxFirst(before) });
   // A build must not go on without our box, or letters get lost again and nothing says so.
   assert.throws(() => putOurBoxFirst("PackageList(this).packages"), /no longer has one/);
   assert.throws(() => putOurBoxFirst(before + before), /no longer has one/);
 });
 
-test("on Android, our box skips only an empty write into an empty box", async () => {
-  // No phone run clears a box, so a wider rule here could stop the app from clearing one and nothing would say so.
-  const path =
-    "modules/keep-typing/android/src/main/java/com/skyhighinfinitetechwork/questing/keeptyping/KeepTypingPackage.kt";
-  const code = await readFile(join(app, path), "utf8");
-  const [, rule] = /override fun setText\(.*?\{\n(.*?)\n {2}\}\n/s.exec(code) ?? [];
-  assert.equal(
-    rule,
-    `    if (isReactWriting && words.isNullOrEmpty() && text.isNullOrEmpty()) return
-    super.setText(words, type)`,
-  );
-  // That rule is only as narrow as this mark. It must be up for React Native's own write and down for all others.
-  assert.match(code, /\n {2}var isReactWriting = false\n/);
-  const [, step] = /override fun updateExtraData\(.*?\{\n(.*?)\n {2}\}\n/s.exec(code) ?? [];
-  assert.equal(
-    step,
-    `    val box = view as KeepTypingBox
+// The whole file below its first words, because nearly every line can turn the fix off or make it wider. No other
+// check would say so: no phone run holds the keyboard back, and none clears a box. So prove a change on a phone,
+// with the keyboard held back while the box opens (issue 715), before you change it here too.
+const ourBox = `package com.skyhighinfinitetechwork.questing.keeptyping
+
+import android.content.Context
+import android.text.InputType
+import android.view.ViewGroup
+import android.widget.TextView
+import com.facebook.react.ReactPackage
+import com.facebook.react.ViewManagerOnDemandReactPackage
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.uimanager.ThemedReactContext
+import com.facebook.react.uimanager.ViewManager
+import com.facebook.react.views.textinput.ReactEditText
+import com.facebook.react.views.textinput.ReactTextInputManager
+
+class KeepTypingPackage : ReactPackage, ViewManagerOnDemandReactPackage {
+  override fun createViewManagers(
+      reactContext: ReactApplicationContext
+  ): List<ViewManager<in Nothing, in Nothing>> = listOf(KeepTypingInputManager())
+
+  override fun getViewManagerNames(reactContext: ReactApplicationContext): Collection<String> =
+      listOf(ReactTextInputManager.REACT_CLASS)
+
+  override fun createViewManager(
+      reactContext: ReactApplicationContext,
+      viewManagerName: String,
+  ): ViewManager<in Nothing, in Nothing>? =
+      if (viewManagerName == ReactTextInputManager.REACT_CLASS) KeepTypingInputManager() else null
+}
+
+private class KeepTypingInputManager : ReactTextInputManager() {
+  /** The same steps as React Native's own, with the box below in place of its box. */
+  override fun createViewInstance(context: ThemedReactContext): ReactEditText {
+    val box = KeepTypingBox(context)
+    box.inputType = box.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE.inv()
+    box.returnKeyType = "done"
+    box.layoutParams =
+        ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+    return box
+  }
+
+  override fun updateExtraData(view: ReactEditText, extraData: Any) {
+    val box = view as KeepTypingBox
     box.isReactWriting = true
     try {
       super.updateExtraData(view, extraData)
     } finally {
       box.isReactWriting = false
-    }`,
-  );
-  // Nothing else touches it.
-  assert.equal(code.match(/isReactWriting/g)?.length, 4);
+    }
+  }
+}
+
+private class KeepTypingBox(context: Context) : ReactEditText(context) {
+  /** Only then is a write skipped. Android's own writes also change how a box looks, like a hidden password. */
+  var isReactWriting = false
+
+  override fun setText(words: CharSequence?, type: TextView.BufferType?) {
+    if (isReactWriting && words.isNullOrEmpty() && text.isNullOrEmpty()) return
+    super.setText(words, type)
+  }
+}
+`;
+
+test("on Android, our box is exactly the one that was proven on a phone", async () => {
+  const path =
+    "modules/keep-typing/android/src/main/java/com/skyhighinfinitetechwork/questing/keeptyping/KeepTypingPackage.kt";
+  const code = await readFile(join(app, path), "utf8");
+  assert.equal(code.slice(code.indexOf("\npackage ") + 1), ourBox);
 });

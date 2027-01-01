@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parseAllDocuments } from "yaml";
 
-import { iosTookEveryBox, keyboardStory, safePhoneLog } from "./keyboard-log.ts";
+import { iosTookEveryBox, keyboardStory } from "./keyboard-log.ts";
 
 const line = (time: string, from: string, words: string) =>
   `2026-12-30 ${time}+0000  localhost ${from}: ${words}`;
@@ -141,119 +141,6 @@ await test("other apps, other lines and the same box again say nothing", () => {
   ]);
 });
 
-/** One line of Android's log. Each program on the phone has its own process number. */
-const android = (time: string, process: number, from: string, words: string) =>
-  `12-31 23:52:${time}  ${String(process)}  1512 I ${from}: ${words}`;
-const [questing, keyboard, system, otherApp] = [1512, 1207, 588, 2044];
-const refused = (call: string, numbers = [0, 1]) =>
-  `Session id mismatch header.sessionId: ${numbers.join(" currentSessionId: ")} while calling android.view.inputmethod.RemoteInputConnectionImpl.lambda$${call}`;
-const asks = (time: string, process = questing) =>
-  android(
-    time,
-    process,
-    "ImeTracker",
-    `${process === questing ? testApp : "com.other.app"}:c2b6a266: onRequestShow at ORIGIN_CLIENT reason SHOW_SOFT_INPUT fromUser false`,
-  );
-
-await test("the log of an Android box that stayed empty says that it refused the letters (issue 715)", () => {
-  // Lines from the run that failed, 53055142936.
-  const log = [
-    "--------- beginning of main",
-    asks("44.486"),
-    android("44.500", otherApp, "ImeTracker", "com.other.app:c2b6a266: onShown"),
-    android(
-      "44.665",
-      keyboard,
-      "AndroidIME",
-      "InputBundleManager.startInput():361 startInput() with kzp[]",
-    ),
-    android("44.700", keyboard, "AndroidIME", "another line"),
-    android(
-      "44.714",
-      questing,
-      "RemoteInputConnectionImpl",
-      refused("requestCursorUpdates$41:1103"),
-    ),
-    android("45.038", questing, "ImeTracker", `${testApp}:25b9a364: onShown`),
-    android("49.085", questing, "RemoteInputConnectionImpl", refused("commitText$17:639")),
-    android(
-      "49.090",
-      questing,
-      "RemoteInputConnectionImpl",
-      refused("setComposingText$26:851", [1, 2]),
-    ),
-    android("50.000", questing, "ImeTracker", `${testApp}:25b9a364: onHidden`),
-  ];
-  const story = [
-    "23:52:44.486 a box asks for the keyboard",
-    "23:52:44.665 the keyboard starts on a box of some app",
-    "23:52:45.038 the keyboard is there",
-    "23:52:49.085 OUR APP'S BOX REFUSED TEXT from the keyboard. It came with session 0, and the box was at 1",
-    "23:52:49.090 OUR APP'S BOX REFUSED TEXT from the keyboard. It came with session 1, and the box was at 2",
-    "23:52:50.000 the keyboard is gone",
-  ];
-  assert.deepEqual(keyboardStory(log.join("\n")), story);
-  assert.deepEqual(keyboardStory(log.join("\r\n")), story);
-});
-
-await test("letters that another app's box refused are never put on ours", () => {
-  const theirs = android(
-    "46.000",
-    otherApp,
-    "RemoteInputConnectionImpl",
-    refused("commitText$17:639"),
-  );
-  // The system writes about our keyboard too, and that doesn't make its process ours.
-  const bySystem = [
-    android("44.400", system, "ImeTracker", `${testApp}:c2b6a266: onCancelled at PHASE_CLIENT`),
-    android("44.450", system, "RemoteInputConnectionImpl", refused("commitText$17:639")),
-  ];
-  assert.deepEqual(
-    keyboardStory([asks("44.486"), asks("45.000", otherApp), theirs, ...bySystem].join("\n")),
-    ["23:52:44.486 a box asks for the keyboard"],
-  );
-  // The app was stopped and opened again, so both of its processes are ours.
-  const again = `12-31 23:52:47.000  1733  1733 I ImeTracker: ${testApp}:0: onRequestShow at ORIGIN_CLIENT`;
-  const both = [questing, 1733].map((process) =>
-    android("48.000", process, "RemoteInputConnectionImpl", refused("commitText$17:639")),
-  );
-  const told = keyboardStory([asks("44.486"), again, ...both].join("\n"));
-  assert.equal(told.filter((words) => words.includes("OUR APP'S BOX REFUSED TEXT")).length, 2);
-  // Without our app's own line, nobody can say whose box it was.
-  assert.deepEqual(keyboardStory(theirs), [
-    "23:52:46.000 a box refused text from the keyboard, and this log can't say whose. It came with session 0, and the box was at 1",
-  ]);
-});
-
-await test("what is kept of a phone's log is only our own words, whatever the phone wrote", () => {
-  const typed = ["Marta Quill", "(307) 555-0177", "4 8 2 9 1 3"];
-  const log = [
-    asks("44.486"),
-    ...typed.map((words) =>
-      android("45.000", questing, "ImeTracker", `${testApp}:1: onShown ${words}`),
-    ),
-    ...typed.map((words) =>
-      android(
-        "49.085",
-        questing,
-        "RemoteInputConnectionImpl",
-        `${refused("commitText$17:639")} ${words}`,
-      ),
-    ),
-    ...typed.map((words) => line("10:00:01.0", app, `${client} failedConnection ${words}`)),
-    ...typed.map((words) =>
-      line("10:00:02.0", app, `handleKeyboardChange: resignFirstResponder ${words}`),
-    ),
-    "",
-  ].join("\n");
-  const safe = safePhoneLog(log);
-  assert.match(safe, /^The phone wrote 13 lines\./);
-  assert.match(safe, /OUR APP'S BOX REFUSED TEXT/);
-  assert.match(safe, /iOS TOOK THE KEYBOARD AWAY/);
-  for (const words of typed) assert.ok(!safe.includes(words), words);
-  assert.match(safePhoneLog(""), /wrote 0 lines[^]*\nnothing about the keyboard\n$/);
-});
-
 type Step = string | Readonly<Record<string, unknown>>;
 
 const taps = join(import.meta.dirname, "../../.maestro");
@@ -318,8 +205,16 @@ await test("every box that the taps name is in the app, and typed words never co
       env?: { BOX?: unknown };
       file?: unknown;
     };
-    const looks = ["visible", "notVisible", "assertVisible", "assertNotVisible"].includes(name);
-    if (looks && typeof text === "string" && /^\$\{\w*(?:NAME|PHONE|NUMBER|CODE)\b/.test(text))
+    const looks = [
+      "visible",
+      "notVisible",
+      "assertVisible",
+      "assertNotVisible",
+      "element",
+    ].includes(name);
+    // Signs in front, like in ".*${NAME}.*", change nothing. Words in front make it the app's own sentence.
+    const isTyped = typeof text === "string" && /^\W*\w*(?:NAME|PHONE|NUMBER|CODE)\b/.test(text);
+    if (looks && isTyped)
       assert.ok(id !== undefined, `${file} looks for ${text} on the whole screen`);
     if (typeof other === "string" && /\btype-(?:name|phone-number)\.yaml$/.test(other))
       assert.equal(typeof env?.BOX, "string", `${file} doesn't say which box it types in`);
