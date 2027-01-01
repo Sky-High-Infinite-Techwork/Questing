@@ -124,6 +124,13 @@ test("a new person signs up with their name, number and code", async () => {
   expect(onSignedIn).toHaveBeenCalledWith(session, "Rowan");
 });
 
+test("each box's name is bigger than 12, so it is easy to read", async () => {
+  await openDetails();
+  for (const name of ["First name", "Last name", "Mobile number"]) {
+    expect(screen.getByText(name)).toHaveStyle({ fontSize: 13 });
+  }
+});
+
 test("a person with an account logs in with only their number and code", async () => {
   const { actions, onSignedIn } = await open();
   await tap("I already have an account");
@@ -305,4 +312,14 @@ test("an iPhone's screen reader hears each problem, even the same one twice", as
   await tap("Continue");
   await tap("Continue");
   expect(announce.mock.calls).toEqual([["Add your first name"], ["Add your first name"]]);
+});
+
+// The taps on the phones look at a box by its name here, so a name elsewhere on the screen never counts.
+test("each box has the name that the phone taps look for", async () => {
+  await openDetails();
+  expect(screen.getByTestId("first-name")).toBe(screen.getByLabelText("First name"));
+  expect(screen.getByTestId("last-name")).toBe(screen.getByLabelText("Last name"));
+  expect(screen.getByTestId("mobile-number")).toBe(screen.getByLabelText("Mobile number"));
+  await tap("Continue");
+  expect(screen.getByTestId("code")).toBe(screen.getByLabelText("6-digit code"));
 });

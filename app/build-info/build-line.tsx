@@ -54,7 +54,7 @@ export function BuildLine() {
         opacity: pressed ? 0.6 : 1,
       })}
     >
-      <Text kind="caption" color="muted" style={{ textAlign: "center" }}>
+      <Text kind="small" color="muted" style={{ textAlign: "center" }}>
         {isCopied ? "Copied" : (siteNews ?? commits)}
       </Text>
     </Pressable>

@@ -1,0 +1,1 @@
+- 2026-12-31 | what: the proof listed tool tests and a clean install that ran before the last commit | why: only two test files changed after them, so they were not run again | root cause: the commit was amended after the checks, and only the checks that seemed to matter were repeated | role: builder | again: 2026-12-30-602-checks-before-the-commit

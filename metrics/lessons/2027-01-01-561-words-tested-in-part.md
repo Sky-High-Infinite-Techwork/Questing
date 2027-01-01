@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a review ask could lose its words about not merging, and every test still passed | why: only one paragraph was compared in full | root cause: the test was written for the newest words, not for the whole message | role: builder

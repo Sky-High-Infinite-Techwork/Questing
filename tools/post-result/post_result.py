@@ -3,7 +3,7 @@
 
 Any seat can call this from a normal terminal: a Grok, Claude or GPT agent, or a person.
 It needs Python 3 and a GitHub login. The login can be GH_TOKEN, or the gh CLI login (gh auth login).
-It uses only the Python standard library, and git when results on an older commit may still count.
+It uses only the Python standard library, and git for a lease and when results on an older commit may still count.
 
 Every lease and result names the seat (one per agent or person, like claude-2 or brother)
 and the provider (claude, gpt, grok, human or openrouter).
@@ -18,12 +18,18 @@ Examples:
   python3 tools/post-result/post_result.py result --pr 24 --role probe --sha <40-char sha> --seat brother --provider human \
       --verdict pass --file findings.md
   python3 tools/post-result/post_result.py gate   --pr 24
+  python3 tools/post-result/post_result.py network
+  python3 tools/post-result/post_result.py network --pr 24 --sha <40-char sha> --seat dot --provider gpt
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
+import socket
+import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,16 +38,27 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 
 DEFAULT_REPO = "Sky-High-Infinite-Techwork/Questing"
 API = "https://api.github.com"
 HISTORY_URL = "https://github.com/%s.git"  # where the history comes from, to tell whether an older result still counts
 GIT_SECONDS, FETCH_TRIES, FETCH_WAIT = 60, 2, 3
+MAX_LINKS = 40  # more links than this on the way to one file go round in a circle
+# How git says that it checked GitHub's certificate and did not trust it, or has no list of who to trust. A connection that
+# only broke off, or a check that could not be finished, says something else.
+UNTRUSTED = re.compile(r"certificate problem|certificate verif|server verification failed|certificate file"
+                       r"|certificate subject name|peer certificate|CA cert|SEC_E_UNTRUSTED_ROOT|SEC_E_WRONG_PRINCIPAL|SEC_E_CERT_|CERT_TRUST_IS_(?!OFFLINE)", re.I)
+# Where the computer's own git settings say who to trust, and the only values that are passed on: a trusted path, or one
+# of these.
+TRUST_SETTINGS = ("http.sslCAInfo", "http.sslCAPath", "http.sslBackend")
+TLS_BACKENDS = ("openssl", "gnutls", "schannel", "secure-transport", "mbedtls", "wolfssl", "rustls")
 # All that git gets from this computer: where programs are, and how to reach the internet. Never a login. A name that
 # isn't here stays out, so a new kind of login can't slip through.
 GIT_NEEDS = ("PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")
-FETCH_NEEDS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
-               "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE")
+FETCH_NEEDS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
+# Who to trust, also for a download. See trusted_path for which paths count.
+TRUST_NEEDS = ("GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE")
 ROLES = ("orchestrator", "builder", "critic", "shield", "probe", "compliance",
          "plan-check", "phone-check", "fix-round", "incident-note", "feature-video")
 PROVIDERS = ("claude", "gpt", "grok", "human", "openrouter")
@@ -62,6 +79,7 @@ RESULT_MARK = re.compile(r"(<!-- questing-result role=(\S+) sha=)([0-9a-f]{40})(
 SETTLE_SECONDS = 10
 LEASE_MINUTES = 30
 LEASE_LIFE = timedelta(minutes=LEASE_MINUTES)
+CLAIM_MINUTES = 10  # a claim to answer an ask, with no answer after this long, was left behind by a session that stopped
 # Only comments from these author associations count as leases, results or claims.
 # Anyone can comment on a public repo, so comments from outside accounts are ignored.
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
@@ -99,7 +117,8 @@ FINAL_MODELS = {
     "human": ("human",),
     "openrouter": ("moonshotai/kimi-k3.1-pro", "minimax/minimax-m4", "z-ai/glm-5.4"),  # as in openrouter_review.py
 }
-# Owner settings that count as model proof when a run has no record of its own.
+# Owner settings that count as model proof for a final check when a run has no record of its own. They never say which
+# model built something: a builder names its own model, and builder lines without one are refused.
 # GPT: Vin's task setting, accepted by Skyy, Dec 27, 2026. Grok: Skyy's Grok setting, accepted Dec 28, 2026, 6:29 AM MT.
 SETTING_PROOF = {
     "gpt": "gpt-6.3-astra",
@@ -111,7 +130,7 @@ SETTING_PROOF = {
 KNOWN_MODELS = {
     "claude": {"claude-fable-5-2": ("fable",), "claude-opus-5-6": ("opus",), "claude-sonnet-5-6": ("sonnet",),
                "claude-haiku-5-5": ("haiku",)},
-    "gpt": {"gpt-6.3-astra": ("gpt-6.3",), "gpt-6": (), "gpt-5": ()},
+    "gpt": {"gpt-6.3-astra": ("gpt-6.3",), "gpt-6.2-sol": ("sol", "gpt-6.2"), "gpt-6": (), "gpt-5": ()},
     "grok": {"grok-4.7": ("grok", "grok-bot", "grok-4.7-high-fast")},
     "human": {"human": ()},
 }
@@ -139,6 +158,37 @@ class Refused(Exception):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+        self.note = ""  # when to try again, when GitHub said so
+
+
+class NoTrust(Refused):
+    """This computer can't make a connection that proves it is GitHub, so it can't check any pull request now."""
+
+    def __init__(self, where):
+        super().__init__("%s can't make a secure connection to GitHub from here (its certificate is not trusted). "
+                         "Take no lease and no new job in this run. On the usage board, show your seat as out for this "
+                         "run only, with the reason \"no secure connection\". That is not the same as out of usage, and "
+                         "your next run starts with this check again. Fix the cause on this computer. Never turn the "
+                         "certificate check off." % where)
+
+
+class Unfinished(Refused):
+    """The connection check has no answer: it proves neither that this computer is fine, nor that it is broken."""
+
+    def __init__(self, why):
+        super().__init__("The check could not finish: %s. This does not show that your seat is broken, so don't show it as "
+                         "out. Take no lease until this check passes. Try again in a few minutes." % why)
+
+
+class Uncertain(Refused):
+    """A change was sent, and nobody can tell from here whether GitHub made it."""
+
+    def __init__(self, what, status=None):
+        super().__init__("%s. It may have gone through. Check the PR before you retry." % what, status)
+
+
+# What an answer of the wrong shape sets off, when nothing checked its shape before it was used.
+UNREADABLE = (AttributeError, IndexError, KeyError, TypeError, ValueError)
 
 
 def utc_now():
@@ -177,6 +227,27 @@ def api(method, path, token, body=None):
 
 
 def api_call(method, path, token, body=None):
+    return api_answer(method, path, token, body)[1]
+
+
+NEVER_OPENED = (socket.gaierror, ConnectionRefusedError)
+
+
+def limit_note(code, headers):
+    """When to try again, from GitHub's own answer that this login asked too much. Empty for every other no."""
+    if code not in (403, 429) or headers is None:
+        return ""
+    wait, reset = headers.get("Retry-After") or "", headers.get("X-RateLimit-Reset") or ""
+    if re.fullmatch(r"[0-9]{1,6}", wait):
+        return ", and says to try again in %s seconds" % wait
+    if headers.get("X-RateLimit-Remaining") == "0" and re.fullmatch(r"[0-9]{1,10}", reset):
+        return ", and its limit for this login resets at %s" % datetime.fromtimestamp(
+            int(reset), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return ""
+
+
+def api_answer(method, path, token, body=None):
+    """(HTTP status, answer, GitHub's own time or None)."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(API + path, data=data, method=method)
     req.add_header("Accept", "application/vnd.github+json")
@@ -186,20 +257,39 @@ def api_call(method, path, token, body=None):
         req.add_header("Authorization", "Bearer " + token)
     if data is not None:
         req.add_header("Content-Type", "application/json")
+    # A question can fail and leave nothing behind. A change can't: GitHub may have made it before the answer got lost.
+    # Only a no from GitHub, or a connection that never opened, shows that nothing happened.
+    changes = method != "GET" and path != "/graphql"  # this file only asks questions there
+
+    def failed(what, sure=False, status=None):
+        return Uncertain(what, status) if changes and not sure else Refused(what + ". Nothing was posted.", status)
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            raw = resp.read().decode() or "null"
+            raw, status, date = resp.read(), resp.status, resp.headers.get("Date")
     except urllib.error.HTTPError as err:
-        raise Refused("GitHub answered %s on %s %s. Nothing was posted." % (err.code, method, path), status=err.code)
+        note = limit_note(err.code, err.headers)
+        refused = failed("GitHub answered %s on %s %s%s" % (err.code, method, path, note), 400 <= err.code < 500, err.code)
+        refused.note = note
+        raise refused
     except urllib.error.URLError as err:
-        raise Refused("Could not reach GitHub (%s). Nothing was posted." % err.reason)
+        if isinstance(err.reason, ssl.SSLCertVerificationError):
+            raise NoTrust("GitHub's API")
+        raise failed("Could not reach GitHub (%s)" % err.reason, isinstance(err.reason, NEVER_OPENED))
+    except (OSError, http.client.HTTPException) as err:
+        if not changes:
+            raise
+        raise failed("The connection broke before GitHub answered %s %s (%s)" % (method, path, type(err).__name__))
     try:
-        return json.loads(raw)
+        answer = json.loads(raw.decode() or "null")
     except ValueError:
-        if method != "GET":
-            raise Refused("GitHub sent an answer that is not valid JSON on %s %s. The post may have gone through. "
-                          "Check the PR before you retry." % (method, path))
-        raise Refused("GitHub sent an answer that is not valid JSON on %s %s. Nothing was posted." % (method, path))
+        raise failed("GitHub sent an answer that is not valid JSON on %s %s" % (method, path))
+    if method == "GET" and (status != 200 or answer is None):  # every question this tool asks has an answer
+        raise failed("GitHub sent no answer on %s %s (it said %s)" % (method, path, status))
+    try:
+        now = parsedate_to_datetime(date)
+    except (TypeError, ValueError):  # no date, or one that can't be read
+        now = None
+    return status, answer, now if now and now.tzinfo else None
 
 
 def claim_history(repo, num, token):
@@ -225,27 +315,44 @@ def trusted(comment):
     return (comment.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS
 
 
+def whole_comment(c):
+    """Whether this item has everything that this tool reads from a comment."""
+    return (isinstance(c, dict) and type(c.get("id")) is int and c["id"] > 0 and isinstance(c.get("body"), str)
+            and isinstance(c.get("author_association"), str) and parse_time(c.get("created_at")) is not None)
+
+
 def list_comments(repo, pr, token):
     """Comments on an issue or PR, keeping only those from trusted accounts."""
     comments, page = [], 1
     while True:
         batch = api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, pr, page), token)
-        if not isinstance(batch, list) or not all(isinstance(c, dict) for c in batch):
-            raise Refused("GitHub sent a comment list that could not be read on issue or PR #%d." % pr)
+        # A comment that says nothing about who wrote it can't just be left out: it may hold a fail.
+        if not isinstance(batch, list) or not all(whole_comment(c) for c in batch):
+            raise Refused("GitHub sent a comment list that could not be read on issue or PR #%d. Nothing was posted." % pr)
         comments.extend(c for c in batch if trusted(c))
-        if not batch or len(batch) < 100:
+        if len(batch) < 100:
             return comments
         page += 1
 
 
 def get_pull(repo, pr, token):
-    return api("GET", "/repos/%s/pulls/%d" % (repo, pr), token)
+    """The PR. Refused when a part is missing that decides which rules it gets, because a missing part would read as the
+    easy answer: not into main, no label, not merged."""
+    pull = api("GET", "/repos/%s/pulls/%d" % (repo, pr), token)
+    pull = pull if isinstance(pull, dict) else {}
+    head, base, labels = pull.get("head"), pull.get("base"), pull.get("labels")
+    if not (isinstance(head, dict) and SHA_RE.match(str(head.get("sha")).lower())
+            and isinstance(base, dict) and isinstance(base.get("ref"), str) and base["ref"]
+            and pull.get("state") in ("open", "closed") and isinstance(pull.get("merged"), bool)
+            and isinstance(pull.get("body", 0), (str, type(None)))
+            and isinstance(labels, list) and all(isinstance(l, dict) and isinstance(l.get("name"), str) for l in labels)):
+        raise Refused("GitHub's answer for PR #%d could not be read. Nothing was posted. Try again." % pr)
+    return pull
 
 
 def head_sha(repo, pr, token):
     pull = get_pull(repo, pr, token)
-    return pull["head"]["sha"].lower(), pull.get("state"), pull.get("merged")
-
+    return pull["head"]["sha"].lower(), pull["state"], pull["merged"]
 
 
 def check_head(repo, pr, sha, token):
@@ -258,8 +365,7 @@ def check_head(repo, pr, sha, token):
 
 
 def base_ref(repo, pr, token):
-    pull = get_pull(repo, pr, token)
-    return (pull.get("base") or {}).get("ref") or ""
+    return get_pull(repo, pr, token)["base"]["ref"]
 
 
 BY_A_PERSON = ("human claim", "human claim on a part")  # what builder_info says when a person built some of it
@@ -788,8 +894,10 @@ def list_files(repo, pr, token):
     files, page = [], 1
     while True:
         batch = api("GET", "/repos/%s/pulls/%d/files?per_page=100&page=%d" % (repo, pr, page), token)
-        files.extend(f.get("filename") or "" for f in (batch or []))
-        if not batch or len(batch) < 100:
+        if not isinstance(batch, list) or not all(isinstance(f, dict) and f.get("filename") for f in batch):
+            raise Refused("GitHub did not give the list of changed files. Try again.")
+        files.extend(f["filename"] for f in batch)
+        if len(batch) < 100:
             return files
         page += 1
 
@@ -891,7 +999,7 @@ def parse_time(value):
         return None
     try:
         return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    except ValueError:
+    except (TypeError, ValueError):
         return None
 
 
@@ -998,6 +1106,83 @@ class NoHistory(Exception):
     """The history or a diff could not be read in full. The message says why."""
 
 
+def trusted_path(path):
+    """The real place of this computer's list of who to trust, or None when somebody else could change it or swap it for
+    another one. Every step on the way counts, through each link too: it belongs to root or to this user, nobody else may
+    write there, and it is not in a repo, because then it came along with that repo. In a shared folder like /tmp others can
+    add things but not swap ours, so that is fine on the way. Git gets the real place, so it opens what was looked at."""
+    if not os.path.isabs(path):
+        return None
+    try:
+        if not hasattr(os, "geteuid"):  # Windows has no owner or mode to look at
+            here = place = os.path.realpath(path, strict=True)
+            while os.path.dirname(here) != here:
+                here = os.path.dirname(here)
+                if os.path.lexists(os.path.join(here, ".git")):
+                    return None
+            return place
+        here, left, links = os.sep, path.split(os.sep), 0
+        while True:
+            left = [name for name in left if name not in ("", os.curdir)]
+            about = os.lstat(here)
+            on_the_way = left and about.st_mode & stat.S_ISVTX  # only its owner can swap a thing in a shared folder
+            if about.st_uid not in (0, os.geteuid()):
+                return None
+            if stat.S_ISLNK(about.st_mode):
+                links += 1
+                if links > MAX_LINKS:
+                    return None
+                target = os.readlink(here)
+                here, left = os.sep if os.path.isabs(target) else os.path.dirname(here), target.split(os.sep) + left
+                continue
+            if (about.st_mode & 0o022 and not on_the_way) or os.path.lexists(os.path.join(here, ".git")):
+                return None
+            if not left:
+                return here
+            here = os.path.normpath(os.path.join(here, left.pop(0)))  # no link is left in it, so ".." is safe
+    except (OSError, ValueError):
+        return None
+
+
+def trust_settings(folder):
+    """Who this computer's git trusts, from the settings its owner made for everybody on it. Settings of a user, a repo or
+    the environment don't count, and nothing else in the file is used: not a login, not another address for GitHub, and
+    not a certificate check that is turned off."""
+    env = {name: os.environ[name] for name in GIT_NEEDS + ("PROGRAMDATA",) if name in os.environ}
+    env["HOME"] = folder
+    found = []
+    for name in TRUST_SETTINGS:
+        is_path = name != "http.sslBackend"
+        ran = subprocess.run(["git", "--git-dir", folder, "config", "--system"] + ["--type=path"] * is_path
+                             + ["--get-urlmatch", name, "https://github.com"],
+                             cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_SECONDS)
+        value = os.fsdecode(ran.stdout).rstrip("\n")
+        value = trusted_path(value) if is_path else value if value.lower() in TLS_BACKENDS else None
+        if ran.returncode == 0 and value:
+            found.append("%s=%s" % (name, value))
+    return found
+
+
+def plain_git(folder, *args, fetching=False):
+    """Run git with this throwaway folder as its copy and its home, and with no login and no settings of this computer."""
+    # The history is public, so git needs no login. Its home is the throwaway folder, which holds no saved login.
+    # Leaving HOME out isn't enough: git's download part then looks up the real home itself and reads its .netrc.
+    needs = GIT_NEEDS + (FETCH_NEEDS if fetching else ())
+    env = {name: os.environ[name] for name in needs if name in os.environ}
+    for name in FETCH_NEEDS:
+        if "@" in env.get(name, ""):  # a proxy address with a login in it
+            del env[name]
+    trust = {name: trusted_path(os.environ.get(name, "")) for name in TRUST_NEEDS if fetching}
+    env.update((name, path) for name, path in trust.items() if path)
+    # Settings on this computer must not change a merge, a diff or where the history comes from.
+    env.update(HOME=folder, GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
+    settings = ["core.attributesFile=" + os.devnull] + (trust_settings(folder) if fetching else [])
+    chosen = [part for setting in settings for part in ("-c", setting)]
+    return subprocess.run(["git"] + chosen + ["--git-dir", folder] + list(args), env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=GIT_SECONDS)
+
+
 class History:
     """A PR's commits and main's, in a throwaway copy with no working files. GitHub's API can't show whether a merge
     commit holds a change of its own, so this asks git. The copy needs no login, and git older than 2.38 can't do it."""
@@ -1029,21 +1214,13 @@ class History:
 
     def git(self, *args, answers=(0,), fetching=False):
         """What git printed. With more than one possible answer: (exit code, what it printed)."""
-        # The history is public, so git needs no login. Its home is the throwaway folder, which holds no saved login.
-        # Leaving HOME out isn't enough: git's download part then looks up the real home itself and reads its .netrc.
-        needs = GIT_NEEDS + (FETCH_NEEDS if fetching else ())
-        env = {name: os.environ[name] for name in needs if name in os.environ}
-        # Settings on this computer must not change a merge, a diff or where the history comes from.
-        env.update(HOME=self.folder.name, GIT_TERMINAL_PROMPT="0", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
-                   GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
         try:
-            ran = subprocess.run(["git", "-c", "core.attributesFile=" + os.devnull, "--git-dir", self.folder.name] + list(args), env=env, stdin=subprocess.DEVNULL,
-                                 capture_output=True, timeout=GIT_SECONDS)
+            ran = plain_git(self.folder.name, *args, fetching=fetching)
         except (OSError, subprocess.SubprocessError) as err:
             raise NoHistory("git could not run (%s)" % type(err).__name__) from err
         if ran.returncode not in answers:
-            said = (ran.stderr.decode("utf-8", "replace").strip().splitlines() or ["no reason given"])[0]
-            raise NoHistory("git %s failed: %s" % (args[0], said[:160]))
+            # What git said is not passed on, because it can hold a login.
+            raise NoHistory("git %s failed with code %d" % (args[0], ran.returncode))
         return ran.stdout if answers == (0,) else (ran.returncode, ran.stdout)
 
     def fetch(self, url):
@@ -1173,6 +1350,23 @@ def read_comments(repo, pr, sha, token, known=None):
     return [moved(c) for c in comments], unsure
 
 
+def settled(look, known):
+    """What look() finds, with nothing slow after its first read. Looking up old reviews can take minutes, and the PR can be
+    paused, pushed to or taken in that time. So whenever a look had to do that, everything is read once more, a refusal too.
+    So look() must read all that the decision needs, and take nothing that was read before it. known: the dict that look()
+    hands to read_comments."""
+    while True:
+        before = len(known)
+        try:
+            found = look()
+        except Refused:
+            if len(known) == before:
+                raise
+            continue
+        if len(known) == before:
+            return found
+
+
 def build_lease(role, sha, seat, provider, pr, risky, model=None, proof=None):
     lines = [
         lease_marker(role, sha),
@@ -1218,7 +1412,10 @@ def build_result(role, sha, seat, provider, verdict, notes, pr, model=None, fina
 
 def post_comment(repo, pr, token, body):
     created = api("POST", "/repos/%s/issues/%d/comments" % (repo, pr), token, {"body": body})
-    return created["id"]
+    number = created.get("id") if isinstance(created, dict) else None
+    if type(number) is not int or number < 1:
+        raise Uncertain("GitHub's answer to the comment could not be read")
+    return number
 
 
 def slots(a, risky):
@@ -1231,7 +1428,9 @@ def pause_all_issues(repo, token):
         items = api("GET", "/repos/%s/issues?labels=pause-all&state=open&per_page=5" % repo, token)
     except Refused as err:
         raise Refused("Could not check the pause-all kill switch (%s). Refusing until it can be checked." % err)
-    return [i.get("number") for i in (items or []) if i.get("number")]
+    if not isinstance(items, list) or not all(isinstance(i, dict) and type(i.get("number")) is int for i in items):
+        raise Refused("GitHub's answer about the pause-all kill switch could not be read. Refusing until it can be checked.")
+    return [i["number"] for i in items]
 
 
 def check_pause_all(repo, token):
@@ -1392,7 +1591,246 @@ def review_slots(a, comments, builders, risky, posting=False):
     return active, 1
 
 
+def places_for(a, comments, builders, risky, into_main):
+    """review_slots, for a seat that wants a lease. Where one result fills the only place, it does so after its lease is
+    over too. Bringing main in ends every lease."""
+    one_place = into_main and a.role in CHECK_ROLES and not (risky and a.role in GATE_ROLES)
+    return review_slots(a, comments, builders, risky, posting=one_place)
+
+
+# What `git ls-remote <repo> refs/heads/main` prints. A branch whose name ends the same way gets a line of its own.
+MAIN_IS = re.compile(rb"(?:%(line)s\S+/refs/heads/main\n)*%(line)srefs/heads/main\n(?:%(line)s\S+/refs/heads/main\n)*"
+                     % {b"line": rb"(?:[0-9a-f]{40}|[0-9a-f]{64})\t"})
+
+
+def check_git_trust(repo):
+    """Returns when git can reach GitHub. Raises NoTrust when git finds twice that it can't trust GitHub's certificate, and
+    Unfinished on trouble that says nothing about this computer, like GitHub being down. What git said is never shown or
+    passed on, because it can hold a login."""
+    for left in reversed(range(FETCH_TRIES)):
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                ran = plain_git(folder, "ls-remote", HISTORY_URL % repo, "refs/heads/main", fetching=True)
+        except (OSError, subprocess.SubprocessError) as err:
+            raise Unfinished("git could not run (%s)" % type(err).__name__)
+        if ran.returncode == 0 and MAIN_IS.fullmatch(ran.stdout):
+            return
+        # Only git's own last word counts, without the address in it, which can hold any word.
+        said = re.search(r"^fatal: unable to access '[^']*': (.*)", ran.stderr.decode("utf-8", "replace"), re.M | re.S)
+        if not said or not UNTRUSTED.search(said.group(1)):
+            raise Unfinished("git got no answer it could use")
+        if left:
+            time.sleep(FETCH_WAIT)
+    raise NoTrust("git")
+
+
+def base_seat(seat):
+    """dot-2 is a second session of seat dot."""
+    return re.sub(r"-\d+$", "", seat or "")
+
+
+# An ask as wake.py writes it. Its first line and its hidden last line have to say the same.
+ASK_LINE = re.compile(r"\[wake (\S+)\] Please review PR #(\d+) as seat (\S+), provider (\S+), for the (.+?) roles?, marked "
+                      r"final\. Head ([0-9a-f]{40})\. Round \d+\.(?!\S)")
+ASK_MARK = re.compile(r"<!-- questing-wake seat=(\S+) sha=(\S+) -->")
+# The last part of the line that says a seat has no secure connection. It answers this one ask, and no other.
+NO_CONNECTION = re.compile(r"\[(\S+)\] .*<!-- questing-no-connection seat=(\S+) sha=([0-9a-f]{40}) ask=(\d+) -->\s*")
+
+
+def asked_roles(comment, seat, sha, pr=None):
+    """The roles that this comment asks this seat to check on this head, when it is a whole ask from wake.py. Otherwise
+    none. A copy that names another PR, seat or head asks for nothing here. wake.py reads asks with this too."""
+    body = comment.get("body") or ""
+    line = ASK_LINE.match(body)
+    if not line or ASK_MARK.findall(body) != [(seat, sha)]:
+        return []
+    to, number, sign_as, provider, roles, head = line.groups()
+    here = {str(n) for n in (pr, (comment.get("issue_url") or "").rsplit("/", 1)[-1]) if n}
+    roles = re.split(r", | and ", roles)
+    good = (to == seat and base_seat(sign_as) == seat and seat in AI_SEATS.get(provider, ()) and head == sha
+            and here <= {number} and set(roles) <= set(CHECK_ROLES))
+    return roles if good else []
+
+
+def answers_ask(comment, seat, sha, ask_id):
+    """Whether this comment is the seat's line that it has no secure connection, for this one ask."""
+    line = NO_CONNECTION.fullmatch(comment.get("body") or "")
+    return bool(line) and base_seat(line.group(1)) == seat and line.groups()[1:] == (seat, sha, str(ask_id))
+
+
+def claim_answer(a, ask_id, token):
+    """The id of this session's claim to answer the ask, or None when another session has it. The claim is a reaction on
+    the ask. GitHub takes the same reaction from one login only once, and says 201 to the one session that made it. All
+    sessions of a seat use one login. A claim that led to no answer in CLAIM_MINUTES is given up, by GitHub's clock,
+    because a wrong clock here can be the very reason that the certificate isn't trusted."""
+    path = "/repos/%s/issues/comments/%d/reactions" % (a.repo, ask_id)
+    for again in (False, True):
+        status, held, now = api_answer("POST", path, token, {"content": "confused"})
+        if (status not in (200, 201) or not isinstance(held, dict) or type(held.get("id")) is not int
+                or held.get("content") != "confused"):
+            raise Refused("GitHub's answer to the claim on the ask could not be read. The line was not posted.")
+        if status == 201:
+            return held["id"]
+        made = parse_time(held.get("created_at"))
+        if again or not made or not now or now - made < timedelta(minutes=CLAIM_MINUTES):
+            return None
+        try:
+            api("DELETE", "%s/%d" % (path, held["id"]), token)
+        except Refused as err:
+            if err.status == 404:  # another session gave it up first, and claims it now
+                return None
+            raise
+
+
+def hand_on(a, roles, token, known=None):
+    """Say on the PR that this seat can't check it. wake.py reads that line as a no to the ask it names, and names the next
+    seat right away. All sessions of a seat give one line to each ask, whatever roles it names. Without an ask there is
+    nobody to tell. True when every ask for these roles has its line or needs none. known: see read_comments."""
+    seat, done, known = base_seat(a.seat), True, {} if known is None else known
+
+    def newest_ask(role, comments):
+        return max((c["id"] for c in comments if role in asked_roles(c, seat, a.sha, a.pr)), default=None)
+
+    def open_ask(role):
+        """The newest ask for this role, when this seat may say no to it and it still waits for somebody. Only reads."""
+        return settled(lambda: look_for_ask(role), known)
+
+    def look_for_ask(role):
+        mine = argparse.Namespace(**dict(vars(a), role=role))
+        check_not_builder(mine, token)
+        builders = builder_info(a.repo, a.pr, token, fail_closed=True)
+        into_main = base_ref(a.repo, a.pr, token) == "main"
+        risky = bool(builders[3]) and into_main
+        comments = (read_comments(a.repo, a.pr, a.sha, token, known)[0] if into_main
+                    else list_comments(a.repo, a.pr, token))
+        ask_id = newest_ask(role, comments)
+        working = live_leases(comments, role, a.sha) + results_for(comments, role, a.sha)
+        if (not ask_id or any(base_seat(each["seat"]) == seat for each in working)
+                or any(answers_ask(c, seat, a.sha, ask_id) for c in comments)):
+            return None
+        try:
+            held, places = places_for(mine, comments, builders, risky, into_main)
+        except Refused:  # others did this check, or a fail already blocks this head
+            return None
+        check_head(a.repo, a.pr, a.sha, token)
+        check_pause_all(a.repo, token)
+        return ask_id if len(held) < places else None
+
+    asked = list_comments(a.repo, a.pr, token)
+    for role in roles:
+        ask_id = newest_ask(role, asked) and open_ask(role)
+        if not ask_id:
+            continue
+        claim, started = claim_answer(a, ask_id, token), time.monotonic()
+        if not claim:
+            done = False
+            continue
+        keep = False
+        try:
+            # Everything is read again, because from here on nobody else can post the line.
+            still_open = open_ask(role) == ask_id
+            if time.monotonic() - started > CLAIM_MINUTES * 60 / 2:  # soon another session may give this claim up
+                raise Refused("GitHub was too slow. Nothing was posted.")
+            if still_open:
+                keep = True  # also when no answer comes back, because then the line may be there after all
+                try:
+                    post_comment(a.repo, a.pr, token,
+                                 "[%s] I can't check this PR now: git on my computer doesn't trust the connection to GitHub. "
+                                 "I took no lease, so the next seat should take it. <!-- questing-no-connection seat=%s sha=%s "
+                                 "ask=%d -->" % (a.seat, seat, a.sha, ask_id))
+                except Refused as err:  # it may be there, unless GitHub said no
+                    keep = not 400 <= (err.status or 0) < 500
+                    raise
+        finally:
+            if not keep:
+                try:
+                    api("DELETE", "/repos/%s/issues/comments/%d/reactions/%d" % (a.repo, ask_id, claim), token)
+                except (Refused, OSError, http.client.HTTPException):
+                    pass  # it runs out by itself
+    return done
+
+
+def tell_the_pr(a, roles, token, known=None):
+    """hand_on, for a seat that must hear that it is out whatever happens to the line on the PR."""
+    try:
+        if not hand_on(a, roles, token, known):
+            print("Another session of this seat is posting the line about this on the PR.", file=sys.stderr)
+    except Uncertain as err:
+        print("The line about this may be on the PR or not: %s" % err, file=sys.stderr)
+    except Exception as err:  # a new head, a pause, or any answer that can't be read
+        print("The line about this could not be posted on the PR: %s" % err, file=sys.stderr)
+
+
+def do_network(a, token):
+    """The same check without a lease, for the start of a heartbeat. With a PR it can also answer the asks there, which
+    leaves a seat that has to stop without a lease it did not want."""
+    try:
+        check_git_trust(a.repo)
+    except NoTrust:
+        if a.pr is not None and a.dry_run:
+            print("Dry run. Nothing was posted on the PR.")
+        elif a.pr is not None:
+            tell_the_pr(a, CHECK_ROLES, token)
+        raise
+    try:
+        answer = api("GET", "/repos/%s" % a.repo, token)
+    except NoTrust:
+        raise
+    except (Refused, OSError, http.client.HTTPException) as err:
+        status = getattr(err, "status", None)
+        raise Unfinished("GitHub's API answered %s%s" % (status, getattr(err, "note", "")) if status
+                         else "GitHub's API can't be reached")
+    if not isinstance(answer, dict) or str(answer.get("full_name")).lower() != a.repo.lower():
+        raise Unfinished("GitHub's API did not answer with this repo")
+    print("The connection to GitHub works. Go on as usual.")
+    return 0
+
+
 def do_lease(a, token):
+    # First, because it can take minutes. Everything below is then read after it, so a new head or lease is seen.
+    broken = None
+    if not a.dry_run:
+        try:
+            check_git_trust(a.repo)
+        except NoTrust as err:
+            broken = err
+    known = {}
+    held, builders, risky, into_main = settled(lambda: look_for_place(a, token, known), known)
+    if held:
+        if broken:
+            raise broken
+        print("Seat %s already holds a %s lease on %s. Nothing new was posted." % (a.seat, a.role, a.sha[:8]))
+        return 0
+    body = build_lease(a.role, a.sha, a.seat, a.provider, a.pr, risky, a.model, getattr(a, "proof", None))
+    if a.dry_run:
+        print(body)
+        print("\nDry run. Nothing was posted.")
+        return 0
+    if broken:
+        tell_the_pr(a, (a.role,), token, known)
+        raise broken
+    check_head(a.repo, a.pr, a.sha, token)
+    check_pause_all(a.repo, token)
+    mine = post_comment(a.repo, a.pr, token, body)
+    try:
+        first = first_lease(a, token, mine, builders, risky, into_main, known)
+        if not first:
+            check_head(a.repo, a.pr, a.sha, token)
+    except (Refused, OSError, http.client.HTTPException) + UNREADABLE as err:
+        why = str(err).replace(" Nothing was posted.", "") or type(err).__name__
+        raise Refused("Your lease comment (id %d) is on the PR, but this could not make sure that you have the job, so don't "
+                      "start: %s" % (mine, why))
+    if first:
+        raise Refused("Lease lost: %s posted an earlier %s lease on %s. Stop and skip this job. "
+                      "Your lease comment (id %d) does not count." % (first, a.role, a.sha[:8], mine))
+    print("Lease won: %s on PR #%d at %s by seat %s (%s) (comment id %d)."
+          % (a.role, a.pr, a.sha, a.seat, a.provider, mine))
+    return 0
+
+
+def look_for_place(a, token, known):
+    """(whether this seat holds the lease already, who built it, risky, into main). Refused when it may not take the job,
+    or when there is no free place. Only reads."""
     check_pause_all(a.repo, token)
     check_head(a.repo, a.pr, a.sha, token)
     check_not_builder(a, token)
@@ -1405,47 +1843,60 @@ def do_lease(a, token):
         check_model(a, builders, risky)
         if into_main:
             check_top_model(a)
-    known = {}
     comments, _ = read_comments(a.repo, a.pr, a.sha, token, known) if into_main else (list_comments(a.repo, a.pr, token), ())
-    # Where one result fills the only place, it does so after its lease is over too. Bringing main in ends every lease.
-    one_place = into_main and a.role in CHECK_ROLES and not (risky and a.role in GATE_ROLES)
-    existing, limit = review_slots(a, comments, builders, risky, posting=one_place)
-    if any(l["seat"] == a.seat for l in existing[:limit]):
-        print("Seat %s already holds a %s lease on %s. Nothing new was posted." % (a.seat, a.role, a.sha[:8]))
-        return 0
+    existing, limit = places_for(a, comments, builders, risky, into_main)
+    held = any(l["seat"] == a.seat for l in existing[:limit])
     done = results_for(comments, a.role, a.sha)
-    if len(existing) >= limit and len(done) >= slots(a, risky):
+    if not held and len(existing) >= limit and len(done) >= slots(a, risky):
         raise Refused("The %s lease on %s is taken (%s), and the result is posted. Skip this job."
                       % (a.role, a.sha[:8], ", ".join(str(l["seat"]) for l in existing)))
-    if len(existing) >= limit:
+    if not held and len(existing) >= limit:
         raise Refused("The %s lease on %s is already held by %s. Skip this job, unless that lease is dead "
                       "(no update for 30 minutes), in which case say so on the PR first."
                       % (a.role, a.sha[:8], ", ".join(str(l["seat"]) for l in existing)))
-    body = build_lease(a.role, a.sha, a.seat, a.provider, a.pr, risky, a.model, getattr(a, "proof", None))
-    if a.dry_run:
-        print(body)
-        print("\nDry run. Nothing was posted.")
-        return 0
-    mine = post_comment(a.repo, a.pr, token, body)
+    return held, builders, risky, into_main
+
+
+def first_lease(a, token, mine, builders, risky, into_main, known):
+    """The seat whose lease came before this one, comment number mine. None when this one has a place."""
     if not a.no_settle:
         time.sleep(SETTLE_SECONDS)
-    comments, _ = read_comments(a.repo, a.pr, a.sha, token, known) if into_main else (list_comments(a.repo, a.pr, token), ())
-    leases, limit = review_slots(a, comments, builders, risky)
-    winners = [l["id"] for l in leases[:limit]]
-    if mine not in winners:
-        first = leases[0]["seat"] if leases else "another seat"
-        raise Refused("Lease lost: %s posted an earlier %s lease on %s. Stop and skip this job. "
-                      "Your lease comment (id %d) does not count." % (first, a.role, a.sha[:8], mine))
-    check_head(a.repo, a.pr, a.sha, token)
-    print("Lease won: %s on PR #%d at %s by seat %s (%s) (comment id %d)."
-          % (a.role, a.pr, a.sha, a.seat, a.provider, mine))
-    return 0
+    before = len(known)
+
+    def look():
+        who, is_risky = builders, risky
+        if len(known) > before:  # the look before this one was slow, so who built it can have changed too
+            check_not_builder(a, token)
+            who = builder_info(a.repo, a.pr, token, fail_closed=a.role in CHECK_ROLES)
+            is_risky = bool(who[3]) and into_main
+        comments = (read_comments(a.repo, a.pr, a.sha, token, known)[0] if into_main
+                    else list_comments(a.repo, a.pr, token))
+        return review_slots(a, comments, who, is_risky)
+    leases, limit = settled(look, known)
+    if mine in [l["id"] for l in leases[:limit]]:
+        return None
+    return leases[0]["seat"] if leases else "another seat"
 
 
 def do_result(a, token):
     if a.provider == "openrouter" and not outside_model(a.seat, a.model):
         raise Refused("An OpenRouter result needs a model from an outside company, like moonshotai/kimi, and the seat "
                       "named after it, like openrouter-moonshotai. Nothing was posted.")
+    known = {}
+    body = settled(lambda: checked_result(a, token, known), known)
+    if a.dry_run:
+        print(body)
+        print("\nDry run. Nothing was posted.")
+        return 0
+    check_head(a.repo, a.pr, a.sha, token)
+    cid = post_comment(a.repo, a.pr, token, body)
+    print("Result posted: %s %s on PR #%d at %s by seat %s (%s) (comment id %d)."
+          % (a.role, a.verdict, a.pr, a.sha, a.seat, a.provider, cid))
+    return 0
+
+
+def checked_result(a, token, known):
+    """The result as it will be posted, when this seat may post it. Only reads."""
     check_head(a.repo, a.pr, a.sha, token)
     check_not_builder(a, token)
     if not a.model:
@@ -1454,7 +1905,7 @@ def do_result(a, token):
     into_main = base_ref(a.repo, a.pr, token) == "main"
     risky = bool(builders[3]) and into_main
     check_model(a, builders, risky)
-    comments, _ = read_comments(a.repo, a.pr, a.sha, token) if into_main else (list_comments(a.repo, a.pr, token), ())
+    comments, _ = read_comments(a.repo, a.pr, a.sha, token, known) if into_main else (list_comments(a.repo, a.pr, token), ())
     leases, limit = review_slots(a, comments, builders, risky, posting=True)
     holders = [l["seat"] for l in leases[:limit]]
     if not leases and a.role in CHECK_ROLES:
@@ -1491,15 +1942,7 @@ def do_result(a, token):
     if missing:
         raise Refused("A final probe pass must fill in these lines, each with its answer on the same line: %s. "
                       "If one does not apply, say why there. Nothing was posted." % ", ".join(m + ":" for m in missing))
-    if a.dry_run:
-        print(body)
-        print("\nDry run. Nothing was posted.")
-        return 0
-    check_head(a.repo, a.pr, a.sha, token)
-    cid = post_comment(a.repo, a.pr, token, body)
-    print("Result posted: %s %s on PR #%d at %s by seat %s (%s) (comment id %d)."
-          % (a.role, a.verdict, a.pr, a.sha, a.seat, a.provider, cid))
-    return 0
+    return body
 
 
 SPEED_PROOF_RE = re.compile(r"<!-- questing-speed-proof sha=([0-9a-f]{40}) -->")
@@ -1529,7 +1972,8 @@ GATE_JOB = "review-gate-run"
 
 
 def label_names(item):
-    return set(((l.get("name") if isinstance(l, dict) else str(l)) or "").lower() for l in (item.get("labels") or []))
+    """An item that came without its labels is an error, never an item with none."""
+    return set((l["name"] if isinstance(l, dict) else l).lower() for l in item["labels"])
 
 
 LOCAL_REF_RE = re.compile(
@@ -1661,6 +2105,8 @@ def linked_job_issues_rest(repo, pr, token):
     while True:
         batch = api("GET", "/repos/%s/issues/%d/timeline?per_page=100&page=%d" % (repo, pr, page), token)
         try:
+            if not isinstance(batch, list):
+                raise TypeError("not a list")
             for event in batch:
                 sidebar += {"connected": 1, "disconnected": -1}.get(event["event"], 0)
                 if event["event"] != "cross-referenced":
@@ -1866,10 +2312,11 @@ PHONE_CHECKS = ("phone-journeys-iphone", "phone-journeys-android")
 PHONE_RUN_TITLE = "Phone journeys for #%d into %s"  # the workflow's run-name
 # When that workflow starts them for a PR into main. A test keeps these the same as the workflow. The gate works it out
 # itself, so a phone run that should have started and didn't is never taken for one that wasn't needed.
-MARKDOWN_FILE = r"\.(md|mdx|markdown)$"
-APP_FILE = r"^(app/|server/|shared/|package\.json$|package-lock\.json$)"
-PHONE_RUN_FILE = (r"^(\.github/workflows/phone-journeys\.yml$|\.maestro/|tests/journeys/|app/journey/|"
-                  r"app/app\.config\.ts$|app/package\.json$)")
+# \Z is the workflow's $. Here $ would also match before a line break at the end of a name.
+MARKDOWN_FILE = r"\.(md|mdx|markdown)\Z"
+APP_FILE = r"^(app/|server/|shared/|package\.json\Z|package-lock\.json\Z|tsconfig\.base\.json\Z)"
+PHONE_RUN_FILE = (r"^(\.github/workflows/phone-journeys\.yml\Z|\.maestro/|tests/journeys/|app/journey/|"
+                  r"app/app\.config\.ts\Z|app/package\.json\Z)")
 MOST_FILES = 3000  # GitHub never lists more of a PR's files than this
 
 
@@ -1884,9 +2331,10 @@ def whole_list(path, key, token):
     """Every item of one of GitHub's counted lists. A list that is missing or cut short is refused, never taken as empty."""
     items, page = [], 1
     while True:
-        data = api("GET", "%s&per_page=100&page=%d" % (path, page), token) or {}
+        data = api("GET", "%s&per_page=100&page=%d" % (path, page), token)
+        data = data if isinstance(data, dict) else {}
         batch, total = data.get(key), data.get("total_count")
-        if not isinstance(batch, list) or not isinstance(total, int):
+        if not isinstance(batch, list) or not all(isinstance(i, dict) for i in batch) or type(total) is not int:
             raise Refused("GitHub did not give the list of %s. Try again." % key.replace("_", " "))
         items.extend(batch)
         if len(batch) < 100:
@@ -1919,7 +2367,7 @@ def plain_list(path, what, token):
     items, page = [], 1
     while True:
         batch = api("GET", "%sper_page=100&page=%d" % (path, page), token)
-        if not isinstance(batch, list):
+        if not isinstance(batch, list) or not all(isinstance(i, dict) for i in batch):
             raise Refused("GitHub did not give the list of %s. Try again." % what)
         items.extend(batch)
         if len(batch) < 100:
@@ -1955,7 +2403,9 @@ def runs_for_this_pr(repo, pull, number, runs, token):
 
     since = when(pull.get("created_at"))
     for event in plain_list("/repos/%s/issues/%d/events?" % (repo, number), "the PR's events", token):
-        if event.get("event") in ("base_ref_changed", "automatic_base_change_succeeded"):
+        if not isinstance(event.get("event"), str):
+            raise Refused("GitHub gave an event on the PR that could not be read. Try again.")
+        if event["event"] in ("base_ref_changed", "automatic_base_change_succeeded"):
             since = max(since, when(event.get("created_at")) + RUN_STARTS_WITHIN)
     pulls = plain_list("/repos/%s/pulls?state=all&head=%s&" % (repo, urllib.parse.quote(head["label"], safe="")),
                        "PRs from this branch", token)
@@ -2042,7 +2492,7 @@ def read_gate(a, token):
     """Read-only. Print what the gate sees. Return the head it looked at, whether the PR goes into main, and the problems."""
     try:
         return look_at_gate(a, token)
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as err:
+    except UNREADABLE as err:
         raise Refused("GitHub sent an answer the gate could not read (%s: %s). Run the gate again. If it says the same "
                       "twice, the gate itself needs a fix."
                       % (type(err).__name__, err)) from err
@@ -2195,8 +2645,9 @@ def do_gate(a, token):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="Post a lease or a tip-bound role result on a Questing PR, or check a tip.")
-    p.add_argument("action", choices=("lease", "result", "gate"))
-    p.add_argument("--pr", type=int, required=True)
+    p.add_argument("action", choices=("lease", "result", "gate", "network"))
+    p.add_argument("--pr", type=int, help="required, except for network, where it answers the asks to your seat there if the "
+                   "connection is not secure")
     p.add_argument("--role", choices=ROLES)
     p.add_argument("--sha", help="full 40-character head SHA you worked on")
     p.add_argument("--seat", help="your seat name, one per agent or person, like claude-2 or brother")
@@ -2213,13 +2664,20 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="check and print, post nothing")
     p.add_argument("--no-settle", action="store_true", help="skip the short wait after a lease (tests only)")
     a = p.parse_args(argv)
+    if a.pr is None and a.action != "network":
+        p.error("the following arguments are required: --pr")
     try:
         token = get_token()
+        if a.action == "network" and a.pr is None:
+            return do_network(a, token)
         if a.action == "gate":
             if not token:
                 raise Refused("No GitHub token found (GH_TOKEN or gh login).")
             return do_gate(a, token)
-        if not a.role or not a.sha or not a.seat or not a.provider:
+        if a.action == "network":
+            if not a.sha or not a.seat or not a.provider:
+                raise Refused("network with --pr also needs --sha, --seat and --provider. Nothing was posted.")
+        elif not a.role or not a.sha or not a.seat or not a.provider:
             raise Refused("--role, --sha, --seat and --provider are required. Nothing was posted.")
         a.sha = a.sha.lower()
         a.seat = a.seat.lower()
@@ -2234,12 +2692,18 @@ def main(argv=None):
             raise Refused("--verdict pass or fail is required for a result. Nothing was posted.")
         if not token and not a.dry_run:
             raise Refused("No GitHub token found (GH_TOKEN or gh login). Nothing was posted.")
+        if a.action == "network":
+            return do_network(a, token)
         return do_lease(a, token) if a.action == "lease" else do_result(a, token)
     except Refused as err:
         print("Refused: %s" % err, file=sys.stderr)
         return 1
-    except OSError as err:
-        print("Refused: %s. Nothing was posted." % err, file=sys.stderr)
+    except (OSError, http.client.HTTPException) as err:
+        print("Refused: %s. Nothing was posted." % (err or type(err).__name__), file=sys.stderr)
+        return 1
+    except UNREADABLE as err:  # do_lease and post_comment report what goes wrong once something is on the PR
+        print("Refused: something in the PR or in GitHub's answers could not be read (%s: %s). Nothing was posted."
+              % (type(err).__name__, err), file=sys.stderr)
         return 1
 
 

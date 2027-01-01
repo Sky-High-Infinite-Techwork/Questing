@@ -2,6 +2,7 @@
 Run: python3 tools/post-result/test_older_results.py"""
 import contextlib
 import io
+import itertools
 import os
 import subprocess
 import sys
@@ -310,8 +311,9 @@ class WhatStillCounts(unittest.TestCase):
             return ran
         for word in ("init", "fetch", "rev-list", "merge-tree", "diff"):
             with self.subTest(word), mock.patch.object(pr.subprocess, "run", breaks(word)):
-                why = "git %s failed: fatal: broken %s" % (word, word)
+                why = "git %s failed with code 128" % word
                 out = self.starts_over(why)
+                self.assertNotIn("broken", out)  # git's own words can hold a login
                 self.assertIn("- could not tell whether the reviews of %s still count (%s)" % (self.repo.reviewed[:8], why), out)
         for error in (FileNotFoundError("git"), subprocess.TimeoutExpired("git", 60)):
             def fails(args, error=error, **kw):
@@ -343,7 +345,12 @@ class WhatStillCounts(unittest.TestCase):
             "GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "XDG_CONFIG_HOME")}
         home = os.path.join(self.repo.root, "home")
         os.makedirs(home)
-        internet = {"HTTPS_PROXY": "http://proxy.invalid:1", "GIT_SSL_CAINFO": "/made-up-ca"}
+        t.safe_above(self, os.path.realpath(self.repo.root))
+        trusted = os.path.join(os.path.realpath(self.repo.root), "ca.crt")
+        with open(trusted, "w", encoding="utf-8") as f:
+            f.write("made up")
+        os.chmod(trusted, 0o644)
+        internet = {"HTTPS_PROXY": "http://proxy.invalid:1", "GIT_SSL_CAINFO": trusted}
         real, seen = subprocess.run, []
 
         def ran(args, **kw):
@@ -562,6 +569,124 @@ class TheAsk(unittest.TestCase):
         self.assertIn("already has this head (critic result by dot", out)
         for answer in ("none", "fails", "unknown"):
             self.assertEqual(self.ask(answer)[0], 0, answer)
+
+    def slow(self, change, at, *command, **board):
+        """Two older reviews turn up one after the other, so there are two long looks. The change happens in number at."""
+        def older(commit):
+            old = w.result("grok", role="critic")
+            return dict(old, body=old["body"].replace(w.HEAD, commit * 40))
+        board, looks = w.Board(comments=[older("b")], **board), []
+
+        def judge(repo, head, commits, token):
+            looks.append(commits)
+            if len(looks) == 1:  # a new list, as GitHub's next answer is, so the first read can't see what came later
+                board.comments = board.comments + [older("d")]
+            if len(looks) == at:
+                board.comments = list(board.comments)
+                change(board)
+            return {o: ("none", "why") for o in commits}
+        with mock.patch.object(w.wake.pr, "judge_older", judge):
+            code, out = w.run(board, *command)
+        self.assertGreaterEqual(len(looks), at, out)  # a refusal ends it, so there may be no second one
+        return code, out, board.changes
+
+    # Dot gets the label first and then the ask. Duet gets the ask first, and its old label comes off before that.
+    ORDERS = {"dot": ("duet", {}), "duet": ("dot", dict(w.DOT_BUILT, labels=["wake:duet"]))}
+
+    def slow_send(self, to, change, at, checks=w.GREEN):
+        sender, board = self.ORDERS[to]
+        return self.slow(change, at, "send", "--pr", "28", "--sha", w.HEAD, "--to", to, "--from", sender, "--round", "1",
+                         checks=checks, **board)
+
+    def test_what_changes_during_either_long_look_stops_the_ask(self):
+        def check(name, status, conclusion):
+            def change(board, to):
+                board.checks = [dict(c, status=status, conclusion=conclusion) if c["name"] == name else c for c in board.checks]
+            return "%s %s" % (name, conclusion or status), "Nothing was posted" if conclusion else "not finished", change
+        both = [dict(c, status="completed", conclusion="success") for c in w.PHONES]
+        changes = [
+            ("new head", "", lambda board, to: board.pull["head"].update(sha="c" * 40)),
+            ("draft", "is a draft", lambda board, to: board.pull.update(draft=True)),
+            ("another base", "does not go into main", lambda board, to: board.pull["base"].update(ref="section/x")),
+            ("paused", "", lambda board, to: setattr(board, "paused", [7])),
+            ("leased", "already has this head", lambda board, to: board.comments.append(w.lease(to))),
+            ("place taken", "every critic place", lambda board, to: board.comments.append(w.lease("grok"))),
+            ("asked", "was already asked", lambda board, to: board.comments.append(w.ask(to=to)) or board.pull.update(
+                labels=[{"name": "wake:" + to}])),
+            ("built by the asked seat", "", lambda board, to: board.claims.append(w.comment(
+                "[claim]\nBuilder seat: %s\nBuilder provider: %s\nBuilder model: %s" % (
+                    to, w.company(to), w.MODELS[w.company(to)])))),
+        ] + [check(c["name"], "completed", "failure") for c in w.GREEN + both] + [
+            check(c["name"], "in_progress", None) for c in w.GREEN]
+        for (name, says, change), to, at in itertools.product(changes, self.ORDERS, (1, 2)):
+            with self.subTest(name, to=to, look=at):
+                code, out, written = self.slow_send(to, lambda board: change(board, to), at, w.GREEN + both)
+                self.assertEqual((code, written), (1, []), out)
+                self.assertIn(says, out)
+
+    def test_phones_that_start_during_a_long_look_do_not_stop_the_ask(self):
+        for to, at in itertools.product(self.ORDERS, (1, 2)):
+            with self.subTest(to=to, look=at):
+                code, out, written = self.slow_send(to, lambda board: setattr(board, "checks", w.GREEN + w.PHONES), at)
+                self.assertEqual(code, 0, out)
+                asks = [body["body"] for _, path, body in written if path == "comments"]
+                self.assertEqual(len(asks), 1)
+                self.assertIn("Still running: phone-journeys-iphone and phone-journeys-android.", asks[0])
+
+    def test_the_label_is_the_one_from_after_the_long_look(self):
+        def label(names):
+            return lambda board: board.pull.update(labels=[{"name": n} for n in names])
+        for to, names, steps in (("dot", ["wake:dot"], ["comments"]), ("duet", [], ["comments", "labels"])):
+            for at in (1, 2):
+                code, out, written = self.slow_send(to, label(names), at)
+                self.assertEqual((code, [path for _, path, _ in written]), (0, steps), out)
+
+    def test_a_refusal_is_also_from_after_the_long_look(self):
+        """Dot was free to take it at first, so the refusal named Dot as the next seat."""
+        for more in (("--round", "7"), ("--round", "1", "--out", "grok")):
+            for at in (1, 2):
+                code, out, written = self.slow(
+                    lambda board: board.comments.extend(w.lease(s) for s in ("dot", "openrouter-moonshotai")), at,
+                    "send", "--pr", "28", "--sha", w.HEAD, "--to", "grok", "--from", "duet", "--roles", "critic", *more)
+                self.assertEqual((code, written), (1, []))
+                self.assertIn("every place is taken", out)
+
+    def test_status_tells_what_is_true_after_the_long_look(self):
+        def leased(board):
+            board.comments.append(w.lease("dot"))
+
+        def pushed(board):
+            board.pull["head"]["sha"] = "c" * 40
+        for at in (1, 2):
+            code, out, _ = self.slow(leased, at, "status", "--pr", "28", "--to", "dot")
+            self.assertEqual(code, 0, out)
+            self.assertIn("Accepted: critic lease by dot", out)
+        # The answers for the old head say nothing about the new one, so both reviews are looked up once more.
+        board, heads = w.Board(comments=[dict(w.result("grok"), body=w.result("grok")["body"].replace(w.HEAD, "b" * 40))]), []
+
+        def judge(repo, head, commits, token):
+            heads.append(head)
+            pushed(board)
+            return {o: ("none", "why") for o in commits}
+        with mock.patch.object(w.wake.pr, "judge_older", judge):
+            out = w.run(board, "status", "--pr", "28", "--to", "dot")[1]
+        self.assertEqual(heads, [w.HEAD, "c" * 40])
+        self.assertIn("on cccccccc", out)
+        self.assertNotIn("aaaaaaaa", out)
+
+    def test_a_push_or_a_pause_right_before_the_ask_stops_it(self):
+        real = w.wake.build_ask
+        for name, change in (("push", lambda board: board.pull["head"].update(sha="c" * 40)),
+                             ("pause", lambda board: setattr(board, "paused", [7]))):
+            with self.subTest(name):
+                board = w.Board()
+
+                def late(*args, **more):
+                    change(board)
+                    return real(*args, **more)
+                with mock.patch.object(w.wake, "build_ask", late):
+                    self.assertEqual(w.send(board)[0], 1)
+                self.assertEqual(board.changes, [])
 
     def test_status_shows_the_passes_that_still_count(self):
         code, out, _ = self.ask("all", "status")

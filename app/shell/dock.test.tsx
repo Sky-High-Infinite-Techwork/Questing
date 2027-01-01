@@ -1,6 +1,6 @@
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { NavigationContainer, useNavigation } from "@react-navigation/native";
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { fireEvent, render, screen, within } from "@testing-library/react-native";
 import { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
@@ -47,4 +47,10 @@ test("tapping the current tab tells its screen, so it can scroll to the top", as
   await showDock();
   await fireEvent.press(screen.getByRole("tab", { name: "Home" }));
   expect(onTabPress).toHaveBeenCalledTimes(1);
+});
+
+test("the tab names are bigger than 12, so they are easy to read", async () => {
+  await showDock();
+  const home = within(screen.getByRole("tab", { name: "Home" }));
+  expect(home.getByText("Home")).toHaveStyle({ fontSize: 13 });
 });

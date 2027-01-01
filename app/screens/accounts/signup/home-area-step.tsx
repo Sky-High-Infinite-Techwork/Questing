@@ -7,6 +7,7 @@ import { TabIcon } from "../../../shell/tab-icons";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { Arrive } from "../../../ui/arrive";
+import { ChoicePill } from "../../../ui/choice-pill";
 import { DistancePicker } from "../../../ui/distance";
 import type { JoinWaitlist } from "./account-actions";
 import { Icon } from "./icons";
@@ -32,7 +33,6 @@ const step = { at: 3, of: NEW_STEPS };
 
 /** There is no way back from here: the code is used, and the person is signed in. */
 export function HomeAreaStep({ joinWaitlist, picked, onPicked }: Props) {
-  const { colors } = useTheme();
   const [town, setTown] = useState(picked?.town ?? null);
   const [miles, setMiles] = useState(picked?.travelRadiusMiles ?? 25);
   const [isElsewhere, setIsElsewhere] = useState(false);
@@ -65,31 +65,17 @@ export function HomeAreaStep({ joinWaitlist, picked, onPicked }: Props) {
       }}
     >
       <View accessibilityRole="radiogroup" accessibilityLabel="Your town" style={styles.towns}>
-        {serviceTowns.map((name) => {
-          const isPicked = name === town;
-          return (
-            <Pressable
-              key={name}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: isPicked }}
-              onPress={() => {
-                setTown(name);
-                setNotice(null);
-              }}
-              style={[
-                styles.town,
-                {
-                  backgroundColor: isPicked ? colors.accentSoft : colors.surface,
-                  borderColor: isPicked ? colors.accent : colors.line,
-                },
-              ]}
-            >
-              <Text weight="bold" color={isPicked ? "accentText" : "ink"}>
-                {name}
-              </Text>
-            </Pressable>
-          );
-        })}
+        {serviceTowns.map((name) => (
+          <ChoicePill
+            key={name}
+            label={name}
+            isPicked={name === town}
+            onPress={() => {
+              setTown(name);
+              setNotice(null);
+            }}
+          />
+        ))}
       </View>
       <Pressable
         accessibilityRole="button"
@@ -122,7 +108,7 @@ function Distance({ miles, onChange }: { miles: number; onChange: (miles: number
         </Text>
       </View>
       <DistancePicker miles={miles} onChange={onChange} />
-      <Text kind="caption" color="muted">
+      <Text kind="small" color="muted">
         Tap the number to type any distance. You can change it later in Settings.
       </Text>
     </View>
@@ -182,13 +168,6 @@ function NotThereYet({ joinWaitlist, onBack }: { joinWaitlist: JoinWaitlist; onB
 
 const styles = StyleSheet.create({
   towns: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
-  town: {
-    minHeight: 44,
-    paddingHorizontal: 14,
-    borderRadius: 22,
-    borderWidth: 1,
-    justifyContent: "center",
-  },
   elsewhere: {
     alignSelf: "flex-start",
     minHeight: 44,

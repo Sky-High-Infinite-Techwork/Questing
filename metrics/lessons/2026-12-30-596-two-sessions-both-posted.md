@@ -1,0 +1,1 @@
+- 2026-12-30 | what: two sessions of a seat posted the same line at the same moment | why: both looked, saw nothing and posted | root cause: a thing to do once was not reserved first with something GitHub gives to one only | role: builder

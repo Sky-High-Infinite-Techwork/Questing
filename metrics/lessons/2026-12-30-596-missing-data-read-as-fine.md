@@ -1,0 +1,1 @@
+- 2026-12-30 | what: an odd or missing part of GitHub's answer was read as "nothing wrong" | why: the readers used the easy answer (an empty list, no label, no event) when a part was not there | root cause: each reader was tested with good answers only, so nobody spoiled every part of every answer in turn; test_odd_answers.py now does | role: builder

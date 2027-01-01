@@ -1,5 +1,14 @@
 // Keeps sign-in codes out of what a run prints and saves. The runs of this repo are public.
-import { globSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  globSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export function hideCodes(words: string, codes: readonly string[]): string {
@@ -21,4 +30,27 @@ export function hideCodesIn(folder: string, codes: readonly string[]): void {
     const hidden = hideCodes(words, codes);
     if (hidden !== words) writeFileSync(file, hidden, "latin1");
   }
+}
+
+interface HiddenProof {
+  /** Where everything is written first. GitHub never sees this folder. */
+  readonly folder: string;
+  /** Hides the codes in all of it, and only then puts it where GitHub saves it. */
+  readonly save: (codes: readonly string[]) => void;
+}
+
+/**
+ * Logs are written while the taps still type codes. A run that breaks can't hide them any more, and GitHub
+ * saves its proof anyway. So nothing gets into `proof` before its codes are hidden.
+ */
+export function hiddenProof(proof: string): HiddenProof {
+  const folder = mkdtempSync(join(tmpdir(), "proof-"));
+  return {
+    folder,
+    save: (codes) => {
+      hideCodesIn(folder, codes);
+      cpSync(folder, proof, { recursive: true });
+      rmSync(folder, { recursive: true });
+    },
+  };
 }
