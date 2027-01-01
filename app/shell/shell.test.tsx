@@ -68,10 +68,14 @@ test("opens on Home, with the four tabs in the design's order", async () => {
   expect(screen.getByRole("tab", { name: "Home" })).toBeSelected();
 });
 
-test.each(["Map", "Quests", "Profile"])("tapping %s opens it and marks it", async (name) => {
+test.each([
+  ["Map", "Map"],
+  ["Quests", "Your quests"],
+  ["Profile", "Profile"],
+])("tapping %s opens it and marks it", async (name, title) => {
   await openApp();
   await fireEvent.press(screen.getByRole("tab", { name }));
-  expect(screen.getByRole("header", { name })).toBeVisible();
+  expect(screen.getByRole("header", { name: title })).toBeVisible();
   expect(screen.getByRole("tab", { name })).toBeSelected();
   expect(screen.getByRole("tab", { name: "Home" })).not.toBeSelected();
 });
