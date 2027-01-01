@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a phone rule with a dot that stands for any sign, or with no end, would have passed every test | why: no test name was one step away from a rule | root cause: the breaks tried before the review changed whole rules, not each sign in them | role: builder
