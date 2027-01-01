@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the test guard, the documents-only list and the secret file guard misread odd file names, after the same fault was fixed in the phone run | why: that fix changed one workflow and the other two kept the old way of reading names | root cause: nobody searched for every other place that reads a list of names from Git | role: builder
