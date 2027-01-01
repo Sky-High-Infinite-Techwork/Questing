@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a photo that was clearly refused came back as not checked yet when another photo got no answer | why: one time limit ran over all the photos together and threw away what was already known | root cause: the tests tried a photo that fails next to a refused one, and never one that stays silent | role: builder

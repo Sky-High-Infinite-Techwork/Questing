@@ -5,7 +5,7 @@ import { contentReasonLines } from "@questing/shared/content-reasons";
 
 import { describeSafely } from "../actions/describe-safely.ts";
 import { refuse } from "../actions/refuse.ts";
-import { fileMissing, type FileSetup } from "../files/files.ts";
+import { fileMissing, type FileSetup, photoAnswer, readStanding } from "../files/files.ts";
 import type { Services } from "../services/slots.ts";
 import { judgePhoto, judgeWords, rulesVersion, type Verdict, whenNotSure } from "./rules.ts";
 
@@ -68,105 +68,184 @@ export async function checkContent(
   setup: ContentCheckSetup,
   sent: Sent<readonly string[]>,
 ): Promise<Answer<Refused>> {
-  let timer: NodeJS.Timeout | undefined;
-  const tooLong = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error("The check on words and photos took too long"));
-    }, setup.waitMs ?? longestWaitMs);
-  });
+  const deadline = startDeadline(setup.waitMs ?? longestWaitMs);
   try {
-    return await Promise.race([decide(setup, sent), tooLong]);
+    return await decide(setup, sent, deadline);
   } catch (error) {
     console.error(`The check on words and photos can't answer: ${describeSafely(error)}`);
     return { answer: "waiting", failure: refuse("not_checked_yet") };
   } finally {
-    clearTimeout(timer);
+    deadline.end();
   }
+}
+
+interface Deadline {
+  /** Gives the work's answer, or throws when the time is up. The work itself may still be running. */
+  within<T>(work: Promise<T>): Promise<T>;
+  /**
+   * Throws once the person has their answer. Work that is still running calls it right before it sends
+   * or saves anything, so nothing leaves our server and no late answer counts after that.
+   */
+  mustBeOpen(): void;
+  end(): void;
+}
+
+function startDeadline(waitMs: number): Deadline {
+  const late = new Error("The check on words and photos took too long");
+  let isOpen = true;
+  let timer: NodeJS.Timeout | undefined;
+  const tooLong = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      isOpen = false;
+      reject(late);
+    }, waitMs);
+  });
+  // It may end while nothing waits for it.
+  tooLong.catch(() => undefined);
+  return {
+    within: (work) => Promise.race([work, tooLong]),
+    mustBeOpen: () => {
+      if (!isOpen) throw late;
+    },
+    end: () => {
+      isOpen = false;
+      clearTimeout(timer);
+    },
+  };
 }
 
 /** Throws when it can't be sure. */
 async function decide(
   setup: ContentCheckSetup,
   { accountId, place, words, fileIds }: Sent<readonly string[]>,
+  deadline: Deadline,
 ): Promise<Answer<Refused>> {
   const ids = [...new Set(fileIds)];
-  const files = await setup.db.storedFile.findMany({
-    where: { id: { in: ids }, ownerId: accountId, arrivedAt: { not: null } },
-    select: { id: true, storageKey: true, contentCheck: { select: { answer: true } } },
-  });
+  const files = await deadline.within(
+    setup.db.storedFile.findMany({
+      where: { id: { in: ids }, ownerId: accountId, arrivedAt: { not: null } },
+      select: { id: true, storageKey: true, contentCheck: { select: photoAnswer } },
+    }),
+  );
   if (files.length !== ids.length) return { answer: "refused", failure: fileMissing };
+  if (files.some(({ contentCheck }) => readStanding(contentCheck) === "stopped")) return badPhoto;
 
   const text = words
     .map((box) => box.text.trim())
     .filter((typed) => typed !== "")
     .join("\n");
   // A photo that passed is never sent again.
-  const photos = files.filter(({ contentCheck }) => contentCheck?.answer !== "fine");
-  if (text === "" && photos.length === 0) return { answer: "fine" };
+  const photos = files.filter(({ contentCheck }) => readStanding(contentCheck) === "unchecked");
+  if (text === "" && photos.length === 0) return fine;
 
-  if (setup.moderation.leavesOurServer && !(await hasAgreed(setup, accountId))) {
-    return { answer: "waiting", failure: refuse("check_not_agreed") };
-  }
-
+  if (!(await deadline.within(maySend(setup, accountId)))) return notAgreed;
   if (text !== "") {
-    const verdict = await timed("words", async () =>
-      judgeWords(await setup.moderation.scoreWords(text)),
+    deadline.mustBeOpen();
+    const verdict = await deadline.within(
+      timed("words", async () => judgeWords(await setup.moderation.scoreWords(text))),
     );
-    if (isRefused(verdict, whenNotSure.words)) {
-      return { answer: "refused", failure: refusal("words_not_allowed", verdict) };
-    }
+    if (isRefused(verdict, whenNotSure.words)) return badWords(verdict);
   }
 
+  // Each photo has the deadline to itself, so a silent one can't hide what another one said.
   const checks = await Promise.allSettled(
-    photos.map((photo) => checkOnePhoto(setup, { accountId, place }, photo)),
+    photos.map((photo) =>
+      deadline.within(checkOnePhoto(setup, { accountId, place }, photo, deadline)),
+    ),
   );
+  const answers = checks.flatMap((each) => (each.status === "fulfilled" ? [each.value] : []));
   // One clear no is an answer, even when another photo got none.
-  const refused = checks.find((each) => each.status === "fulfilled" && each.value !== null);
-  if (refused?.status === "fulfilled" && refused.value) {
-    return { answer: "refused", failure: refused.value };
-  }
+  const refused = answers.find(({ answer }) => answer === "refused");
+  if (refused) return refused;
+  const waiting = answers.find(({ answer }) => answer === "waiting");
+  if (waiting) return waiting;
   const failed = checks.find((each) => each.status === "rejected");
   if (failed) throw failed.reason;
-  return { answer: "fine" };
+  return fine;
 }
 
-/** The newest answer counts, so a yes that was taken back is a no. */
-async function hasAgreed({ db }: ContentCheckSetup, accountId: string): Promise<boolean> {
+/**
+ * Whether what this person sends may go to the service now. Ask it right before every call, because
+ * they can take their yes back at any time. That stops the next call, not one that is under way.
+ */
+async function maySend({ db, moderation }: ContentCheckSetup, accountId: string): Promise<boolean> {
+  if (!moderation.leavesOurServer) return true;
+  // The newest answer counts. Of two at the very same moment, a no comes first, then the older words.
   const newest = await db.checkAgreement.findFirst({
     where: { accountId },
-    orderBy: { answeredAt: "desc" },
+    orderBy: [{ answeredAt: "desc" }, { version: { sort: "asc", nulls: "first" } }],
     select: { version: true },
   });
   return newest?.version === agreementVersion;
 }
 
-/** Null when it passed. That is saved at once, so a later try doesn't send it again. */
+/**
+ * The saved answer is what takeFile goes by, so it decides here too. It can change while this waits:
+ * an admin may hold the photo, or a second tap may check it first.
+ */
 async function checkOnePhoto(
-  { db, store, clock, moderation }: ContentCheckSetup,
+  setup: ContentCheckSetup,
   from: Pick<Sent<[]>, "accountId" | "place">,
   { id, storageKey }: { readonly id: string; readonly storageKey: string },
-): Promise<Failure<"photo_not_allowed"> | null> {
+  deadline: Deadline,
+): Promise<Answer<"photo_not_allowed">> {
+  const { db, store, clock, moderation } = setup;
+  const findStanding = async () =>
+    readStanding(await db.contentCheck.findUnique({ where: { fileId: id }, select: photoAnswer }));
   if (!store) throw new Error("There is no file store");
   const photo = await store.read(storageKey);
   if (!photo) throw new Error("The store has lost a photo");
+
+  const [before, isAgreed] = await Promise.all([findStanding(), maySend(setup, from.accountId)]);
+  if (before !== "unchecked") return before === "passed" ? fine : badPhoto;
+  if (!isAgreed) return notAgreed;
+  deadline.mustBeOpen();
   const verdict = await timed("photo", async () => judgePhoto(await moderation.scorePhoto(photo)));
-  if (isRefused(verdict, whenNotSure.photo)) return refusal("photo_not_allowed", verdict);
-  const { answer, reason } = verdict;
-  const now = clock();
-  await db.contentCheck.createMany({
-    data: { ...from, fileId: id, answer, reason, rulesVersion, answeredAt: now, createdAt: now },
-    // Two taps at once can both check it. The first answer stays.
-    skipDuplicates: true,
-  });
-  return null;
+  deadline.mustBeOpen();
+
+  const isBad = isRefused(verdict, whenNotSure.photo);
+  if (!isBad) {
+    // Saved at once, so a later try doesn't send it again.
+    const { answer, reason } = verdict;
+    const now = clock();
+    const answered = { answer, reason, rulesVersion, answeredAt: now };
+    const { count } = await db.contentCheck.createMany({
+      data: { ...from, fileId: id, ...answered, createdAt: now },
+      skipDuplicates: true,
+    });
+    // There is a row already. Only one that still waits for its answer gets this one.
+    if (count === 0) {
+      await db.contentCheck.updateMany({
+        where: { fileId: id, answer: null, letUp: null, urgent: false, heldAt: null },
+        data: answered,
+      });
+    }
+  }
+  const after = await findStanding();
+  if (after === "passed") return fine;
+  if (after === "stopped" || isBad) return badPhoto;
+  throw new Error("The answer on a photo wasn't saved");
 }
+
+const fine = { answer: "fine" } as const;
+const notAgreed = { answer: "waiting", failure: refuse("check_not_agreed") } as const;
+/** Every photo that can't go up gets this same line, so it never gives away a hold. */
+const badPhoto = {
+  answer: "refused",
+  failure: {
+    ok: false,
+    code: "photo_not_allowed",
+    message: contentReasonLines.photo_not_allowed,
+  },
+} as const;
 
 function isRefused({ answer }: Verdict, notSure: "goes_up" | "stays_back"): boolean {
   return answer === "no" || (answer === "not_sure" && notSure === "stays_back");
 }
 
-function refusal<Code extends Refused>(code: Code, { reason }: Verdict): Failure<Code> {
-  return { ok: false, code, message: contentReasonLines[reason ?? "illegal_or_unsafe"] };
+function badWords({ reason }: Verdict): Answer<"words_not_allowed"> {
+  const message = contentReasonLines[reason ?? "illegal_or_unsafe"];
+  return { answer: "refused", failure: { ok: false, code: "words_not_allowed", message } };
 }
 
 /** Logs the answer and how long it took. Never the words, the photo, the scores or the person. */

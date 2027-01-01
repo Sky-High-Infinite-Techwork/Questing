@@ -200,6 +200,42 @@ await fileTest("a section's rule lets others open its files, and only those", as
   assert.equal(await open(poster.id, other.id), "opened");
 });
 
+await fileTest(
+  "a held photo has no link for anyone, and an urgent one only its owner",
+  async (world) => {
+    const { db, poster, worker, stranger, arrive, openRules, send } = world;
+    openRules.push((_, accountId) => Promise.resolve(accountId === worker.id));
+    const at = new Date();
+    const answered = { rulesVersion: 1, answeredAt: at };
+    const reason = "photo_not_allowed" as const;
+    for (const answer of [
+      { answer: "fine" as const, ...answered },
+      { answer: "no" as const, reason, ...answered },
+      { answer: "not_sure" as const, reason, ...answered },
+      {},
+    ]) {
+      for (const { isHeld, urgent } of [
+        { isHeld: false, urgent: false },
+        { isHeld: false, urgent: true },
+        { isHeld: true, urgent: false },
+        { isHeld: true, urgent: true },
+      ]) {
+        const { id } = await arrive(poster.id);
+        const held = isHeld ? { heldAt: at, heldById: stranger.id } : {};
+        await db.contentCheck.create({
+          data: { accountId: poster.id, place: "post", fileId: id, urgent, ...answer, ...held },
+        });
+        const opens = async (as: string) =>
+          (await send(as, "openFile", { fileId: id })).code ?? "yes";
+        const about = JSON.stringify({ ...answer, isHeld, urgent });
+        assert.equal(await opens(poster.id), isHeld ? "not_found" : "yes", about);
+        assert.equal(await opens(worker.id), isHeld || urgent ? "not_found" : "yes", about);
+        assert.equal(await opens(stranger.id), "not_found", about);
+      }
+    }
+  },
+);
+
 await fileTest("a file is used only where it fits, and can be used again", async (world) => {
   const { db, poster, paid, stored, start, arrive, take } = world;
   const waiting = await start(poster.id);
