@@ -12,7 +12,14 @@ export function saveOutput(file: string, program: string, ...words: string[]): (
   try {
     running = spawn(program, words, { stdio: ["ignore", saved, saved] });
   } finally {
-    closeSync(saved);
+    try {
+      closeSync(saved);
+    } catch (error) {
+      // No stop function will reach our caller if closing the descriptor fails.
+      running?.once("error", () => undefined);
+      running?.kill("SIGKILL");
+      throw error;
+    }
   }
   let ending: string | undefined;
   const ended = new Promise<void>((resolve) => {

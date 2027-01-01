@@ -76,39 +76,56 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename } from "node:path";
 import os from "node:os";
 
-let calls, fault, partial, active = 0;
+let calls, fault, partial, active = 0, descriptor;
+const write = fs.writeFileSync;
 function breaks(name) {
   calls.push(name);
   return calls.length === fault;
 }
 function fail() { throw new Error("Synthetic fault ${code}"); }
-// Ignore module loading and the stand-in server's seed and test records.
-for (const name of ["readFileSync", "writeFileSync", "appendFileSync", "openSync", "truncateSync", "cpSync", "rmSync"]) {
+// Ignore module loading, fixture seed/records and discovery before there is a journey.
+// The outer proof directory is a startup prerequisite. A world that cannot start ends the run.
+// First-start sampling commands need a stalled helper and are covered in first-start.test.ts.
+for (const name of ["readFileSync", "writeFileSync", "appendFileSync", "openSync", "truncateSync", "cpSync", "rmSync", "mkdirSync", "mkdtempSync", "renameSync", "globSync", "readdirSync"]) {
   const real = fs[name];
   fs[name] = (file, ...args) => {
+    if (name === "readdirSync" && !args[0]?.recursive) return real(file, ...args);
+    if (name === "globSync" && file !== "**/*.log") return real(file, ...args);
+    if (name === "mkdtempSync" && !file.endsWith("maestro-")) return real(file, ...args);
     if (typeof file !== "string" || file.endsWith(".ts") || file === process.env.EVENTS ||
         (file.endsWith("/texts") && name === "writeFileSync") ||
-        (name === "openSync" && !file.endsWith("device-simulator.log")) ||
-        !breaks(name + " " + basename(file).replace(/^(proof|maestro)-.+$/, "$1"))) return real(file, ...args);
+        (name === "openSync" && !(file.endsWith("device-simulator.log") && args[0] === "w"))) return real(file, ...args);
+    if (!breaks(name + " " + basename(file).replace(/^(proof|maestro)-.+$/, "$1"))) {
+      const answer = real(file, ...args);
+      if (name === "openSync") descriptor = answer;
+      return answer;
+    }
     if (partial) {
       if (name === "readFileSync") real(file, ...args).slice(0, 2);
       if (name === "writeFileSync" || name === "appendFileSync") real(file, args[0].slice(0, 3));
       if (name === "cpSync") fs.mkdirSync(args[0], { recursive: true });
       if (name === "openSync" || name === "truncateSync") fs.writeFileSync(file, "");
-      if (name === "rmSync") real(file, ...args);
+      if (["rmSync", "renameSync", "mkdirSync", "mkdtempSync", "readdirSync", "globSync"].includes(name)) real(file, ...args);
     }
     fail();
   };
 }
+const close = fs.closeSync;
+fs.closeSync = fd => {
+  if (fd !== descriptor) return close(fd);
+  descriptor = undefined;
+  close(fd);
+  if (breaks("closeSync")) fail();
+};
 child.execFileSync = (name, args, options) => {
-  if (!options.timeout || options.stdio !== "pipe") console.error("Unbounded or unhidden " + name);
+  if (!options.timeout || options.killSignal !== "SIGKILL" || options.stdio !== "pipe") console.error("Unbounded or unhidden " + name);
   if (breaks(name + " " + args.join(" "))) {
-    if (partial) throw Error("Command failed: " + name + "\npartial ${code}");
+    if (partial) throw Object.assign(Error("Command failed: " + name + "\npartial ${code}"), { stderr: Buffer.from("${code}") });
     fail();
   }
   if (name === "ps") return "8 /busy-${code}";
   if (name === "unzip") return Buffer.from("{}");
-  return Buffer.from("none\tdevice\nPhone said ${code}");
+  return Buffer.from("none\tdevice\nPhone said ${code}" + (process.env.HISTORY || ""));
 };
 child.execFile = (name, args, options, callback) => callback(null, { stdout: "test" });
 child.spawn = (name, args, options) => {
@@ -128,6 +145,7 @@ child.spawn = (name, args, options) => {
   if (name === "xcrun") {
     fs.writeSync(options.stdio[2], "Typed ${code}\n");
   } else {
+    write(options.env.XDG_STATE_HOME + "/typed-${code}.log", "Typed ${code}\n");
     program.pid = 1;
     program.exitCode = program.signalCode = null;
     program.stdout = new PassThrough();
@@ -146,25 +164,31 @@ child.spawn = (name, args, options) => {
       if (!broken) program.stdout.write(JSON.stringify({ id, result }) + "\n");
     });
   }
-  if (broken) queueMicrotask(program.kill);
+  if (broken) queueMicrotask(() => {
+    program.emit("error", Error("start failed ${code}"));
+    program.kill();
+  });
   return program;
 };
 os.loadavg = () => [0,0,0];
 syncBuiltinESMExports();
 const proof = process.argv[5];
-const run = async (index, halfway) => {
+const run = async (index, halfway, mode = "fail") => {
+  process.env.MODE = mode;
+  process.env.HISTORY = "";
   fault = index;
   partial = halfway;
   calls = [];
   process.exitCode = 0;
-  process.argv[5] = proof + "/" + index + "-" + halfway;
+  const id = mode + "-" + index + "-" + halfway;
+  process.argv[5] = proof + "/" + id;
   const output = [];
   const collect = line => { output.push(String(line)); return true; };
   const { write } = process.stdout;
   const stderr = process.stderr.write;
   process.stdout.write = process.stderr.write = collect;
   try {
-    await import("./run-phone-journeys.ts?" + index + "-" + halfway);
+    await import("./run-phone-journeys.ts?" + id);
   } finally {
     process.stdout.write = write;
     process.stderr.write = stderr;
@@ -172,24 +196,56 @@ const run = async (index, halfway) => {
   const printed = output.join("");
   const why = JSON.stringify({ index, halfway, call: calls[index-1], printed });
   assert.equal(active, 0, why);
-  assert.equal(process.exitCode, 1, why);
   assert.ok(calls.length >= index, why);
-  assert.doesNotMatch(printed, /Unbounded or unhidden|${code}/, why);
+  assert.doesNotMatch(printed, /Unbounded or unhidden|${code}|34 38 32 39 31 33|771204/, why);
+  assert.ok(printed.includes("=== ${second}"), why);
+  if (mode === "pass") {
+    assert.ok(printed.includes("passed: ${second}"), why);
+    assert.equal(process.exitCode, index ? 1 : 0, why);
+    if (!index) {
+      assert.ok(printed.includes("passed: ${first}"), why);
+      for (const name of ["phone.log", "server.log", "relay.json"]) {
+        assert.ok(fs.existsSync(process.argv[5] + "/made-up-2-second.phone.ts/" + name), why);
+      }
+    } else assert.match(printed, /Maestro couldn't close cleanly|Couldn't save the proof|Proof withheld|Maestro output withheld/, why);
+    return calls;
+  }
+  assert.equal(process.exitCode, 1, why);
+  if (mode !== "fail") {
+    assert.ok(printed.includes(mode + ": codes unreadable"), why);
+    assert.ok(printed.includes("Proof withheld"), why);
+    assert.ok(printed.includes(mode === "TypeError" ? "passed: ${second}" : "${second} failed on"), why);
+    return calls;
+  }
   for (const file of ["${first}", "${second}"]) {
     const start = printed.indexOf("=== " + file);
     const report = printed.indexOf("::error::" + file);
     assert.ok(start >= 0 && report > start, why);
     const next = printed.indexOf("=== ", start + 4);
     const after = printed.slice(start, next < 0 ? undefined : next);
+    if (after.includes("throwing journey error")) assert.match(after, /Code \[code\] didn't work|codes unreadable/, why);
     assert.doesNotMatch(after.split("::error::")[0], /couldn't close cleanly|Couldn't save the proof/, why);
   }
   assert.ok(printed.includes("Code [code] didn't work."), why);
   return calls;
 };
+await run(0, false, "TypeError");
+await run(0, false, "SyntaxError");
+const passing = await run(0, false, "pass");
+for (const name of ["writeFileSync server.log", "writeFileSync relay.json", "writeFileSync phone.log", "cpSync proof", "rmSync maestro"]) {
+  assert.ok(passing.includes(name), name);
+  await run(passing.indexOf(name) + 1, false, "pass");
+}
+// The last read precedes stopping the world. The read after spawning Maestro guards its stderr.
+await run(passing.lastIndexOf("readFileSync texts") + 1, false, "pass");
+await run(passing.indexOf("readFileSync texts", passing.indexOf("maestro")) + 1, false, "pass");
 const baseline = await run(0, false);
 assert.ok(baseline.includes("writeFileSync answer.json"));
 assert.ok(baseline.includes("readFileSync texts"));
 assert.ok(baseline.includes("maestro"));
+assert.ok(baseline.some(name => name.startsWith("renameSync ")));
+assert.ok(baseline.includes("readdirSync proof"));
+if (process.argv[2] === "iphone") assert.ok(baseline.includes("closeSync"));
 assert.ok(baseline.some(line => line.startsWith(process.argv[2] === "iphone" ? "xcrun" : "unzip")));
 for (let i = 1; i <= baseline.length; i++) {
   for (const halfway of [false, true]) {
@@ -274,7 +330,22 @@ async function runWith(broken: Broken) {
       writeFileSync(join(journeys, "sweep.mjs"), sweepRunner);
       mkdirSync(join(at, "EXConstants.bundle"));
       writeFileSync(join(at, "EXConstants.bundle/app.config"), "{}");
-      writeFileSync(join(journeys, second), journey(failing));
+      const failUnlessPassing = `if (process.env.MODE !== "pass") { console.info("throwing journey error"); ${failing} }`;
+      writeFileSync(
+        join(journeys, first),
+        journey(`
+        const mode = process.env.MODE;
+        if (mode === "SyntaxError" || mode === "TypeError") {
+          process.env.HISTORY = "771204";
+          appendFileSync(world.textsFile, mode === "SyntaxError" ? "{torn" : '{"code":771204}');
+          throw new globalThis[mode]("Private 771204");
+        }
+        ${failUnlessPassing}`),
+      );
+      writeFileSync(
+        join(journeys, second),
+        journey(`if (process.env.MODE !== "TypeError") { ${failUnlessPassing} }`),
+      );
     }
     const { status, stdout, stderr } = spawnSync(
       process.execPath,
@@ -303,7 +374,8 @@ async function runWith(broken: Broken) {
     for (const file of globSync("**/*", { cwd: proof, withFileTypes: true })) {
       if (file.isFile()) {
         assert.ok(!file.name.includes(code));
-        assert.ok(!readFileSync(join(file.parentPath, file.name)).includes(code), file.name);
+        const data = readFileSync(join(file.parentPath, file.name));
+        assert.ok(!data.includes(code) && !data.includes("771204"), file.name);
       }
     }
     return {

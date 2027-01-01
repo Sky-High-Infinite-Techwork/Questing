@@ -22,6 +22,8 @@ if ((kind !== "iphone" && kind !== "android") || !device || !app || !proof) {
 }
 const phone = phones[kind](device, app);
 const maestro = createMaestro(device);
+// logcat and iPhone crash reports can repeat earlier journeys even after their worlds are gone.
+let historySafe = true;
 
 /** What this machine is busy with. A machine with too much to do drops taps and answers too late. */
 function busiest(): string {
@@ -108,7 +110,7 @@ const runJourney = async (file: string): Promise<void> => {
       console.error(hideCodes(failedLine(phone, kind, file, error), codes));
       console.error(hideCodes(inspect(error), codes));
       try {
-        console.error(hideCodes(phone.whyAppStopped(), codes));
+        if (historySafe) console.error(hideCodes(phone.whyAppStopped(), codes));
       } catch {
         console.error("The phone gave no report about the app.");
       }
@@ -130,7 +132,10 @@ const runJourney = async (file: string): Promise<void> => {
     // The world takes its texts away on stop. Without them, even late Maestro output is unsafe.
     const codes = readCodes();
     if (codes === undefined) {
-      console.error("Sign-in codes couldn't be read. Proof withheld.");
+      historySafe = false;
+      console.error(
+        "Sign-in codes couldn't be read. Proof withheld. Later phone history withheld too.",
+      );
       await closeMaestro();
     }
     try {
@@ -147,7 +152,7 @@ const runJourney = async (file: string): Promise<void> => {
         );
         let log;
         try {
-          log = phone.log();
+          if (historySafe) log = phone.log();
         } catch {
           console.error("The phone gave no log.");
         }

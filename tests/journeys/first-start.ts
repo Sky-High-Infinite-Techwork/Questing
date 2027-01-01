@@ -25,7 +25,7 @@ export type Ask = (program: string, ...words: string[]) => Promise<string>;
 
 const ask: Ask = async (program, ...words) => {
   try {
-    const options = { maxBuffer: 100_000_000, timeout: 90_000 };
+    const options = { maxBuffer: 100_000_000, timeout: 90_000, killSignal: "SIGKILL" } as const;
     return (await execute(program, words, options)).stdout;
   } catch (error) {
     return `${program} gave no answer: ${String(error).split("\n")[0] ?? ""}`;
