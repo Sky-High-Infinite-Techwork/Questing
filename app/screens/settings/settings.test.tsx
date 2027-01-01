@@ -4,7 +4,7 @@ import {
   createNativeStackNavigator,
   type NativeStackScreenProps,
 } from "@react-navigation/native-stack";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react-native";
 import type { ComponentProps, ReactElement } from "react";
 import { AppState, Linking, type RefreshControlProps } from "react-native";
 
@@ -51,7 +51,7 @@ type Entry = "Profile" | "Notifications";
 const Stack = createNativeStackNavigator<Routes>();
 type Fixtures = Pick<
   ComponentProps<typeof Settings>,
-  "account" | "phoneList" | "offline" | "email" | "phone"
+  "account" | "phoneList" | "signOut" | "offline" | "email" | "phone"
 >;
 async function enter(from: Entry = "Profile", openSupport?: () => boolean, fixtures?: Fixtures) {
   const entry = from === "Profile" ? "Settings and help" : "Notification settings";
@@ -840,4 +840,137 @@ test("switching between Email and Phone never reuses the other page’s data", a
   await screen.rerender(view("Email"));
   expect(screen.queryByText(/0148/)).toBeNull();
   expect(screen.getByText("Not added")).toBeVisible();
+});
+
+const sheetButton = (name: string) =>
+  within(screen.getByTestId("sheet")).getByRole("button", { name });
+const closed = () =>
+  waitFor(() => {
+    expect(screen.queryByTestId("sheet")).toBeNull();
+  });
+
+async function askOffline(unsent: number, unsure: number) {
+  jest.useFakeTimers();
+  const onDecision = jest.fn();
+  await enter("Profile", undefined, {
+    account: "one",
+    offline: true,
+    signOut: { account: "one", unsent, unsure, onDecision },
+  });
+  await tap("Sign out");
+  expect(screen.getByRole("header", { name: "Sign out?" })).toBeVisible();
+  expect(onDecision).not.toHaveBeenCalled();
+  return onDecision;
+}
+
+test("offline sign-out can be cancelled and reopened, with no second question for an empty queue", async () => {
+  const decision = await askOffline(0, 0);
+  await tap("Stay signed in");
+  await closed();
+  expect(decision).not.toHaveBeenCalled();
+  await tap("Sign out");
+  await fireEvent.press(sheetButton("Sign out"));
+  await closed();
+  expect(decision.mock.calls).toEqual([["sign-out"]]);
+  await tap("Back");
+  expect(screen.getByText("Settings and help")).toBeVisible();
+});
+
+test.each([
+  [1, 0, "1 thing hasn’t sent. If you sign out now, it’ll be deleted.", "Sign out and delete it"],
+  [
+    2,
+    1,
+    "2 things haven’t sent. If you sign out now, they’ll be deleted.",
+    "Sign out and delete them",
+  ],
+  [0, 2, "", "Sign out"],
+] as const)(
+  "offline sign-out separates %i waiting from %i uncertain",
+  async (unsent, unsure, warning, label) => {
+    const decision = await askOffline(unsent, unsure);
+    await fireEvent.press(sheetButton("Sign out"));
+    if (warning) expect(screen.getByText(warning)).toBeVisible();
+    else expect(screen.queryByText(/be deleted/)).toBeNull();
+    if (unsure)
+      expect(
+        screen.getByText(
+          unsure === 1
+            ? "1 thing may have gone through already."
+            : "2 things may have gone through already.",
+        ),
+      ).toBeVisible();
+    else expect(screen.queryByText(/may have gone through/)).toBeNull();
+    await tap("Keep me signed in");
+    await closed();
+    expect(decision).not.toHaveBeenCalled();
+    await tap("Sign out");
+    await fireEvent.press(sheetButton("Sign out"));
+    const confirm = sheetButton(label);
+    await fireEvent.press(confirm);
+    await fireEvent.press(confirm);
+    await closed();
+    expect(decision.mock.calls).toEqual([[unsent ? "discard" : "sign-out"]]);
+  },
+);
+
+test("Back dismisses the offline warning and a new attempt starts from the question", async () => {
+  const decision = await askOffline(1, 1);
+  await fireEvent.press(sheetButton("Sign out"));
+  // Android dispatches Back to the native Modal, outside the sheet's responder tree.
+  let modal: ReturnType<typeof screen.getByTestId> | null = screen.getByTestId("sheet");
+  while (modal && !modal.props.onRequestClose) modal = modal.parent;
+  if (!modal) throw new Error("Missing native Back handler");
+  await fireEvent(modal, "requestClose");
+  await closed();
+  await tap("Sign out");
+  expect(sheetButton("Stay signed in")).toBeVisible();
+  expect(decision).not.toHaveBeenCalled();
+});
+
+test("offline sign-out never carries a warning across changes to counts, account or signal", async () => {
+  const onDecision = jest.fn();
+  const fixture = { account: "one", unsent: 1, unsure: 0, onDecision };
+  function view(signOut: typeof fixture | undefined, account = "one", offline = true) {
+    return (
+      <ThemeProvider>
+        <Settings
+          page="Settings"
+          open={jest.fn()}
+          onBack={jest.fn()}
+          account={account}
+          offline={offline}
+          {...(signOut && { signOut })}
+        />
+      </ThemeProvider>
+    );
+  }
+  await render(view(fixture));
+  await tap("Sign out");
+  await fireEvent.press(sheetButton("Sign out"));
+  expect(sheetButton("Sign out and delete it")).toBeVisible();
+  await screen.rerender(view({ ...fixture, unsent: 0 }));
+  expect(screen.queryByTestId("sheet")).toBeNull();
+  await tap("Sign out");
+  await screen.rerender(view({ ...fixture, unsent: 0 }, "one", false));
+  expect(screen.queryByTestId("sheet")).toBeNull();
+  await screen.rerender(view(fixture));
+  await tap("Sign out");
+  await screen.rerender(view({ ...fixture, account: "two" }, "two"));
+  expect(screen.queryByTestId("sheet")).toBeNull();
+  for (const invalid of [
+    view(undefined),
+    view(fixture, "two"),
+    view(fixture, "one", false),
+    view({ ...fixture, account: " " }, " "),
+    ...["unsent", "unsure", "onDecision"].flatMap((field) =>
+      [undefined, null, "", "1", false, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1].map(
+        (value) => view({ ...fixture, [field]: value }),
+      ),
+    ),
+  ]) {
+    await screen.rerender(invalid);
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+  }
+  expect(onDecision).not.toHaveBeenCalled();
 });
