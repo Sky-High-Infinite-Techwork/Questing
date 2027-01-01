@@ -1,0 +1,1 @@
+- 2027-01-01 | what: changing the default input text size or field background passed the screen tests | why: the style check compared the focused edge with the same field before focus | root cause: the tests checked the focus transition without pinning the default shared style | role: builder
