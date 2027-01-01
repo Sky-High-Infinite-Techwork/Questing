@@ -105,3 +105,10 @@ test("only the picked relationship has a check, so it shows without color", asyn
     }
   }
 });
+
+// The taps on the phones look at a box by its name here, so a name elsewhere on the screen never counts.
+test("each box has the name that the phone taps look for", async () => {
+  await open();
+  expect(screen.getByTestId("contact-name")).toBe(screen.getByLabelText("Name"));
+  expect(screen.getByTestId("contact-phone")).toBe(screen.getByLabelText("Phone"));
+});

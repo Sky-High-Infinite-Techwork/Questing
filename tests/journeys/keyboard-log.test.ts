@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { parseAllDocuments } from "yaml";
 
 import { iosTookEveryBox, keyboardStory } from "./keyboard-log.ts";
 
@@ -140,17 +141,101 @@ await test("other apps, other lines and the same box again say nothing", () => {
   ]);
 });
 
-await test("every file of taps types a phone number through type-phone-number.yaml", () => {
-  const folder = join(import.meta.dirname, "../../.maestro");
-  // Without this the run would never hear that a box was left.
-  const types = readFileSync(join(folder, "type-phone-number.yaml"), "utf8");
-  assert.match(
-    types,
-    /notVisible: \$\{NUMBER\}\n +commands:\n +- evalScript: \$\{http\.get\(BOX_LEFT\)\}/,
+type Step = string | Readonly<Record<string, unknown>>;
+
+const taps = join(import.meta.dirname, "../../.maestro");
+const tapFiles = globSync("**/*.{yaml,yml}", { cwd: taps });
+const wordsIn = (file: string) => readFileSync(join(taps, file), "utf8");
+const stepsIn = (file: string) => parseAllDocuments(wordsIn(file)).at(-1)?.toJS() as Step[] | null;
+const inBox = (text: string) => ({ id: "${BOX}", text });
+const brackets = ".${NUMBER.slice(0, 3)}. ${NUMBER.slice(3, 6)}-${NUMBER.slice(6)}";
+
+await test("what is typed is looked for in its own box right away, so a lost letter fails there (issue 715)", () => {
+  // Only these three files type. So every other file has their checks. Any other way to type fails here.
+  const typing = tapFiles.filter((file) =>
+    /^(?! *#).*\b(?:inputText|inputRandom\w*|pasteText)\b/m.test(wordsIn(file)),
   );
-  for (const file of globSync("**/*.yaml", { cwd: folder })) {
-    if (file === "type-phone-number.yaml") continue;
-    const typesOne = /inputText: *["']?\$\{(?:PHONE|NOT_MADE_UP|NUMBER)\}/;
-    assert.doesNotMatch(readFileSync(join(folder, file), "utf8"), typesOne, file);
-  }
+  assert.deepEqual(typing.sort(), [
+    "accounts/type-code.yaml",
+    "type-name.yaml",
+    "type-phone-number.yaml",
+  ]);
+  assert.deepEqual(stepsIn("type-name.yaml"), [
+    { inputText: "${NAME}" },
+    { extendedWaitUntil: { visible: inBox("${NAME}"), timeout: 20000 } },
+  ]);
+  assert.deepEqual(stepsIn("type-phone-number.yaml"), [
+    { inputText: "${NUMBER}" },
+    { extendedWaitUntil: { visible: inBox(`\${NUMBER}|${brackets}`), timeout: 20000 } },
+    {
+      runFlow: {
+        when: { notVisible: inBox("${NUMBER}") },
+        // Without the first one, the run would never hear that a box was left.
+        commands: [{ evalScript: "${http.get(BOX_LEFT)}" }, { assertVisible: inBox(brackets) }],
+      },
+    },
+  ]);
+  // The sixth number sends the code and takes its box away. So the next screen's own words are the check.
+  assert.deepEqual(stepsIn("accounts/type-code.yaml")?.slice(-2), [
+    { inputText: "${CODE}" },
+    { extendedWaitUntil: { visible: "${THEN}", timeout: 60000 } },
+  ]);
+});
+
+await test("every box that the taps name is in the app, and typed words never count outside their box", () => {
+  const screens = join(import.meta.dirname, "../../app");
+  const inApp = globSync("{screens,ui}/**/*.tsx", { cwd: screens })
+    .filter((file) => !file.endsWith(".test.tsx"))
+    .flatMap((file) => [
+      ...readFileSync(join(screens, file), "utf8").matchAll(/\btestID="([^"]+)"/g),
+    ])
+    .map(([, id]) => id);
+  const named = new Set<string>();
+  /** Each step, also inside steps that hold more steps. */
+  const visit = (file: string, value: unknown, name = "") => {
+    // Maestro takes a plain text, or a text without an id, from anywhere on the screen.
+    const {
+      id,
+      text = value,
+      env,
+      file: other,
+    } = (typeof value === "object" && value !== null ? value : {}) as {
+      id?: unknown;
+      text?: unknown;
+      env?: { BOX?: unknown };
+      file?: unknown;
+    };
+    const looks = [
+      "visible",
+      "notVisible",
+      "assertVisible",
+      "assertNotVisible",
+      "element",
+    ].includes(name);
+    // Signs in front, like in ".*${NAME}.*", change nothing. Words in front make it the app's own sentence.
+    const isTyped = typeof text === "string" && /^\W*\w*(?:NAME|PHONE|NUMBER|CODE)\b/.test(text);
+    if (looks && isTyped)
+      assert.ok(id !== undefined, `${file} looks for ${text} on the whole screen`);
+    if (typeof other === "string" && /\btype-(?:name|phone-number)\.yaml$/.test(other))
+      assert.equal(typeof env?.BOX, "string", `${file} doesn't say which box it types in`);
+    for (const box of [id, env?.BOX])
+      if (typeof box === "string" && box !== "${BOX}") {
+        assert.ok(inApp.includes(box), `${file} looks at a box that the app doesn't have: ${box}`);
+        named.add(box);
+      }
+    if (typeof value === "object" && value !== null)
+      for (const [inside, next] of Object.entries(value)) visit(file, next, inside);
+  };
+  for (const file of tapFiles) visit(file, stepsIn(file));
+  const boxes = [
+    "code",
+    "contact-name",
+    "contact-phone",
+    "first-name",
+    "last-name",
+    "mobile-number",
+  ];
+  assert.deepEqual([...named].sort(), boxes);
+  // Two boxes with one name would make the wrong one count. Each is written once in the app.
+  for (const box of boxes) assert.equal(inApp.filter((id) => id === box).length, 1, box);
 });

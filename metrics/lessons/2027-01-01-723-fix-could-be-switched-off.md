@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the Android fix could be switched off in four more lines and every test still passed | why: the tests pinned only the lines the last review named | root cause: the list of places was made from the findings, not by breaking each line of the file. The test now holds the whole file | role: builder | again: 2027-01-01-723-mark-of-the-rule-not-pinned
