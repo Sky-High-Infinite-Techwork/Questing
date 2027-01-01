@@ -136,6 +136,8 @@ const partOf: Record<QuestPart, (quest: QuestDetails) => unknown> = {
   pay: (quest) => quest.kind === "paid" && [quest.payCents, quest.payUnit],
   headStart: ({ audience }) => audience.kind === "favorites_first" && audience.headStartHours,
   video: ({ proof }) => proof.video,
+  favorites: ({ audience }) => audience.kind === "favorites_first",
+  regulars: ({ repeats, audience }) => [repeats, audience.kind === "regulars"],
   people: ({ audience }) => [audience.kind, pickedIds(audience)],
 };
 

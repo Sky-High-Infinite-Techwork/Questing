@@ -11,32 +11,37 @@ import {
   minute,
   offer,
   paidJob,
+  picksPeople,
   postingTest,
   regularsOf,
   type SentQuest,
 } from "../../../tests/posting.ts";
 
-await postingTest("a loaded post is exactly what was sent", async (world) => {
-  await world.favor(world.pat, world.sam);
-  const lee = await world.addPerson("Lee");
-  await world.favor(world.pat, lee);
-  const sent: SentQuest[] = [
-    paidJob,
-    helpRequest,
-    { ...paidJob, payUnit: "hour", hiring: { mode: "apply", counterOffersAllowed: true } },
-    { ...paidJob, repeats: "monthly", needsCheck: true, dontShowcase: true, tools: [] },
-    { ...helpRequest, hiring: { mode: "first_come", claimRangeMinutes: 15 } },
-    { ...paidJob, hiring: { mode: "first_come", claimRangeMinutes: null } },
-    { ...paidJob, materials: "worker_buys", workerMaterialsAllowed: true },
-    favoritesFirst(null),
-    favoritesFirst(world.sam),
-    regularsOf(lee, world.sam),
-  ];
-  for (const quest of sent) {
-    const questId = await world.post(quest);
-    assert.deepEqual((await load(world, "loadMyPost", { questId })).quest, quest);
-  }
-});
+await postingTest(
+  "a loaded post is exactly what was sent",
+  async (world) => {
+    await world.favor(world.pat, world.sam);
+    const lee = await world.addPerson("Lee");
+    await world.favor(world.pat, lee);
+    const sent: SentQuest[] = [
+      paidJob,
+      helpRequest,
+      { ...paidJob, payUnit: "hour", hiring: { mode: "apply", counterOffersAllowed: true } },
+      { ...paidJob, repeats: "monthly", needsCheck: true, dontShowcase: true, tools: [] },
+      { ...helpRequest, hiring: { mode: "first_come", claimRangeMinutes: 15 } },
+      { ...paidJob, hiring: { mode: "first_come", claimRangeMinutes: null } },
+      { ...paidJob, materials: "worker_buys", workerMaterialsAllowed: true },
+      favoritesFirst(null),
+      favoritesFirst(world.sam),
+      regularsOf(lee, world.sam),
+    ];
+    for (const quest of sent) {
+      const questId = await world.post(quest);
+      assert.deepEqual((await load(world, "loadMyPost", { questId })).quest, quest);
+    }
+  },
+  picksPeople,
+);
 
 await postingTest(
   "a loaded post names the people, the offers and the agreed pay",
@@ -60,6 +65,7 @@ await postingTest(
     const { hiredPay } = await load(world, "loadMyPost", { questId: claimed });
     assert.deepEqual(hiredPay, { cents: 6000, unit: "job" });
   },
+  picksPeople,
 );
 
 await postingTest("extra work is listed newest first", async (world) => {
@@ -83,21 +89,25 @@ await postingTest("extra work is listed newest first", async (world) => {
   assert.deepEqual([extraWork[0]?.addedPayCents, extraWork[0]?.status], [500, "pending"]);
 });
 
-await postingTest("a post still loads after its regulars or its repeat ended", async (world) => {
-  const lee = await world.addPerson("Lee");
-  await world.favor(world.pat, world.sam);
-  await world.favor(world.pat, lee);
-  const questId = await world.post(regularsOf(lee, world.sam));
-  const endedAt = new Date();
-  await world.db.regular.updateMany({ where: { workerId: lee }, data: { endedAt } });
-  const one = await load(world, "loadMyPost", { questId });
-  assert.deepEqual(one.picked, [{ workerId: world.sam, firstName: "Sam" }]);
+await postingTest(
+  "a post still loads after its regulars or its repeat ended",
+  async (world) => {
+    const lee = await world.addPerson("Lee");
+    await world.favor(world.pat, world.sam);
+    await world.favor(world.pat, lee);
+    const questId = await world.post(regularsOf(lee, world.sam));
+    const endedAt = new Date();
+    await world.db.regular.updateMany({ where: { workerId: lee }, data: { endedAt } });
+    const one = await load(world, "loadMyPost", { questId });
+    assert.deepEqual(one.picked, [{ workerId: world.sam, firstName: "Sam" }]);
 
-  await world.db.regular.updateMany({ data: { endedAt } });
-  await world.db.questRepeat.updateMany({ data: { endedAt } });
-  const all = await load(world, "loadMyPost", { questId });
-  assert.deepEqual(all.quest, regularsOf(lee, world.sam));
-});
+    await world.db.regular.updateMany({ data: { endedAt } });
+    await world.db.questRepeat.updateMany({ data: { endedAt } });
+    const all = await load(world, "loadMyPost", { questId });
+    assert.deepEqual(all.quest, regularsOf(lee, world.sam));
+  },
+  picksPeople,
+);
 
 await postingTest(
   "a post saved with a kind of work we no longer list still loads",
@@ -111,32 +121,39 @@ await postingTest(
   },
 );
 
-await postingTest("a card in the list shows what the poster needs", async (world) => {
-  await world.favor(world.pat, world.sam);
-  const questId = await world.post({ ...favoritesFirst(world.sam), repeats: "weekly" });
-  await offer(world, questId);
-  const { posts, nextCursor } = await load(world, "listMyPosts", { show: "active", cursor: null });
-  assert.equal(nextCursor, null);
-  assert.deepEqual(posts[0], {
-    questId,
-    kind: "paid",
-    status: "open",
-    title: paidJob.title,
-    jobType: paidJob.jobType,
-    pay: { cents: 6000, unit: "job" },
-    startsAt: paidJob.startsAt,
-    endsAt: paidJob.endsAt,
-    town: "Afton",
-    hiringMode: "apply",
-    repeats: "weekly",
-    audience: "favorites_first",
-    publicAt: "2027-01-04T22:00:00.000Z",
-    pickedFirstName: "Sam",
-    waitingOffers: 1,
-    hiredFirstName: null,
-    hiredPay: null,
-  });
-});
+await postingTest(
+  "a card in the list shows what the poster needs",
+  async (world) => {
+    await world.favor(world.pat, world.sam);
+    const questId = await world.post({ ...favoritesFirst(world.sam), repeats: "weekly" });
+    await offer(world, questId);
+    const { posts, nextCursor } = await load(world, "listMyPosts", {
+      show: "active",
+      cursor: null,
+    });
+    assert.equal(nextCursor, null);
+    assert.deepEqual(posts[0], {
+      questId,
+      kind: "paid",
+      status: "open",
+      title: paidJob.title,
+      jobType: paidJob.jobType,
+      pay: { cents: 6000, unit: "job" },
+      startsAt: paidJob.startsAt,
+      endsAt: paidJob.endsAt,
+      town: "Afton",
+      hiringMode: "apply",
+      repeats: "weekly",
+      audience: "favorites_first",
+      publicAt: "2027-01-04T22:00:00.000Z",
+      pickedFirstName: "Sam",
+      waitingOffers: 1,
+      hiredFirstName: null,
+      hiredPay: null,
+    });
+  },
+  picksPeople,
+);
 
 await postingTest("the list comes in pages, newest first, with each post once", async (world) => {
   const { db, pat } = world;

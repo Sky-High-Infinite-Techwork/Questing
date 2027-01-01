@@ -28,6 +28,14 @@ export const refusals = {
     "bad_input",
     "Videos aren’t ready yet. Ask for photos or a written note instead.",
   ),
+  favoritesOff: refusal(
+    "bad_input",
+    "Favorites first isn’t ready yet. Post it to everyone nearby instead.",
+  ),
+  regularsOff: refusal(
+    "bad_input",
+    "Repeating jobs aren’t ready yet. Post it as a one-time job instead.",
+  ),
   workerUnavailable: refusal(
     "worker_unavailable",
     "One of the people you picked can’t be asked. Pick someone else.",

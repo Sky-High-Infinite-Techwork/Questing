@@ -10,6 +10,7 @@ import {
   hour,
   minute,
   paidJob,
+  picksPeople,
   postingTest,
   raceTest,
   regularsOf,
@@ -153,16 +154,20 @@ await postingTest("a start may be up to 10 minutes ago, and no more", async (wor
   assert.equal(await world.outcome("postQuest", postOf(paid)), "starts_in_past");
 });
 
-await postingTest("a job type or head start that isn't on offer is refused", async (world) => {
-  const unknown = await world.send("postQuest", postOf({ ...paid, jobType: "Juggling" }));
-  assert.equal(unknown.message, "Pick a job type from the list.");
-  await refuses(world, { ...paid, jobType: "Juggling" }, "bad_input");
-  await world.favor(world.pat, world.sam);
-  const headStart = (headStartHours: number) =>
-    postOf({ ...paid, audience: { kind: "favorites_first", headStartHours, workerId: null } });
-  assert.equal(await world.outcome("postQuest", headStart(168)), "ok");
-  assert.equal(await world.outcome("postQuest", headStart(169)), "bad_input");
-});
+await postingTest(
+  "a job type or head start that isn't on offer is refused",
+  async (world) => {
+    const unknown = await world.send("postQuest", postOf({ ...paid, jobType: "Juggling" }));
+    assert.equal(unknown.message, "Pick a job type from the list.");
+    await refuses(world, { ...paid, jobType: "Juggling" }, "bad_input");
+    await world.favor(world.pat, world.sam);
+    const headStart = (headStartHours: number) =>
+      postOf({ ...paid, audience: { kind: "favorites_first", headStartHours, workerId: null } });
+    assert.equal(await world.outcome("postQuest", headStart(168)), "ok");
+    assert.equal(await world.outcome("postQuest", headStart(169)), "bad_input");
+  },
+  picksPeople,
+);
 
 await postingTest("a job that asks for a video is refused while video is off", async (world) => {
   for (const quest of [paid, helpRequest]) {
@@ -187,83 +192,143 @@ await postingTest("childcare always needs a background check, whatever was sent"
   assert.equal(await needsIt(paid), false);
 });
 
-await postingTest("favorites first needs a favorite who can still be asked", async (world) => {
-  const quest = favoritesFirst(null);
-  await refuses(world, quest, "worker_unavailable");
-  await world.favor(world.sam, world.pat);
-  assert.equal(await world.outcome("postQuest", postOf(quest)), "worker_unavailable");
-  await world.favor(world.pat, world.sam);
-  assert.equal(await world.outcome("postQuest", postOf(quest)), "ok");
-  await world.deleteAccount(world.sam);
-  assert.equal(await world.outcome("postQuest", postOf(quest)), "worker_unavailable");
-});
+await postingTest(
+  "favorites first needs a favorite who can still be asked",
+  async (world) => {
+    const quest = favoritesFirst(null);
+    await refuses(world, quest, "worker_unavailable");
+    await world.favor(world.sam, world.pat);
+    assert.equal(await world.outcome("postQuest", postOf(quest)), "worker_unavailable");
+    await world.favor(world.pat, world.sam);
+    assert.equal(await world.outcome("postQuest", postOf(quest)), "ok");
+    await world.deleteAccount(world.sam);
+    assert.equal(await world.outcome("postQuest", postOf(quest)), "worker_unavailable");
+  },
+  picksPeople,
+);
 
-await postingTest("a picked worker must be a favorite or have finished a job", async (world) => {
-  const { db, pat, sam } = world;
-  const [lee, max] = [await world.addPerson("Lee"), await world.addPerson("Max")];
-  const pick = (id: string) => world.outcome("postQuest", postOf(favoritesFirst(id)));
-  assert.equal(await pick(sam), "worker_unavailable");
-  assert.equal(await pick(randomUUID()), "worker_unavailable");
-  assert.equal(await pick(pat), "worker_unavailable");
-  await world.favor(pat, sam);
-  assert.equal(await pick(sam.toUpperCase()), "ok");
-  const jobs = async (other: string, jobsDone: number) => {
-    const [firstId = "", secondId = ""] = [pat, other].sort();
-    await db.sharedHistory.create({
-      data: { firstId, secondId, jobsDone, lastJobAt: new Date("2026-12-01T19:00:00Z") },
+await postingTest(
+  "a picked worker must be a favorite or have finished a job",
+  async (world) => {
+    const { db, pat, sam } = world;
+    const [lee, max] = [await world.addPerson("Lee"), await world.addPerson("Max")];
+    const pick = (id: string) => world.outcome("postQuest", postOf(favoritesFirst(id)));
+    assert.equal(await pick(sam), "worker_unavailable");
+    assert.equal(await pick(randomUUID()), "worker_unavailable");
+    assert.equal(await pick(pat), "worker_unavailable");
+    await world.favor(pat, sam);
+    assert.equal(await pick(sam.toUpperCase()), "ok");
+    const jobs = async (other: string, jobsDone: number) => {
+      const [firstId = "", secondId = ""] = [pat, other].sort();
+      await db.sharedHistory.create({
+        data: { firstId, secondId, jobsDone, lastJobAt: new Date("2026-12-01T19:00:00Z") },
+      });
+    };
+    await jobs(lee, 1);
+    await jobs(max, 0);
+    assert.equal(await pick(lee), "ok");
+    assert.equal(await pick(max), "worker_unavailable");
+  },
+  picksPeople,
+);
+
+await postingTest(
+  "a block either way, or a deleted account, can't be picked",
+  async (world) => {
+    const { pat } = world;
+    for (const spoil of [
+      (id: string) => world.block(pat, id),
+      (id: string) => world.block(id, pat),
+      (id: string) => world.deleteAccount(id),
+    ]) {
+      const id = await world.addPerson("Lee");
+      await world.favor(pat, id);
+      assert.equal(await world.outcome("postQuest", postOf(favoritesFirst(id))), "ok");
+      await spoil(id);
+      const post = postOf(favoritesFirst(id));
+      assert.equal(await world.outcome("postQuest", post), "worker_unavailable");
+    }
+  },
+  picksPeople,
+);
+
+await postingTest(
+  "a repeating job keeps its regulars in order",
+  async (world) => {
+    const { db, pat, sam } = world;
+    const lee = await world.addPerson("Lee");
+    await world.favor(pat, sam);
+    assert.equal(
+      await world.outcome("postQuest", postOf(regularsOf(sam, lee))),
+      "worker_unavailable",
+    );
+    assert.equal(await db.questRepeat.count(), 0);
+    await world.favor(pat, lee);
+    const id = await world.post(regularsOf(lee, sam));
+    const { repeat, regularResponseHours } = await db.quest.findUniqueOrThrow({
+      where: { id },
+      include: { repeat: { include: { regulars: { orderBy: { position: "asc" } } } } },
     });
-  };
-  await jobs(lee, 1);
-  await jobs(max, 0);
-  assert.equal(await pick(lee), "ok");
-  assert.equal(await pick(max), "worker_unavailable");
-});
+    assert.deepEqual(
+      [repeat?.rule, repeat?.posterId, repeat?.endedAt],
+      ["every_two_weeks", pat, null],
+    );
+    assert.deepEqual(
+      repeat?.regulars.map(({ workerId }) => workerId),
+      [lee, sam],
+    );
+    assert.equal(regularResponseHours, 24);
+  },
+  picksPeople,
+);
 
-await postingTest("a block either way, or a deleted account, can't be picked", async (world) => {
-  const { pat } = world;
-  for (const spoil of [
-    (id: string) => world.block(pat, id),
-    (id: string) => world.block(id, pat),
-    (id: string) => world.deleteAccount(id),
-  ]) {
-    const id = await world.addPerson("Lee");
-    await world.favor(pat, id);
-    assert.equal(await world.outcome("postQuest", postOf(favoritesFirst(id))), "ok");
-    await spoil(id);
-    const post = postOf(favoritesFirst(id));
-    assert.equal(await world.outcome("postQuest", post), "worker_unavailable");
-  }
-});
+await postingTest(
+  "one favorite can get the first look",
+  async (world) => {
+    await world.favor(world.pat, world.sam);
+    const id = await world.post(favoritesFirst(world.sam));
+    const saved = await world.db.quest.findUniqueOrThrow({ where: { id } });
+    assert.deepEqual([saved.directedToId, saved.favoritesHeadStartHours], [world.sam, 3]);
+  },
+  picksPeople,
+);
 
-await postingTest("a repeating job keeps its regulars in order", async (world) => {
-  const { db, pat, sam } = world;
-  const lee = await world.addPerson("Lee");
-  await world.favor(pat, sam);
-  assert.equal(
-    await world.outcome("postQuest", postOf(regularsOf(sam, lee))),
-    "worker_unavailable",
-  );
-  assert.equal(await db.questRepeat.count(), 0);
-  await world.favor(pat, lee);
-  const id = await world.post(regularsOf(lee, sam));
-  const { repeat, regularResponseHours } = await db.quest.findUniqueOrThrow({
-    where: { id },
-    include: { repeat: { include: { regulars: { orderBy: { position: "asc" } } } } },
-  });
-  assert.deepEqual(
-    [repeat?.rule, repeat?.posterId, repeat?.endedAt],
-    ["every_two_weeks", pat, null],
-  );
-  assert.deepEqual(
-    repeat?.regulars.map(({ workerId }) => workerId),
-    [lee, sam],
-  );
-  assert.equal(regularResponseHours, 24);
-});
-
-await postingTest("one favorite can get the first look", async (world) => {
+await postingTest("favorites first and repeating jobs are refused while off", async (world) => {
   await world.favor(world.pat, world.sam);
-  const id = await world.post(favoritesFirst(world.sam));
-  const saved = await world.db.quest.findUniqueOrThrow({ where: { id } });
-  assert.deepEqual([saved.directedToId, saved.favoritesHeadStartHours], [world.sam, 3]);
+  const counts = async () => [await world.db.quest.count(), await world.db.questRepeat.count()];
+  const before = await counts();
+  const off: [SentQuest, string][] = [
+    [favoritesFirst(null), "Favorites first isn’t ready yet. Post it to everyone nearby instead."],
+    [
+      favoritesFirst(world.sam),
+      "Favorites first isn’t ready yet. Post it to everyone nearby instead.",
+    ],
+    ...([paid, helpRequest] as const).flatMap((quest) =>
+      (["weekly", "every_two_weeks", "monthly"] as const).map((repeats): [SentQuest, string] => [
+        { ...quest, repeats },
+        "Repeating jobs aren’t ready yet. Post it as a one-time job instead.",
+      ]),
+    ),
+    [regularsOf(world.sam), "Repeating jobs aren’t ready yet. Post it as a one-time job instead."],
+  ];
+  for (const [quest, words] of off) {
+    const { code, message } = await world.send("postQuest", postOf(quest));
+    assert.deepEqual([code, message], ["bad_input", words]);
+  }
+  assert.deepEqual(await counts(), before);
 });
+
+for (const [on, allowed, refused] of [
+  ["favorites", favoritesFirst(null), { ...paid, repeats: "weekly" }],
+  ["regulars", { ...paid, repeats: "weekly" }, favoritesFirst(null)],
+] as const) {
+  await postingTest(
+    `the ${on} switch opens only its own choices`,
+    async (world) => {
+      await world.favor(world.pat, world.sam);
+      assert.equal(await world.outcome("postQuest", postOf(allowed)), "ok");
+      assert.equal(await world.outcome("postQuest", postOf(refused)), "bad_input");
+    },
+    { video: false, [on]: true },
+  );
+}

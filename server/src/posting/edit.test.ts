@@ -12,6 +12,7 @@ import {
   load,
   offer,
   paidJob,
+  picksPeople,
   postingTest,
   raceTest,
   regularsOf,
@@ -36,40 +37,44 @@ async function staysTheSame(world: World, questId: string, run: () => Promise<vo
   assert.deepEqual(await look(), before);
 }
 
-await postingTest("a poster can change everything but the kind before a hire", async (world) => {
-  const questId = await world.post(paidJob);
-  const { createdAt } = await world.db.quest.findUniqueOrThrow({ where: { id: questId } });
-  await world.favor(world.pat, world.sam);
-  world.pass(hour);
-  const changed: SentQuest = {
-    ...favoritesFirst(world.sam),
-    title: "Stack the firewood",
-    description: "",
-    jobType: jobTypes[1],
-    payCents: 2500,
-    payUnit: "hour",
-    startsAt: "2027-01-06T16:00:00.000Z",
-    endsAt: "2027-01-06T17:00:00.000Z",
-    place: { ...paidJob.place, address: "2 Test Street", town: "Thayne", latitude: 42.92 },
-    hiring: { mode: "first_come", claimRangeMinutes: 5 },
-    proof: { photos: false, video: false, note: false },
-    needsCheck: true,
-    materials: "worker_buys",
-    workerMaterialsAllowed: true,
-    tools: [
-      { name: "Gloves", source: "worker_brings" },
-      { name: "Rake", source: "poster_has" },
-    ],
-    dontShowcase: true,
-  };
-  assert.equal(await edit(world, questId, changed), "ok");
-  assert.deepEqual(await read(world, questId), changed);
-  const saved = await world.db.quest.findUniqueOrThrow({ where: { id: questId } });
-  assert.deepEqual([saved.status, saved.createdAt], ["open", createdAt]);
+await postingTest(
+  "a poster can change everything but the kind before a hire",
+  async (world) => {
+    const questId = await world.post(paidJob);
+    const { createdAt } = await world.db.quest.findUniqueOrThrow({ where: { id: questId } });
+    await world.favor(world.pat, world.sam);
+    world.pass(hour);
+    const changed: SentQuest = {
+      ...favoritesFirst(world.sam),
+      title: "Stack the firewood",
+      description: "",
+      jobType: jobTypes[1],
+      payCents: 2500,
+      payUnit: "hour",
+      startsAt: "2027-01-06T16:00:00.000Z",
+      endsAt: "2027-01-06T17:00:00.000Z",
+      place: { ...paidJob.place, address: "2 Test Street", town: "Thayne", latitude: 42.92 },
+      hiring: { mode: "first_come", claimRangeMinutes: 5 },
+      proof: { photos: false, video: false, note: false },
+      needsCheck: true,
+      materials: "worker_buys",
+      workerMaterialsAllowed: true,
+      tools: [
+        { name: "Gloves", source: "worker_brings" },
+        { name: "Rake", source: "poster_has" },
+      ],
+      dontShowcase: true,
+    };
+    assert.equal(await edit(world, questId, changed), "ok");
+    assert.deepEqual(await read(world, questId), changed);
+    const saved = await world.db.quest.findUniqueOrThrow({ where: { id: questId } });
+    assert.deepEqual([saved.status, saved.createdAt], ["open", createdAt]);
 
-  assert.equal(await edit(world, questId, helpRequest), "kind_cannot_change");
-  assert.deepEqual(await read(world, questId), changed);
-});
+    assert.equal(await edit(world, questId, helpRequest), "kind_cannot_change");
+    assert.deepEqual(await read(world, questId), changed);
+  },
+  picksPeople,
+);
 
 await postingTest("someone else's quest looks the same as one that never was", async (world) => {
   const questId = await world.post(paidJob);
@@ -119,36 +124,44 @@ await postingTest("an edit that changes nothing writes nothing", async (world) =
   });
 });
 
-await postingTest("a changed part is checked like a new post", async (world) => {
-  const questId = await world.post(paidJob);
-  const { place } = paidJob;
-  await staysTheSame(world, questId, async () => {
-    const refused: [SentQuest, string][] = [
-      [{ ...paidJob, place: { ...place, town: "Jackson" } }, "outside_area"],
-      [{ ...paidJob, startsAt: "2027-01-04T18:00:00Z" }, "starts_in_past"],
-      [{ ...paidJob, jobType: "Juggling" }, "bad_input"],
-      [asksVideo, "bad_input"],
-      [favoritesFirst(world.sam), "worker_unavailable"],
-      [favoritesFirst(null), "worker_unavailable"],
-      [regularsOf(world.sam), "worker_unavailable"],
-    ];
-    for (const [quest, code] of refused) assert.equal(await edit(world, questId, quest), code);
-  });
-});
+await postingTest(
+  "a changed part is checked like a new post",
+  async (world) => {
+    const questId = await world.post(paidJob);
+    const { place } = paidJob;
+    await staysTheSame(world, questId, async () => {
+      const refused: [SentQuest, string][] = [
+        [{ ...paidJob, place: { ...place, town: "Jackson" } }, "outside_area"],
+        [{ ...paidJob, startsAt: "2027-01-04T18:00:00Z" }, "starts_in_past"],
+        [{ ...paidJob, jobType: "Juggling" }, "bad_input"],
+        [asksVideo, "bad_input"],
+        [favoritesFirst(world.sam), "worker_unavailable"],
+        [favoritesFirst(null), "worker_unavailable"],
+        [regularsOf(world.sam), "worker_unavailable"],
+      ];
+      for (const [quest, code] of refused) assert.equal(await edit(world, questId, quest), code);
+    });
+  },
+  picksPeople,
+);
 
-await postingTest("parts that stay the same are not checked again", async (world) => {
-  await world.favor(world.pat, world.sam);
-  const quest = favoritesFirst(world.sam);
-  const questId = await world.post(quest);
-  await world.deleteAccount(world.sam);
-  world.pass(48 * hour);
-  // The list of kinds of work can change after a quest was saved.
-  await world.db.quest.update({ where: { id: questId }, data: { jobType: "Lamp lighting" } });
-  const later = { ...quest, jobType: "Lamp lighting", payCents: 9000 };
-  assert.equal(await edit(world, questId, later), "ok");
-  assert.deepEqual(await read(world, questId), later);
-  assert.equal(await edit(world, questId, { ...later, jobType: jobTypes[0] }), "ok");
-});
+await postingTest(
+  "parts that stay the same are not checked again",
+  async (world) => {
+    await world.favor(world.pat, world.sam);
+    const quest = favoritesFirst(world.sam);
+    const questId = await world.post(quest);
+    await world.deleteAccount(world.sam);
+    world.pass(48 * hour);
+    // The list of kinds of work can change after a quest was saved.
+    await world.db.quest.update({ where: { id: questId }, data: { jobType: "Lamp lighting" } });
+    const later = { ...quest, jobType: "Lamp lighting", payCents: 9000 };
+    assert.equal(await edit(world, questId, later), "ok");
+    assert.deepEqual(await read(world, questId), later);
+    assert.equal(await edit(world, questId, { ...later, jobType: jobTypes[0] }), "ok");
+  },
+  picksPeople,
+);
 
 await postingTest(
   "a job that already asked for a video keeps it until it's taken off",
@@ -336,16 +349,21 @@ await postingTest(
     assert.deepEqual(await look(), { ...start, current: [lee, sam] });
     assert.equal(await db.questRepeat.count(), 1);
   },
+  picksPeople,
 );
 
-await postingTest("a pay change doesn't bring back regulars who ended", async (world) => {
-  await world.favor(world.pat, world.sam);
-  const quest = regularsOf(world.sam);
-  const questId = await world.post(quest);
-  await world.db.regular.updateMany({ data: { endedAt: new Date() } });
-  assert.equal(await edit(world, questId, { ...quest, title: "Rake it all" }), "ok");
-  assert.equal(await world.db.regular.count({ where: { endedAt: null } }), 0);
-});
+await postingTest(
+  "a pay change doesn't bring back regulars who ended",
+  async (world) => {
+    await world.favor(world.pat, world.sam);
+    const quest = regularsOf(world.sam);
+    const questId = await world.post(quest);
+    await world.db.regular.updateMany({ data: { endedAt: new Date() } });
+    assert.equal(await edit(world, questId, { ...quest, title: "Rake it all" }), "ok");
+    assert.equal(await world.db.regular.count({ where: { endedAt: null } }), 0);
+  },
+  picksPeople,
+);
 
 await raceTest(
   "an edit and a hire at the same moment never change the hired terms",
@@ -388,3 +406,27 @@ await raceTest("an offer being saved holds back an edit to its terms", async (wo
   });
   assert.equal(await edited.waiting, "offers_waiting");
 });
+
+await postingTest(
+  "an edit can't add favorites first or a repeat while they're off, but can take them off",
+  async (world) => {
+    const { db, pat, sam } = world;
+    await world.favor(pat, sam);
+    const weekly = { ...paidJob, repeats: "weekly" } as const;
+    const questId = await world.post(paidJob);
+    await staysTheSame(world, questId, async () => {
+      for (const quest of [favoritesFirst(null), favoritesFirst(sam), weekly, regularsOf(sam)]) {
+        assert.equal(await edit(world, questId, quest), "bad_input");
+      }
+    });
+
+    // Saved while the switch was on.
+    const repeat = await db.questRepeat.create({ data: { posterId: pat, rule: "weekly" } });
+    await db.quest.update({ where: { id: questId }, data: { repeatId: repeat.id } });
+    assert.deepEqual(await read(world, questId), weekly);
+    assert.equal(await edit(world, questId, { ...weekly, payCents: 9000 }), "ok");
+    assert.equal(await edit(world, questId, paidJob), "ok");
+    assert.equal(await edit(world, questId, weekly), "bad_input");
+    assert.deepEqual(await read(world, questId), paidJob);
+  },
+);
