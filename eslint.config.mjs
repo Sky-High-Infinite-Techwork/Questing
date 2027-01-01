@@ -32,6 +32,8 @@ export default defineConfig([
         "error",
         { "ts-ignore": true, "ts-expect-error": true, "ts-nocheck": true },
       ],
+      // The app carries pictures, and the map's letters, as files.
+      "@typescript-eslint/no-require-imports": ["error", { allow: ["\\.(png|pbf)$"] }],
       // Node's test runner waits for each test() itself.
       "@typescript-eslint/no-floating-promises": [
         "error",
