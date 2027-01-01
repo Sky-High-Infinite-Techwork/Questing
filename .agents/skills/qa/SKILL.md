@@ -23,7 +23,7 @@ One QA result for the exact head SHA, from a seat other than the builder, posted
 10. If the PR changes words people see, check them against the wording rules in [compliance](../compliance/SKILL.md) step 5.
 11. Speed: start as soon as you are asked, and do your own full run while the simulated phones run. A green full-checks on GitHub never replaces your own run. When the PR needs the phones, hold only the posted result until both have passed on this head. Finished is not enough. If your lease ran out while you waited, take it again before you post.
 12. Decide pass or fail. A fail gives the steps to reproduce.
-    Before you post a fail, look for the rest of each kind of mistake you found, on the paths this PR changes, and list them all. If it can happen in more than a few ways, use "Try them all, don't pick examples" in QUALITY.md, and list what must always be true, how many cases you ran and every kind that broke.
+    Before you post a fail, look for the rest of each kind of mistake you found, on the paths this PR changes, and list them all. If it can happen in more than a few ways, use "Try them all, don't pick examples" in QUALITY.md, and list what must always be true, what the cases covered, how many ran and every kind that broke.
 13. Post the result with role probe. On any PR into main, add `--final`, or a pass is not posted and does not count. Say what ran, and any platform you could not test.
 14. A final pass must fill in these four lines, each with its answer on the same line. Without them the script does not post it, and the gate does not count it:
     - `Full checks:` the full checks you ran yourself, and how they ended.
