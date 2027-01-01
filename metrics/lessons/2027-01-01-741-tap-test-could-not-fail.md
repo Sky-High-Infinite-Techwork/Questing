@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a tap test still passed when a shared part dropped the tap it was given | why: fireEvent.press finds the handler on the part's own props, so the part never has to pass it on | root cause: the test did not tap like a person does. userEvent.press does | role: builder | again: 2027-01-01-723-own-rule-had-no-test
