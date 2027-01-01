@@ -133,6 +133,9 @@ async function makeWorld({ db, poster, worker }: Fixture, flags: Flags = { video
   };
 }
 
+/** For posts that repeat or go to picked people. Both switches are off for everyone today. */
+export const picksPeople: Flags = { video: false, favorites: true, regulars: true };
+
 /** Every switch is off unless the test passes its own. */
 export function postingTest(name: string, run: (world: World) => Promise<void>, flags?: Flags) {
   return test(name, () =>

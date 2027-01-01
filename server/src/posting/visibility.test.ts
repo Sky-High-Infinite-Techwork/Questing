@@ -8,6 +8,7 @@ import {
   load,
   offer,
   paidJob,
+  picksPeople,
   postingTest,
   regularsOf,
   type SentQuest,
@@ -140,83 +141,99 @@ await postingTest(
     world.pass(1);
     assert.equal(await seenBy(world, questId, lee), true);
   },
+  picksPeople,
 );
 
-await postingTest("when one person is picked, other favorites wait too", async (world) => {
-  const lee = await world.addPerson("Lee");
-  await world.favor(world.pat, world.sam);
-  await world.favor(world.pat, lee);
-  const questId = await world.post(favoritesFirst(world.sam));
-  assert.equal(await seenBy(world, questId, world.sam), true);
-  assert.equal(await seenBy(world, questId, lee), false);
-  world.pass(3 * hour);
-  assert.equal(await seenBy(world, questId, lee), true);
-});
+await postingTest(
+  "when one person is picked, other favorites wait too",
+  async (world) => {
+    const lee = await world.addPerson("Lee");
+    await world.favor(world.pat, world.sam);
+    await world.favor(world.pat, lee);
+    const questId = await world.post(favoritesFirst(world.sam));
+    assert.equal(await seenBy(world, questId, world.sam), true);
+    assert.equal(await seenBy(world, questId, lee), false);
+    world.pass(3 * hour);
+    assert.equal(await seenBy(world, questId, lee), true);
+  },
+  picksPeople,
+);
 
-await postingTest("a regular job shows only to its current regulars", async (world) => {
-  const lee = await world.addPerson("Lee");
-  const max = await world.addPerson("Max");
-  for (const id of [world.sam, lee, max]) await world.favor(world.pat, id);
-  const questId = await world.post(regularsOf(world.sam, lee));
-  assert.equal(await seenBy(world, questId, world.sam), true);
-  assert.equal(await seenBy(world, questId, lee), true);
-  assert.equal(await seenBy(world, questId, max), false);
-  await world.db.regular.updateMany({ where: { workerId: lee }, data: { endedAt: new Date() } });
-  assert.equal(await seenBy(world, questId, lee), false);
-});
+await postingTest(
+  "a regular job shows only to its current regulars",
+  async (world) => {
+    const lee = await world.addPerson("Lee");
+    const max = await world.addPerson("Max");
+    for (const id of [world.sam, lee, max]) await world.favor(world.pat, id);
+    const questId = await world.post(regularsOf(world.sam, lee));
+    assert.equal(await seenBy(world, questId, world.sam), true);
+    assert.equal(await seenBy(world, questId, lee), true);
+    assert.equal(await seenBy(world, questId, max), false);
+    await world.db.regular.updateMany({ where: { workerId: lee }, data: { endedAt: new Date() } });
+    assert.equal(await seenBy(world, questId, lee), false);
+  },
+  picksPeople,
+);
 
-await postingTest("a head start set by an edit counts from that edit", async (world) => {
-  const { pat, sam } = world;
-  const [lee, stranger] = [await world.addPerson("Lee"), await world.addPerson("Ana")];
-  await world.favor(pat, sam);
-  await world.favor(pat, lee);
-  const later = { startsAt: "2027-02-05T16:00:00.000Z", endsAt: "2027-02-05T19:00:00.000Z" };
-  const questId = await world.post({ ...paidJob, ...later });
-  const offerer = await world.addPerson("Max");
-  await offer({ ...world, sam: offerer }, questId);
-  const edit = async (quest: SentQuest) => {
-    const { ok, code } = await world.send("editQuest", { questId, quest: { ...quest, ...later } });
-    assert.ok(ok, code);
-  };
-  const whoSees = async () => ({
-    favorites: [await seenBy(world, questId, sam), await seenBy(world, questId, lee)],
-    stranger: await seenBy(world, questId, stranger),
-    offerer: await seenBy(world, questId, offerer),
-  });
-  const everyone = { favorites: [true, true], stranger: true, offerer: true };
-  const publicAt = async () => {
-    const { posts } = await load(world, "listMyPosts", { show: "active", cursor: null });
-    return posts.find((post) => post.questId === questId)?.publicAt;
-  };
+await postingTest(
+  "a head start set by an edit counts from that edit",
+  async (world) => {
+    const { pat, sam } = world;
+    const [lee, stranger] = [await world.addPerson("Lee"), await world.addPerson("Ana")];
+    await world.favor(pat, sam);
+    await world.favor(pat, lee);
+    const later = { startsAt: "2027-02-05T16:00:00.000Z", endsAt: "2027-02-05T19:00:00.000Z" };
+    const questId = await world.post({ ...paidJob, ...later });
+    const offerer = await world.addPerson("Max");
+    await offer({ ...world, sam: offerer }, questId);
+    const edit = async (quest: SentQuest) => {
+      const { ok, code } = await world.send("editQuest", {
+        questId,
+        quest: { ...quest, ...later },
+      });
+      assert.ok(ok, code);
+    };
+    const whoSees = async () => ({
+      favorites: [await seenBy(world, questId, sam), await seenBy(world, questId, lee)],
+      stranger: await seenBy(world, questId, stranger),
+      offerer: await seenBy(world, questId, offerer),
+    });
+    const everyone = { favorites: [true, true], stranger: true, offerer: true };
+    const publicAt = async () => {
+      const { posts } = await load(world, "listMyPosts", { show: "active", cursor: null });
+      return posts.find((post) => post.questId === questId)?.publicAt;
+    };
 
-  world.pass(10 * 24 * hour);
-  assert.deepEqual(await whoSees(), everyone);
+    world.pass(10 * 24 * hour);
+    assert.deepEqual(await whoSees(), everyone);
 
-  await edit(favoritesFirst(null));
-  assert.deepEqual(await whoSees(), { ...everyone, stranger: false });
-  assert.equal(await publicAt(), "2027-01-14T22:00:00.000Z");
+    await edit(favoritesFirst(null));
+    assert.deepEqual(await whoSees(), { ...everyone, stranger: false });
+    assert.equal(await publicAt(), "2027-01-14T22:00:00.000Z");
 
-  // A change to anything else leaves the head start alone.
-  world.pass(hour);
-  await edit({ ...favoritesFirst(null), payCents: 9000 });
-  assert.equal(await publicAt(), "2027-01-14T22:00:00.000Z");
-  world.pass(2 * hour - 1);
-  assert.equal((await whoSees()).stranger, false);
-  world.pass(1);
-  assert.deepEqual(await whoSees(), everyone);
+    // A change to anything else leaves the head start alone.
+    world.pass(hour);
+    await edit({ ...favoritesFirst(null), payCents: 9000 });
+    assert.equal(await publicAt(), "2027-01-14T22:00:00.000Z");
+    world.pass(2 * hour - 1);
+    assert.equal((await whoSees()).stranger, false);
+    world.pass(1);
+    assert.deepEqual(await whoSees(), everyone);
 
-  // Picking one person starts it again, and so does a new length.
-  await edit(favoritesFirst(sam));
-  assert.deepEqual(await whoSees(), { ...everyone, favorites: [true, false], stranger: false });
-  assert.equal(await publicAt(), "2027-01-15T01:00:00.000Z");
-  world.pass(hour);
-  await edit({
-    ...paidJob,
-    audience: { kind: "favorites_first", headStartHours: 1, workerId: sam },
-  });
-  assert.equal(await publicAt(), "2027-01-15T00:00:00.000Z");
+    // Picking one person starts it again, and so does a new length.
+    await edit(favoritesFirst(sam));
+    assert.deepEqual(await whoSees(), { ...everyone, favorites: [true, false], stranger: false });
+    assert.equal(await publicAt(), "2027-01-15T01:00:00.000Z");
+    world.pass(hour);
+    await edit({
+      ...paidJob,
+      audience: { kind: "favorites_first", headStartHours: 1, workerId: sam },
+    });
+    assert.equal(await publicAt(), "2027-01-15T00:00:00.000Z");
 
-  await edit(paidJob);
-  assert.deepEqual(await whoSees(), everyone);
-  assert.equal(await publicAt(), null);
-});
+    await edit(paidJob);
+    assert.deepEqual(await whoSees(), everyone);
+    assert.equal(await publicAt(), null);
+  },
+  picksPeople,
+);

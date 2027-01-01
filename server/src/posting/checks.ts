@@ -34,12 +34,19 @@ export const allParts = [
   "pay",
   "headStart",
   "video",
+  "favorites",
+  "regulars",
   "people",
 ] as const;
 export type QuestPart = (typeof allParts)[number];
 
-/** Which unfinished features this server has switched on. */
-export type Flags = Readonly<Record<FlagName, boolean>>;
+/**
+ * Which unfinished features this server has switched on. The last two are off until the parts that
+ * build them add their names to the shared list, and then each follows its own switch.
+ */
+export type Flags = Readonly<
+  Record<FlagName, boolean> & Partial<Record<"favorites" | "regulars", boolean>>
+>;
 
 type Problem = (typeof refusals)[
   | "outsideArea"
@@ -51,6 +58,8 @@ type Problem = (typeof refusals)[
   | "payOutsideLimits"
   | "headStartTooLong"
   | "videoOff"
+  | "favoritesOff"
+  | "regularsOff"
   | "workerUnavailable"];
 
 /** The first thing wrong with the given parts, or null. */
@@ -82,6 +91,22 @@ export async function findProblem(
   // The switch stays off until a video's hidden location is proven gone on real phones.
   if (parts.includes("video") && proof.video && !isFeatureEnabled("video", flags)) {
     return refusals.videoOff;
+  }
+  if (
+    parts.includes("favorites") &&
+    audience.kind === "favorites_first" &&
+    !isFeatureEnabled("favorites", flags)
+  ) {
+    return refusals.favoritesOff;
+  }
+  // Nothing makes the next visit of a repeating job yet, so only its first day would exist. Regulars
+  // always repeat, so this covers them too.
+  if (
+    parts.includes("regulars") &&
+    quest.repeats !== null &&
+    !isFeatureEnabled("regulars", flags)
+  ) {
+    return refusals.regularsOff;
   }
   if (parts.includes("people") && !(await canAskPeople(tx, posterId, audience))) {
     return refusals.workerUnavailable;
