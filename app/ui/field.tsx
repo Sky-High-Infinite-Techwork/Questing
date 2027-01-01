@@ -55,7 +55,7 @@ export function Field({ label, start, help, problem, input, onFocus, onBlur, ...
             ref={field}
             accessibilityLabel={label}
             accessibilityHint={under}
-            placeholderTextColor={colors.muted}
+            placeholderTextColor={`${colors.muted}CC`}
             selectionColor={colors.accent}
             submitBehavior={rest.multiline ? "newline" : "submit"}
             onFocus={(event) => {
