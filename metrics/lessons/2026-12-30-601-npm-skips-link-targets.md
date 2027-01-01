@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a package that a link leads to counted as checked, though npm 11 never asks about it | why: npm 10 does ask, and we only looked at npm 10 | root cause: the check depends on how npm works inside, and only one version was looked at; links may now only lead to our own workspaces, which works for both | role: builder
