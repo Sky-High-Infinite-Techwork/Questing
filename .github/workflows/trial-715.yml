@@ -4,16 +4,65 @@ on:
     branches: [claude/project-thread-b26els]
 permissions:
   contents: read
-  actions: read
 jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Turn on hardware speed-up and pick Java 17
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin" | tr ':' '\n' >> "$GITHUB_PATH"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Keep the app between trials
+        id: kept
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: kept
+          key: trial-715-${{ hashFiles('app/**', 'package-lock.json', '.github/workflows/trial-715.yml') }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+          cache: npm
+      - name: Save the Gradle downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: phone-gradle-${{ hashFiles('package-lock.json') }}
+          restore-keys: phone-gradle-
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: npm ci --no-audit --no-fund
+      - if: steps.kept.outputs.cache-hit != 'true'
+        working-directory: app
+        run: npx expo prebuild --platform android --no-install
+      - if: steps.kept.outputs.cache-hit != 'true'
+        working-directory: app/android
+        run: |
+          mkdir -p ../../kept
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --console=plain 2>&1 | grep -v "^> Task.*[A-Z]$" | tail -60
+          cp app/build/outputs/apk/release/app-release.apk ../../kept/real.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-715-app
+          path: kept
+          retention-days: 2
   try:
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { mode: who, app: debug, rounds: 2 }
+          - { mode: plain, app: real, rounds: 40 }
+          - { mode: pause, app: real, rounds: 40 }
     env:
       PHONE_MODEL: pixel
       PHONE_SYSTEM: system-images;android-36;google_apis;x86_64
@@ -82,8 +131,6 @@ jobs:
         with:
           name: trial-715-app
           path: kept
-          run-id: 53059519578
-          github-token: ${{ github.token }}
       - name: Try
         run: |
           export PATH="$JAVA_HOME_17_X64/bin:$PATH"
