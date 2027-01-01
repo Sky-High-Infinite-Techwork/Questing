@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the license check had no test for a missing or non-UTF-8 lockfile | why: tests called the parser with text | root cause: file reads were not covered through the license entry point | role: builder

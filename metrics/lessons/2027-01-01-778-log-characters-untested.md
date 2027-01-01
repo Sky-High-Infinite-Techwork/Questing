@@ -1,0 +1,1 @@
+- 2027-01-01 | what: tests missed individual log characters escaping cleanup | why: the test looked for a whole command pattern | root cause: each character the rule replaced did not have its own assertion | role: builder
