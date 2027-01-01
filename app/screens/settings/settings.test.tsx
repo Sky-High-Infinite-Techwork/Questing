@@ -22,17 +22,20 @@ jest.mock("expo-constants", () => ({
   default: { expoConfig: { extra: { site: "test", commit: "local" } } },
 }));
 const mockCamera = jest.fn<Promise<{ granted: boolean; status?: string }>, []>();
+const mockPhotos = jest.fn(() => Promise.resolve({ granted: true, accessPrivileges: "limited" }));
+const mockLocation = jest.fn(() =>
+  Promise.resolve({ granted: true, ios: { accuracy: "reduced" } }),
+);
+const mockNotifications = jest.fn(() => Promise.resolve({ status: "undetermined" }));
 jest.mock("expo-image-picker", () => ({
   getCameraPermissionsAsync: () => mockCamera(),
-  getMediaLibraryPermissionsAsync: () =>
-    Promise.resolve({ granted: true, accessPrivileges: "limited" }),
+  getMediaLibraryPermissionsAsync: () => mockPhotos(),
 }));
 jest.mock("expo-location", () => ({
-  getForegroundPermissionsAsync: () =>
-    Promise.resolve({ granted: true, ios: { accuracy: "reduced" } }),
+  getForegroundPermissionsAsync: () => mockLocation(),
 }));
 jest.mock("expo-notifications", () => ({
-  getPermissionsAsync: () => Promise.resolve({ status: "undetermined" }),
+  getPermissionsAsync: () => mockNotifications(),
 }));
 
 type Routes = { Caller: undefined; Page: { page: SettingsPage } };
@@ -76,6 +79,7 @@ async function enter(from: "Profile" | "Notifications" = "Profile", openSupport?
 const tap = (name: string) => fireEvent.press(screen.getByRole("button", { name }));
 afterEach(() => {
   jest.restoreAllMocks();
+  jest.useRealTimers();
 });
 
 test("Profile to Help searches answers locally, folds and keeps the result through a failed route", async () => {
@@ -165,4 +169,72 @@ test("a failed permission read gives no false state and retry reads the phone ag
   expect(screen.queryByText("Off")).toBeNull();
   await tap("Try again");
   expect(screen.getByText("On")).toBeVisible();
+});
+
+async function openPermissions() {
+  const events = jest.spyOn(AppState, "addEventListener").mockClear();
+  mockCamera.mockResolvedValue({ granted: true });
+  await enter();
+  await tap("Phone permissions");
+  expect(screen.getByRole("button", { name: "Camera", value: { text: "On" } })).toBeVisible();
+  return () =>
+    act(() => {
+      for (const [event, listener] of events.mock.calls) if (event === "change") listener("active");
+    });
+}
+
+test.each([
+  ["Camera", mockCamera],
+  ["Location", mockLocation],
+  ["Notifications", mockNotifications],
+  ["Photos", mockPhotos],
+] as const)(
+  "a failed %s refresh dates the previous reading until retry confirms denial",
+  async (_, read) => {
+    jest.useFakeTimers();
+    const open = jest.spyOn(Linking, "openSettings").mockClear().mockResolvedValue(undefined);
+    const foreground = await openPermissions();
+    await tap("Camera");
+    await tap("Open Settings");
+    expect(open).toHaveBeenCalledTimes(1);
+    jest.setSystemTime(Date.now() + 5 * 60_000);
+    mockCamera.mockResolvedValue({ granted: false, status: "denied" });
+    read.mockRejectedValueOnce(new Error("read failed"));
+    await foreground();
+    expect(screen.getByText("Couldn’t load phone permissions.")).toBeVisible();
+    expect(screen.getByText("Updated 5 min ago")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Camera" })).toHaveAccessibilityValue({
+      text: /Couldn’t load phone permissions.*On/,
+    });
+    await tap("Try again");
+    expect(screen.getByRole("button", { name: "Camera", value: { text: "Off" } })).toBeVisible();
+    expect(screen.queryByText(/Updated|Couldn’t load phone permissions/)).toBeNull();
+    expect(open).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("an older grant cannot clear a newer failure, and a late failure cannot replace a denial", async () => {
+  const foreground = await openPermissions();
+  const older = Promise.withResolvers<{ granted: boolean }>();
+  mockCamera.mockReturnValueOnce(older.promise).mockRejectedValueOnce(new Error("unavailable"));
+  await foreground();
+  expect(screen.getByText("Updating.")).toBeVisible();
+  await foreground();
+  await act(() => {
+    older.resolve({ granted: true });
+  });
+  expect(screen.getByText("Couldn’t load phone permissions.")).toBeVisible();
+  expect(screen.getByText("Updated just now")).toBeVisible();
+
+  const late = Promise.withResolvers<{ granted: boolean }>();
+  mockCamera
+    .mockReturnValueOnce(late.promise)
+    .mockResolvedValueOnce({ granted: false, status: "denied" });
+  await foreground();
+  await foreground();
+  await act(() => {
+    late.reject(new Error("late"));
+  });
+  expect(screen.getByRole("button", { name: "Camera", value: { text: "Off" } })).toBeVisible();
+  expect(screen.queryByText(/Updating|Updated|Couldn’t load phone permissions/)).toBeNull();
 });
