@@ -20,6 +20,7 @@ export interface Pin extends MapSpot {
 }
 
 export const WORDS = 13;
+export const BUBBLE_WORDS = 15;
 /** The heart and the space after it. */
 export const HEART = 18;
 /** A picture is a little bigger than its pin, so its shadow fits and small pins are still easy to tap. */
@@ -29,7 +30,7 @@ export const WIDTHS = [44, 56, 72, 92, 104, 128] as const;
 /** The body's middle, above the spot. The body is 30 high with round ends, and the tip hangs below it. */
 export const BODY_MIDDLE = 22;
 export const BODY_ROUND = 15;
-const BUBBLE_MIDDLE = 18;
+export const BUBBLE_MIDDLE = 18;
 export const BUBBLE_ROUND = 22;
 /** A whole pin from its top to the spot, with a little clear space above. */
 const PIN_HEIGHT = 44;
