@@ -106,6 +106,12 @@ export async function loadMyPost(
         addedPayCents,
         status,
       })),
+      endedBecause: quest.endedBecause,
+      // With nobody booked there is no hold yet. Hiring's released claims add the "on_its_way" half.
+      cardBack:
+        quest.kind === "paid" && quest.status === "canceled" && quest.hiredWorkerId === null
+          ? "done"
+          : null,
     },
   };
 }

@@ -45,8 +45,7 @@ await postingTest("a paid job is saved open, with everything the poster decided"
   assert.ok(id && postKey);
   assert.deepEqual(createdAt, new Date("2027-01-04T19:00:00Z"));
   assert.deepEqual(headStartFrom, createdAt);
-  // The database's own clock fills this in until issue 477 sets it from the server's.
-  assert.ok(expiresAt > new Date());
+  assert.deepEqual(expiresAt, new Date("2027-02-03T19:00:00Z"));
   assert.deepEqual(tools, paid.tools);
   assert.deepEqual(columns, {
     posterId: world.pat,
