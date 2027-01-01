@@ -83,6 +83,12 @@ appId: ${APP_ID}
 | `setReduceMotion(isOn)` | For the next time the app opens. Every journey starts with it on |
 | `await watchForMovement(name)` | Takes three pictures and says if the screen moved between them. It leaves out the phone's own clock and signal at the top |
 | `await pictures(name)` | Saves the screen in light and in dark |
+| `screenshot(file)` | Saves one picture of the screen as it is |
+| `await film(file)` | Starts filming the screen. Call what it gives back to stop |
+| `await wordsOnScreen()` | Every word a screen reader can find on the screen, in its order |
+| `twoFingers()` | Spreads, turns and pushes with two fingers, which Maestro can't do |
+| `frameReport()` | What Android says about how long its pictures took since the last time you asked. Empty on an iPhone |
+| `proof` | The folder this journey's pictures and films go in |
 
 - Start each file of taps with `launchApp` and `stopApp: false`, as above. It brings the app back in front of Maestro's own helper without starting it again.
 - The iPhone can cancel the first tap after that: the app feels it start, but the button never gets its press (issue 427). So make the first tap one that changes nothing, like the tab that is already open. `first-tap.test.ts` checks this and lists the words it accepts. It takes "Home" only after the file waited for that tab to be `selected`.

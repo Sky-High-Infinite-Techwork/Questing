@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 
-import { failedLine, phones } from "./phones.ts";
+import { failedLine, phones, twoFingersOnAndroid } from "./phones.ts";
 
 /** What asks for the list of phones that are ready. */
 const question = { iphone: "simctl list devices booted", android: "devices" };
@@ -60,4 +60,29 @@ await test("a list of phones that can't be read never hides the journey's own er
       `::error::smoke/1-opens.phone.ts failed on ${kind}. The tap failed.\nThe list of simulated phones couldn't be read either, so this can't say if the ${kind} was ready.`,
     );
   }
+});
+
+test("two fingers use the phone's own touch screen, and lift again", () => {
+  const screen = (number: number, device: string) =>
+    `add device ${String(number)}: ${device}\n  name:     "virtio_input_multi_touch_${String(number)}"\n    ABS_MT_POSITION_X     : value 0, min 0, max 32767, fuzz 0\n`;
+  const devices = screen(2, "/dev/input/event3") + screen(1, "/dev/input/event2");
+  const lines = twoFingersOnAndroid(devices).trim().split("\n");
+  const touches = lines.filter((line) => line.startsWith("printf"));
+  assert.ok(touches.every((line) => line.endsWith(" > /dev/input/event2")));
+  const events = touches.flatMap((line) => {
+    const bytes = Buffer.from(
+      [...line.matchAll(/\\(\d{3})/g)].map(([, byte]) => parseInt(byte ?? "", 8)),
+    );
+    return Array.from({ length: bytes.length / 24 }, (_, i) => [
+      bytes.readUInt16LE(i * 24 + 18),
+      bytes.readInt32LE(i * 24 + 20),
+    ]);
+  });
+  const withCode = (code: number) => events.filter(([its]) => its === code);
+  const ids = withCode(0x39).map(([, id]) => id);
+  const lifted = ids.filter((id) => id === -1).length;
+  assert.ok(lifted > 0 && lifted === ids.length - lifted, "Each finger that touches must lift.");
+  for (const [, place = -1] of [...withCode(0x35), ...withCode(0x36)])
+    assert.ok(place >= 0 && place <= 32767, String(place));
+  assert.throws(() => twoFingersOnAndroid("add device 1: /dev/input/event0\n"), /touch screen/);
 });
