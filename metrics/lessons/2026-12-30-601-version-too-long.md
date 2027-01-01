@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a version of 257 characters passed the daily health check, though npm cannot compare it | why: the version rule was copied from semver.org, and npm adds a length limit of its own | root cause: we copied the public rule and not the rule of the tool we depend on; the limit now comes from npm's source, with a test on both sides of it | role: builder

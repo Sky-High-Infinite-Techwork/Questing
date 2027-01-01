@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a workspace named "_bad", with a folder and link that agree, was skipped by the license check | why: our name rule was looser than npm's, which also refuses a leading _ and two reserved names | root cause: the name rule was written by eye; it now follows npm's own name check, and one list of good and bad names is used by every name test | role: builder

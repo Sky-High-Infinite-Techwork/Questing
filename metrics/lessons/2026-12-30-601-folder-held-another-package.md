@@ -1,0 +1,1 @@
+- 2026-12-30 | what: the daily health check accepted a problem reported for one package in a folder that holds another | why: it only checked that the folder is in the lockfile | root cause: the test data itself used names that did not fit their folders, so the tests could not show the mismatch | role: builder
