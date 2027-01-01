@@ -63,6 +63,12 @@ if not start:
 def pid(name): return sh("shell", "pidof", name).strip().split(" ")[0]
 
 
+def short(lines):
+    """Keeps the frames that say who asked, and drops the phone's own message loop."""
+    keep = [l.rstrip() for _, l in lines if "Breakpoint" in l or "Unable" in l or "Deferr" in l or (re.match(r"\s*(main\[1\])?\s+\[\d+\]", l) and not re.search(r"Handler|Looper|ActivityThread|Zygote|RuntimeInit|reflect|PerformanceTracer|Choreographer", l))]
+    return "\n".join(keep)[:40000]
+
+
 if mode == "who":
     tap(start); time.sleep(3)
     xml = dump(); last = find(xml, "Last name"); print(boxes(xml), last)
@@ -75,8 +81,8 @@ if mode == "who":
         threading.Thread(target=lambda: [out.append((time.time(), l)) for l in j.stdout], daemon=True).start()
         def say(w): j.stdin.write(w + "\n"); j.stdin.flush()
         time.sleep(3)
-        for m in ("invalidateInput", "restartInput", "startInputInner"):
-            say(f"stop in android.view.inputmethod.InputMethodManager.{m}")
+        say("stop in android.view.inputmethod.RemoteInputConnectionImpl.scheduleInvalidateInput")
+        say("stop in android.view.inputmethod.InputMethodManager.startInputInner")
         time.sleep(2)
         def pump(seconds):
             end, seen = time.time() + seconds, len(out)
@@ -86,11 +92,11 @@ if mode == "who":
                     seen = len(out); say("where"); time.sleep(0.5); say("cont")
         sh("logcat", "-c")
         print(f"##### round {r}: open sign-up", flush=True); mark = len(out)
-        tap(start); pump(8)
-        print("".join(l for _, l in out[mark:])[:14000], flush=True)
+        tap(start); pump(20)
+        print(short(out[mark:]), flush=True)
         print(f"##### round {r}: tap Last name", flush=True); mark = len(out)
-        if last: tap(last); pump(6)
-        print("".join(l for _, l in out[mark:])[:14000], flush=True)
+        if last: tap(last); pump(15)
+        print(short(out[mark:]), flush=True)
         print("\n".join(l for l in sh("logcat", "-d").split("\n") if "Session id" in l)[:3000])
         j.kill()
     raise SystemExit
