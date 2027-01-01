@@ -51,6 +51,7 @@ CREATE TABLE "ModerationCall" (
     "accountId" UUID NOT NULL,
     "calledAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "answered" BOOLEAN NOT NULL,
+    "tokens" INTEGER NOT NULL DEFAULT 0,
 
     CONSTRAINT "ModerationCall_pkey" PRIMARY KEY ("id")
 );

@@ -1242,6 +1242,8 @@ model ModerationCall {
   calledAt  DateTime @default(now()) @db.Timestamptz(3)
   /// False when no usable answer came back. Those don't count toward the person's limit.
   answered  Boolean
+  /// About how much was sent. The service has a limit on this for everyone together.
+  tokens    Int      @default(0)
 
   @@index([accountId, calledAt])
   @@index([calledAt])
