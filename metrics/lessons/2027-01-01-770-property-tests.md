@@ -1,0 +1,1 @@
+- 2027-01-01 | what: trial: property tests for always-true rules caught deliberately broken boundaries and request routing | why: fixed seeds and independent expected answers cover combinations beyond readable examples | root cause: examples explain individual cases but leave gaps between them. Keep the examples and measure the extra suite time as coverage grows | role: builder
