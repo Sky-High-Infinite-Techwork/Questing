@@ -5,6 +5,7 @@ import { AccessibilityInfo } from "react-native";
 import type { Reads } from "../data/open-reads";
 import { ReadsContext } from "../data/use-read";
 import * as painter from "../look/paint";
+import * as scenery from "../look/scenery";
 import { SkyScreen } from "../look/sky-screen";
 import { ThemeProvider } from "../theme/theme";
 import JourneyApp from "./journey-app";
@@ -49,22 +50,28 @@ afterEach(() => {
 });
 
 /** How much snow falls on the sky at noon or midnight on this day. */
-async function snowOn(day: Date, app: ReactElement): Promise<number | undefined> {
+async function snowOn(day: Date, app: ReactElement): Promise<number> {
   jest.useFakeTimers({ now: day });
   jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockResolvedValue(false);
-  const paint = jest.spyOn(painter, "paint");
+  // A missing render must never reuse the previous date's snow.
+  const paint = jest.spyOn(painter, "paint").mockClear();
   const { unmount } = await render(app);
   await act(async () => {
     await jest.advanceTimersByTimeAsync(10);
   });
-  const { air } = paint.mock.results.at(-1)?.value as painter.Scene;
+  const result = paint.mock.results.at(-1);
   await unmount();
-  return air.snow;
+  if (result?.type !== "return") throw new Error(`No scene painted for ${day.toISOString()}`);
+  return result.value.air.snow;
 }
 
 // The phone run checks that Home moves. Without snow, seeds or leaves, only plants sway a little.
 test("the phone run's app has the same falling snow all year, day and night", async () => {
-  const amounts = new Set<number | undefined>();
+  // Draw one full valley. The other dates still run SkyScreen and paint, which sets the snow
+  // before Scenery draws the landscape and animates the flakes.
+  const january = await snowOn(new Date(2027, 0, 1, 12), <JourneyApp />);
+  jest.spyOn(scenery, "Scenery").mockReturnValue(<></>);
+  const amounts = new Set([january]);
   for (let month = 0; month < 12; month += 1)
     for (const day of [5, 20])
       for (const hour of [0, 12])
