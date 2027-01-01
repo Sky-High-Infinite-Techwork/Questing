@@ -1,5 +1,5 @@
 // Home, the screen a signed-in person lands on: who they are, and the one thing to do next. What
-// other sections show around that is in places.tsx.
+// other sections show around that comes in as its places.
 import { type NavigationProp, useIsFocused, useNavigation } from "@react-navigation/native";
 import { useEffect } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
@@ -16,7 +16,7 @@ import { useTheme } from "../../theme/theme";
 import { StatusLine } from "../../ui/status-line";
 import { Icon } from "./icons";
 import { NextStep, NextStepLoading, NextStepProblem } from "./next-step";
-import { above, below, readsOfPlaces } from "./places";
+import type { Places } from "./places";
 
 interface Props {
   /** What came with the sign-in, for the moment before this phone has the saved answer, or if it has none. */
@@ -25,9 +25,10 @@ interface Props {
   onLoaded: (account: Account) => void;
   /** Room at the end, so the last card scrolls clear of the tab bar. */
   endSpace: number;
+  places: Places;
 }
 
-export function Home({ kept, onLoaded, endSpace }: Props) {
+export function Home({ kept, onLoaded, endSpace, places }: Props) {
   const { colors } = useTheme();
   const isPaused = !useIsFocused();
   const navigation = useNavigation<NavigationProp<Routes>>();
@@ -45,7 +46,7 @@ export function Home({ kept, onLoaded, endSpace }: Props) {
   const onPull = () => {
     read.onPull();
     // Each says for itself how it went.
-    for (const name of readsOfPlaces()) void reads.refresh([name]).catch(() => null);
+    for (const name of readsOf(places)) void reads.refresh([name]).catch(() => null);
   };
   const onFindWork = () => {
     navigation.navigate("Tabs", { screen: "Map" });
@@ -89,7 +90,7 @@ export function Home({ kept, onLoaded, endSpace }: Props) {
       isPaused={isPaused}
       refresh={{ isRunning: isPulled, onPull }}
     >
-      {show(above)}
+      {show(places.above)}
       {account ? (
         <NextStep
           account={account}
@@ -102,12 +103,15 @@ export function Home({ kept, onLoaded, endSpace }: Props) {
       ) : (
         <NextStepProblem />
       )}
-      {show(below)}
+      {show(places.below)}
     </SkyScreen>
   );
 }
 
-const show = (places: typeof above | typeof below) =>
+const readsOf = ({ above, below }: Places) =>
+  [...Object.values(above), ...Object.values(below)].flatMap((place) => place?.reads ?? []);
+
+const show = (places: Places["above" | "below"]) =>
   Object.entries(places).map(([name, place]) => place && <place.Show key={name} />);
 
 /** What the line in the sky says. A quiet update doesn't show. */

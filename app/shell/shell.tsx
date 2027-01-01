@@ -14,6 +14,7 @@ import { useSignIn } from "../session/use-sign-in";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
 import { Dock, useDockSpace } from "./dock";
+import { homePlaces } from "./home-places";
 import type { Routes, TabName } from "./routes";
 
 const Stack = createNativeStackNavigator<Routes>();
@@ -77,6 +78,7 @@ function HomeTab() {
   const { place, keepAccount } = useSignIn();
   return (
     <Home
+      places={homePlaces}
       kept={place.at === "home" ? place.account : null}
       onLoaded={keepAccount}
       endSpace={useDockSpace()}

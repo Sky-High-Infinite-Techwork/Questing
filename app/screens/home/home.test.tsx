@@ -10,13 +10,14 @@ import { openReads } from "../../data/open-reads";
 import { ReadsContext, useRead } from "../../data/use-read";
 import { onGoodMoment } from "../../outbox/good-moments";
 import type { Account } from "../../session/phone-store";
+import { homePlaces } from "../../shell/home-places";
 import type { Routes } from "../../shell/routes";
 import { type Database, openDatabase } from "../../store/database";
 import { newFolder } from "../../store/fake-sqlite";
 import { steps } from "../../store/tables";
 import { show } from "../../ui/testing";
 import { Home } from "./home";
-import { below } from "./places";
+import type { Places } from "./places";
 
 jest.mock("../../outbox/good-moments", () => ({ onGoodMoment: jest.fn(() => jest.fn()) }));
 jest.mock("expo-sqlite", () => jest.requireActual<object>("../../store/fake-sqlite"));
@@ -68,9 +69,16 @@ interface Opening {
   /** What came with the sign-in. */
   kept?: Account | null;
   reduceMotion?: boolean;
+  places?: Places;
 }
 
-async function open({ answers, saved = null, kept = null, reduceMotion = true }: Opening) {
+async function open({
+  answers,
+  saved = null,
+  kept = null,
+  reduceMotion = true,
+  places = homePlaces,
+}: Opening) {
   jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockResolvedValue(reduceMotion);
   const write: Database["write"] = (...rows) => database.write(...rows);
   const store = { accountId: rowan.accountId, read: database.read, write };
@@ -102,7 +110,7 @@ async function open({ answers, saved = null, kept = null, reduceMotion = true }:
       <NavigationContainer ref={navigation}>
         <Stack.Navigator initialRouteName="Tabs">
           <Stack.Screen name="Tabs">
-            {() => <Home kept={kept} onLoaded={onLoaded} endSpace={100} />}
+            {() => <Home kept={kept} onLoaded={onLoaded} endSpace={100} places={places} />}
           </Stack.Screen>
           <Stack.Screen name="PostQuest">{() => <Text>Post page</Text>}</Stack.Screen>
           <Stack.Screen name="VerifyId">{() => <Text>ID page</Text>}</Stack.Screen>
@@ -380,27 +388,26 @@ const placeOf = (name: "loadMyStanding" | "listMyPosts", words: string) => {
 };
 
 test("places show in order, and a pull loads them all again though one fails", async () => {
-  const before = { ...below };
-  Object.assign(below, {
-    currentJob: placeOf("loadMyStanding", "The job"),
-    nearYou: placeOf("listMyPosts", "The map"),
-  });
-  try {
-    const { load } = await open({ answers: [broken] });
-    const order = screen.getAllByText(/^(The job|Post a quest|The map)$/);
-    expect(order.map(({ props }) => props.children as string)).toEqual([
-      "The job",
-      "Post a quest",
-      "The map",
-    ]);
-    load.mockClear();
-    await pull();
-    await later(10);
-    const asked = (load.mock.calls as unknown as [string][]).map(([url]) => url.split("/").pop());
-    expect(asked.sort()).toEqual(["listMyPosts", "loadMyAccount", "loadMyStanding"]);
-  } finally {
-    Object.assign(below, before);
-  }
+  const places = {
+    ...homePlaces,
+    below: {
+      ...homePlaces.below,
+      currentJob: placeOf("loadMyStanding", "The job"),
+      nearYou: placeOf("listMyPosts", "The map"),
+    },
+  };
+  const { load } = await open({ answers: [broken], places });
+  const order = screen.getAllByText(/^(The job|Post a quest|The map)$/);
+  expect(order.map(({ props }) => props.children as string)).toEqual([
+    "The job",
+    "Post a quest",
+    "The map",
+  ]);
+  load.mockClear();
+  await pull();
+  await later(10);
+  const asked = (load.mock.calls as unknown as [string][]).map(([url]) => url.split("/").pop());
+  expect(asked.sort()).toEqual(["listMyPosts", "loadMyAccount", "loadMyStanding"]);
 });
 
 test("a screen reader on iPhone hears how an update went", async () => {
