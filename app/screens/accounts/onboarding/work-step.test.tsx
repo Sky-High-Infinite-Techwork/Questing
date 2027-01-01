@@ -1,6 +1,7 @@
+import { jobTypes } from "@questing/shared/job-types";
 import { fireEvent, render, screen } from "@testing-library/react-native";
 import { useState } from "react";
-import { AccessibilityInfo } from "react-native";
+import { AccessibilityInfo, StyleSheet } from "react-native";
 
 import { ThemeProvider } from "../../../theme/theme";
 import { type Goals, WorkStep } from "./work-step";
@@ -99,4 +100,47 @@ test("Back goes back", async () => {
   const { onBack } = await open();
   await fireEvent.press(screen.getByRole("button", { name: "Back" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("the count moves under the question when larger text fills the line", async () => {
+  await open();
+  await toggle("Find work");
+  const question = screen.getByText("What kind of work?");
+  // Tests have no real layout, so this pins the two styles that keep both readable.
+  expect(StyleSheet.flatten(question.parent?.props.style)).toMatchObject({ flexWrap: "wrap" });
+  expect(StyleSheet.flatten(question.props.style)).toMatchObject({ flexShrink: 1 });
+});
+
+/** The outline of every shape drawn in a control, without its colors. */
+function outlines(name: string): string[] {
+  const drawn: string[] = [];
+  const look = (node: ReturnType<typeof screen.toJSON>) => {
+    if (node === null || typeof node === "string") return;
+    if (Array.isArray(node)) {
+      node.forEach(look);
+      return;
+    }
+    if (typeof node.props.d === "string") drawn.push(node.props.d);
+    node.children.forEach((child) => {
+      look(typeof child === "string" ? null : child);
+    });
+  };
+  look(screen.getByRole("checkbox", { name }).toJSON());
+  return drawn;
+}
+
+test("every choice shows it is picked by a check, not only by color", async () => {
+  await open();
+  const check = "M19.5 6.8 9.8 16.8 4.8 11.9";
+  await toggle("Find work");
+  for (const name of ["Post quests", ...jobTypes]) {
+    const before = outlines(name);
+    expect(before.length).toBeGreaterThan(0);
+    expect(before).not.toContain(check);
+    await toggle(name);
+    expect(outlines(name)).toContain(check);
+    await toggle(name);
+    expect(outlines(name)).toEqual(before);
+  }
+  expect(outlines("Find work")).toContain(check);
 });
