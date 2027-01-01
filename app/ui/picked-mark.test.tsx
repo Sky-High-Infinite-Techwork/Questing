@@ -50,6 +50,15 @@ test("the mark hangs over the top right corner, clear of the words", async () =>
   });
 });
 
+// The ring keeps the badge apart from a choice filled with the same color, such as "Allow".
+test("the mark is a round badge with a ring, and its check fits inside", async () => {
+  const mark = await open();
+  expect(styleOf(mark)).toMatchObject({ borderWidth: 2, borderRadius: 10 });
+  const [check] = mark.children;
+  expect(check).toHaveProp("width", 12);
+  expect(check).toHaveProp("height", 12);
+});
+
 test.each(["light", "dark"] as const)("the check stands out from its badge in %s", async (mode) => {
   jest.mocked(useColorScheme).mockReturnValue(mode);
   const colors = themeColors[mode];
