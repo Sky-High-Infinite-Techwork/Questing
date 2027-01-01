@@ -59,6 +59,9 @@ export const journey: PhoneJourney = async (phone) => {
   await withDatabase(world.databaseUrl, (db) =>
     db.session.deleteMany({ where: { accountId: pat.id } }),
   );
+  // An open app hears it only when it next asks the server something, and opening it does that.
+  phone.closeApp();
+  phone.openApp();
   await taps("accounts/sign-in-ended.yaml", { PHONE: lee.phone.slice(-10) });
   await taps("accounts/next-person.yaml", {
     CODE: newestCode(world.textsFile, lee.phone),
