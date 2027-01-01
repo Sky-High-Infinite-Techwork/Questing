@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a first-start command could outlast its time limit | why: the default stop signal can be ignored | root cause: the timeout check did not require a hard stop | role: builder | again: 2027-01-01-749-diagnostic-timeout

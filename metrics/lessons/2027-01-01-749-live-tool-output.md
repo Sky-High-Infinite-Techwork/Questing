@@ -1,0 +1,1 @@
+- 2027-01-01 | what: an earlier unknown code appeared in a later live recording | why: the fix covered saved phone history alone | root cause: the test never sent that code through live tools | role: builder
