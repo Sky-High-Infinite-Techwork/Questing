@@ -31,7 +31,7 @@ One security result for the exact head SHA, from a seat other than the builder, 
    - If user-facing text changed, the wording rules in [compliance](../compliance/SKILL.md) step 5 hold. A break is a shield finding, because a compliance result is not required to merge.
    - No security check was weakened or skipped.
 6. Decide pass or fail. Name leftover risk even on a pass. A fail lists every must-fix finding at once.
-   Before you post a fail, look for the rest of each kind of mistake you found. Check every place in the changed files, and in the code they call, where the same kind can happen, and list them all in this result. Say which places you checked. The fixer should not learn about the second place in the next round.
+   Before you post a fail, look for the rest of each kind of mistake you found. Check every place in the changed files, and in the code they call, where the same kind can happen, and list them all in this result. Say which places you checked. If it can happen in more than a few ways, use "Try them all, don't pick examples" in QUALITY.md, and list what must always be true, how many cases you ran and every kind that broke. The fixer should not learn about the second place in the next round.
    On a later round, if a must-fix was already there on a head you reviewed before, still fail it, and write "missed earlier" next to it.
 7. Speed: review the whole PR, unless your own seat already posted a full result with this role on an earlier head of it. Open that result and check it is real first. Then:
    - After a fix, review what changed since that head and the code it calls, and re-check every earlier finding.
