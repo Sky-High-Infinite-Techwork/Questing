@@ -4,7 +4,7 @@ import {
   createNativeStackNavigator,
   type NativeStackScreenProps,
 } from "@react-navigation/native-stack";
-import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import type { ComponentProps, ReactElement } from "react";
 import { AppState, Linking, type RefreshControlProps } from "react-native";
 
@@ -30,28 +30,30 @@ const mockLocation = jest.fn(() =>
   Promise.resolve({ granted: true, ios: { accuracy: "reduced" } }),
 );
 const mockNotifications = jest.fn(() => Promise.resolve({ status: "undetermined" }));
+const mockPrompt = jest.fn(() => Promise.resolve({ granted: false, status: "denied" }));
 jest.mock("expo-image-picker", () => ({
   getCameraPermissionsAsync: () => mockCamera(),
   getMediaLibraryPermissionsAsync: () => mockPhotos(),
+  requestCameraPermissionsAsync: () => mockPrompt(),
+  requestMediaLibraryPermissionsAsync: () => mockPrompt(),
 }));
 jest.mock("expo-location", () => ({
   getForegroundPermissionsAsync: () => mockLocation(),
+  requestForegroundPermissionsAsync: () => mockPrompt(),
 }));
 jest.mock("expo-notifications", () => ({
   getPermissionsAsync: () => mockNotifications(),
+  requestPermissionsAsync: () => mockPrompt(),
 }));
 
 type Routes = { Caller: undefined; Page: { page: SettingsPage } };
+type Entry = "Profile" | "Notifications";
 const Stack = createNativeStackNavigator<Routes>();
 type Fixtures = Pick<
   ComponentProps<typeof Settings>,
   "account" | "phoneList" | "offline" | "email" | "phone"
 >;
-async function enter(
-  from: "Profile" | "Notifications" = "Profile",
-  openSupport?: () => boolean,
-  fixtures?: Fixtures,
-) {
+async function enter(from: Entry = "Profile", openSupport?: () => boolean, fixtures?: Fixtures) {
   const entry = from === "Profile" ? "Settings and help" : "Notification settings";
   await show(
     <BuildInfoProvider>
@@ -90,6 +92,7 @@ async function enter(
 }
 const tap = (name: string) => fireEvent.press(screen.getByRole("button", { name }));
 afterEach(() => {
+  mockPrompt.mockClear();
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -157,13 +160,17 @@ test("About links keep legal details held and Back returns one level", async () 
 
 test("read permissions without prompting, keep denial and recheck on return", async () => {
   mockCamera.mockResolvedValue({ granted: false, status: "denied" });
-  const open = jest.spyOn(Linking, "openSettings").mockRejectedValueOnce(new Error("no link"));
+  const open = jest
+    .spyOn(Linking, "openSettings")
+    .mockReset()
+    .mockRejectedValue(new Error("no link"));
   const events = jest.spyOn(AppState, "addEventListener");
   await enter();
   await tap("Phone permissions");
   for (const state of ["Off", "Approximate", "Selected photos", "Not asked yet"])
     expect(screen.getByText(state)).toBeVisible();
   expect(open).not.toHaveBeenCalled();
+  expect(mockPrompt).not.toHaveBeenCalled();
   await tap("Camera");
   await tap("Open Settings");
   expect(screen.getByText(/Open your phone’s settings/)).toBeVisible();
@@ -183,10 +190,10 @@ test("a failed permission read gives no false state and retry reads the phone ag
   expect(screen.getByText("On")).toBeVisible();
 });
 
-async function openPermissions() {
+async function openPermissions(from: Entry = "Profile") {
   const events = jest.spyOn(AppState, "addEventListener").mockClear();
   mockCamera.mockResolvedValue({ granted: true });
-  await enter();
+  await enter(from);
   await tap("Phone permissions");
   expect(screen.getByRole("button", { name: "Camera", value: { text: "On" } })).toBeVisible();
   return () =>
@@ -194,6 +201,27 @@ async function openPermissions() {
       for (const [event, listener] of events.mock.calls) if (event === "change") listener("active");
     });
 }
+
+test("offline return from system settings shows a revoked camera grant without prompting", async () => {
+  jest.useFakeTimers();
+  const open = jest.spyOn(Linking, "openSettings").mockReset().mockResolvedValue(undefined);
+  const foreground = await openPermissions("Notifications");
+  await tap("Camera");
+  await tap("Open Settings");
+  expect(open).toHaveBeenCalledTimes(1);
+  await waitFor(() => {
+    expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
+  });
+
+  mockCamera.mockResolvedValue({ granted: false, status: "denied" });
+  await foreground();
+  expect(screen.getByRole("button", { name: "Camera", value: { text: "Off" } })).toBeVisible();
+  expect(mockPrompt).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledTimes(1);
+  await tap("Back");
+  expect(screen.getByRole("header", { name: "Notifications" })).toBeVisible();
+  expect(screen.getByText("Connect to load your settings.")).toBeVisible();
+});
 
 test.each([
   ["Camera", mockCamera],
