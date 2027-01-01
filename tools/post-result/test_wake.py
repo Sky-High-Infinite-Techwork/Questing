@@ -1225,6 +1225,13 @@ def question(board, to="dot", sender="duet", *flags, **more):
     return run(board, "ask", *[x for k, v in fields.items() for x in ("--" + k, v)], *flags)
 
 
+def answer(board, seat="dot", minutes_ago=0, nth=-1):
+    """The seat's answer to the nth question on the board, started the way that question says."""
+    asked = [c["body"] for c in board.comments if "questing-question to=" in c["body"]][nth]
+    start = re.search(r"starts with `([^`]+)`", asked).group(1)
+    return comment(re.sub(r"(\w+):$", seat + ": yes.", start), minutes_ago)
+
+
 class AskTests(unittest.TestCase):
     def refused(self, board, says, *args, **more):
         code, out = question(board, *args, **more)
@@ -1259,9 +1266,34 @@ class AskTests(unittest.TestCase):
     def test_the_seat_answers_back_the_same_way(self):
         board = Place()
         question(board)
-        self.assertIn("ask --on 28 --to duet", board.comments[0]["body"])
         self.assertEqual(question(board, "duet", "dot-2", ask="Please change the order.")[0], 0)
         self.assertTrue(board.comments[1]["body"].startswith("[wake duet] question:"))
+
+    def test_the_command_to_check_on_a_review_names_its_repo(self):
+        board = Place(pull=True)
+        code, said = run(lambda method, path, token, body=None: board(
+            method, path.replace("someone/other", wake.pr.DEFAULT_REPO), token, body),
+            "--repo", "someone/other", "send", "--pr", "28", "--sha", HEAD, "--to", "dot", "--from", "duet", "--round", "1")
+        self.assertEqual(code, 0, said)
+        self.assertIn("Check with: wake.py --repo someone/other status --pr 28 --to dot", said)
+
+    def test_the_way_back_stays_in_the_repo_of_the_question(self):
+        """Always true: following the command in a question touches only the repo that the question is on."""
+        repos = (wake.pr.DEFAULT_REPO, "someone/private-notes")
+        pairs = [(to, sender + n) for to, sender in itertools.permutations(("dot", "duet", "grok"), 2) for n in ("", "-2")]
+        for repo, (to, sender), pull in itertools.product(repos, pairs, (False, True)):
+            with self.subTest(repo=repo, to=to, sender=sender, pull=pull):
+                board, touched = Place(pull=pull), []
+
+                def api(method, path, token, body=None):
+                    touched.append(re.search(r"repos/([^/]+/[^/?]+)", path).group(1))
+                    return board(method, path.replace(repo, wake.pr.DEFAULT_REPO), token, body)
+
+                args = [x for k, v in PARTS.items() for x in ("--" + k, v)]
+                self.assertEqual(run(api, "--repo", repo, "ask", "--on", "28", "--to", to, "--from", sender, *args)[0], 0)
+                back = re.search(r"`tools/post-result/wake.py ([^`]+)`", board.comments[0]["body"]).group(1).split()
+                self.assertEqual(run(api, *back, "--from", to, *args)[0], 0)
+                self.assertEqual((len(board.comments), set(touched)), (2, {repo}))
 
     def test_each_missing_or_thin_part_is_named(self):
         for name in PARTS:
@@ -1368,13 +1400,32 @@ class AskTests(unittest.TestCase):
     def test_a_label_that_came_off_later_starts_nobody_twice(self):
         for minutes, reply, changes in ((1, False, 1), (1, True, 0), (6, False, 0)):
             with self.subTest(minutes=minutes, reply=reply):
-                board = Place(comments=[comment("[Duet] Answer: to an older question.", 9)])
+                board = Place()
                 question(board, "duet", "dot")
-                board.comments[1]["created_at"] = ago(minutes)
-                board.comments += [comment("[Duet] Answer: yes.")] if reply else []
+                board.comments[0]["created_at"] = ago(minutes)
+                board.comments += [answer(board, "duet-2")] if reply else []
                 board.pull["labels"], board.changes = [], []
                 self.assertEqual(question(board, "duet", "dot")[0], 0)
                 self.assertEqual([c[1] for c in board.changes], ["labels"] * changes)
+
+    def test_only_its_own_answer_stops_a_question_from_being_finished(self):
+        """Always true: with up to 3 questions up, the newest one's label is put back unless that question was answered."""
+        for pull, count in itertools.product((False, True), (1, 2, 3)):
+            for answered in itertools.chain.from_iterable(itertools.combinations(range(count), n) for n in range(count + 1)):
+                for applied in (False, True):
+                    with self.subTest(pull=pull, count=count, answered=answered, applied=applied):
+                        board = Place(pull=pull)
+                        ask_it = [lambda n=n: question(board, "duet", "dot", facts="This is question number %d" % n) for n in range(count)]
+                        for each in ask_it[:-1]:
+                            self.assertEqual(each()[0], 0)
+                        board.pull["labels"], board.changes = [], []  # duet started on those and took the label off
+                        board.fail = (1, TimeoutError("slow"), applied)
+                        self.assertEqual(ask_it[-1]()[0], 1)
+                        board.comments += [answer(board, "duet", nth=n) for n in answered]
+                        board.changes = []
+                        for again in range(2):
+                            self.assertEqual(ask_it[-1]()[0], 0)
+                            self.assertEqual([c[1] for c in board.changes], [] if applied or count - 1 in answered else ["labels"])
 
 
 class QuestionAndReviewTests(unittest.TestCase):
@@ -1387,7 +1438,7 @@ class QuestionAndReviewTests(unittest.TestCase):
                     board = Place(pull=True, **built)
                     for n in range(wake.MAX_ASKS + 1):  # more than the most review asks
                         self.assertEqual(question(board, to, sender, facts="This is question number %d" % n)[0], 0)
-                    board.comments += [comment("[%s] Answer: yes." % to)] if answered else []
+                    board.comments += [answer(board, to)] if answered else []
                     self.assertEqual(wake.asked_round(board.comments, to, HEAD), None)
                     self.assertEqual(send(board, to=to, sender=sender)[0], 0)
                     self.assertNotIn("second ask", board.comments[-1]["body"])
@@ -1398,10 +1449,34 @@ class QuestionAndReviewTests(unittest.TestCase):
                 board = Place(pull=True, labels=["wake:dot"], comments=[ask(minutes)])
                 before = run(board, "status", "--pr", "28", "--to", "dot")
                 self.assertEqual(question(board)[0], 0)
-                board.comments.append(comment("[Dot-2] Answer: it stays third."))
+                board.comments.append(answer(board, "dot-2"))
                 self.assertEqual(run(board, "status", "--pr", "28", "--to", "dot"), before)
                 board.comments.append(comment("[Dot] I can't take this review."))  # this one does decline it
                 self.assertIn("Declined", run(board, "status", "--pr", "28", "--to", "dot")[1])
+
+    def test_a_question_and_its_answer_change_nothing_about_a_lease(self):
+        """Always true: what the review reads is the same with and without the question and its answer."""
+        def look(comments, seat):
+            board = Place(pull=True, labels=["wake:" + seat], comments=comments, **(DOT_BUILT if seat == "duet" else {}))
+            return ([[x["id"] for x in wake.pr.live_leases(comments, role, HEAD)] for role in wake.pr.CHECK_ROLES],
+                    run(board, "status", "--pr", "28", "--to", seat, "--roles", "critic,shield"))
+
+        seats = [(seat, seat + n) for seat in ("dot", "duet", "grok") for n in ("", "-2")]
+        ages = ((1, 0), (29, 2), (31, 2), (31, 29), (45, 20), (121, 100))  # minutes since the lease, and since the answer
+        for (seat, name), (age, said), role, first, done in itertools.product(
+                seats, ages, ("critic", "shield", "probe"), (-1, 1), (False, True)):  # asked before or after, and part of it done
+            with self.subTest(name=name, age=age, said=said, role=role, first=first, done=done):
+                board = Place(pull=True)
+                question(board, seat, "ranger")
+                board.comments[0]["created_at"] = ago(max(age + first, said))
+                held = lease(name, age)
+                held["body"] = held["body"].replace("role=critic", "role=" + role)
+                review = [ask(age + 1, to=seat, roles=("critic", "shield")), held]
+                review += [result(name, age, "shield" if role == "critic" else "critic")] if done else []
+                both = sorted(review + board.comments + [answer(board, name, said)], key=lambda c: c["created_at"])
+                self.assertEqual(look(both, seat), look(review, seat))
+                kept = look(review + [comment("[%s] Still on it." % name, said)], seat)  # a real update still counts
+                self.assertEqual(kept[0] != look(review, seat)[0], age > 30 and age - said <= 30 and said <= 30)
 
     def test_a_seat_with_one_label_for_both_keeps_it_for_the_review_that_waits(self):
         for labels in (["wake:duet"], []):

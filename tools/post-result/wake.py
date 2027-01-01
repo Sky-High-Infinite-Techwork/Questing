@@ -166,9 +166,8 @@ class Asks:
         asked_at, newest = max(found, key=lambda each: each[0])
         self.at = asked_at[0]
         tag = re.compile(r"\[%s(-\d+)?\]" % re.escape(seat), re.I)
-        # A line about a broken connection says which ask it answers. An answer to a question answers no review ask. Any
-        # other comment answers the newest one before it.
-        replies = [posted_at(c) for c in comments if tag.match(c.get("body") or "") and not is_answer(c, seat)
+        # A line about a broken connection says which ask it answers. Any other comment answers the newest one before it.
+        replies = [posted_at(c) for c in comments if tag.match(c.get("body") or "")
                    and ("<!-- questing-no-connection " not in c["body"] or pr.answers_ask(c, seat, sha, newest.get("id")))]
         replies = [t for t in replies if t and t > asked_at]
         self.declined = bool(replies)
@@ -519,14 +518,26 @@ def do_send(a, token):
         if not ask.label_on:
             change(*add_label)
         change(*post_ask)
-    print("Asked %s to review PR #%d at %s. Check with: wake.py status --pr %d --to %s --roles %s"
-          % (a.to, a.pr, a.sha[:8], a.pr, a.to, ",".join(a.roles)))
+    print("Asked %s to review PR #%d at %s. Check with: wake.py --repo %s status --pr %d --to %s --roles %s"
+          % (a.to, a.pr, a.sha[:8], a.repo, a.pr, a.to, ",".join(a.roles)))
     return 0
 
 
-def is_answer(comment, seat):
-    """Whether this is the seat's answer to a question, in the shape that build_question asks for."""
-    return bool(re.match(r"\[%s(-\d+)?\]\s*Answer:" % re.escape(seat), comment.get("body") or "", re.I))
+def question_id(a):
+    """The same question always has the same id, and another one never does."""
+    text = "\0".join([a.to, a.sender] + [getattr(a, name).strip() for name in QUESTION_PARTS])
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def answer_start(a):
+    """How the answer to this question starts. Never with a seat's tag, because a comment that starts with [dot] keeps
+    dot's lease alive and declines its review ask. The id keeps it from counting as the answer to another question."""
+    return "Answer %s from %s:" % (question_id(a), a.to)
+
+
+def is_answer(comment, a):
+    """Whether this is the asked seat's answer to this question. A numbered session of the seat may sign it."""
+    return bool(re.match(re.escape(answer_start(a)[:-1]) + r"(-\d+)?:", comment.get("body") or "", re.I))
 
 
 def question_gaps(a):
@@ -540,10 +551,8 @@ def question_gaps(a):
 
 
 def question_marker(a):
-    """The hidden last line of a question. The same question always has the same one. A review ask has another kind, so
-    neither is ever counted as the other."""
-    text = "\0".join([a.to, a.sender] + [getattr(a, name).strip() for name in QUESTION_PARTS])
-    return "<!-- questing-question to=%s from=%s id=%s -->" % (a.to, a.sender, hashlib.sha256(text.encode()).hexdigest()[:16])
+    """The hidden last line of a question. A review ask has another kind, so neither is ever counted as the other."""
+    return "<!-- questing-question to=%s from=%s id=%s -->" % (a.to, a.sender, question_id(a))
 
 
 def build_question(a):
@@ -553,10 +562,12 @@ def build_question(a):
     lines = ["[wake %s] question: %s" % (a.to, " ".join(about.split())),
              "", "**The facts:** " + facts, "", "**Already tried:** " + tried, "", "**The ask:** " + asked,
              "", "Asked by seat %s. This is a question, not a review, so take no lease and post no result for it. Answer with a "
-             "comment here that starts with `[%s] Answer:`." % (a.sender, a.to.capitalize())]
+             "comment here that starts with `%s`. Put no seat tag in front, because that reads as an update on a review."
+             % (a.sender, answer_start(a))]
     if seat_list.base(a.sender) in SEATS:
-        lines[-1] += (" Wake seat %s again only if it has to act, with `tools/post-result/wake.py ask --on %d --to %s`."
-                      % (a.sender, a.pr, seat_list.base(a.sender)))
+        # Always with the repo, or a reply to a private question could go to the public default one.
+        lines[-1] += (" Wake seat %s again only if it has to act, with `tools/post-result/wake.py --repo %s ask --on %d --to %s`."
+                      % (a.sender, a.repo, a.pr, seat_list.base(a.sender)))
     if SEATS[a.to]["wake"] == "label":  # a review ask without its label reads as one that started nobody
         lines[-1] += " Leave the label %s as it is." % SEATS[a.to]["label"]
     return "\n".join(lines + ["", question_marker(a)])
@@ -639,7 +650,7 @@ def do_ask(a, token):
     same = [c for c in comments if c["body"].startswith(start) and c["body"].rstrip().endswith(question_marker(a))]
     if same:
         waited = minutes_since(posted_at(same[-1])[0])
-        answered = any(is_answer(c, a.to) and posted_at(c) > posted_at(same[-1]) for c in comments)
+        answered = any(is_answer(c, a) for c in comments)
         # Only a label that never went on is still to do. Later than this, the seat may have started and taken it off.
         if seat["wake"] != "label" or label_on or answered or waited >= START_MINUTES:
             print("Already asked %d minutes ago%s. Nothing was posted. To ask again, say what is different now."
@@ -665,8 +676,8 @@ def do_ask(a, token):
                              "it. Make this account's membership of the organization public, or use another one." % (a.pr, said))
     if seat["wake"] == "label":
         change(*add_label)
-    print("Asked %s on #%d. Its answer comes there, in a comment that starts with [%s] Answer:." % (
-        a.to, a.pr, a.to.capitalize()))
+    print("Asked %s on #%d of %s. Its answer comes there, in a comment that starts with \"%s\"" % (
+        a.to, a.pr, a.repo, answer_start(a)))
     return 0
 
 

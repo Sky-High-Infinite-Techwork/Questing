@@ -1,8 +1,10 @@
 """Offline tests for the job dispatcher. Run: python3 tools/dispatcher/test_dispatch.py"""
+import argparse
 import contextlib
 import copy
 import http.client
 import io
+import itertools
 import json
 import os
 import sys
@@ -249,6 +251,29 @@ class RoleCoverageTests(unittest.TestCase):
 
     def test_no_seat_left_asks_nobody(self):
         self.assertEqual(self.asked([ask("dot", 31, self.ALL), result("dot", "critic")], board=OVER), [])
+
+
+class QuestionTests(unittest.TestCase):
+    def test_a_question_and_its_answer_keep_no_place_taken(self):
+        """Always true: the place is open or taken just as it would be without the question and its answer."""
+        now, opened = datetime.now(timezone.utc), set()
+        fields = dict(sender="duet", pr=28, repo=dispatch.pr.DEFAULT_REPO, about="the order", facts="f", tried="t", ask="a")
+        for seat, n, role, body, age, said in itertools.product(
+                ("dot", "grok"), ("", "-2"), ("critic", "shield", "probe"), (CLAUDE_BUILT, CLAUDE_BUILT.replace("yes", "no")),
+                (1, 29, 31, 121), (0, 1, 20, 29)):
+            with self.subTest(seat=seat, n=n, role=role, body=body, age=age, said=said):
+                a = argparse.Namespace(to=seat, **fields)
+                first, held = ask(seat, 0, role), lease(seat, role)
+                first["created_at"], held["created_at"] = ago(age + 1), ago(age)
+                held["body"] = held["body"].replace("Seat: " + seat, "Seat: " + seat + n)
+                question = {"id": 70, "body": wake.build_question(a), "created_at": ago(said + 1), "author_association": "MEMBER"}
+                answer = {"id": 71, "body": wake.answer_start(a).replace(seat + ":", seat + n + ": yes"), "created_at": ago(said),
+                          "author_association": "MEMBER"}
+                with_it, without = (dispatch.open_role(comments, HEAD, role, body, now)
+                                    for comments in ([first, held, question, answer], [first, held]))
+                self.assertEqual(with_it, without)
+                opened.add(without)
+        self.assertEqual(opened, {False, True})
 
 
 class FakeGitHub:

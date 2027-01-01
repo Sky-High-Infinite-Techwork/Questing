@@ -1,0 +1,1 @@
+- 2027-01-01 | what: an answer to an older question made a retry of a newer one say it was answered, so the seat was never started | why: an answer was matched by seat and time only | root cause: an answer carried nothing that says which question it belongs to, and the tests only ever had one question up | role: builder
