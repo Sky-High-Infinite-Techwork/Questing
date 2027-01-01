@@ -1,0 +1,17 @@
+# From "Your quest is live" to the quest on the Posted side.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Your quest is live"
+- scrollUntilVisible:
+    element: "See it in Your quests"
+- tapOn: "See it in Your quests"
+- extendedWaitUntil:
+    visible:
+      text: "Posted.*"
+      selected: true
+    timeout: 20000
+- scrollUntilVisible:
+    element: "Open ${TITLE}.*"
+- assertVisible: "Live · no offers yet"

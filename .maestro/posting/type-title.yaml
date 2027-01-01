@@ -1,0 +1,13 @@
+# Types TITLE on the open form. The tap on plain words puts the keyboard away.
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    visible: "Step 1 of 3, Details"
+    timeout: 20000
+- tapOn: "What needs doing"
+- runFlow:
+    file: ../type-name.yaml
+    env:
+      BOX: quest-title
+      NAME: ${TITLE}
+- tapOn: "Neighbors nearby see it right away."

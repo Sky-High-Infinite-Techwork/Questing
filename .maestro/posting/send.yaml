@@ -1,0 +1,12 @@
+# Sends the post on the last step, and waits for what the next screen says in THEN.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Step . of 3, .*"
+- scrollUntilVisible:
+    element: ${BUTTON}
+- tapOn: ${BUTTON}
+- extendedWaitUntil:
+    visible: ${THEN}
+    timeout: 90000

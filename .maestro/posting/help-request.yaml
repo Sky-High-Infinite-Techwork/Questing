@@ -1,0 +1,29 @@
+# A help request that the first person can take, from the Quests tab. The form starts at the last place.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Your post"
+- tapOn: "Back"
+- extendedWaitUntil:
+    visible: "Post a quest"
+    timeout: 20000
+- tapOn: "Post a quest"
+- runFlow: type-title.yaml
+- tapOn: "Help request"
+- scrollUntilVisible:
+    element: "Tomorrow"
+    centerElement: true
+- tapOn: "Tomorrow"
+- scrollUntilVisible:
+    element: "More options"
+    centerElement: true
+- tapOn: "More options"
+- scrollUntilVisible:
+    element: "First come, first served"
+    centerElement: true
+- tapOn: "First come, first served"
+- scrollUntilVisible:
+    element: "Your place · Afton"
+    direction: UP
+- runFlow: continue.yaml

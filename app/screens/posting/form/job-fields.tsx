@@ -135,6 +135,7 @@ export function JobFields({ draft, onChange, posted, attempted }: Props & { atte
       </Text>
       <Field
         label="What needs doing"
+        testID="quest-title"
         value={title}
         maxLength={80}
         placeholder="Rake and bag the front yard"

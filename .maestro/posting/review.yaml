@@ -1,0 +1,12 @@
+# From the filled first step to the last one. The job is tomorrow, so the hour of the run never matters.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Step . of 3, .*"
+- scrollUntilVisible:
+    element: "Tomorrow"
+    direction: UP
+    centerElement: true
+- tapOn: "Tomorrow"
+- runFlow: continue.yaml

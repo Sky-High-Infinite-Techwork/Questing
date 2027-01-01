@@ -1,0 +1,17 @@
+# The same screen says so by itself once the phone hears that the post is up.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: "Your quest is live"
+    timeout: 120000
+- tapOn: "Your quest is live"
+- scrollUntilVisible:
+    element: "Back to home"
+- tapOn: "Back to home"
+- extendedWaitUntil:
+    visible:
+      text: "Home"
+      selected: true
+    timeout: 20000

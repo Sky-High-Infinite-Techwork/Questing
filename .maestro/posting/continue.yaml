@@ -1,0 +1,17 @@
+# From the end of the first step to the last one.
+appId: ${APP_ID}
+---
+- scrollUntilVisible:
+    element: "Your place · Afton"
+- scrollUntilVisible:
+    element: "Continue"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Step 2 of 3, Proof"
+    timeout: 20000
+- scrollUntilVisible:
+    element: "Continue"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Step 3 of 3, Review"
+    timeout: 20000

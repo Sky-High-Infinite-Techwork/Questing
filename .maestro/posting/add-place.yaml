@@ -1,0 +1,27 @@
+# A new address, at the spot where the phone is. Nothing is looked up on the internet.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Step . of 3, .*"
+- scrollUntilVisible:
+    element: "Add the address"
+    centerElement: true
+- tapOn: "Add the address"
+- extendedWaitUntil:
+    visible: 'Where is the job\?'
+    timeout: 20000
+- tapOn: "Town"
+- tapOn: "Afton"
+- tapOn: "Address"
+- runFlow:
+    file: ../type-name.yaml
+    env:
+      BOX: job-address
+      NAME: ${ADDRESS}
+# Plain words, so this only puts the keyboard away.
+- tapOn: 'Where is the job\?'
+- tapOn: "Use where I am now"
+- extendedWaitUntil:
+    visible: "Your place · Afton"
+    timeout: 40000

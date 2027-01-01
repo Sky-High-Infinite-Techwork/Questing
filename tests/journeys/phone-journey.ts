@@ -10,7 +10,7 @@ import { hideCodes, hideCodesIn } from "./hide-codes.ts";
 import { iosTookEveryBox, keyboardStory } from "./keyboard-log.ts";
 import { listenForLeftBoxes } from "./left-boxes.ts";
 import type { Maestro } from "./maestro.ts";
-import { appId, isListed, type Phone } from "./phones.ts";
+import { appId, isListed, type Phone, type Spot } from "./phones.ts";
 import { differsBelow, type Pixels, readPng } from "./pixels.ts";
 import type { Relay } from "./relay.ts";
 import { codesIn } from "./texts.ts";
@@ -37,6 +37,11 @@ export interface PhoneTools {
   readonly bringSignalBack: () => Promise<void>;
   /** Puts the people in a .vcf file in the iPhone's own contacts. Android types them instead. */
   readonly addContacts: (file: string) => void;
+  /**
+   * Puts the phone at this spot, and lets the app read it without asking. Call it before `openApp`, and
+   * again after `installFresh`, which takes the permission away.
+   */
+  readonly standAt: (spot: Spot) => void;
   /** Every file and folder the app has saved, by its path. Undefined on Android, which won't show them. */
   readonly savedByApp: () => string[] | undefined;
   /** Turns the phone's Reduce Motion on or off, for the next time the app opens. It starts on. */
@@ -233,6 +238,7 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
     closeApp: phone.closeApp,
     installFresh: phone.installFresh,
     addContacts: phone.addContacts,
+    standAt: phone.standAt,
     savedByApp: phone.savedByApp,
     setReduceMotion: phone.setReduceMotion,
     watchForMovement: async (name) => {

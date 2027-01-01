@@ -80,6 +80,7 @@ appId: ${APP_ID}
 | `relay.askForStandIn()` | Call it before `openApp()`. The app then shows a test screen with the signed-in person's saved account where Home would be, until a screen of our own shows saved answers |
 | `relay.seen` | What the app tried to send so far: the method, the path and the app's commit. No bodies and no sign-in tokens. It doesn't prove the server answered |
 | `relay.buildAnswers` | Each good answer the server gave the app about its commit. Use it to prove the app really reached the server |
+| `standAt({ latitude, longitude })` | Puts the phone at that spot and lets the app read it without asking. Call it before `openApp()`, and again after `installFresh()` |
 | `setReduceMotion(isOn)` | For the next time the app opens. Every journey starts with it on |
 | `await watchForMovement(name)` | Takes three pictures and says if the screen moved between them. It leaves out the phone's own clock and signal at the top |
 | `await pictures(name)` | Saves the screen in light and in dark |
