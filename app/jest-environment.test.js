@@ -49,7 +49,8 @@ const files = {
   "last-promise-too-slow": inTest(
     `(async () => { for (let turn = 0; turn < 3; turn++) { await new Promise(setImmediate); ${block(700)}; } })();`,
   ),
-  "slow-enough": inTest(chain(2, block(500))),
+  // The promise after each slow callback must not count that time again.
+  "slow-enough": inTest(chain(2, `${block(600)}; Promise.resolve().then(() => {})`)),
   // The chain is short. The timer before it took the time, and is not part of it.
   "after-slow-timer": inTest(
     `setImmediate(() => {}); setTimeout(() => { ${block(1300)}; ${chain(2, block(500))} }, 5);`,
@@ -66,9 +67,15 @@ test("passes", () => {
   "cancelled-at-limit": inTest(
     chain(10000, "if (turn === 9999) clearImmediate(setImmediate(() => {}))"),
   ),
-  // The chain ended long before this slow file read, so the read is not part of it.
+  // Slow work that isn't the chain's own: a timer it waits behind, another chain, a file read.
+  "behind-slow-timer": inTest(
+    `setImmediate(() => { setTimeout(() => { ${block(2100)}; }, 0); ${block(5)}; setImmediate(() => {}); });`,
+  ),
+  "two-chains": inTest(
+    `setImmediate(() => { ${block(1100)}; }); setImmediate(() => { ${block(1100)}; });`,
+  ),
   "slow-read": inTest(
-    `setImmediate(() => {}); setTimeout(() => {}, 300); const end = Date.now() + 100; const read = () => require("fs").readFile(__filename, () => { if (Date.now() < end) read(); else { ${block(2100)}; } }); read();`,
+    `setImmediate(() => {}); setTimeout(() => {}, 300); require("fs").readFile(__filename, () => { ${block(2100)}; });`,
   ),
   // A promise in between doesn't start a new chain.
   "promise-chain": inTest(
@@ -167,6 +174,8 @@ test("a test file that leaves a timer running fails, and says where it started",
     "cancelled-at-limit",
     "slow-enough",
     "after-slow-timer",
+    "behind-slow-timer",
+    "two-chains",
     "slow-read",
     "timer-between",
     "earlier-tests",
