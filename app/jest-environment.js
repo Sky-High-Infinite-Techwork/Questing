@@ -38,6 +38,9 @@ module.exports = class extends Environment {
   // Everything that starts a callback of its own: timers, immediates, file reads, and ours too.
   starters = new Set();
   isOurs = false;
+  // The callbacks going on now, outermost first. One can run another before it ends, and that other
+  // one is part of it.
+  inside = [];
   // The immediate that ran last. What it starts is the next turn of its chain.
   running = null;
   // Up to when the running chain's work is counted.
@@ -57,13 +60,15 @@ module.exports = class extends Environment {
     // Limits are judged on what ran. One that is scheduled and then cancelled is not a turn.
     // A promise in between doesn't end a chain. A timer or a file read does.
     before: (id) => {
-      if (!this.starters.has(id)) return;
+      const isOutermost = this.inside.push(id) === 1;
+      if (!isOutermost || !this.starters.has(id)) return;
       this.running = this.immediates.get(id) ?? null;
       this.countedTo = performance.now();
       if (this.running?.turn > MAX_CHAIN_TURNS) this.flag();
     },
     // After the callback, and after a promise it kept waiting, so a slow last one counts too.
-    after: () => {
+    after: (id) => {
+      if (this.inside.includes(id)) this.inside.length = this.inside.lastIndexOf(id);
       if (!this.running || this.endedAt === null) return;
       const now = performance.now();
       this.running.chain.worked += now - this.countedTo;

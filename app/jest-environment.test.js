@@ -22,6 +22,9 @@ const chain = (turns, work = "") =>
 // Starts while the check is in its first pause. Nothing holds the worker open until then.
 const inPause = (work) => `setTimeout(() => { ${work} }, 5).unref();`;
 
+// Runs a callback of its own in the middle of another one, as some libraries do.
+const nested = `const { AsyncResource } = require("async_hooks"); const inside = (work) => new AsyncResource("Nested").runInAsyncScope(work);`;
+
 const files = {
   "long-timer": `test("passes", () => { setTimeout(() => {}, 30000); });`,
   interval: `test("passes", () => { setInterval(() => {}, 10); });`,
@@ -77,6 +80,33 @@ test("passes", () => {
   "slow-read": inTest(
     `setImmediate(() => {}); setTimeout(() => {}, 300); require("fs").readFile(__filename, () => { ${block(2100)}; });`,
   ),
+  // Code that runs inside a callback, before it ends, is part of it. Its turns and its time count.
+  "nested-turns": inTest(`${nested} ${chain(10001, "inside(() => {})")}`),
+  "nested-schedules": inTest(
+    `${nested} let turn = 0; const next = () => inside(() => { if (++turn < 10001) setImmediate(next); }); setImmediate(next);`,
+  ),
+  "nested-slow": inTest(`${nested} ${chain(3, `inside(() => { ${block(700)}; })`)}`),
+  "nested-midway": inTest(
+    `${nested} setImmediate(() => { ${block(1100)}; inside(() => {}); ${block(1100)}; });`,
+  ),
+  "nested-in-promise": inTest(
+    `${nested} (async () => { for (let turn = 0; turn < 10001; turn++) { await new Promise(setImmediate); inside(() => {}); } })();`,
+  ),
+  "nested-throws": inTest(
+    `${nested} ${chain(10001, 'try { inside(() => { throw new Error("caught"); }); } catch {}')}`,
+  ),
+  // Its first turn starts on line 6, and one nested call must not lose that.
+  "nested-helper": `const { AsyncLocalStorage } = require("async_hooks");
+const inside = AsyncLocalStorage.bind(() => {});
+test("passes", () => {
+  let turn = 0;
+  const next = () => { if (++turn === 1) inside(); if (turn < 10002) setImmediate(next); };
+  setImmediate(next);
+});`,
+  "nested-slow-enough": inTest(
+    `${nested} setImmediate(() => { ${block(600)}; inside(() => { ${block(600)}; }); });`,
+  ),
+  "nested-at-limit": inTest(`${nested} ${chain(10000, "inside(() => {})")}`),
   // A promise in between doesn't start a new chain.
   "promise-chain": inTest(
     "(async () => { for (let turn = 0; turn < 10001; turn++) await new Promise(setImmediate); })();",
@@ -148,13 +178,21 @@ test("a test file that leaves a timer running fails, and says where it started",
     "last-too-slow",
     "last-too-slow-in-pause",
     "last-promise-too-slow",
+    "nested-turns",
+    "nested-schedules",
+    "nested-slow",
+    "nested-midway",
+    "nested-in-promise",
+    "nested-throws",
     "promise-chain",
   ]) {
     expect(messageOf(name)).toContain("still scheduling immediates");
     expect(messageOf(name)).toContain(`/${name}.test.js:1:`);
   }
-  expect(messageOf("shared-helper")).toContain("still scheduling immediates");
-  expect(messageOf("shared-helper")).toContain("/shared-helper.test.js:6:");
+  for (const name of ["shared-helper", "nested-helper"]) {
+    expect(messageOf(name)).toContain("still scheduling immediates");
+    expect(messageOf(name)).toContain(`/${name}.test.js:6:`);
+  }
   for (const { name, message } of testResults) {
     for (const other of Object.keys(files)) {
       if (basename(name) !== `${other}.test.js`)
@@ -177,6 +215,8 @@ test("a test file that leaves a timer running fails, and says where it started",
     "behind-slow-timer",
     "two-chains",
     "slow-read",
+    "nested-slow-enough",
+    "nested-at-limit",
     "timer-between",
     "earlier-tests",
     "slow-test",
