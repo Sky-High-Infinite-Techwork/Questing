@@ -146,20 +146,34 @@ test("the list of posts asks for active or finished ones, from the first page or
   assert.equal(accepts({ show: "active", cursor: "" }), false);
 });
 
+const myPost = {
+  questId: randomUUID(),
+  status: "open",
+  quest: { ...paid, needsCheck: true },
+  picked: [],
+  waitingOffers: 0,
+  hired: null,
+  hiredPay: null,
+  extraWork: [],
+};
+
 test("a loaded post can be sent straight back as an edit", () => {
-  const questId = randomUUID();
-  const loaded = loadMyPost.output.parse({
-    questId,
-    status: "open",
-    quest: { ...paid, needsCheck: true },
-    picked: [],
-    waitingOffers: 0,
-    hired: null,
-    hiredPay: null,
-    extraWork: [],
-  });
+  const { questId } = myPost;
+  const loaded = loadMyPost.output.parse(myPost);
   const edit = editQuest.input.parse({ questId, quest: loaded.quest });
   assert.deepEqual(edit.quest, { ...paid, needsCheck: true });
+});
+
+test("a loaded post can say why it ended and where the held money is, or leave both out", () => {
+  const accepts = (ended: object) => loadMyPost.output.safeParse({ ...myPost, ...ended }).success;
+  assert.equal(accepts({}), true);
+  assert.equal(accepts({ endedBecause: null, cardBack: null }), true);
+  for (const endedBecause of ["expired", "job_passed", "account_closed"]) {
+    assert.equal(accepts({ endedBecause, cardBack: "done" }), true);
+  }
+  assert.equal(accepts({ cardBack: "on_its_way" }), true);
+  assert.equal(accepts({ endedBecause: "bored" }), false);
+  assert.equal(accepts({ cardBack: "lost" }), false);
 });
 
 test("a quest hides its address and refuses an exact spot in place of the rough one", () => {

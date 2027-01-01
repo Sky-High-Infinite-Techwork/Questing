@@ -291,6 +291,12 @@ enum QuestStatus {
   canceled
 }
 
+enum EndedBecause {
+  expired
+  job_passed
+  account_closed
+}
+
 enum PayUnit {
   job
   hour
@@ -352,6 +358,8 @@ model Quest {
   favoritesHeadStartHours Int?
   /// When the favorites' head start began: the post, or the last edit that changed who sees it first.
   headStartFrom           DateTime      @default(now()) @db.Timestamptz(3)
+  /// A post with nobody booked ends after this, or after endsAt if that is later.
+  expiresAt               DateTime      @default(dbgenerated("(now() + '30 days'::interval)")) @db.Timestamptz(3)
   regularResponseHours    Int?
   /// Set by Hire again, when the quest is aimed at one worker.
   directedToId            String?       @db.Uuid
@@ -374,6 +382,8 @@ model Quest {
   canceledAt              DateTime?     @db.Timestamptz(3)
   canceledById            String?       @db.Uuid
   canceledBy              Account?      @relation("canceledBy", fields: [canceledById], references: [id])
+  /// Set when it ended by itself. Empty when a person canceled it.
+  endedBecause            EndedBecause?
 
   tools         QuestTool[]
   savedBy       SavedQuest[]
@@ -397,6 +407,7 @@ model Quest {
 
   @@unique([posterId, postKey])
   @@index([status, latitude, longitude])
+  @@index([status, expiresAt])
   @@index([hiredWorkerId, status])
   @@index([repeatId, startsAt])
 }
