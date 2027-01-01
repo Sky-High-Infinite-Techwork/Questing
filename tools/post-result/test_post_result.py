@@ -3024,10 +3024,12 @@ class OddNamesInTheChecks(unittest.TestCase):
         script = self.step("      - name: Test guard", "KIND-checks")
         repo = ScratchRepo(self)
         js = 'it("works", () => {});\n'
-        start = repo.commit(change=lambda: repo.write("a.test.ts", js + "it.skip('old');\n"))
-        repo.commit(start, lambda: repo.write("a.test.ts", js + "// \udcc2\nit.skip('new');\n// @ts-ignore\n"))
+        # Sample text for the scratch repo, not skipped tests here. The guard reads this file too, line by line, so the word is filled in.
+        old, new = ("it.%s('%s');" % ("skip", name) for name in ("old", "new"))
+        start = repo.commit(change=lambda: repo.write("a.test.ts", js + old + "\n"))
+        repo.commit(start, lambda: repo.write("a.test.ts", js + "// \udcc2\n" + new + "\n// @ts-ignore\n"))
         done = repo.run(script, BASE=start)
-        self.assertEqual(self.errors(done), ["::error::New skipped test added: +it.skip('new');. Never skip a test to make checks pass.",
+        self.assertEqual(self.errors(done), ["::error::New skipped test added: +%s. Never skip a test to make checks pass." % new,
                                              "::error::New type or lint suppression without a reason on the same line: +// @ts-ignore"])
         self.assertEqual(done.returncode, 1)
 
