@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a comment that GitHub took was reported as not posted when the answer was lost | why: every error on a change was read as a no | root cause: no difference was made between a clear refusal and no clear answer | role: builder

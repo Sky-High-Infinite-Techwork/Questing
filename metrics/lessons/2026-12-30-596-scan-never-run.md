@@ -1,0 +1,1 @@
+- 2026-12-30 | what: four test lines would have failed the security scan in full-checks | why: they opened a folder to everybody, and the scan was never run on the branch | root cause: the pre-flight ran the tool tests only, not every command of the full checks | role: builder

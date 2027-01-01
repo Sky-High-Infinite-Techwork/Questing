@@ -1,4 +1,4 @@
-// Reads what the keyboard did out of the log Maestro saves of the simulated iPhone. The runs are public,
+// Reads what the keyboard did out of the log the run saves of the simulated iPhone. The runs are public,
 // so what comes out never has a letter that was typed.
 import { appId } from "./phones.ts";
 

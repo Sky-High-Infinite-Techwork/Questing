@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { type FirstStart, watchFirstStart } from "./first-start.ts";
+import { saveOutput } from "./save-output.ts";
 import { relayPort } from "./relay.ts";
 
 /** The test app's id on both phones, from app/app.config.ts. */
@@ -41,16 +42,15 @@ export interface Phone {
   readonly smallPicture: (file: string) => Buffer | undefined;
   /** False when the phone isn't listed as ready to use. It may be off or offline, and this can't say which, or why. */
   readonly isOn: () => boolean;
-  /** What the phone itself logged. Empty where Maestro already saves it. */
+  /** What the phone itself logged. Empty where `saveLog` saves it during each file of taps. */
   readonly log: () => string;
+  /**
+   * Saves what the phone logs from now on to this file, until what it gives back is called. Only the iPhone
+   * needs it, because its log is far too long to ask for afterwards. It never changes how the taps end.
+   */
+  readonly saveLog?: (file: string) => () => Promise<void>;
   /** What the phone says about the app stopping by itself. It never holds more than made-up people. */
   readonly whyAppStopped: () => string;
-  /**
-   * The port Maestro's helper uses on the phone. Left out, Maestro takes one that is free on this
-   * machine. The iPhone shares this machine's ports, but an Android phone has its own, and something on
-   * it can already hold that number. Then the helper ends at once, and Maestro waits for it in vain.
-   */
-  readonly helperPort?: number;
   /**
    * Taps in .maestro/ to run once, before the first journey. Maestro's first start wakes the iPhone's whole
    * home screen, with its widgets and wallpapers. For about 4 minutes that takes the Mac's processors and
@@ -58,7 +58,7 @@ export interface Phone {
    */
   readonly firstTaps?: string;
   /** Writes down what the phone does while Maestro starts on it for the first time. Only the iPhone needs it. */
-  readonly watchFirstStart?: (folder: string) => FirstStart;
+  readonly watchFirstStart?: (folder: string, logs: string) => FirstStart;
 }
 
 /** The first line about a journey that failed. It says only what was seen, never a guess at the cause. */
@@ -125,6 +125,9 @@ export const phones = {
       },
       isOn: () => run("xcrun", "simctl", "list", "devices", "booted").includes(device),
       log: () => "",
+      // The same words Maestro starts it with when it saves this log itself. `maestro mcp` doesn't.
+      saveLog: (file) =>
+        saveOutput(file, "xcrun", "simctl", "spawn", device, "log", "stream", "--style", "syslog"),
       whyAppStopped: () => {
         const folder = join(homedir(), "Library/Logs/DiagnosticReports");
         const reports = globSync("*.ips", { cwd: folder })
@@ -139,7 +142,7 @@ export const phones = {
         return [...reports.map((report) => report.slice(0, 6000)), ...lines.slice(-100)].join("\n");
       },
       firstTaps: "iphone-first-start.yaml",
-      watchFirstStart: (folder) => watchFirstStart(device, folder),
+      watchFirstStart: (folder, logs) => watchFirstStart(device, folder, logs),
     };
   },
 
@@ -178,8 +181,6 @@ export const phones = {
       screenshot: (file) => {
         writeFileSync(file, adb("exec-out", "screencap", "-p"));
       },
-      // Android gives its own connections ports from 32768 up, so none of them can get this one.
-      helperPort: 7001,
       // 63 of the Pixel's 1920 pixels.
       statusBar: 0.04,
       smallPicture: () => undefined,

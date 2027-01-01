@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a change in the shared reading of asks could break another tool unseen | why: only the tests of the changed tool ran | root cause: the tools that use a shared piece were not looked up before the tests | role: builder

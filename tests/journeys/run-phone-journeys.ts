@@ -2,18 +2,18 @@
 // `node run-phone-journeys.ts <iphone|android> <device id> <app file> <folder for proof>`.
 // Journeys are tests/journeys/<section>/<number>-<name>.phone.ts. Build the server first.
 import { execFileSync } from "node:child_process";
-import { globSync, mkdirSync, writeFileSync } from "node:fs";
+import { globSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import { basename, join } from "node:path";
 import { inspect, parseArgs } from "node:util";
 
 import { doFirstWork } from "./built-server.ts";
 import { waitForCalm } from "./calm.ts";
-import { hideCodes, hideCodesIn } from "./hide-codes.ts";
+import { hiddenProof, hideCodes } from "./hide-codes.ts";
+import { createMaestro } from "./maestro.ts";
 import { type PhoneJourney, phoneTools } from "./phone-journey.ts";
 import { failedLine, phones } from "./phones.ts";
 import { createRelay } from "./relay.ts";
-import { codesIn } from "./texts.ts";
 import { startWorld } from "./world.ts";
 
 const [kind, device, app, proof] = parseArgs({ allowPositionals: true }).positionals;
@@ -21,6 +21,7 @@ if ((kind !== "iphone" && kind !== "android") || !device || !app || !proof) {
   throw new Error("Give the kind of phone, its device id, the app file and a folder for proof.");
 }
 const phone = phones[kind](device, app);
+const maestro = createMaestro(device);
 
 /** What this machine is busy with. A machine with too much to do drops taps and answers too late. */
 function busiest(): string {
@@ -42,12 +43,11 @@ console.info(`Phone journeys on ${kind}:\n${files.map((file) => `- ${file}`).joi
 for (const file of files) {
   console.info(`\n=== ${file}\n${busiest()}`);
   // Each journey gets its own world and a clean app, so their order never matters.
-  const folder = join(proof, file.replaceAll("/", "-"));
-  mkdirSync(folder, { recursive: true });
+  const { folder, save } = hiddenProof(join(proof, file.replaceAll("/", "-")));
   const world = await startWorld();
   const relay = createRelay(world.serverUrl);
   try {
-    const tools = phoneTools({ device, phone, world, relay, proof: folder });
+    const tools = phoneTools({ maestro, phone, world, relay, proof: folder });
     if (file === files[0] && phone.firstTaps !== undefined) {
       await tools.taps(phone.firstTaps);
       console.info(busiest());
@@ -69,7 +69,7 @@ for (const file of files) {
     // The other journeys still run, so one red run shows everything that is broken.
     process.exitCode = 1;
     console.error(busiest());
-    const hide = (words: string) => hideCodes(words, codesIn(world.textsFile));
+    const hide = (words: string) => hideCodes(words, maestro.codes());
     console.error(hide(failedLine(phone, kind, file, error)));
     console.error(hide(inspect(error)));
     try {
@@ -80,9 +80,11 @@ for (const file of files) {
     }
     // The server logs no names, numbers or messages. This says why the app got "Something went wrong".
     console.error(hide(`What the server printed:\n${world.serverLog()}`));
+    // The next journey gets a new Maestro, so nothing left over from this one can fail it too.
+    await maestro.close();
   } finally {
     // Stopping the world takes its texts away.
-    const codes = codesIn(world.textsFile);
+    const codes = maestro.codes();
     writeFileSync(join(folder, "server.log"), world.serverLog());
     writeFileSync(
       join(folder, "relay.json"),
@@ -96,6 +98,8 @@ for (const file of files) {
       // A phone that stopped has no log to give. The journey has already failed by then.
       console.error("The phone gave no log.");
     }
-    hideCodesIn(folder, codes);
+    save(codes);
   }
 }
+// This run can't end while Maestro is open.
+await maestro.close();

@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a test that the phone's log gets stopped passed with the stop taken out | why: the stand-in program ended on its own before the test looked | root cause: the test was never run with the stop removed, so nobody saw that it could not fail | role: builder | again: 2026-12-30-598-checks-hid-each-other

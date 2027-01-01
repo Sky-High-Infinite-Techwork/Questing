@@ -330,7 +330,7 @@ class FakeGitHub:
             head.setdefault("ref", "work")
             head.setdefault("repo", {"full_name": dispatch.pr.DEFAULT_REPO, "id": 1})
             return dict(pull, labels=pull.get("labels") or [], changed_files=len(self.files or []), head=head,
-                        base=pull.get("base") or {"ref": "main"}, merged_at=None)
+                        base=pull.get("base") or {"ref": "main"}, merged_at=None, merged=False)
         if path.split("?")[0].endswith("/comments") and "/issues/" in path:
             return self.comments.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if path.endswith("/issues/389"):
@@ -460,7 +460,7 @@ class MainTests(unittest.TestCase):
         judge = self.reviewed_before_main_came_in(("all", ""))
         self.fake.pulls = [self.pull(draft=True)]
         self.assertEqual(dispatch.main([]), 0)
-        self.fake.pulls, self.fake.checks = [self.pull()], {"check_runs": []}
+        self.fake.pulls, self.fake.checks = [self.pull()], {"total_count": 0, "check_runs": []}
         self.assertEqual(dispatch.main([]), 0)
         judge.assert_not_called()
         self.assertEqual(self.sent, [])
