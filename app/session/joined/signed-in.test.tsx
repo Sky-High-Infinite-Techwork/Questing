@@ -10,6 +10,8 @@ import { useReads } from "../../data/use-read";
 import { addPhoto } from "../../files/phone-files";
 import { FilesContext } from "../../files/use-file";
 import { createFakeServer, type FakeServer, refusal } from "../../outbox/fake-server";
+import { sendAll } from "../../outbox/send-all";
+import { countUnsent } from "../../outbox/things";
 import { SendContext } from "../../outbox/use-action";
 import { useOutbox } from "../../outbox/use-outbox";
 import { secureStore } from "../../store/fake-secure-store";
@@ -20,6 +22,8 @@ import { useToast } from "../../ui/toast";
 import { createSignIn, type Place } from "../sign-in";
 import { SignInContext, useSignIn } from "../use-sign-in";
 import { SignedIn } from "./signed-in";
+import { useSignOut } from "./use-sign-out";
+import { findOutbox } from "./while-away";
 
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
 jest.mock("expo-constants", () => ({
@@ -123,6 +127,7 @@ function useEverything() {
     send,
     toast: useToast(),
     signOut: useSignIn().signOut,
+    signingOut: useSignOut(),
   };
 }
 
@@ -329,6 +334,158 @@ test("signing out with no signal wipes the phone, and ends only that sign-in lat
   expect([...ended]).toEqual([first, second]);
   await logIn(robin);
   expect(have().outbox.list()).toEqual([]);
+});
+
+describe("signing out with things waiting", () => {
+  const step = () => have().signingOut.step;
+  const start = async () => {
+    await act(() => {
+      have().signingOut.start();
+    });
+    await settle();
+  };
+
+  test("with a signal they go first, and nothing is asked", async () => {
+    await openApp();
+    await logIn(robin);
+    server.holds = true;
+    await save(fence);
+    await settle();
+    await start();
+    expect(step()).toEqual({ at: "sending", count: 1 });
+    server.letGo();
+    await settle();
+    expect(now).toBeNull();
+    expect(server.ran).toHaveLength(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("whoever stays is not signed out by what was on its way", async () => {
+    await openApp();
+    await logIn(robin);
+    server.holds = true;
+    await save(fence);
+    await settle();
+    await start();
+    await act(() => {
+      have().signingOut.stay();
+    });
+    server.letGo();
+    await settle();
+    expect(step()).toEqual({ at: "idle" });
+    expect(server.ran).toHaveLength(1);
+  });
+
+  test("what didn't go is counted again before it is deleted", async () => {
+    await openApp();
+    await logIn(robin);
+    server.hasSignal = false;
+    await save(fence);
+    await start();
+    expect(step()).toEqual({ at: "asking", unsent: 1, unsure: 0 });
+    await save(lawn);
+    const { deleteAndLeave } = have().signingOut;
+    await act(deleteAndLeave);
+    await settle();
+    expect(step()).toEqual({ at: "asking", unsent: 2, unsure: 0 });
+    await act(have().signingOut.deleteAndLeave);
+    await settle();
+    expect(now).toBeNull();
+    server.hasSignal = true;
+    await logIn(robin);
+    expect(have().outbox.list()).toEqual([]);
+    expect(server.ran).toEqual([]);
+  });
+
+  test("when the phone can't, it says so, and trying again works", async () => {
+    await openApp();
+    await logIn(robin);
+    secureStore.isShut = true;
+    await start();
+    expect(step()).toEqual({ at: "failed" });
+    secureStore.isShut = false;
+    await start();
+    expect(now).toBeNull();
+  });
+});
+
+describe("the phone wakes the app while it is closed", () => {
+  const url = "https://questing.test";
+  /** Robin saved one thing with no signal, and closed the app. */
+  async function closeWithOne() {
+    const phonePeople = createPeopleStore(countUnsent);
+    await openApp({ phonePeople });
+    const token = await logIn(robin);
+    server.hasSignal = false;
+    await save(fence);
+    await settle();
+    await screen.unmount();
+    await settle();
+    server.hasSignal = true;
+    return { phonePeople, token };
+  }
+  const wake = async (people: PeopleStore) => {
+    const found = findOutbox(people, url);
+    await settle();
+    return found;
+  };
+
+  test("it sends as them, with no screens, and two wake-ups share one outbox", async () => {
+    const { phonePeople, token } = await closeWithOne();
+    const outbox = await wake(phonePeople);
+    if (!outbox) throw new Error("Nothing was found.");
+    void sendAll(outbox);
+    await settle();
+    expect(server.ran).toEqual([expect.objectContaining({ token: `Bearer ${token}` })]);
+    expect(await wake(phonePeople)).toBe(outbox);
+
+    await openApp({ phonePeople });
+    expect(have().outbox).not.toBe(outbox);
+    expect(have().outbox.list()).toEqual([]);
+    expect(await wake(phonePeople)).toBe(have().outbox);
+  });
+
+  test("screens that come meanwhile take over, and it runs once", async () => {
+    const { phonePeople } = await closeWithOne();
+    server.holds = true;
+    const outbox = await wake(phonePeople);
+    if (!outbox) throw new Error("Nothing was found.");
+    void sendAll(outbox);
+    await settle();
+    await openApp({ phonePeople });
+    server.letGo();
+    await act(() => jest.advanceTimersByTimeAsync(60_000));
+    expect(server.ran).toHaveLength(1);
+    expect(have().outbox.list()).toEqual([]);
+  });
+
+  test("with nobody signed in there is nothing to send", async () => {
+    await openApp();
+    const first = await logIn(robin);
+    await endOnServer(first);
+    expect(await wake(createPeopleStore(countUnsent))).toBeNull();
+  });
+
+  test("a store that doesn't open fails this wake-up, and the next one tries again", async () => {
+    const { phonePeople } = await closeWithOne();
+    const open = jest.fn(phonePeople.open);
+    open.mockResolvedValueOnce({ ok: false, why: "shut", cause: null });
+    await expect(wake({ ...phonePeople, open })).rejects.toThrow("didn't open");
+    expect(await wake({ ...phonePeople, open })).not.toBeNull();
+    await openApp({ phonePeople });
+  });
+
+  test("once the server says the sign-in is over, nothing more goes", async () => {
+    const { phonePeople, token } = await closeWithOne();
+    ended.add(token);
+    const outbox = await wake(phonePeople);
+    if (!outbox) throw new Error("Nothing was found.");
+    void sendAll(outbox);
+    await settle();
+    await act(() => jest.advanceTimersByTimeAsync(60_000));
+    expect(server.ran).toEqual([]);
+    await openApp({ phonePeople });
+  });
 });
 
 test.each([
