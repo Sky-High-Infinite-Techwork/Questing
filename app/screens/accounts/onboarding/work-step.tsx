@@ -131,11 +131,12 @@ export function WorkStep({ goals, onChange, onBack, onNext }: Props) {
                     },
                   ]}
                 >
-                  <Picture
-                    name={pictures[name]}
-                    color={isPicked ? colors.accentText : colors.ink}
-                    size={15}
-                  />
+                  {/* The check takes the picture's place, so picks show without color and nothing moves. */}
+                  {isPicked ? (
+                    <Icon name="check" color={colors.accentText} size={15} />
+                  ) : (
+                    <Picture name={pictures[name]} color={colors.ink} size={15} />
+                  )}
                   <Text weight="bold" color={isPicked ? "accentText" : "ink"}>
                     {name}
                   </Text>
