@@ -6,13 +6,13 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { countUnsent } from "../../../outbox/things";
 import { keep } from "../../../store/kept";
 import { createPeopleStore, type Store } from "../../../store/people-store";
-import { newDraft, newPostDraft } from "./draft";
+import { type Draft, newDraft, newPostDraft } from "./draft";
 import { StoreContext } from "../../../store/use-kept";
 import { ThemeProvider } from "../../../theme/theme";
 import { Sheet } from "../../../ui/sheet";
 import { ToastProvider } from "../../../ui/toast";
 import { words } from "../../../ui/words";
-import { type A17Standing, NewPost } from "./new-post";
+import { NewPost } from "./new-post";
 import { places } from "./job-fields";
 import { Preview } from "./preview";
 import * as reach from "./reach";
@@ -40,7 +40,9 @@ jest.mock("expo-secure-store", () =>
 jest.mock("expo-file-system", () => jest.requireActual<object>("../../../store/fake-files"));
 jest.mock("expo-crypto", () => {
   let made = 0;
+  let uuids = 0;
   return {
+    randomUUID: () => `00000000-0000-4000-8000-${String(++uuids).padStart(12, "0")}`,
     getRandomBytesAsync: (size: number) => Promise.resolve(new Uint8Array(size).fill(++made)),
   };
 });
@@ -58,24 +60,34 @@ afterEach(async () => {
 
 const tap = (name: string) => fireEvent.press(screen.getByRole("button", { name }));
 function prefill(store: Store, title = "Existing quest") {
-  return { accountId: store.accountId, questId: title, draft: { ...newDraft(new Date()), title } };
+  const draft = { ...newDraft(new Date()), title };
+  return { accountId: store.accountId, id: title, draft, posted: { hasOffers: false } };
 }
 
 const form = (
   store: Store,
   online = false,
-  standing: A17Standing | null = { accountId: store.accountId, status: "allowed" },
   existing?: ReturnType<typeof prefill>,
   incoming?: ReturnType<typeof offer>,
-) => postView(store, { online, standing, existing, incoming });
+) => postView(store, { online, existing, incoming });
 
-function postView(store: Store, props: ComponentProps<typeof NewPost>, sheet?: ReactNode) {
+/** The last button's answer. Null is a post that worked. */
+const send = jest.fn<Promise<string | null>, [Draft]>();
+beforeEach(() => {
+  send.mockReset().mockResolvedValue(null);
+});
+
+function postView(
+  store: Store,
+  props: Omit<ComponentProps<typeof NewPost>, "onSend">,
+  sheet?: ReactNode,
+) {
   return (
     <ThemeProvider>
       <SafeAreaProvider>
         <StoreContext value={store}>
           <ToastProvider>
-            <NewPost {...props} />
+            <NewPost {...props} onSend={send} />
             {sheet}
           </ToastProvider>
         </StoreContext>
@@ -90,15 +102,7 @@ function withIdCheck(
   idCheck: ComponentProps<typeof NewPost>["idCheck"],
   sheet?: ReactNode,
 ) {
-  return postView(
-    store,
-    {
-      online,
-      standing: { accountId: store.accountId, status: "allowed" },
-      idCheck,
-    },
-    sheet,
-  );
+  return postView(store, { online, idCheck }, sheet);
 }
 
 async function enter(store: Store, online = false) {
@@ -115,57 +119,21 @@ async function choose(address: string) {
   expect(screen.getByText("Your place · Afton")).toBeVisible();
 }
 
-test("the empty P12 slot sits between Details and Job type only after clearance", async () => {
+test("the empty P12 slot sits between Details and Job type in step 1", async () => {
   const store = await open("p12-slot");
   await render(<places.P12Slot />);
   expect(screen.toJSON()).toBeNull();
   await screen.unmount();
 
   const slot = jest.spyOn(places, "P12Slot").mockReturnValue(<Text>Sample slot</Text>);
-  await render(form(store, false, { accountId: store.accountId, status: "paused" }));
-  expect(slot).not.toHaveBeenCalled();
-  await screen.rerender(form(store));
+  await render(form(store));
   await screen.findByText("Sample slot");
-  expect(screen.getAllByText(/^(Details|Sample slot|Job type)$/)).toEqual([
-    screen.getByText("Details"),
+  expect(slot).toHaveBeenCalled();
+  expect(screen.getAllByText(/^(Details|Sample slot|Job type)$/).slice(-3)).toEqual([
+    screen.getAllByText("Details").at(-1),
     screen.getByText("Sample slot"),
     screen.getByText("Job type"),
   ]);
-});
-
-test.each(["paused", "closed", "unknown"] as const)(
-  "%s standing stops entry before draft or place access, even offline",
-  async (status) => {
-    const store = await open(status);
-    const read = jest.spyOn(store, "read");
-    const standing = { accountId: store.accountId, status };
-    await render(form(store, false, standing));
-    expect(read).not.toHaveBeenCalled();
-    await screen.rerender(form(store, true, standing));
-    expect(read).not.toHaveBeenCalled();
-    expect(screen.queryByText("When")).toBeNull();
-  },
-);
-
-test("losing standing hides the draft and a previous account cannot authorize entry", async () => {
-  const first = await open("standing-first");
-  const slot = newPostDraft(first);
-  await slot.save({ ...newDraft(new Date()), start: 600 });
-  await enter(first);
-  expect(screen.getByText("10:00 AM")).toBeVisible();
-  await screen.rerender(form(first, false, { accountId: first.accountId, status: "paused" }));
-  expect(screen.queryByText("10:00 AM")).toBeNull();
-  expect((await slot.load())?.start).toBe(600);
-
-  const second = await open("standing-second");
-  const read = jest.spyOn(second, "read");
-  await screen.rerender(form(second, true, { accountId: first.accountId, status: "allowed" }));
-  await screen.rerender(form(second, true, null));
-  expect(read).not.toHaveBeenCalled();
-  expect(screen.queryByText("When")).toBeNull();
-  await screen.rerender(form(second, true));
-  expect(await screen.findByText("When")).toBeVisible();
-  expect(screen.queryByText("Start over")).toBeNull();
 });
 
 test("offline edits survive closing and keep the rest of the draft until Start over", async () => {
@@ -319,14 +287,14 @@ test("dismiss and Keep it leave the unfinished quest and its expiry alone", asyn
   await newPostDraft(store).save(unfinished);
   const write = jest.spyOn(store, "write");
   const incoming = offer(store);
-  await render(form(store, false, undefined, undefined, incoming));
+  await render(form(store, false, undefined, incoming));
   await screen.findByText(question);
   expect(screen.getByText("Keep it, or start this one?")).toBeVisible();
   expect(screen.queryByText("When")).toBeNull();
   await tap("Close");
   expect(incoming.onDismiss).toHaveBeenCalledTimes(1);
   await screen.unmount();
-  await render(form(store, false, undefined, undefined, incoming));
+  await render(form(store, false, undefined, incoming));
   await screen.findByText(question);
   await tap("Keep it");
   expect(screen.getByDisplayValue("Garden")).toBeVisible();
@@ -341,7 +309,7 @@ test("Start this one replaces only on a successful save and survives offline reo
   const old = { ...newDraft(new Date()), title: "Garden" };
   await slot.save(old);
   const incoming = offer(store);
-  await render(form(store, false, undefined, undefined, incoming));
+  await render(form(store, false, undefined, incoming));
   await screen.findByText(question);
   const write = jest.spyOn(store, "write");
   write.mockRejectedValueOnce(new Error("Error code 13: database or disk is full"));
@@ -359,21 +327,18 @@ test("Start this one replaces only on a successful save and survives offline reo
   expect(await slot.load()).toBeNull();
 });
 
-test("new prefill needs matching standing and account, then starts directly in an empty slot", async () => {
+test("new prefill needs its own account, then starts directly in an empty slot", async () => {
   const store = await open("new-owner");
   const incoming = offer(store);
-  const read = jest.spyOn(store, "read");
-  await render(form(store, false, null, undefined, incoming));
-  expect(read).not.toHaveBeenCalled();
-  await screen.rerender(form(store, false, undefined, undefined, incoming));
+  await render(form(store, false, undefined, incoming));
   expect(await screen.findByDisplayValue("New fence")).toBeVisible();
   expect(await newPostDraft(store).load()).toEqual(incoming.draft);
   await typeIn("What needs doing", "Edited");
-  await screen.rerender(form(store, true, undefined, undefined, offer(store)));
+  await screen.rerender(form(store, true, undefined, offer(store)));
   expect((await newPostDraft(store).load())?.title).toBe("Edited");
   const other = await open("new-other");
   const otherRead = jest.spyOn(other, "read");
-  await screen.rerender(form(other, false, undefined, undefined, incoming));
+  await screen.rerender(form(other, false, undefined, incoming));
   expect(otherRead).not.toHaveBeenCalled();
   expect(screen.queryByDisplayValue("New fence")).toBeNull();
   expect(await newPostDraft(other).load()).toBeNull();
@@ -389,7 +354,7 @@ test("prefilled edits leave the unfinished quest intact on offline reopen", asyn
   };
   await newPostDraft(store).save(unfinished);
   const write = jest.spyOn(store, "write");
-  await render(form(store, false, undefined, prefill(store)));
+  await render(form(store, false, prefill(store)));
   await screen.findByDisplayValue("Existing quest");
   expect(screen.queryByText("Start over")).toBeNull();
   await typeIn("What needs doing", "Changed locally");
@@ -401,15 +366,13 @@ test("prefilled edits leave the unfinished quest intact on offline reopen", asyn
   expect(await newPostDraft(store).load()).toEqual(unfinished);
 });
 
-test("prefill requires current standing and belongs to just one account", async () => {
+test("prefill belongs to just one account", async () => {
   const first = await open("prefill-owner");
   const existing = prefill(first);
-  await render(form(first, false, { accountId: first.accountId, status: "paused" }, existing));
-  expect(screen.queryByDisplayValue("Existing quest")).toBeNull();
-  await screen.rerender(form(first, false, undefined, existing));
+  await render(form(first, false, existing));
   await screen.findByDisplayValue("Existing quest");
   const second = await open("prefill-other");
-  await screen.rerender(form(second, false, undefined, existing));
+  await screen.rerender(form(second, false, existing));
   expect(screen.queryByText("When")).toBeNull();
   await screen.rerender(form(second));
   await screen.findByText("When");
@@ -425,7 +388,7 @@ test("a late draft load cannot replace a prefilled quest or its edits", async ()
     return [{ value: JSON.stringify({ ...newDraft(new Date()), title: "Late draft" }) }];
   });
   await render(form(store));
-  await screen.rerender(form(store, false, undefined, prefill(store)));
+  await screen.rerender(form(store, false, prefill(store)));
   await screen.findByDisplayValue("Existing quest");
   await typeIn("Details", "Keep this edit");
   await act(async () => {
@@ -433,7 +396,7 @@ test("a late draft load cannot replace a prefilled quest or its edits", async ()
     await promise;
   });
   expect(screen.getByDisplayValue("Keep this edit")).toBeVisible();
-  await screen.rerender(form(store, false, undefined, prefill(store, "Other quest")));
+  await screen.rerender(form(store, false, prefill(store, "Other quest")));
   await screen.findByDisplayValue("Other quest");
   expect(screen.queryByDisplayValue("Keep this edit")).toBeNull();
   expect(await newPostDraft(store).load()).toBeNull();
@@ -572,6 +535,7 @@ test("first come keeps a range offline but hides it when claiming is off", async
   expect(screen.getByRole("button", { name: "30 min" })).toBeSelected();
   await tap("Continue");
   expect(screen.getByLabelText("Written note when done")).not.toBeChecked();
+  await tap("Back");
   await tap("Start over");
   expect(screen.getByText("When")).toBeVisible();
   expect(await newPostDraft(store).load()).toBeNull();
@@ -623,7 +587,7 @@ test("a restored job with a past start stays editable on step one", async () => 
   });
   await enter(store);
   await tap("Continue");
-  expect(screen.getByText("The start time passed. Pick a new time.")).toBeVisible();
+  expect(screen.getByText("That start time has passed. Pick a new one.")).toBeVisible();
   await tap("Tomorrow");
   await tap("Continue");
   expect(screen.getByText("Proof and offers")).toBeVisible();
@@ -719,7 +683,7 @@ test("final Post offline keeps Help local and reconnecting needs another tap", a
   expect(screen.getByText("Lend a hand")).toBeVisible();
 });
 
-test("final Post fails closed when account status changes or the handoff is missing", async () => {
+test("final Post waits while the phone doesn’t know whose ID check this is", async () => {
   const store = await withJob("id-change");
   const onVerifyId = jest.fn();
   const current = { accountId: store.accountId, isIdVerified: false };
@@ -727,39 +691,99 @@ test("final Post fails closed when account status changes or the handoff is miss
     withIdCheck(store, true, { account, onVerifyId });
   await screen.rerender(view(current));
   await preview();
-  expect(screen.getByText("Post quest")).toBeVisible();
-  for (const account of [
-    null,
-    { ...current, accountId: "other" },
-    { ...current, isIdVerified: true },
-  ]) {
+  expect(screen.getByRole("button", { name: "Post quest" })).toBeEnabled();
+  // Nobody is posted for before the phone knows whose check this is.
+  for (const account of [null, { ...current, accountId: "other", isIdVerified: true }]) {
     await screen.rerender(view(account));
-    expect(screen.getByText("Look good?")).toBeVisible();
-    expect(screen.queryByText("Post quest")).toBeNull();
+    expect(screen.getByRole("button", { name: "Post quest" })).toBeDisabled();
   }
-  await screen.rerender(form(store, true));
-  expect(screen.queryByText("Post quest")).toBeNull();
+  await screen.rerender(withIdCheck(store, false, { account: null, onVerifyId }));
+  await tap("Post quest");
+  expect(screen.getByHintText(words.needsSignal)).toBeVisible();
   expect(onVerifyId).not.toHaveBeenCalled();
-  expect(await countUnsent(store)).toBe(0);
+  expect(send).not.toHaveBeenCalled();
 });
 
-test("final Post applies to new prefills only, never edits of an existing quest", async () => {
+test("a checked person posts with no signal, once, and hears why it failed", async () => {
+  const store = await withJob("post-checked");
+  const account = { accountId: store.accountId, isIdVerified: true };
+  await screen.rerender(withIdCheck(store, false, { account, onVerifyId: jest.fn() }));
+  await preview();
+  const answer = Promise.withResolvers<string | null>();
+  send.mockReturnValueOnce(answer.promise);
+  await tap("Post quest");
+  expect(screen.getByRole("button", { name: words.sending })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+  await act(async () => {
+    answer.resolve(words.phoneFull);
+    await answer.promise;
+  });
+  expect(screen.getByRole("alert")).toHaveTextContent(words.phoneFull);
+  await tap("Post quest");
+  expect(send).toHaveBeenCalledTimes(2);
+  // The same key each time, so the server makes one quest.
+  expect(send.mock.calls[0]?.[0]).toEqual(send.mock.calls[1]?.[0]);
+  expect(screen.getByRole("button", { name: words.sending })).toBeDisabled();
+});
+
+test("the post goes out by itself once the ID check passes, unless they went back", async () => {
+  const store = await withJob("post-after-check");
+  const onVerifyId = jest.fn();
+  const view = (isIdVerified: boolean) =>
+    withIdCheck(store, true, { account: { accountId: store.accountId, isIdVerified }, onVerifyId });
+  await screen.rerender(view(false));
+  await preview();
+  await tap("Post quest");
+  await tap("Back");
+  await screen.rerender(view(true));
+  expect(send).not.toHaveBeenCalled();
+  await screen.rerender(view(false));
+  await tap("Continue");
+  await tap("Post quest");
+  expect(send).not.toHaveBeenCalled();
+  await screen.rerender(view(true));
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]?.[0].title).toBe("Rake leaves");
+});
+
+test("a start that passed while they wrote goes back to step 1 before anything is sent", async () => {
+  const store = await withJob("post-late");
+  const account = { accountId: store.accountId, isIdVerified: true };
+  await screen.rerender(withIdCheck(store, true, { account, onVerifyId: jest.fn() }));
+  await preview();
+  const now = jest.spyOn(Date, "now").mockReturnValue(Date.now() + 90 * 86_400_000);
+  await tap("Post quest");
+  now.mockRestore();
+  expect(send).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Step 1 of 3, Details")).toBeVisible();
+  expect(screen.getAllByText("That start time has passed. Pick a new one.")).not.toHaveLength(0);
+  expect(screen.getByDisplayValue("Rake leaves")).toBeVisible();
+});
+
+test("an edit saves without the ID check, needs a signal, and keeps a time that passed", async () => {
   const store = await open("id-prefill");
   const accountId = store.accountId;
   const onVerifyId = jest.fn();
   const props = {
     online: true,
-    standing: { accountId, status: "allowed" as const },
     idCheck: { account: { accountId, isIdVerified: false }, onVerifyId },
   };
   const existing = prefill(store, "Rake leaves");
-  existing.draft.jobType = "Yard cleanup";
-  existing.draft.place = saved;
+  Object.assign(existing.draft, { jobType: "Yard cleanup", place: saved, day: "2020-01-01" });
   await render(postView(store, { ...props, existing }));
+  expect(await screen.findByText("Edit quest")).toBeVisible();
   await preview();
   expect(screen.queryByText("Post quest")).toBeNull();
+  await screen.rerender(postView(store, { ...props, online: false, existing }));
+  await tap("Save changes");
+  expect(screen.getByHintText(words.needsSignal)).toBeVisible();
+  expect(send).not.toHaveBeenCalled();
+  await screen.rerender(postView(store, { ...props, existing }));
+  await tap("Save changes");
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(onVerifyId).not.toHaveBeenCalled();
   const incoming = offer(store);
-  Object.assign(incoming.draft, existing.draft);
+  Object.assign(incoming.draft, existing.draft, { day: newDraft(new Date()).day });
   await screen.rerender(postView(store, { ...props, incoming }));
   await screen.findByText("When");
   await preview();
@@ -816,8 +840,10 @@ test("paid apply respects disabled offers and proof on review and Back", async (
   await fireEvent.press(screen.getByLabelText("Allow counter-offers"));
   await tap("Continue");
   expect(screen.getByText("Counter-offers on")).toBeVisible();
+  await tap("Back");
+  await tap("Back");
   await tap("Start over");
-  expect(screen.getByText("Step 1 of 3")).toBeVisible();
+  expect(screen.getByLabelText("Step 1 of 3, Details")).toBeVisible();
 });
 
 test("business forces counters only for paid apply, even with a saved off preference", async () => {
@@ -875,7 +901,7 @@ test.each([
   const store = await open("unsupported-choice");
   await keep(store, "posting.draft", { ...newDraft(new Date()), ...choice }, 7);
   const write = jest.spyOn(store, "write");
-  await render(form(store, false, undefined, undefined, offer(store)));
+  await render(form(store, false, undefined, offer(store)));
   await screen.findByText("Try again");
   await tap("Try again");
   await screen.findByText("Try again");
@@ -887,7 +913,7 @@ test("an existing favorite-only head start never displays as everyone nearby", a
   const store = await open("directed-edit");
   const existing = prefill(store);
   Object.assign(existing.draft, { audience: favorite });
-  await render(form(store, false, undefined, existing));
+  await render(form(store, false, existing));
   expect(screen.queryByText(/Everyone nearby/)).toBeNull();
   expect(screen.getByRole("alert")).toBeVisible();
 });
@@ -898,7 +924,7 @@ test("starting a directed prefill cannot overwrite an unfinished post", async ()
   await newPostDraft(store).save(old);
   const incoming = offer(store);
   Object.assign(incoming.draft, { audience: favorite });
-  await render(form(store, false, undefined, undefined, incoming));
+  await render(form(store, false, undefined, incoming));
   await screen.findByText(question);
   await tap("Start this one");
   expect(await newPostDraft(store).load()).toEqual(old);
@@ -916,7 +942,7 @@ test("offline prefill keeps Back edits and previews only the active paid or Help
   draft.jobType = "Yard cleanup";
   draft.place = saved;
   draft.options.materials = "worker_buys";
-  await render(form(store, false, undefined, undefined, incoming));
+  await render(form(store, false, undefined, incoming));
   await screen.findByText("When");
   await preview();
   expect(screen.getByText("Worker buys · I pay back")).toBeVisible();
@@ -1094,7 +1120,7 @@ test.each([favorite, { ...favorite, workerId: null, headStartHours: 2 }])(
     await slot.save(old);
     const incoming = offer(store);
     Object.assign(incoming.draft, { audience });
-    await render(form(store, false, undefined, undefined, incoming));
+    await render(form(store, false, undefined, incoming));
     await screen.findByText(question);
     await tap("Start this one");
     expect(screen.getByText(words.actionFailed)).toBeVisible();
@@ -1201,7 +1227,7 @@ test("duplicate regulars and missing repeats cannot replace an unfinished draft"
       audience: { kind: "regulars", workerIds, responseHours: 24 },
       repeats: workerIds.length === 1 ? null : "weekly",
     });
-    await render(form(store, false, undefined, undefined, invalid));
+    await render(form(store, false, undefined, invalid));
     await screen.findByText(question);
     await tap("Start this one");
     expect(screen.getByText(words.actionFailed)).toBeVisible();
@@ -1238,7 +1264,6 @@ test("without favorites One time keeps regulars private even after closing the s
 function closable(store: Store, onClose: () => void, existing?: ReturnType<typeof prefill>) {
   return postView(store, {
     online: false,
-    standing: { accountId: store.accountId, status: "allowed" },
     onClose,
     existing,
   });
@@ -1325,6 +1350,7 @@ test("closing an edit leaves the new post alone", async () => {
   const close = jest.fn();
   await newPostDraft(store).save({ ...newDraft(new Date()), title: "Untouched" });
   await render(closable(store, close, prefill(store)));
+  await screen.findByText("When");
   await tap("Starts 30 minutes later");
   await tap("Close");
   expect(close).toHaveBeenCalledTimes(1);

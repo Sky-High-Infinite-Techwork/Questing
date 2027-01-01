@@ -9,6 +9,7 @@ import {
 import { id, jobPlace } from "@questing/shared/fields";
 import { jobTypes } from "@questing/shared/job-types";
 import { claimRanges, jobHours } from "@questing/shared/posting-limits";
+import { randomUUID } from "expo-crypto";
 import { z } from "zod";
 
 import { keep, readKept } from "../../../store/kept";
@@ -83,6 +84,8 @@ export function hasSupportedChoices(draft: Draft) {
 
 const schema = z
   .object({
+    /** One post keeps one key through every try and fix, so it can never go up twice. */
+    postKey: id.default(() => randomUUID()),
     title: z.string().max(80),
     description: z.string().max(2000),
     jobType: z.enum(jobTypes).nullable(),
@@ -109,6 +112,7 @@ export type Draft = z.infer<typeof schema>;
 
 export function newDraft(now: Date): Draft {
   return {
+    postKey: randomUUID(),
     title: "",
     description: "",
     jobType: null,
@@ -127,6 +131,11 @@ export function newDraft(now: Date): Draft {
     options: options.parse(newOptions),
     extraWorkId: null,
   };
+}
+
+/** Null when the form can't show it all, so nothing is lost without a word. */
+export function readDraft(value: unknown): Draft | null {
+  return schema.safeParse(value).data ?? null;
 }
 
 // Only new posts use this slot. Edits and outbox corrections belong to their own quest.

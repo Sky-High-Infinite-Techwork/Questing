@@ -86,7 +86,23 @@ test("Home's next step opens the map", async () => {
   expect(screen.getByRole("tab", { name: "Map" })).toBeSelected();
 });
 
-test.each(["Post a quest", "Verify your ID"])("%s opens over the tabs", async (name) => {
+test("Post a quest opens the form over the tabs, and Close comes back", async () => {
+  await openApp();
+  await fireEvent.press(screen.getByRole("button", { name: /^Post a quest/ }));
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(1000);
+  });
+  expect(screen.getByLabelText("Step 1 of 3, Details")).toBeVisible();
+  await fireEvent.press(screen.getByRole("button", { name: "Close" }));
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(1000);
+  });
+  expect(screen.queryByLabelText("Step 1 of 3, Details")).toBeNull();
+  expect(screen.getByRole("header", { name: homeTitle })).toBeVisible();
+});
+
+test("Verify your ID opens over the tabs", async () => {
+  const name = "Verify your ID";
   await openApp();
   await fireEvent.press(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
   await act(async () => {

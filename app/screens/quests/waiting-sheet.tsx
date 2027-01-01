@@ -2,14 +2,14 @@
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 
-import type { Waiting } from "../../outbox/states";
+import { isOnItsWay, type Waiting } from "../../outbox/states";
 import { Text } from "../../theme/text";
 import { useTheme } from "../../theme/theme";
 import { Button } from "../../ui/button";
 import { Icon } from "../../ui/icon";
 import { Sheet } from "../../ui/sheet";
 import { words } from "../../ui/words";
-import { checkingWords, describeWaiting, isOnItsWay, waitingStanding } from "./waiting-post";
+import { describeWaiting, waitingStanding } from "./waiting-post";
 
 interface OpenSheet {
   waiting: Waiting;
@@ -53,7 +53,7 @@ export function WaitingSheet({ open, now, onClose, ...actions }: Props) {
         </>
       ) : (
         <>
-          <Note>{isStuck ? checkingWords : noteWords(waiting, now)}</Note>
+          <Note>{isStuck ? words.checking : noteWords(waiting, now)}</Note>
           <Button label="Change" kind="second" isBusy={isStuck} onPress={actions.onChange} />
           <Button label="Delete" kind="danger" isBusy={isStuck} onPress={actions.onAsk} />
           <Button label="Close" kind="plain" onPress={onClose} />

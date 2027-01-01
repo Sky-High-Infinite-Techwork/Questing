@@ -16,6 +16,7 @@ export const words = {
   sendFailed: "That didn’t send. It’s still on this phone. Try again.",
   /** The person tried to take it back, and it was too late. */
   alreadySent: "This already went through.",
+  checking: "We’re checking if this went through.",
   phoneFull: "Your phone is full, so we couldn’t save this. Free up some space and try again.",
   photoUnreadable: "We couldn’t use that photo. Try again, or choose another one.",
   cameraFailed: "The camera didn’t work. Try again, or choose a photo.",
