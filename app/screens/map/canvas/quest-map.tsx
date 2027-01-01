@@ -17,7 +17,7 @@ import type { Pin } from "./pin-shapes";
 import type { MapLook, MapView } from "./places";
 import { SpokenPins } from "./spoken-pins";
 
-interface QuestMapRef {
+export interface QuestMapRef {
   /** Moves at one steady speed. With no time given, it jumps. */
   readonly moveTo: (view: MapView, ms?: number) => void;
   /** Where the map is now. Zero turn is north up, and zero tilt is straight down. */

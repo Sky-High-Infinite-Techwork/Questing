@@ -1,5 +1,6 @@
 // The app the simulated phone run opens, and never any other build. It is the usual app, always in early
 // January. No screen in the app uses saved answers yet, so when the run asks, one stands in for Home.
+// It can also ask for the map alone, with made-up pins.
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -14,6 +15,7 @@ import { useTheme } from "../theme/theme";
 import { SkeletonRows } from "../ui/skeleton";
 import { LoadProblem } from "../ui/states";
 import { StatusLine } from "../ui/status-line";
+import { askForMap, keptMapSetup, MapProof } from "./map-proof";
 import { lookAtStandIn, people, watchStandIn } from "./outbox-check";
 import "./probe";
 import { storeIsFree } from "./store-check";
@@ -26,12 +28,17 @@ const Stack = createNativeStackNavigator<Record<"Account", undefined>>();
 export default function JourneyApp() {
   const isStandInShown = useSyncExternalStore(watchStandIn, lookAtStandIn);
   const [isFree, setIsFree] = useState(false);
+  const [showsMap, setShowsMap] = useState(() => keptMapSetup() !== null);
   useEffect(() => {
+    void askForMap().then((isAsked) => {
+      if (isAsked) setShowsMap(true);
+    });
     void storeIsFree.then(() => {
       setIsFree(true);
     });
   }, []);
   if (!isFree) return null;
+  if (showsMap) return <MapProof />;
   return (
     <FixedLookContext value={EARLY_JANUARY}>
       <App phonePeople={people} {...(isStandInShown && { home: <StandIn /> })} />
