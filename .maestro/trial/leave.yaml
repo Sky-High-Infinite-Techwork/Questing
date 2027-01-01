@@ -1,0 +1,9 @@
+# Trial only.
+appId: ${APP_ID}
+---
+- swipe:
+    start: 50%,10%
+    end: 50%,95%
+- extendedWaitUntil:
+    visible: "Emergency contact"
+    timeout: 20000

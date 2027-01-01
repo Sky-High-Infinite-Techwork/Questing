@@ -21,6 +21,8 @@ const flows = fileURLToPath(new URL("../../.maestro/", import.meta.url));
 export interface PhoneTools {
   readonly world: World;
   readonly relay: Relay;
+  /** Trial only. */
+  readonly proof: string;
   /** The commit written inside the built app file. */
   readonly commitInApp: string | undefined;
   readonly openApp: () => void;
@@ -252,6 +254,7 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
   return {
     world,
     relay,
+    proof,
     commitInApp: phone.commitInApp(),
     taps,
     openApp: phone.openApp,

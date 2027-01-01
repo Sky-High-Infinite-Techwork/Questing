@@ -1,0 +1,26 @@
+# Trial only. The same taps as accounts/emergency-contact.yaml.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Step . of ."
+- tapOn: "Pick from my contacts"
+- extendedWaitUntil:
+    visible: "Kate Bell"
+    timeout: 30000
+- takeScreenshot: contact-picker
+- swipe:
+    start: 50%,10%
+    end: 50%,95%
+- extendedWaitUntil:
+    visible: "Pick from my contacts"
+    timeout: 20000
+- assertVisible: "Emergency contact"
+- tapOn: "Pick from my contacts"
+- extendedWaitUntil:
+    visible: "Kate Bell"
+    timeout: 30000
+- tapOn: "Maria Ellis"
+- extendedWaitUntil:
+    visible: "Emergency contact"
+    timeout: 20000

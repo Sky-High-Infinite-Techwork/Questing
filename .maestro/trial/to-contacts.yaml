@@ -1,0 +1,19 @@
+# Trial only. To the emergency contact step.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Step . of ."
+- tapOn: "Afton"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: 'What brings you here\?'
+    timeout: 20000
+- tapOn: "Find work"
+- scrollUntilVisible:
+    element: "Snow removal"
+- tapOn: "Snow removal"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Emergency contact"
+    timeout: 20000

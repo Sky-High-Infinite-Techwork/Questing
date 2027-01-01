@@ -1,0 +1,7 @@
+# Trial only. After a tap that did nothing.
+appId: ${APP_ID}
+---
+- tapOn: "Maria Ellis"
+- extendedWaitUntil:
+    visible: "Emergency contact"
+    timeout: 20000
