@@ -19,12 +19,13 @@ Every must-fix finding is fixed in one push, or after three rounds the fix has p
    - Name the kind in one plain line, like "a missing value is read as fine".
    - Before you change code, list every place in the changed files, and in the code they call, where that kind can happen. Search for it. Don't go from memory.
    - Fix every place on the list that needs it, in one shared spot if you can. Test each place you fix, not only the one from the example.
-   - Put the list in the PR: each place, and either "fixed" or why it is safe.
+   - Put the list in the PR: each place, and "fixed" or why it is safe. If it isn't a must-fix and you leave it for later, link the issue you opened for it.
    If a review finds the same kind again, the list was too short. Before you fix that finding, reread each changed file from top to bottom and write the list again. Don't patch only the new example.
+   Then stop picking examples: write the test under "Try them all, don't pick examples" in QUALITY.md, and fix everything it finds in this same push. Do it on the first fix too, when the mistake can happen in more than a few ways.
    If a failed GitHub Actions check is the finding, follow [ci-failure-triage](../ci-failure-triage/SKILL.md) first, so a broken runner is not "fixed" in the code.
 5. Never weaken or skip a test to get green.
    For each finding, add one lesson in the same PR, as a new file in `metrics/lessons/`: date, what, why it happened, root cause. [LESSONS.md](../../../LESSONS.md) has the format. Never add it to the list in LESSONS.md, because that makes open PRs clash.
-6. Before you push, run the pre-flight check in QUALITY.md again on the new commit.
+6. Before you push, run the pre-flight check in QUALITY.md again on the new commit. Check that each finding has its lesson file and that the PR body has the proof for this exact commit. A missing one costs a whole round.
 7. Push, then update the handoff note with what changed. Keep the builder lines in the PR body.
    For a PR into main, run this immediately after pushing to ask an eligible checker as soon as checks pass.
    Run it in the background if your shell stops long commands. The wait can take up to 60 minutes.
