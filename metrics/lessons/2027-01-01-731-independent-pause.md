@@ -1,0 +1,1 @@
+- 2027-01-01 | what: deleting the initial pause left the timer test green | why: queued callbacks alone could now satisfy the late example | root cause: the clock pause had no independent test with an unreferenced timer starting a real leak | role: builder

@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a new test failed about 3 times in 100 with nothing wrong | why: it searched everything a run saves for pieces of a made-up number, and a port the system picks can hold the same digits | root cause: the made-up value could turn up by chance, so it now uses letters that nothing else prints | role: builder

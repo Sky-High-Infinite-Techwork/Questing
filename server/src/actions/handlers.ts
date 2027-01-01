@@ -11,7 +11,9 @@ export interface SignedInPerson {
 }
 
 /** Finds who a session token belongs to. Null when it is unknown or has ended. */
-export type FindPerson = (sessionToken: string) => Promise<SignedInPerson | null>;
+export type FindPerson = (
+  sessionToken: string,
+) => Promise<(SignedInPerson & { /** By an admin. */ readonly isClosed?: boolean }) | null>;
 
 /** What a write works with. */
 interface WriteTools {

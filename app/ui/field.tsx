@@ -42,7 +42,7 @@ export function Field({ label, start, help, problem, input, onFocus, onBlur, ...
           (isTyping || problem) && { boxShadow: `0 0 0 1px ${edge}` },
         ]}
       >
-        <Text kind="caption" weight="bold" color="muted" accessible={false}>
+        <Text kind="small" weight="bold" color="muted" accessible={false}>
           {label}
         </Text>
         <View style={styles.typed}>
@@ -55,7 +55,7 @@ export function Field({ label, start, help, problem, input, onFocus, onBlur, ...
             ref={field}
             accessibilityLabel={label}
             accessibilityHint={under}
-            placeholderTextColor={colors.muted}
+            placeholderTextColor={`${colors.muted}CC`}
             selectionColor={colors.accent}
             submitBehavior={rest.multiline ? "newline" : "submit"}
             onFocus={(event) => {

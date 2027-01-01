@@ -1,0 +1,1 @@
+- 2027-01-01 | what: when saving a file failed, the phone recorder kept running and its raw log stayed on disk | why: the save came before the stop, in the same steps | root cause: cleanup was tried only with saves that work. Stop and remove first, whatever fails, then save | role: builder

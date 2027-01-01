@@ -20,6 +20,8 @@ import tempfile
 import time
 import urllib.request
 
+import limits
+
 NOBODY = 65534
 OUTPUT_LIMIT = 12_000
 DISK_LIMIT = 10 << 30  # all a review may write. Installing and building the whole app takes about 2 GB.
@@ -30,6 +32,7 @@ NPM = "https://registry.npmjs.org/"
 # How each of these files starts. Only a file with both the name and the start is named and not shown, because a script
 # can start with any bytes, and code can have any name.
 PICTURES = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".ttf": b"\0\1\0\0"}
+LESSONS = ("LESSONS.md", "metrics/lessons")  # never in the box. limits.py decides which changed ones may be shown.
 PRISMA = "https://binaries.prisma.sh/all_commits/%s/debian-openssl-3.0.x/schema-engine.gz"
 # The only parts of this machine the box can see, all read-only. Everything else is not there at all.
 SYSTEM = ("/usr", "/etc/alternatives", "/etc/group", "/etc/hosts", "/etc/ld.so.cache", "/etc/localtime",
@@ -254,15 +257,66 @@ class Sandbox:
         os.mkdir(self.repo)
         self._git("init", "-q")
         self._git("fetch", "-q", "--no-tags", "--no-recurse-submodules", url, head, base)
-        self._git("checkout", "-q", "--detach", head)
         merge_base = self._git("merge-base", base, head).strip()
         self.diffs, self.stat = self.changes(merge_base, head)
-        self._git("update-ref", "refs/heads/review-base", merge_base)
+        self._check_lessons_are_text(head)
+        self._keep_two_versions(merge_base, head)
+
+    def _keep_two_versions(self, base, head):
+        """Leave only the version before the change and the one after it, both without the lessons, and check out the second.
+
+        A lesson can quote anything, and a command can cut or reshape what it prints, so no search of the output can find
+        every one. What isn't in the box can't come out of it. Older versions and commit messages can hold lessons too, so
+        the history is left behind. Raises when a lesson could be somewhere else, behind a link.
+        """
+        kept = None
+        for version, what in ((base, "before the change"), (head, "after the change")):
+            found = self._git("ls-tree", "-r", "-z", version, "--", *LESSONS) + self._git("ls-tree", "-z", version, "--", "metrics")
+            if not all(re.match(r"100(644|755) blob |040000 tree ", entry) for entry in found.split("\0")[:-1]):
+                raise SandboxError("a lesson, or the folder it is in, is a link or a submodule, so the lessons can't be left out of the box")
+            self._git("read-tree", version)
+            self._git("rm", "-r", "-f", "-q", "--cached", "--ignore-unmatch", "--", *LESSONS)
+            kept = self._git("-c", "user.name=review", "-c", "user.email=review@localhost", "commit-tree", self._git("write-tree").strip(),
+                             *(["-p", kept] if kept else []), "-m", "The version %s, %s, without its lessons" % (what, version)).strip()
+        self._git("update-ref", "refs/heads/kept", kept)
+        whole = self.repo + "-whole"
+        os.rename(self.repo, whole)
+        os.mkdir(self.repo)
+        self._git("init", "-q")
+        self._git("fetch", "-q", "--no-tags", "--no-recurse-submodules", whole, "refs/heads/kept")  # copies only what it needs
+        shutil.rmtree(whole)
+        self._git("checkout", "-q", "--detach", kept)
+        self._git("update-ref", "refs/heads/review-base", kept + "^")
+        if re.search(r"(?m)^\w+ (%s)(/|$)" % "|".join(map(re.escape, LESSONS)), self._git("rev-list", "--objects", "--all")):
+            raise SandboxError("the lessons could not be left out of the box")
 
     def _file(self, version, path):
         """A file's text in one version, or nothing when it is not there."""
         there = self._git("ls-tree", "-z", version, "--", path)
+        if there.startswith("160000 "):
+            raise SandboxError("%s is a submodule. What it holds is in another repo, so the change can't be read in full" % quoted(path[:200]))
         return self._git("cat-file", "blob", "%s:%s" % (version, path)) if there else ""
+
+    def _check_lessons_are_text(self, head):
+        """Raises when a changed lesson has a fault that tools/stage-metrics/lessons.py reports too.
+
+        The whole file is read here, because a fault can be far from the changed lines, and then no diff shows it. Nothing
+        that is read here is sent. A link or a submodule is left for _keep_two_versions, which stops on every one of them.
+        """
+        for path in sorted(self.diffs):
+            if path != LESSONS[0] and not path.startswith(LESSONS[1] + "/"):
+                continue
+            if not self._git("ls-tree", "-z", head, "--", path).startswith(("100644 ", "100755 ")):
+                continue
+            text = self._file(head, path)
+            odd = re.search(limits.NOT_PLAIN, text)
+            if odd:
+                what = "a byte that is not text" if "\udc80" <= odd[0] <= "\udcff" else \
+                    "a Windows line end, a curly quote or another character that is not plain"
+                raise SandboxError("%s holds %s, on line %d, so take it out. Nothing was sent"
+                                   % (quoted(path[:200]), what, text.count("\n", 0, odd.start()) + 1))
+            if text and not text.endswith("\n"):
+                raise SandboxError("%s has no new line at its end, so add one. Nothing was sent" % quoted(path[:200]))
 
     def changes(self, base, head):
         """({path: its diff} for every changed file, a summary). Git gives the names, so an odd one can't hide a file."""

@@ -1,8 +1,11 @@
-# The account comes from the server, with nothing said about the signal. Then the app goes to the back,
-# where the phone stops it, so opening this again is like someone coming back to it.
+# The app goes to the back, where the phone stops it, and comes to the front again. The account is still
+# there, with nothing said about the signal.
 # The app's whole sentence is looked for, because the phone's own bar at the top can say "No signal" too.
 appId: ${APP_ID}
 ---
+- launchApp:
+    stopApp: false
+- pressKey: Home
 - launchApp:
     stopApp: false
 - extendedWaitUntil:
@@ -10,4 +13,3 @@ appId: ${APP_ID}
     timeout: 90000
 - assertNotVisible: ".*No signal. We.ll try again when you.re back online.*"
 - assertNotVisible: ".*Updated .*"
-- pressKey: Home

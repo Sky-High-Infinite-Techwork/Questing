@@ -18,16 +18,28 @@ jest.mock("../permissions/ask-phone", () => ({
   askForLocation: () => Promise.resolve(true),
   askForNotifications: () => Promise.resolve(false),
 }));
+jest.mock("../outbox/while-closed", () => ({ wakeWhileWaiting: () => jest.fn() }));
+jest.mock("expo-network", () => ({ addNetworkStateListener: () => ({ remove: jest.fn() }) }));
+jest.mock("expo-crypto", () => jest.requireActual<object>("../store/fake-crypto"));
+jest.mock("expo-sqlite", () => jest.requireActual<object>("../store/fake-sqlite"));
+jest.mock("expo-file-system", () => jest.requireActual<object>("../store/fake-files"));
 
-const mockStore = { text: null as string | null, isShut: false };
+/** The kept sign-in. What else the phone's secure store holds is always there. */
+const mockStore = { text: null as string | null, isShut: false, isFull: false };
+const mockOthers = new Map<string, string>();
 jest.mock("expo-secure-store", () => ({
-  getItemAsync: () =>
-    mockStore.isShut ? Promise.reject(new Error("Locked")) : Promise.resolve(mockStore.text),
-  setItemAsync: (_key: string, text: string) => {
-    mockStore.text = text;
+  getItemAsync: (key: string) => {
+    if (key !== "session") return Promise.resolve(mockOthers.get(key) ?? null);
+    return mockStore.isShut ? Promise.reject(new Error("Locked")) : Promise.resolve(mockStore.text);
+  },
+  setItemAsync: (key: string, text: string) => {
+    if (key !== "session") mockOthers.set(key, text);
+    else if (mockStore.isFull) return Promise.reject(new Error("Full"));
+    else mockStore.text = text;
     return Promise.resolve();
   },
   deleteItemAsync: () => {
+    if (mockStore.isShut) return Promise.reject(new Error("Locked"));
     mockStore.text = null;
     return Promise.resolve();
   },
@@ -74,7 +86,7 @@ function answer(name: string, input: Record<string, unknown>): unknown {
 beforeEach(() => {
   jest.useFakeTimers({ now: new Date(2027, 0, 14, 9, 30) });
   jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockResolvedValue(true);
-  Object.assign(mockStore, { text: null, isShut: false });
+  Object.assign(mockStore, { text: null, isShut: false, isFull: false });
   Object.assign(server, { trouble: null, town: null, got: [] });
   jest.spyOn(globalThis, "fetch").mockImplementation((url, sent) => {
     const name = (url as string).split("/actions/")[1] ?? "";
@@ -225,12 +237,34 @@ test("a phone that can't open its store says so, and never looks signed out", as
   expect(title("Good morning, Rowan")).toBeVisible();
 });
 
-test("a phone whose store stays shut can still log in again", async () => {
+test("someone can log in again only once the phone has forgotten the last sign-in", async () => {
   mockStore.isShut = true;
   await openApp();
   await tap("Log in again");
+  const words = /^We couldn’t close the last sign-in.*Try again before anyone logs in\.$/;
+  expect(screen.getByRole("alert")).toHaveTextContent(words);
+  expect(screen.queryByRole("button", { name: "Log in again" })).toBeNull();
+  await tap("Try again");
+  expect(screen.getByRole("alert")).toHaveTextContent(words);
+  mockStore.isShut = false;
+  await tap("Try again");
   expect(screen.getByRole("button", { name: "Get started" })).toBeVisible();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a sign-in the phone can't save opens nothing until it can", async () => {
+  server.town = "Afton";
+  mockStore.isFull = true;
+  const first = await openApp();
+  await logIn();
+  const words = /^We couldn’t save your sign-in.*Try again in a moment\.$/;
+  expect(screen.getByRole("alert")).toHaveTextContent(words);
+  await tap("Try again");
+  expect(screen.getByRole("alert")).toHaveTextContent(words);
+  mockStore.isFull = false;
+  await tap("Try again");
+  expect(title("Good morning, Rowan")).toBeVisible();
+  await first.unmount();
 });
 
 test.each([

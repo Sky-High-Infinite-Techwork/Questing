@@ -1,0 +1,1 @@
+- 2026-12-30 | what: the map's street names in light mode were 3.8 to 1 against the land, under the 4.5 small words need | why: the color was copied from the design, and the low number was only written down | root cause: a color from the design was trusted without working out its contrast | role: builder | guarded: map style tests, in the map section

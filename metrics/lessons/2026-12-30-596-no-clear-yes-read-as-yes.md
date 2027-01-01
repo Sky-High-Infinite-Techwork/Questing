@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a check that could not finish still gave a lease | why: only a clear no was handled | root cause: everything that is not a clear yes has to stop the step | role: builder

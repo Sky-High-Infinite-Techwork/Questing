@@ -54,21 +54,36 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
-          # quotePath: without it a name like café.ts comes out in quotes, and no rule below matches it.
-          files=$(git -c core.quotePath=false diff --no-renames --name-only "$BASE"...HEAD)
-          printf 'Changed files:\n%s\n' "$files"
-          code=$(grep -vE '\.(md|mdx|markdown)$' <<< "$files" || true)
+          # Names are bytes, not always text. In any other locale, read can take the end of an odd name with it and lose the next file.
+          export LC_ALL=C
+          # -z gives each name as it is. Without it a name with a quote, a backslash or an accent comes out in quotes, and no
+          # rule below matches it. In a file first, so a list that can't be read fails this step.
+          git diff --no-renames --name-only -z "$BASE"...HEAD > "$RUNNER_TEMP/changed-files"
+          changed=() code=()
+          echo 'Changed files:'
+          while IFS= read -r -d '' file; do
+            printf -- '- %q\n' "$file"
+            changed+=("$file")
+            [[ "$file" =~ \.(md|mdx|markdown)$ ]] || code+=("$file")
+          done < "$RUNNER_TEMP/changed-files"
+          # Says whether any of the names after the first word matches it.
+          any() {
+            local rule=$1 file
+            shift
+            for file; do if [[ "$file" =~ $rule ]]; then return 0; fi; done
+            return 1
+          }
           phones=false
           # A section on its way to main, unless only Markdown changed.
-          if [[ "$BASE_REF" == main && "$HEAD_REF" == section/* && -n "$code" ]]; then
+          if [[ "$BASE_REF" == main && "$HEAD_REF" == section/* && ${#code[@]} -gt 0 ]]; then
             phones=true
           fi
           # Any other change on its way to main that can reach the app or the server.
-          if [[ "$BASE_REF" == main ]] && grep -qE '^(app/|server/|shared/|package\.json$|package-lock\.json$)' <<< "$code"; then
+          if [[ "$BASE_REF" == main ]] && any '^(app/|server/|shared/|package\.json$|package-lock\.json$|tsconfig\.base\.json$)' "${code[@]}"; then
             phones=true
           fi
           # Any change to this run itself.
-          if grep -qE '^(\.github/workflows/phone-journeys\.yml$|\.maestro/|tests/journeys/|app/journey/|app/app\.config\.ts$|app/package\.json$)' <<< "$files"; then
+          if any '^(\.github/workflows/phone-journeys\.yml$|\.maestro/|tests/journeys/|app/journey/|app/app\.config\.ts$|app/package\.json$)' "${changed[@]}"; then
             phones=true
           fi
           echo "phones=$phones" | tee -a "$GITHUB_OUTPUT"
@@ -78,7 +93,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.phones == 'true'
     runs-on: macos-26
-    # Each file of taps takes about a minute to start on the iPhone, so signing up and logging in alone took 26.
+    # A slow Mac can take twice as long as a fast one, for the app's build, the phone's start and the taps.
     timeout-minutes: 75
     permissions:
       contents: read
@@ -165,7 +180,10 @@ jobs:
             rm -rf "$RUNNER_TEMP/phone-app"
           fi
       - name: Install Postgres 16
-        run: brew install --quiet postgresql@16
+        run: |
+          brew install --quiet postgresql@16
+          # It has no pinned version, so the log says which one this run used.
+          "$(brew --prefix postgresql@16)/bin/postgres" --version
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
@@ -398,7 +416,19 @@ jobs:
           adb devices || true
           free -m
           ps aux --sort=-rss | head -8 | cut -c1-160
-          sudo dmesg | grep -iE 'out of memory|oom-kill|killed process|segfault' || echo 'Nothing was stopped for lack of memory.'
+          # This log always holds the machine's own start, so an empty one wasn't really read.
+          all=yes
+          log=$(sudo dmesg) && [ -n "$log" ] || all=no
+          # 0 is found, 1 is nothing found, and anything else means it couldn't look.
+          found=0
+          printf '%s\n' "$log" | grep -iE 'out of memory|oom-kill|killed process|segfault' || found=$?
+          if [ "$found" = 1 ] && [ "$all" = yes ]; then
+            echo 'Nothing was stopped for lack of memory.'
+          elif [ "$found" != 0 ]; then
+            echo "This machine's own log couldn't be read, so this can't say if anything was stopped for lack of memory."
+          elif [ "$all" = no ]; then
+            echo "The rest of this machine's own log couldn't be read, so there may be more."
+          fi
           tail -60 "$RUNNER_TEMP/proof/emulator.log" || true
       - name: Save the pictures and logs
         if: ${{ !cancelled() }}

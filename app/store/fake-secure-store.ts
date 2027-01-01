@@ -17,3 +17,9 @@ export const setItemAsync = jest.fn((name: string, value: string, _options: obje
     secureStore.items.set(name, value);
   }),
 );
+
+export const deleteItemAsync = jest.fn((name: string) =>
+  whenOpen(() => {
+    secureStore.items.delete(name);
+  }),
+);
