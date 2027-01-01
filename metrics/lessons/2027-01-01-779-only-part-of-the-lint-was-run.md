@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the first push of a part broke the rule that one section's screens don't use another's | why: only the code lint was run before the push, and that rule is in another step of it | root cause: a part of the lint was taken for all of it. Run the whole npm run lint | role: builder

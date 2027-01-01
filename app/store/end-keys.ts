@@ -42,6 +42,12 @@ function retire({ current, toEnd }: Saved): Saved {
 export const keepEndKey = (key: string) =>
   change((now) => (now.current === key ? now : { ...retire(now), current: key }));
 
+/** An older app kept this key with the sign-in. Nothing changes when it is here already, or a newer one is. */
+export const moveEndKeyHere = (key: string) =>
+  change((now) =>
+    now.current !== null || now.toEnd.includes(key) ? now : { ...now, current: key },
+  );
+
 /** They signed out. Call this before anything else is deleted. */
 export const endLater = () => change(retire);
 

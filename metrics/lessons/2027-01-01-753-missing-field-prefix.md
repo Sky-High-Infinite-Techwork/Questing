@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the visible country prefix could disappear without failing the phone field tests | why: the checks read the input value but never looked at its prefix | root cause: the tests covered stored text and omitted a separate part of what the person sees | role: builder

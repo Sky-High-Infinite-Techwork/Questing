@@ -1,5 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 
+import { endLater, readKeysToEnd } from "../store/end-keys";
 import { readSaved, writeSaved } from "./phone-store";
 
 const mockItems = new Map<string, string>();
@@ -43,6 +44,22 @@ test("someone who signs out leaves a note in place of their sign-in", async () =
   await writeSaved({ leaving: session.accountId });
   expect(await readSaved()).toEqual({ leaving: session.accountId });
   expect([...mockItems.values()].join()).not.toContain(session.sessionToken);
+});
+
+test("a damaged note of signing out means no one is signed in", async () => {
+  for (const leaving of ["", "../people", "x", 7]) {
+    mockItems.set("session", JSON.stringify({ leaving }));
+    expect(await readSaved()).toBeNull();
+  }
+});
+
+test("a sign-in an older app kept moves its end key to the others, however often it is read", async () => {
+  mockItems.set("session", JSON.stringify({ session: { ...session, endKey: "old" }, account }));
+  expect(await readSaved()).toEqual({ session, account });
+  expect(await readSaved()).toEqual({ session, account });
+  expect(await readKeysToEnd()).toEqual([]);
+  await endLater();
+  expect(await readKeysToEnd()).toEqual(["old"]);
 });
 
 test("the sign-in never moves to another phone", async () => {

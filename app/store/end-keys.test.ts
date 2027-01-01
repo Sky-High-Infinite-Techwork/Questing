@@ -1,4 +1,4 @@
-import { endLater, keepEndKey, readKeysToEnd, removeKeyToEnd } from "./end-keys";
+import { endLater, keepEndKey, moveEndKeyHere, readKeysToEnd, removeKeyToEnd } from "./end-keys";
 import {
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
   secureStore,
@@ -38,6 +38,15 @@ test("only the answered key is removed, even when a sign-out lands at the same m
   await keepEndKey("second");
   await Promise.all([removeKeyToEnd("first"), endLater()]);
   expect(await readKeysToEnd()).toEqual(["second"]);
+});
+
+test("a key from an older app never takes the place of a newer one, or comes back", async () => {
+  await keepEndKey("new");
+  await moveEndKeyHere("old");
+  await endLater();
+  await moveEndKeyHere("new");
+  await endLater();
+  expect(await readKeysToEnd()).toEqual(["new"]);
 });
 
 test("signing out twice adds nothing", async () => {

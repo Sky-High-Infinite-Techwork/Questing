@@ -9,6 +9,8 @@ import {
   setItemAsync,
 } from "expo-secure-store";
 
+import { moveEndKeyHere } from "../store/end-keys";
+
 /** What the server sends when someone signs up or logs in. */
 export type Started = Extract<ActionResult<typeof logIn>, { ok: true }>["data"];
 /** What the phone needs to act for one person. The end key has its own place: see store/end-keys.ts. */
@@ -28,19 +30,22 @@ interface Leaving {
 }
 
 const KEY = "session";
-const signedIn = logIn.output.omit({ endKey: true });
 
-/** Null when no one is signed in. Rejects when the phone cannot open its store. */
+/** Null when no one is signed in. Rejects when the phone cannot open its store, or save there. */
 export async function readSaved(): Promise<Saved | Leaving | null> {
   const text = await getItemAsync(KEY);
   if (text === null) return null;
   const { session, account, leaving } = parse(text);
-  if (typeof leaving === "string") return { leaving };
-  const signIn = signedIn.safeParse(session);
+  const leaver = logIn.output.shape.accountId.safeParse(leaving);
+  if (leaver.success) return { leaving: leaver.data };
+  const signIn = logIn.output.safeParse(session);
   if (!signIn.success) return null;
+  const { endKey, ...mine } = signIn.data;
+  // An older app kept the key here. Left here, signing out would lose it, and the server never hear.
+  if (endKey !== undefined) await moveEndKeyHere(endKey);
   // An account an older app saved may not fit any more. The server still has it.
   const known = loadMyAccount.output.safeParse(account);
-  return { session: signIn.data, account: known.success ? known.data : null };
+  return { session: mine, account: known.success ? known.data : null };
 }
 
 /** Null forgets the person. Rejects when the phone cannot save it. */

@@ -66,9 +66,8 @@ export function useSignOut(): SigningOut {
       go({ at: "asking", ...left });
       return;
     }
-    const leaving = go({ at: "leaving" });
-    const isOut = await signOut();
-    if (!isOut && now.current === leaving) go({ at: "failed" });
+    go({ at: "leaving" });
+    if (!(await signOut())) go({ at: "failed" });
   }
 
   return {

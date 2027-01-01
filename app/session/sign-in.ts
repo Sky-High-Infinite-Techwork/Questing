@@ -118,6 +118,13 @@ export function createSignIn({ serverUrl, onKnown, wipe, onSignedOut }: SignInSe
     } else stick("not closed", () => forgetSaved(hasEnded));
   }
 
+  /** For when the phone didn't say who is here. Someone may be half way out, and that must be finished. */
+  async function forgetWhoever() {
+    const saved = await readSaved().catch(() => null);
+    if (saved && "leaving" in saved) await finishSignOut(saved.leaving);
+    else await forgetSaved(false);
+  }
+
   function signOut(): Promise<boolean> {
     signingOut ??= noteSignOut().finally(() => {
       signingOut = null;
@@ -260,7 +267,11 @@ export function createSignIn({ serverUrl, onKnown, wipe, onSignedOut }: SignInSe
     start,
     signOut,
     forget: () => {
-      leave(false);
+      if (session !== null) leave(false);
+      else {
+        letGo();
+        void forgetWhoever();
+      }
     },
     end: (ended) => {
       if (ended === session) leave(true);

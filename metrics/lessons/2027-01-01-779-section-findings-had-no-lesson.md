@@ -1,0 +1,1 @@
+- 2027-01-01 | what: two things that checks caught in this section had no lesson files | why: the builder fixed them in small parts before any review, and thought that lessons are for reviews | root cause: a red check on your own push was not counted as a finding | role: builder | again: 2027-01-01-723-two-findings-had-no-lesson
