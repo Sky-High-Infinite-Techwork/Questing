@@ -8,6 +8,7 @@ import { Onboarding } from "../screens/accounts/onboarding/onboarding";
 import { MainButton, SecondButton } from "../screens/accounts/signup/main-button";
 import { SignUp } from "../screens/accounts/signup/sign-up";
 import { useSignIn } from "../session/use-sign-in";
+import { UpdateNeeded } from "../store/screens/cannot-go-on";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
 
@@ -36,6 +37,8 @@ function Opened({ home }: { home: ReactNode }) {
       return <Opening isLoading={place.isLoading} />;
     case "stuck":
       return <Stuck why={place.why} onRetry={() => void tryAgain()} onLogIn={forget} />;
+    case "update needed":
+      return <UpdateNeeded isSignedIn={place.isSignedIn} />;
     case "welcome":
       return (
         <SignUp

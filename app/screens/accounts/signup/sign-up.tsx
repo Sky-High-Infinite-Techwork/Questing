@@ -7,23 +7,19 @@ import type { AccountActions } from "./account-actions";
 import { CODE_LENGTH, CodeStep } from "./code-step";
 import { type Details, DetailsStep } from "./details-step";
 import { showPhone } from "./phone";
+import type { Started } from "../../../session/phone-store";
 import { NEW_STEPS, type Notice, problem, StepFrame } from "./step-frame";
 import { Welcome } from "./welcome";
-
-interface Session {
-  accountId: string;
-  sessionToken: string;
-}
 
 interface Props {
   actions: AccountActions;
   /** True when this person was signed in and the server ended it. */
   hasEnded?: boolean;
   /**
-   * Keeps the session and moves on. It must not reject. A new person still has steps to do, so it
+   * Keeps the sign-in and moves on. It must not reject. A new person still has steps to do, so it
    * gets their first name. For someone logging in that is null.
    */
-  onSignedIn: (session: Session, newName: string | null) => Promise<void>;
+  onSignedIn: (started: Started, newName: string | null) => Promise<void>;
 }
 
 /** Logging in is only the number and the code. */
