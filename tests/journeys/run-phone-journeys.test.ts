@@ -90,7 +90,7 @@ for (const name of ["readFileSync", "writeFileSync", "appendFileSync", "openSync
   const real = fs[name];
   fs[name] = (file, ...args) => {
     if (name === "readdirSync" && !args[0]?.recursive) return real(file, ...args);
-    if (name === "globSync" && file !== "**/*.log") return real(file, ...args);
+    if (name === "globSync" && file === "*/*.phone.ts") return real(file, ...args);
     if (name === "mkdtempSync" && !file.endsWith("maestro-")) return real(file, ...args);
     if (typeof file !== "string" || file.endsWith(".ts") || file === process.env.EVENTS ||
         (file.endsWith("/texts") && name === "writeFileSync") ||
@@ -123,11 +123,15 @@ child.execFileSync = (name, args, options) => {
     if (partial) throw Object.assign(Error("Command failed: " + name + "\npartial ${code}"), { stderr: Buffer.from("${code}") });
     fail();
   }
-  if (name === "ps") return "8 /busy-${code}";
-  if (name === "unzip") return Buffer.from("{}");
+  if (name === "ps") return "8 /busy-${code}" + process.env.HISTORY;
+  if (name === "unzip" || args.includes("screencap")) return Buffer.from("{}");
   return Buffer.from("none\tdevice\nPhone said ${code}" + (process.env.HISTORY || ""));
 };
-child.execFile = (name, args, options, callback) => callback(null, { stdout: "test" });
+child.execFile = (name, args, options, callback) => {
+  if (!options.timeout || options.killSignal !== "SIGKILL") console.error("Unbounded or unhidden " + name);
+  const error = breaks("async " + name) ? Error("Log failed ${code}") : null;
+  callback(error, { stdout: "test ${code}" });
+};
 child.spawn = (name, args, options) => {
   const broken = breaks(name);
   if (broken && !partial) fail();
@@ -143,9 +147,9 @@ child.spawn = (name, args, options) => {
     program.emit("close", 0);
   };
   if (name === "xcrun") {
-    fs.writeSync(options.stdio[2], "Typed ${code}\n");
+    fs.writeSync(options.stdio[2], "Typed ${code}" + process.env.HISTORY + "\n");
   } else {
-    write(options.env.XDG_STATE_HOME + "/typed-${code}.log", "Typed ${code}\n");
+    write(options.env.XDG_STATE_HOME + "/typed-${code}.log", "Typed ${code}" + process.env.HISTORY + "\n");
     program.pid = 1;
     program.exitCode = program.signalCode = null;
     program.stdout = new PassThrough();
@@ -157,9 +161,10 @@ child.spawn = (name, args, options) => {
       if (id === undefined) return;
       const result = {};
       if (method !== "initialize") {
-        const results = [{ file: params.arguments.files[0], success: true }];
+        const error = process.env.MODE === "taps" ? "Missed ${code}" : undefined;
+        const results = [{ file: params.arguments.files?.[0], success: true, error }];
         result.content = [{ text: JSON.stringify({ success: true, results }) }];
-        program.stderr.write("Typed ${code}\n");
+        program.stderr.write("Typed ${code}" + process.env.HISTORY + "\n");
       }
       if (!broken) program.stdout.write(JSON.stringify({ id, result }) + "\n");
     });
@@ -196,6 +201,7 @@ const run = async (index, halfway, mode = "fail") => {
   const printed = output.join("");
   const why = JSON.stringify({ index, halfway, call: calls[index-1], printed });
   assert.equal(active, 0, why);
+  assert.equal(descriptor, undefined, why);
   assert.ok(calls.length >= index, why);
   assert.doesNotMatch(printed, /Unbounded or unhidden|${code}|34 38 32 39 31 33|771204/, why);
   assert.ok(printed.includes("=== ${second}"), why);
@@ -211,6 +217,10 @@ const run = async (index, halfway, mode = "fail") => {
     return calls;
   }
   assert.equal(process.exitCode, 1, why);
+  if (mode === "taps") {
+    assert.match(printed.slice(0, printed.indexOf("=== ${second}")), /::error::.*failed on .*The taps in .* failed. Missed \[code\]/, why);
+    return calls;
+  }
   if (mode !== "fail") {
     assert.ok(printed.includes(mode + ": codes unreadable"), why);
     assert.ok(printed.includes("Proof withheld"), why);
@@ -231,6 +241,14 @@ const run = async (index, halfway, mode = "fail") => {
 };
 await run(0, false, "TypeError");
 await run(0, false, "SyntaxError");
+// When reporting failed taps also breaks, the taps are still the first error.
+const taps = await run(0, false, "taps");
+const reports = ["writeFileSync answer.json", "writeFileSync screen.json", "readFileSync answer.json"];
+if (process.argv[2] === "iphone") reports.push("async xcrun", "readFileSync first-start.txt");
+for (const name of reports) {
+  assert.ok(taps.includes(name), name);
+  await run(taps.indexOf(name) + 1, true, "taps");
+}
 const passing = await run(0, false, "pass");
 for (const name of ["writeFileSync server.log", "writeFileSync relay.json", "writeFileSync phone.log", "cpSync proof", "rmSync maestro"]) {
   assert.ok(passing.includes(name), name);
@@ -373,7 +391,7 @@ async function runWith(broken: Broken) {
     assert.deepEqual([...opened].filter(wasLeftOpen), [], stdout + stderr);
     for (const file of globSync("**/*", { cwd: proof, withFileTypes: true })) {
       if (file.isFile()) {
-        assert.ok(!file.name.includes(code));
+        assert.ok(!file.name.includes(code) && !file.name.includes("771204"));
         const data = readFileSync(join(file.parentPath, file.name));
         assert.ok(!data.includes(code) && !data.includes("771204"), file.name);
       }
@@ -478,11 +496,12 @@ await test("a phone that gives no log and no report hides nothing else, and the 
 await test("a run that breaks between two journeys is red, and still stops Maestro", async () => {
   // It clings, so only the run can have stopped it. `runWith` checks that it is gone.
   const { status, stderr, events } = await runWith({
-    stop: 'throw new Error("It won\'t stop.");',
+    stop: `throw new Error("It won't stop. ${code}");`,
     clings: true,
   });
   assert.equal(status, 1, stderr);
-  assert.match(stderr, /It won't stop\./);
+  assert.match(stderr, /It won't stop\. \[code\]/);
+  assert.ok(!stderr.includes(code));
   assert.deepEqual(inOrder(events), ["maestro opens 1", "a journey tapped"]);
 });
 
@@ -505,5 +524,5 @@ await test("a bad codes file leaves the journey failure visible but withholds it
   assert.match(result.stderr, /codes.*withheld/i);
   assert.doesNotMatch(result.printed, /Private detail|482913/);
   assert.ok(result.stdout.includes(`passed: ${second}`));
-  assert.equal(result.saved.length, 1);
+  assert.equal(result.saved.length, 0);
 });

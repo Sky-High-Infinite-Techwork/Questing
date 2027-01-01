@@ -22,8 +22,6 @@ if ((kind !== "iphone" && kind !== "android") || !device || !app || !proof) {
 }
 const phone = phones[kind](device, app);
 const maestro = createMaestro(device);
-// logcat and iPhone crash reports can repeat earlier journeys even after their worlds are gone.
-let historySafe = true;
 
 /** What this machine is busy with. A machine with too much to do drops taps and answers too late. */
 function busiest(): string {
@@ -81,7 +79,7 @@ const runJourney = async (file: string): Promise<void> => {
   const hide = (words: string) => hideCodes(words, maestro.codes());
   try {
     const tools = phoneTools({ maestro, phone, world, relay, proof: folder });
-    console.info(hide(busiest()));
+    if (maestro.canPublish) console.info(hide(busiest()));
     if (file === files[0] && phone.firstTaps !== undefined) {
       await tools.taps(phone.firstTaps);
       console.info(hide(busiest()));
@@ -105,12 +103,12 @@ const runJourney = async (file: string): Promise<void> => {
     // The other journeys still run, so one red run shows everything that is broken.
     process.exitCode = 1;
     const codes = readCodes();
-    if (codes !== undefined) {
+    if (codes !== undefined && maestro.canPublish) {
       console.error(hideCodes(busiest(), codes));
       console.error(hideCodes(failedLine(phone, kind, file, error), codes));
       console.error(hideCodes(inspect(error), codes));
       try {
-        if (historySafe) console.error(hideCodes(phone.whyAppStopped(), codes));
+        console.error(hideCodes(phone.whyAppStopped(), codes));
       } catch {
         console.error("The phone gave no report about the app.");
       }
@@ -132,9 +130,9 @@ const runJourney = async (file: string): Promise<void> => {
     // The world takes its texts away on stop. Without them, even late Maestro output is unsafe.
     const codes = readCodes();
     if (codes === undefined) {
-      historySafe = false;
+      maestro.withholdOutput();
       console.error(
-        "Sign-in codes couldn't be read. Proof withheld. Later phone history withheld too.",
+        "Sign-in codes couldn't be read. Proof withheld. Later tool output and proof withheld too.",
       );
       await closeMaestro();
     }
@@ -143,7 +141,7 @@ const runJourney = async (file: string): Promise<void> => {
     } finally {
       world.stop();
     }
-    if (codes !== undefined) {
+    if (codes !== undefined && maestro.canPublish) {
       try {
         writeFileSync(join(folder, "server.log"), world.serverLog());
         writeFileSync(
@@ -152,7 +150,7 @@ const runJourney = async (file: string): Promise<void> => {
         );
         let log;
         try {
-          if (historySafe) log = phone.log();
+          log = phone.log();
         } catch {
           console.error("The phone gave no log.");
         }
@@ -172,7 +170,8 @@ try {
   // A world that won't stop isn't safe to reuse.
   process.exitCode = 1;
   try {
-    console.error(hideCodes(inspect(error), maestro.codes()));
+    if (maestro.canPublish) console.error(hideCodes(inspect(error), maestro.codes()));
+    else console.error("The run stopped. Sign-in codes unreadable, details withheld.");
   } catch {
     console.error("The run stopped. Sign-in codes unreadable, details withheld.");
   }

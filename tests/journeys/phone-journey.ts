@@ -168,10 +168,12 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
         await stopLog?.();
         try {
           if (watching === undefined) return;
-          console.info(hide(await watching.stop()));
+          const report = await watching.stop();
+          if (maestro.canPublish) console.info(hide(report));
           if (!isGood) await watching.addPhoneLog();
         } catch (error) {
-          console.error(hide(`The recording of the first start broke: ${String(error)}`));
+          if (maestro.canPublish)
+            console.error(hide(`The recording of the first start broke: ${String(error)}`));
         } finally {
           saveLogs();
         }
@@ -187,7 +189,7 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
         // Maestro can't start, stopped by itself or took too long.
         try {
           await finish(false);
-          printLogs(out);
+          if (maestro.canPublish) printLogs(out);
         } catch {
           console.error("Maestro's logs couldn't be saved or read.");
         }
@@ -218,6 +220,7 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
       ending = await start();
     }
     const stopJourney = async (problem: string) => {
+      if (!maestro.canPublish) throw new Error(problem);
       try {
         // First, so it shows the screen as it was when the taps stopped.
         if (!wasGivenCode()) phone.screenshot(join(out, "screen.png"));
@@ -241,9 +244,10 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
       await stopJourney(
         `A box in .maestro/${file} was left before the taps left it, and the phone's log doesn't say iOS did it. So look for a fault in the app.`,
       );
-    console.error(
-      `::warning::iOS took the keyboard away, because the app was busy for too long (issue 573). Every number was kept.\n${keyboardStory(log).join("\n")}`,
-    );
+    if (maestro.canPublish)
+      console.error(
+        `::warning::iOS took the keyboard away, because the app was busy for too long (issue 573). Every number was kept.\n${keyboardStory(log).join("\n")}`,
+      );
   };
   return {
     world,

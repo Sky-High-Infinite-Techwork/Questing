@@ -37,6 +37,9 @@ export interface Maestro {
    * journey. Ask before the world of a journey stops, because that takes its texts away.
    */
   readonly codes: () => readonly string[];
+  /** Once a world takes an unknown code away, even later tools can repeat it. */
+  readonly withholdOutput: () => void;
+  readonly canPublish: boolean;
   /** Closes Maestro and takes its helper off the phone. The next taps start a new one. */
   readonly close: () => Promise<void>;
 }
@@ -122,7 +125,9 @@ export function createMaestro(
     for (const code of newCodes()) known.add(code);
     return [...known];
   };
+  let canPublish = true;
   const print = (to: NodeJS.WriteStream, line: string) => {
+    if (!canPublish) return;
     // Asked for each line, because a code can be texted while the taps run.
     try {
       to.write(`${hideCodes(line, codes())}\n`);
@@ -298,6 +303,12 @@ export function createMaestro(
       newCodes = source;
     },
     codes,
+    withholdOutput: () => {
+      canPublish = false;
+    },
+    get canPublish() {
+      return canPublish;
+    },
     close,
   };
 }
