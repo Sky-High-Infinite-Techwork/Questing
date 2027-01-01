@@ -77,6 +77,7 @@ import { basename } from "node:path";
 import os from "node:os";
 
 let calls, fault, partial, active = 0, descriptor;
+let laterFailure;
 const write = fs.writeFileSync;
 function breaks(name) {
   calls.push(name);
@@ -134,6 +135,12 @@ child.execFile = (name, args, options, callback) => {
 };
 child.spawn = (name, args, options) => {
   const broken = breaks(name);
+  const later = process.env.HISTORY && process.env.MODE.startsWith("later-");
+  if (later && name === "maestro" && process.env.MODE === "later-start") {
+    laterFailure = "later-start";
+    write(options.env.XDG_STATE_HOME + "/startup.log", "Starting " + process.env.HISTORY + "\n");
+    fail();
+  }
   if (broken && !partial) fail();
   const program = new EventEmitter();
   const timer = setInterval(() => {}, 1000);
@@ -161,9 +168,15 @@ child.spawn = (name, args, options) => {
       if (id === undefined) return;
       const result = {};
       if (method !== "initialize") {
-        const error = process.env.MODE === "taps" ? "Missed ${code}" : undefined;
+        const missed = later && process.env.MODE === "later-taps";
+        if (missed && params.name === "run") laterFailure = "later-taps";
+        const error = missed ? "Missed " + process.env.HISTORY
+          : process.env.MODE === "taps" ? "Missed ${code}" : undefined;
         const results = [{ file: params.arguments.files?.[0], success: true, error }];
-        result.content = [{ text: JSON.stringify({ success: true, results }) }];
+        const answer = params.name === "inspect_screen" && missed
+          ? { elements: [{ txt: "Still showing " + process.env.HISTORY }] }
+          : { success: true, results };
+        result.content = [{ text: JSON.stringify(answer) }];
         program.stderr.write("Typed ${code}" + process.env.HISTORY + "\n");
       }
       if (!broken) program.stdout.write(JSON.stringify({ id, result }) + "\n");
@@ -178,14 +191,16 @@ child.spawn = (name, args, options) => {
 os.loadavg = () => [0,0,0];
 syncBuiltinESMExports();
 const proof = process.argv[5];
-const run = async (index, halfway, mode = "fail") => {
+const run = async (index, halfway, mode = "fail", torn = false) => {
   process.env.MODE = mode;
+  process.env.TORN = String(torn);
+  laterFailure = undefined;
   process.env.HISTORY = "";
   fault = index;
   partial = halfway;
   calls = [];
   process.exitCode = 0;
-  const id = mode + "-" + index + "-" + halfway;
+  const id = mode + "-" + index + "-" + halfway + "-" + torn;
   process.argv[5] = proof + "/" + id;
   const output = [];
   const collect = line => { output.push(String(line)); return true; };
@@ -217,6 +232,29 @@ const run = async (index, halfway, mode = "fail") => {
     return calls;
   }
   assert.equal(process.exitCode, 1, why);
+  if (mode.startsWith("later-")) {
+    const later = printed.slice(printed.indexOf("=== ${second}"));
+    assert.ok(printed.includes("${first} failed on"), why);
+    assert.ok(!later.includes("throwing journey error"), why);
+    assert.equal(calls.filter(name => name === "maestro").length, 2, why);
+    assert.equal(fs.existsSync(process.argv[5]), !torn, why);
+    if (mode !== "later-stop") assert.equal(laterFailure, mode, why);
+    if (mode === "later-stop") {
+      assert.ok(later.includes("passed: ${second}"), why);
+      assert.ok(later.includes(torn ? "The run stopped. Sign-in codes unreadable" : "Shutdown [code]"), why);
+    } else if (torn) {
+      assert.ok(printed.includes("Proof withheld"), why);
+      assert.ok(later.includes("${second} failed on " + process.argv[2] + ". Error: codes unreadable"), why);
+      assert.doesNotMatch(later, /--- the end of|--- on the screen|Still showing|Starting /, why);
+    } else if (mode === "later-start") {
+      assert.match(later, /Maestro couldn't start or finish/, why);
+      assert.ok(later.includes("Starting [code]"), why);
+    } else {
+      assert.match(later, /--- the end of answer\.json\n[^\n]*Missed \[code\]/, why);
+      assert.ok(later.includes("--- on the screen\nStill showing [code]"), why);
+    }
+    return calls;
+  }
   if (mode === "taps") {
     assert.match(printed.slice(0, printed.indexOf("=== ${second}")), /::error::.*failed on .*The taps in .* failed. Missed \[code\]/, why);
     return calls;
@@ -242,6 +280,11 @@ const run = async (index, halfway, mode = "fail") => {
 };
 await run(0, false, "TypeError");
 await run(0, false, "SyntaxError");
+// The same second failure must show redacted diagnostics with readable history
+// and publish nothing from the phone when the earlier code was never known.
+for (const mode of ["later-taps", "later-start", "later-stop"]) {
+  for (const torn of [false, true]) await run(0, false, mode, torn);
+}
 // When reporting failed taps also breaks, the taps are still the first error.
 const taps = await run(0, false, "taps");
 const reports = ["writeFileSync answer.json", "writeFileSync screen.json", "readFileSync answer.json"];
@@ -329,7 +372,8 @@ async function runWith(broken: Broken) {
       assert.match(opener, /close: 30_000/);
       writeFileSync(join(journeys, "maestro.ts"), opener.replace("close: 30_000", "close: 100"));
     }
-    writeFileSync(join(journeys, "world.ts"), world(stop));
+    const shutdown = `if (process.env.MODE === "shutdown") throw new Error("Shutdown " + process.env.HISTORY);`;
+    writeFileSync(join(journeys, "world.ts"), world(broken.sweep ? shutdown : stop));
     writeFileSync(
       join(journeys, "built-server.ts"),
       "export const doFirstWork = () => Promise.resolve(1);",
@@ -358,6 +402,10 @@ async function runWith(broken: Broken) {
         join(journeys, first),
         journey(`
         const mode = process.env.MODE;
+        if (mode.startsWith("later-")) {
+          process.env.HISTORY = "771204";
+          appendFileSync(world.textsFile, process.env.TORN === "true" ? "{torn" : '{"code":"771204"}');
+        }
         if (mode === "SyntaxError" || mode === "TypeError") {
           process.env.HISTORY = "771204";
           appendFileSync(world.textsFile, mode === "SyntaxError" ? "{torn" : '{"code":771204}');
@@ -367,7 +415,8 @@ async function runWith(broken: Broken) {
       );
       writeFileSync(
         join(journeys, second),
-        journey(`if (process.env.MODE !== "TypeError") { ${failUnlessPassing} }`),
+        journey(`if (process.env.MODE === "later-stop") process.env.MODE = "shutdown";
+          else if (!process.env.MODE.startsWith("later-") && process.env.MODE !== "TypeError") { ${failUnlessPassing} }`),
       );
     }
     const { status, stdout, stderr } = spawnSync(
