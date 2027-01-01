@@ -43,6 +43,7 @@ export function CodeStep({ code, isChecking, onChange, onResend }: Props) {
         {/* One clear input lies over the boxes, so pasting and the phone's own code fill work. */}
         <TypedInput
           accessibilityLabel="6-digit code"
+          testID="code"
           value={code}
           onChangeText={(typed) => {
             onChange(typed.replace(/\D/g, "").slice(0, CODE_LENGTH));

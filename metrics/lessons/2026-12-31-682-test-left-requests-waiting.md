@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a test run ended with "a worker process has failed to exit" though every test passed | why: the sign-in test sent two requests and never answered them, so their 20 second timers kept running | root cause: nothing failed when a test file left a timer running, so the only sign was a warning that names no file | role: builder

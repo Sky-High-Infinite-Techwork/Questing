@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a pause or a filled place during a long history lookup still got a lease or a reaction | why: the PR was read, then something slow ran, then the script wrote | root cause: each round fixed one slow step and not the pattern of read, slow, write | role: builder

@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a log reader said that our box refused text when another app had taken over the process number | why: it gathered the numbers from the whole log before it read the lines | root cause: a process number was taken as a name for good, but it is only ours while that process runs | role: builder | again: 2027-01-01-723-log-line-named-a-cause

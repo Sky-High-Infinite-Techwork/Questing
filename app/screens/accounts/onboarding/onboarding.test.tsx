@@ -4,6 +4,7 @@ import { Directory, File, Paths } from "expo-file-system";
 import { AccessibilityInfo, Platform } from "react-native";
 
 import { ThemeProvider } from "../../../theme/theme";
+import { CHECK, outlines } from "../../../ui/testing";
 import type { FinishOnboarding } from "../signup/account-actions";
 import { Onboarding } from "./onboarding";
 
@@ -227,6 +228,23 @@ test("the phone is only asked after Allow, and its no counts as not now", async 
   await pick("Allow, Location");
   expect(ask.location).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("radio", { name: "Not now, Location" })).toBeChecked();
+});
+
+test("only the picked answer has a check, so it shows without color", async () => {
+  await openPermissions();
+  const all = ["Location", "Notifications"].flatMap((what) => [
+    `Allow, ${what}`,
+    `Not now, ${what}`,
+  ]);
+  const checked = () => all.filter((name) => outlines("radio", name).includes(CHECK));
+  expect(checked()).toEqual([]);
+  await pick("Allow, Location");
+  expect(checked()).toEqual(["Allow, Location"]);
+  await pick("Not now, Notifications");
+  expect(checked()).toEqual(["Allow, Location", "Not now, Notifications"]);
+  await pick("Not now, Location");
+  await pick("Allow, Notifications");
+  expect(checked()).toEqual(["Not now, Location", "Allow, Notifications"]);
 });
 
 test.each([

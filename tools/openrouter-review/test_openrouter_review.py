@@ -334,7 +334,7 @@ class PullRequest(github.FakeGitHub):
         seat = tool.board.AI_SEATS[provider][0]
         body = "Fixes #12\nBuilder seat: %s\nBuilder provider: %s\nBuilder model: %s\nRisky: yes" % (
             seat, provider, github.BUILT_ON[provider])
-        passes = [github.result_comment(i, role, HEAD, seat + "-2", provider, "pass") for i, role in enumerate(ROLES)]
+        passes = [github.result_comment(i, role, HEAD, seat + "-2", provider, "pass") for i, role in enumerate(ROLES, 1)]
         # What the gate also wants on a section PR. It is always here, so these tests turn on the reviews alone.
         plan = github.result_comment(20, "plan-check", HEAD, seat + "-2", provider, "pass", final=False, notes=github.PLAN)
         super().__init__(body=body, comments=[plan] + (passes if native_pass else []), checks=github.PHONES, issues={12: {"title": "Job", "labels": []}},
@@ -378,6 +378,7 @@ class WholeRunTests(unittest.TestCase):
         out = io.StringIO()
         ordinary = re.compile(limits.ORDINARY.pattern + r"|app\.py")  # the stand-in box's one ordinary file
         with mock.patch.object(tool.board, "api", fake), mock.patch.object(tool.board, "get_token", lambda: "t"), \
+                mock.patch.object(tool.board, "check_git_trust", lambda repo: None), \
                 mock.patch.object(tool.openrouter, "zdr_list", lambda: self.asked.append("models") or [endpoint(KIMI)]), \
                 mock.patch.object(tool.openrouter, "http_json", model), \
                 mock.patch.object(limits, "ORDINARY", ordinary), \
@@ -615,7 +616,8 @@ class WholeRunTests(unittest.TestCase):
                     fake = PullRequest("claude")
                     fake.issues[13] = {"title": "Another job", "labels": []}
                     vars(fake).update(change, left_out={end: key})
-                    self.assert_refused(fake)
+                    self.assert_refused(fake, "GitHub's answer for PR #24 could not be read"
+                                        if (name, key) == ("the pull request", "body") else self.NEVER_SENT)
         for key in ("title", "body"):
             with self.subTest("a whole section", missing=key):
                 self.assert_refused(self.whole_section(**self.ALONE, left_out={"/issues/%d" % SECTION: key}))
@@ -632,13 +634,15 @@ class WholeRunTests(unittest.TestCase):
         fake.subs = {12: [part(13, title="Tipping")]}
         self.assert_refused(fake)
 
-    def assert_refused(self, fake):
+    NEVER_SENT = "never go to OpenRouter. GPT, Grok or Claude can check it"
+
+    def assert_refused(self, fake, says=NEVER_SENT):
         """Refused by the rule, before OpenRouter is asked anything."""
         model = Model(*full_review())
         code, _, out = self.run_tool(fake, model)
         self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
-        self.assertIn("never go to OpenRouter. GPT, Grok or Claude can check it", out)
-        self.assertIn("Nothing was sent", out)
+        self.assertIn(says, out)
+        self.assertIn("Nothing was sent" if says == self.NEVER_SENT else "Nothing was posted", out)
 
     def test_a_whole_section_with_anything_else_is_refused_before_anything_is_sent(self):
         files = self.whole_section().files

@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a message said a phone was not available, but the code had read a list of started phones | why: the words were not compared with the question the code asks | root cause: no step to check a message against its source | role: builder

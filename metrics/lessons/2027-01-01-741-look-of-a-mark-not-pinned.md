@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the ring, the round corners and the size of the picked mark could change and every test still passed | why: the test read that the mark was there and its colors, not its shape | root cause: the lines that draw the mark were not each broken on purpose | role: builder | again: 2027-01-01-723-own-rule-had-no-test

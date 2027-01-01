@@ -184,9 +184,12 @@ test("tapping Try again and Log in again together never brings the last person b
     await settle();
     expect(signIn.getPlace()).toEqual({ at: "welcome", hasEnded: false });
     expect(mockPhone.saved).toBeNull();
-    void signIn.send("requestLogInCode", { phone: "+13075550148" });
+    const asked = signIn.send("requestLogInCode", { phone: "+13075550148" });
     await settle();
-    expect(waiting.pop()?.token).toBeUndefined();
+    const request = waiting.pop();
+    expect(request).toMatchObject({ token: undefined });
+    request?.reply(ended); // Unanswered, its timer would run on after the test.
+    await asked;
   }
 });
 

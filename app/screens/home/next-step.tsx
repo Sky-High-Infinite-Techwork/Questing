@@ -27,7 +27,7 @@ interface Props {
 export function NextStep({ account, isSaved, onFindWork, onPostQuest }: Props) {
   const { colors } = useTheme();
   const saved = isSaved && (
-    <Text kind="caption" color="muted" style={styles.saved}>
+    <Text kind="small" color="muted" style={styles.saved}>
       Saved on this phone. We’ll update this when you’re back online.
     </Text>
   );
@@ -35,7 +35,7 @@ export function NextStep({ account, isSaved, onFindWork, onPostQuest }: Props) {
   if (!account.findsWork) {
     return (
       <Row icon="check" iconColor={colors.good} tile={colors.goodSoft}>
-        <Text kind="caption" weight="bold" color="accentText">
+        <Text kind="small" weight="bold" color="accentText">
           Next step
         </Text>
         <Text kind="heading">You’re set for now.</Text>
@@ -66,7 +66,7 @@ export function NextStep({ account, isSaved, onFindWork, onPostQuest }: Props) {
         tile={colors.accent}
         end={<Icon name="right" color={colors.muted} size={18} />}
       >
-        <Text kind="caption" weight="bold" color="accentText">
+        <Text kind="small" weight="bold" color="accentText">
           Next step
         </Text>
         <Text kind="heading">Find your first job.</Text>
