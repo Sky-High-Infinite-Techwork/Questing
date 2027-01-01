@@ -5,6 +5,7 @@ import Constants from "expo-constants";
 import { File } from "expo-file-system";
 
 import { forgetOldAnswers, readAnswer, saveAnswer } from "../data/answers";
+import { readSaved } from "../session/phone-store";
 import { openDatabase } from "../store/database";
 import { endLater, keepEndKey, readKeysToEnd, removeKeyToEnd } from "../store/end-keys";
 import { createPeopleStore, type Store } from "../store/people-store";
@@ -60,6 +61,18 @@ async function checkAnswers(store: Store, isNew: boolean): Promise<void> {
   }
 }
 
+/** An end key is still here until the server has it. */
+async function checkEndKeys(): Promise<void> {
+  const saved = await readSaved();
+  // The phone has one place for the key in use. Using it now would sign this person out.
+  if (saved && "session" in saved) return;
+  await keepEndKey("made up");
+  await endLater();
+  check((await readKeysToEnd()).includes("made up"), "the end key was lost");
+  await removeKeyToEnd("made up");
+  check(!(await readKeysToEnd()).includes("made up"), "the end key stayed");
+}
+
 /** The first time the app opens it saves. The next time it looks for what it saved. */
 async function checkStore(): Promise<"new" | "kept"> {
   const people = createPeopleStore(async ({ read }) => (await read(all)).length);
@@ -89,11 +102,7 @@ async function checkStore(): Promise<"new" | "kept"> {
   const forced = await openDatabase(again.folder.uri, "ab".repeat(32), steps).catch(() => null);
   check(forced === null, "the wrong key opened it");
 
-  await keepEndKey("made up");
-  await endLater();
-  check((await readKeysToEnd()).includes("made up"), "the end key was lost");
-  await removeKeyToEnd("made up");
-  check((await readKeysToEnd()).length === 0, "the end key stayed");
+  await checkEndKeys();
   return isNew ? "new" : "kept";
 }
 
