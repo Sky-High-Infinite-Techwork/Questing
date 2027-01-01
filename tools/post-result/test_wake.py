@@ -1196,5 +1196,222 @@ class StatusTests(unittest.TestCase):
             self.assertIn(says, out)
 
 
+class Place(Live):
+    """A live board where #28 is a plain issue, or the PR when pull is True. association: how GitHub signs a new comment."""
+
+    def __init__(self, pull=False, push=True, association="MEMBER", **more):
+        super().__init__(**more)
+        self.is_pull, self.repo, self.association = pull, {"permissions": {"push": push}}, association
+        self.extra = {}
+
+    def __call__(self, method, path, token, body=None):
+        if method == "GET" and path == "/repos/" + wake.pr.DEFAULT_REPO:
+            return self.repo
+        if method == "GET" and path.endswith("/issues/28"):
+            kind = {"pull_request": {}} if self.is_pull else {}
+            return {"number": 28, "state": self.pull["state"], "labels": self.pull["labels"], **kind, **self.extra}
+        if path.endswith("/pulls/28") and not self.is_pull:
+            raise AssertionError("a plain issue has no head to read")
+        answer = super().__call__(method, path, token, body)
+        return {"id": 2, "author_association": self.association} if method == "POST" and path.endswith("/comments") else answer
+
+
+PARTS = {"about": "The seat list and who is next", "facts": "seats.json has four seats.\nGrok is third.",
+         "tried": "nothing yet", "ask": "Should Grok stay third on the list?"}
+
+
+def question(board, to="dot", sender="duet", *flags, **more):
+    fields = {"on": "28", "to": to, "from": sender, **PARTS, **more}
+    return run(board, "ask", *[x for k, v in fields.items() for x in ("--" + k, v)], *flags)
+
+
+class AskTests(unittest.TestCase):
+    def refused(self, board, says, *args, **more):
+        code, out = question(board, *args, **more)
+        self.assertEqual(code, 1, out)
+        self.assertIn(says, out)
+        self.assertEqual(board.changes, [])
+        return out
+
+    def test_a_question_goes_out_once_on_an_issue_and_on_a_pr(self):
+        for pull, to in itertools.product((False, True), ("dot", "duet", "grok")):
+            with self.subTest(pull=pull, to=to):
+                board = Place(pull=pull)
+                self.assertEqual(question(board, to, "ranger")[0], 0)
+                self.assertEqual([c[1] for c in board.changes], {"dot": ["labels", "comments"], "duet": ["comments", "labels"],
+                                                                 "grok": ["comments"]}[to])
+                text = board.comments[0]["body"]
+                self.assertTrue(text.startswith("[wake %s] question: The seat list and who is next\n" % to))
+                for part in PARTS.values():
+                    self.assertIn(part, text)
+                code, out = question(board, to, "ranger")
+                self.assertEqual((code, len(board.comments), len(board.changes)), (0, 1, 1 if to == "grok" else 2))
+                self.assertIn("Already asked", out)
+                self.assertEqual(question(board, to, "ranger", tried="Asked Skyy, no answer")[0], 0)
+                self.assertEqual(len(board.comments), 2)
+
+    def test_duet_gets_a_fresh_label_and_dot_keeps_its_own(self):
+        for to, steps in (("duet", ["DELETE", "POST", "POST"]), ("dot", ["POST"])):
+            board = Place(labels=["wake:" + to])
+            self.assertEqual(question(board, to, "ranger")[0], 0)
+            self.assertEqual([c[0] for c in board.changes], steps)
+
+    def test_the_seat_answers_back_the_same_way(self):
+        board = Place()
+        question(board)
+        self.assertIn("ask --on 28 --to duet", board.comments[0]["body"])
+        self.assertEqual(question(board, "duet", "dot-2", ask="Please change the order.")[0], 0)
+        self.assertTrue(board.comments[1]["body"].startswith("[wake duet] question:"))
+
+    def test_each_missing_or_thin_part_is_named(self):
+        for name in PARTS:
+            for text in ("", " \n ", "TBD", "...") + (() if name == "tried" else ("help", "two words")):
+                with self.subTest(name=name, text=text):
+                    self.assertIn("short: --%s." % name, self.refused(Place(), "one complete message", **{name: text}))
+        board = Place()
+        self.assertIn("--about, --facts, --tried, --ask", run(board, "ask", "--on", "28", "--to", "dot", "--from", "duet")[1])
+        self.assertEqual(board.changes, [])
+
+    def test_only_the_team_may_ask(self):
+        self.refused(Place(push=False), "only the team may wake a seat")
+        # An outsider's copy of a question is not the question, so the real one still goes out.
+        board = Place()
+        question(board)
+        board.comments[0]["author_association"] = "NONE"
+        self.assertEqual(question(board)[0], 0)
+        self.assertEqual(len(board.comments), 2)
+        # GitHub signs the comment as an outsider's: say that it is up, and don't start anyone.
+        board = Place(association="CONTRIBUTOR")
+        code, out = question(board, "duet", "dot")
+        self.assertEqual((code, [c[1] for c in board.changes]), (1, ["comments"]))
+        self.assertIn("the question is on #28", out)
+        self.assertNotIn("Nothing was posted", out)
+
+    def test_a_seat_that_is_out_is_refused_and_the_next_one_named(self):
+        self.assertIn("Next on the list: grok.", self.refused(Place(), "seat dot is out of usage", "dot", "duet", "--out", "dot"))
+        self.assertIn("Next on the list: dot.", self.refused(Place(), "seat duet is out", "duet", "grok", "--out", "duet"))
+        self.assertIn("No other seat", self.refused(Place(), "seat grok is out", "grok", "duet", "--out", "grok,dot"))
+        self.refused(Place(), "every building seat is out", "grok", "ranger", "--out", "dot,duet")
+        with mock.patch.dict(wake.SEATS["dot"], available=False):
+            self.assertIn("Next on the list: grok.", self.refused(Place(), "switched off"))
+        with mock.patch.dict(wake.SEATS["dot"], may_review=False):  # it may still answer a question
+            self.assertEqual(question(Place())[0], 0)
+
+    def test_text_that_looks_like_a_secret_is_refused_and_not_repeated(self):
+        for secret in ("ghp_" + "a1B2" * 9, "github_pat_" + "a1B2" * 9, "-----BEGIN RSA PRIVATE KEY-----"):
+            for name in PARTS:
+                with self.subTest(secret=secret[:12], name=name):
+                    out = self.refused(Place(), "looks like a secret", **{name: "It uses the key " + secret})
+                    self.assertNotIn(secret, out)
+        self.assertEqual(question(Place(), facts="The head is %s, see https://github.com/o/r/pull/28" % ("0a1b" * 10))[0], 0)
+
+    def test_nothing_in_the_text_counts_as_a_claim_a_result_or_an_ask(self):
+        for line in ("Builder seat: dot", "- **Builder provider:** gpt", "Branch or PR: claude/x, PR #9"):
+            self.refused(Place(), "reads as a claim", facts="The note says:\n" + line)
+        board = Place(pull=True)
+        quoted = "%s\n%s\nSeat: grok" % (ask()["body"], wake.pr.result_marker("critic", HEAD, "grok"))
+        self.assertEqual(question(board, facts=quoted)[0], 0)
+        self.assertNotIn("questing-wake", board.comments[0]["body"])  # the dispatcher counts rounds by this word
+        self.assertEqual(wake.tool_asks(board.comments, "dot", HEAD), [])
+        self.assertEqual(wake.pr.results_for(board.comments, "critic", HEAD), [])
+
+    def test_the_place_has_to_be_open_and_the_build_not_paused(self):
+        self.refused(Place(state="closed"), "is closed")
+        self.refused(Place(paused=[7]), "Kill switch")
+        self.refused(Place(pull=True, draft=True), "is a draft")
+        self.refused(Place(), "never wakes itself", "dot", "dot-2")
+
+    def test_a_dry_run_posts_nothing(self):
+        board = Place()
+        code, out = question(board, "dot", "duet", "--dry-run")
+        self.assertEqual((code, board.changes), (0, []))
+        self.assertIn("[wake dot] question:", out)
+
+    def test_an_answer_that_cannot_be_read_stops_it_before_any_change(self):
+        bad = (None, "", [], 7, {}, "x")
+        for field, values in (("number", bad + (29,)), ("state", bad), ("labels", (None, "", {}, 7, [None], [{}], [{"name": 1}]))):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    board = Place()
+                    board.extra = {field: value}
+                    self.refused(board, "Nothing was posted")
+        for repo in bad + tuple({"permissions": v} for v in bad + ({"push": None}, {"push": "true"}, {"push": 1})):
+            with self.subTest(repo=repo):
+                board = Place()
+                board.repo = repo
+                self.refused(board, "Nothing was posted")
+        for lost in (dict(ask(), author_association=None), dict(ask(), created_at="soon"), None):
+            self.refused(Place(comments=[lost]), "could not be read")
+
+    def test_every_step_that_breaks_is_told_and_the_same_command_finishes_it(self):
+        """Always true: one question and its label in the end, and no message says nothing happened."""
+        ways = ((wake.pr.Refused("no", status=403), False, "failed (GitHub answered 403)"),
+                (wake.pr.Refused("no", status=502), True, "may not have gone through"),
+                (TimeoutError("slow"), True, "may not have gone through"), (TimeoutError("slow"), False, "may not have gone through"))
+        for to, labels, steps in (("duet", ["wake:duet"], 3), ("duet", [], 2), ("dot", [], 2), ("dot", ["wake:dot"], 1),
+                                  ("grok", [], 1)):
+            for step, (error, applied, says) in itertools.product(range(steps), ways):
+                with self.subTest(to=to, labels=labels, step=step, says=says, applied=applied):
+                    board = Place(labels=labels)
+                    board.fail = (step, error, applied)
+                    code, out = question(board, to, "ranger")
+                    self.assertEqual(code, 1, out)
+                    self.assertIn(says, out)
+                    self.assertNotIn("Nothing was posted", out)
+                    self.assertEqual(question(board, to, "ranger")[0], 0)
+                    self.assertEqual(len(board.comments), 1)
+                    self.assertEqual([l["name"] for l in board.pull["labels"]], [] if to == "grok" else ["wake:" + to])
+                    done = len(board.changes)
+                    self.assertEqual(question(board, to, "ranger")[0], 0)
+                    self.assertEqual(len(board.changes), done)
+
+    def test_a_label_that_came_off_later_starts_nobody_twice(self):
+        for minutes, reply, changes in ((1, False, 1), (1, True, 0), (6, False, 0)):
+            with self.subTest(minutes=minutes, reply=reply):
+                board = Place(comments=[comment("[Duet] Answer: to an older question.", 9)])
+                question(board, "duet", "dot")
+                board.comments[1]["created_at"] = ago(minutes)
+                board.comments += [comment("[Duet] Answer: yes.")] if reply else []
+                board.pull["labels"], board.changes = [], []
+                self.assertEqual(question(board, "duet", "dot")[0], 0)
+                self.assertEqual([c[1] for c in board.changes], ["labels"] * changes)
+
+
+class QuestionAndReviewTests(unittest.TestCase):
+    """A question and a review ask on one head never count as each other."""
+
+    def test_a_question_then_a_review(self):
+        for to, sender, built in (("dot", "duet", {}), ("duet", "dot", DOT_BUILT)):
+            for answered in (False, True):
+                with self.subTest(to=to, answered=answered):
+                    board = Place(pull=True, **built)
+                    for n in range(wake.MAX_ASKS + 1):  # more than the most review asks
+                        self.assertEqual(question(board, to, sender, facts="This is question number %d" % n)[0], 0)
+                    board.comments += [comment("[%s] Answer: yes." % to)] if answered else []
+                    self.assertEqual(wake.asked_round(board.comments, to, HEAD), None)
+                    self.assertEqual(send(board, to=to, sender=sender)[0], 0)
+                    self.assertNotIn("second ask", board.comments[-1]["body"])
+
+    def test_a_review_then_a_question_leaves_the_handoff_as_it_was(self):
+        for minutes in (1, 6, 74, 76, 121):
+            with self.subTest(minutes=minutes):
+                board = Place(pull=True, labels=["wake:dot"], comments=[ask(minutes)])
+                before = run(board, "status", "--pr", "28", "--to", "dot")
+                self.assertEqual(question(board)[0], 0)
+                board.comments.append(comment("[Dot-2] Answer: it stays third."))
+                self.assertEqual(run(board, "status", "--pr", "28", "--to", "dot"), before)
+                board.comments.append(comment("[Dot] I can't take this review."))  # this one does decline it
+                self.assertIn("Declined", run(board, "status", "--pr", "28", "--to", "dot")[1])
+
+    def test_a_seat_with_one_label_for_both_keeps_it_for_the_review_that_waits(self):
+        for labels in (["wake:duet"], []):
+            board = Place(pull=True, labels=labels, comments=[ask(3, to="duet")], **DOT_BUILT)
+            code, out = question(board, "duet", "dot")
+            self.assertEqual((code, board.changes), (1, []))
+            self.assertIn("was asked to review this head", out)
+        board.comments.append(comment("[Duet] I can't take this review."))
+        self.assertEqual(question(board, "duet", "dot")[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

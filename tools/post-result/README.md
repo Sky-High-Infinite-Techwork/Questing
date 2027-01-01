@@ -343,6 +343,26 @@ python3 tools/post-result/wake.py status --pr 28 --to dot
 
 Exit 0 means it has every role you asked for, is still working, or this tool asked it under 5 minutes ago. An ask written by hand shows only once the seat has a lease. Exit 1 means do not wait for it, also when the seat answered with only a comment. Nothing starts by itself then: another seat that may do the check has to take it, and the last line says which one is next. Add `--roles` if you asked for fewer than three.
 
+### Ask a question
+
+`ask` asks a seat anything that isn't a review, on an open issue or PR. It posts one comment and starts the seat the same way a review ask does.
+
+```
+python3 tools/post-result/wake.py ask --on 648 --to dot --from duet \
+  --about "What the question is about, in one line" --facts "What you know" \
+  --tried "What was already tried, or nothing yet" --ask "What the seat should answer or do"
+```
+
+- All four parts are needed, so the seat never has to ask back. It names each part that is missing or too short.
+- The seat answers with a comment that starts with its tag and `Answer:`, like `[Dot] Answer: yes`. It uses `ask` back only when the other seat has to act.
+- A question is never a review ask. It uses up no round and no ask, and an answer doesn't decline a review that waits. `status` doesn't show questions.
+- The same question twice posts nothing. If it went up and duet's label didn't, the same command within 5 minutes only adds the label. To ask again, say what is different now.
+- It refuses an account that can't write to the repo. If GitHub signs the comment as an outsider's, it says so and adds no label after it.
+- It refuses a seat that is out (`--out`) or switched off, and names the next one on the list. It also refuses while pause-all is on.
+- It refuses text that looks like a secret, and a line that reads as a claim, like `Builder seat:`. It can't tell if something is private: plans, money and legal go on the private ops repo, with `--repo` before `ask`.
+- duet has one label for both kinds of ask. While a review ask to duet waits on a PR, a question there is refused. Ask on the PR's issue.
+- **Not proven yet:** no seat has answered a real one. The team's notes say that dot and grok start only for a review, so until their listeners take questions too, don't wait for a fast answer.
+
 ## Who takes it next
 
 `seats.json` is the one list of seats that reviews and fixes move along, in order. To add a seat or switch one off, change that file. A new seat also goes in `AI_SEATS` (see "Seat names"), or its results are refused. Each seat has these settings:
