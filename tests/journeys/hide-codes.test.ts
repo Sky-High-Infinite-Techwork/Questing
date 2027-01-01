@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { hideCodes } from "./hide-codes.ts";
+
 const code = "482913";
 const urlOf = (file: string) => JSON.stringify(new URL(file, import.meta.url).href);
 
@@ -72,3 +74,8 @@ for (const [what, ending] of [
     assert.ok(!hasProof);
   });
 }
+
+await test("a code is found with spaces in it too, and other numbers stay", () => {
+  const hidden = hideCodes(`${code}, 4 8 2 9 1 3, 482 913, 4,8,2,9,1,3 and 482914`, [code]);
+  assert.equal(hidden, "[code], [code], [code], 4,8,2,9,1,3 and 482914");
+});

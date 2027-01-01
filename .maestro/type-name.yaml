@@ -1,24 +1,12 @@
-# Types NAME into the box that was tapped, and waits until the box has all of it. Android once threw every letter
-# away here (issue 715). So this never types it again: an empty box is a fault in the app, and the taps stop here,
-# while the phone's log still says why.
+# Types NAME into the box that was tapped, and waits until the box with the testID BOX has all of it. Android once
+# threw every letter away here (issue 715). So this never types it again: an empty box is a fault in the app, and
+# the taps stop here, while the phone's log still says why.
+# Only the box itself counts. The same name can be elsewhere on the screen, and keyboards offer it above their keys.
 appId: ${APP_ID}
 ---
 - inputText: ${NAME}
-# Android's keyboard offers the same name above its keys, also when the box is empty. Only the box is focused.
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - extendedWaitUntil:
-          visible:
-            text: ${NAME}
-            focused: true
-          timeout: 20000
-# Maestro can't tell which box is focused on the iPhone.
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - extendedWaitUntil:
-          visible: ${NAME}
-          timeout: 20000
+- extendedWaitUntil:
+    visible:
+      id: ${BOX}
+      text: ${NAME}
+    timeout: 20000

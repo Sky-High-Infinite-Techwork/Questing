@@ -13,6 +13,7 @@ appId: ${APP_ID}
 - runFlow:
     file: ../type-phone-number.yaml
     env:
+      BOX: mobile-number
       NUMBER: ${PHONE}
 - tapOn: "Continue"
 - extendedWaitUntil:

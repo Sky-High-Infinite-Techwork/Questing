@@ -418,45 +418,59 @@ await test("taps that fail on the iPhone say what its keyboard did", async () =>
   assert.match(printed, /what the keyboard did\n01:08:36\.510 iOS TOOK THE KEYBOARD AWAY/);
 });
 
-await test("taps that fail on Android say when it threw letters away (issue 715)", async () => {
+await test("taps that fail on Android say when our box refused letters (issue 715)", async () => {
   const printed = await printedBy(() =>
     tapsWith(
-      `const from = (tag) => "12-31 23:52:49.085 14185 14185 W " + tag + ": ";
+      `const from = (tag, process = 14185) => "12-31 23:52:49.085 " + process + " 14185 W " + tag + ": ";
+      const asks = from("ImeTracker") + "com.skyhighinfinitetechwork.questing.test:1: onRequestShow at ORIGIN_CLIENT";
       const lost = "Session id mismatch header.sessionId: 0 currentSessionId: 1 while calling " +
         "android.view.inputmethod.RemoteInputConnectionImpl.lambda$commitText$17:639";
-      const quiet = Array(100).fill(from("Other") + "a later line\\n").join("");
-      ${phoneLogs(`from("RemoteInputConnectionImpl") + lost + "\\n" + quiet`)}
+      const quiet = Array(100).fill(from("Other", 733) + "a later line\\n").join("");
+      ${phoneLogs(`asks + "\\n" + from("RemoteInputConnectionImpl") + lost + "\\n" + quiet`)}
       return "Not there";`,
     ),
   );
-  assert.match(printed, /what the keyboard did\n23:52:49\.085 Android THREW A LETTER AWAY/);
+  assert.match(printed, /what the keyboard did\n.*\n23:52:49\.085 OUR APP'S BOX REFUSED TEXT/);
 });
 
+const rawLogs = () => globSync("phone-log-*", { cwd: tmpdir() });
+
 for (const kind of ["iphone", "android"] as const)
-  await test(`the ${kind}'s log is saved for each file of taps, without the code, and then stopped`, async () => {
-    const code = "482913";
-    const saved: string[] = [];
-    const { logs } = await tapsWith(phoneLogs(`"Typed 482913 in " + file + "\\nTyped 482"`), {
-      kind,
-      code,
-      journey: async ({ taps }) => {
-        await taps("smoke/tabs.yaml");
-        await taps("smoke/home.yaml");
-      },
-      look: (first) => {
-        for (const name of ["1-smoke-tabs", "2-smoke-home"])
-          saved.push(
-            readFileSync(join(first, "..", `${name}.yaml`, "phone-during-taps.log"), "utf8"),
-          );
-      },
+  for (const [what, ending] of [
+    ["work", ""],
+    ["fail", `return "Not there";`],
+    ["are cut off", "process.exit(0);"],
+  ] as const)
+    await test(`what the ${kind} itself logs is never saved or printed when the taps ${what}`, async () => {
+      // A name, a number and a code, as a phone could write them.
+      const typed = ["Marta Quill", "307 555 0177", "4 8 2 9 1 3"];
+      const before = rawLogs();
+      let proof = "";
+      let logs: number[] = [];
+      const printed = await printedBy(async () => {
+        ({ logs } = await tapsWith(
+          `${phoneLogs(JSON.stringify(typed.map((words) => `Typed ${words}\n`).join("")))} ${ending}`,
+          {
+            kind,
+            code: "482913",
+            look: (folder) => {
+              logs = readFileSync(join(folder, "..", "phone-logs"), "utf8")
+                .trim()
+                .split("\n")
+                .map(Number);
+              for (const name of globSync("**/*", { cwd: folder }))
+                proof += `${name}: ${readFileSync(join(folder, name), "utf8")}\n`;
+            },
+          },
+        ));
+      });
+      // The phone did log them, and the run read them.
+      assert.match(proof, /phone-during-taps\.log: The phone wrote 3 lines\./);
+      for (const words of typed) assert.ok(!`${printed}${proof}`.includes(words), words);
+      assert.deepEqual(rawLogs(), before);
+      assert.equal(logs.length, 1);
+      for (const log of logs) assert.throws(() => process.kill(log, 0), /ESRCH/);
     });
-    assert.deepEqual(
-      saved.map((words) => words.replace(/ in .*\.maestro\//, " in ")),
-      ["Typed [code] in smoke/tabs.yaml\n", "Typed [code] in smoke/home.yaml\n"],
-    );
-    assert.equal(logs.length, 2);
-    for (const log of logs) assert.throws(() => process.kill(log, 0), /ESRCH/);
-  });
 
 /** Taps that all work, but a box was left before they did that. They say so, and the phone logs these lines. */
 const boxLeft = (log: readonly string[], end = "a later line") => `
@@ -495,20 +509,27 @@ await test("a box that loses its keyboard passes only when the phone's log says 
 await test("an iPhone log that breaks says so, and never makes a left box pass", async () => {
   const kill = `
     const pids = join(__dirname, "phone-logs");
-    const wait = () => new Promise((resolve) => setTimeout(resolve, 5));
+    const until = async (isDone) => {
+      for (const end = Date.now() + 20_000; !isDone(); ) {
+        if (Date.now() > end) return false;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return true;
+    };
     // Its whole number, because half of one is another program.
-    while (!fs.existsSync(pids) || !fs.readFileSync(pids, "utf8").endsWith("\\n")) await wait();
+    const isStarted = () => fs.existsSync(pids) && fs.readFileSync(pids, "utf8").endsWith("\\n");
+    if (!(await until(isStarted))) return "The phone's log never started";
     const pid = Number(fs.readFileSync(pids, "utf8"));
     process.kill(pid, "SIGKILL");
     // It is there until the run has seen it end.
-    const isThere = () => {
+    const isGone = () => {
       try {
-        return process.kill(pid, 0);
+        return !process.kill(pid, 0);
       } catch {
-        return false;
+        return true;
       }
     };
-    while (isThere()) await wait();`;
+    if (!(await until(isGone))) return "The phone's log never ended";`;
   const printed = await printedBy(() => tapsWith(kill, { kind: "iphone" }));
   assert.match(printed, /phone-during-taps\.log stopped too early: it ended with SIGKILL/);
   assert.doesNotMatch(printed, /Error/);
@@ -534,8 +555,11 @@ await test("a watch on the first start that can't begin leaves nothing running",
   const watchFirstStart = (folder: string) => {
     // The phone's log must be running by now, or it would end by itself once its folder is gone.
     const started = join(folder, "..", "phone-logs");
-    while (!existsSync(started) || !readFileSync(started, "utf8").endsWith("\n"))
+    const end = Date.now() + 20_000;
+    while (!existsSync(started) || !readFileSync(started, "utf8").endsWith("\n")) {
+      if (Date.now() > end) throw new Error("The phone's log never started");
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
     log = Number(readFileSync(started, "utf8"));
     throw new Error("No watch");
   };

@@ -99,4 +99,19 @@ test("on Android, our box skips only an empty write into an empty box", async ()
     `    if (isReactWriting && words.isNullOrEmpty() && text.isNullOrEmpty()) return
     super.setText(words, type)`,
   );
+  // That rule is only as narrow as this mark. It must be up for React Native's own write and down for all others.
+  assert.match(code, /\n {2}var isReactWriting = false\n/);
+  const [, step] = /override fun updateExtraData\(.*?\{\n(.*?)\n {2}\}\n/s.exec(code) ?? [];
+  assert.equal(
+    step,
+    `    val box = view as KeepTypingBox
+    box.isReactWriting = true
+    try {
+      super.updateExtraData(view, extraData)
+    } finally {
+      box.isReactWriting = false
+    }`,
+  );
+  // Nothing else touches it.
+  assert.equal(code.match(/isReactWriting/g)?.length, 4);
 });

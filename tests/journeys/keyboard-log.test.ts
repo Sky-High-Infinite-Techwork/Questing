@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parseAllDocuments } from "yaml";
 
-import { iosTookEveryBox, keyboardStory } from "./keyboard-log.ts";
+import { iosTookEveryBox, keyboardStory, safePhoneLog } from "./keyboard-log.ts";
 
 const line = (time: string, from: string, words: string) =>
   `2026-12-30 ${time}+0000  localhost ${from}: ${words}`;
@@ -141,101 +141,206 @@ await test("other apps, other lines and the same box again say nothing", () => {
   ]);
 });
 
-await test("the log of an Android box that stayed empty says where the letters went (issue 715)", () => {
+/** One line of Android's log. Each program on the phone has its own process number. */
+const android = (time: string, process: number, from: string, words: string) =>
+  `12-31 23:52:${time}  ${String(process)}  1512 I ${from}: ${words}`;
+const [questing, keyboard, system, otherApp] = [1512, 1207, 588, 2044];
+const refused = (call: string, numbers = [0, 1]) =>
+  `Session id mismatch header.sessionId: ${numbers.join(" currentSessionId: ")} while calling android.view.inputmethod.RemoteInputConnectionImpl.lambda$${call}`;
+const asks = (time: string, process = questing) =>
+  android(
+    time,
+    process,
+    "ImeTracker",
+    `${process === questing ? testApp : "com.other.app"}:c2b6a266: onRequestShow at ORIGIN_CLIENT reason SHOW_SOFT_INPUT fromUser false`,
+  );
+
+await test("the log of an Android box that stayed empty says that it refused the letters (issue 715)", () => {
   // Lines from the run that failed, 53055142936.
-  const android = (time: string, from: string, words: string) =>
-    `12-31 23:52:${time}  1512  1512 I ${from}: ${words}`;
-  const refused = (call: string) =>
-    `Session id mismatch header.sessionId: 0 currentSessionId: 1 while calling android.view.inputmethod.RemoteInputConnectionImpl.lambda$${call}`;
   const log = [
     "--------- beginning of main",
+    asks("44.486"),
+    android("44.500", otherApp, "ImeTracker", "com.other.app:c2b6a266: onShown"),
     android(
-      "44.486",
-      "ImeTracker",
-      `${testApp}:c2b6a266: onRequestShow at ORIGIN_CLIENT reason SHOW_SOFT_INPUT fromUser false`,
+      "44.665",
+      keyboard,
+      "AndroidIME",
+      "InputBundleManager.startInput():361 startInput() with kzp[]",
     ),
-    android("44.500", "ImeTracker", "com.other.app:c2b6a266: onShown"),
-    android("44.665", "AndroidIME", "InputBundleManager.startInput():361 startInput() with kzp[]"),
-    android("44.700", "AndroidIME", "another line"),
-    android("44.714", "RemoteInputConnectionImpl", refused("requestCursorUpdates$41:1103")),
-    android("45.038", "ImeTracker", `${testApp}:25b9a364: onShown`),
-    android("49.085", "RemoteInputConnectionImpl", refused("commitText$17:639")),
-    android("50.000", "ImeTracker", `${testApp}:25b9a364: onHidden`),
+    android("44.700", keyboard, "AndroidIME", "another line"),
+    android(
+      "44.714",
+      questing,
+      "RemoteInputConnectionImpl",
+      refused("requestCursorUpdates$41:1103"),
+    ),
+    android("45.038", questing, "ImeTracker", `${testApp}:25b9a364: onShown`),
+    android("49.085", questing, "RemoteInputConnectionImpl", refused("commitText$17:639")),
+    android(
+      "49.090",
+      questing,
+      "RemoteInputConnectionImpl",
+      refused("setComposingText$26:851", [1, 2]),
+    ),
+    android("50.000", questing, "ImeTracker", `${testApp}:25b9a364: onHidden`),
   ];
   const story = [
     "23:52:44.486 a box asks for the keyboard",
-    "23:52:44.665 the keyboard starts on a box",
+    "23:52:44.665 the keyboard starts on a box of some app",
     "23:52:45.038 the keyboard is there",
-    "23:52:49.085 Android THREW A LETTER AWAY. The app wrote in the box while the keyboard was starting (issue 715)",
+    "23:52:49.085 OUR APP'S BOX REFUSED TEXT from the keyboard. It came with session 0, and the box was at 1",
+    "23:52:49.090 OUR APP'S BOX REFUSED TEXT from the keyboard. It came with session 1, and the box was at 2",
     "23:52:50.000 the keyboard is gone",
   ];
   assert.deepEqual(keyboardStory(log.join("\n")), story);
   assert.deepEqual(keyboardStory(log.join("\r\n")), story);
 });
 
-await test("every file of taps types a phone number through type-phone-number.yaml", () => {
-  const folder = join(import.meta.dirname, "../../.maestro");
-  // Without this the run would never hear that a box was left.
-  const types = readFileSync(join(folder, "type-phone-number.yaml"), "utf8");
-  assert.match(
-    types,
-    /notVisible: \$\{NUMBER\}\n +commands:\n +- evalScript: \$\{http\.get\(BOX_LEFT\)\}/,
+await test("letters that another app's box refused are never put on ours", () => {
+  const theirs = android(
+    "46.000",
+    otherApp,
+    "RemoteInputConnectionImpl",
+    refused("commitText$17:639"),
   );
-  for (const file of globSync("**/*.yaml", { cwd: folder })) {
-    if (file === "type-phone-number.yaml") continue;
-    const typesOne = /inputText: *["']?\$\{(?:PHONE|NOT_MADE_UP|NUMBER)\}/;
-    assert.doesNotMatch(readFileSync(join(folder, file), "utf8"), typesOne, file);
-  }
+  // The system writes about our keyboard too, and that doesn't make its process ours.
+  const bySystem = [
+    android("44.400", system, "ImeTracker", `${testApp}:c2b6a266: onCancelled at PHASE_CLIENT`),
+    android("44.450", system, "RemoteInputConnectionImpl", refused("commitText$17:639")),
+  ];
+  assert.deepEqual(
+    keyboardStory([asks("44.486"), asks("45.000", otherApp), theirs, ...bySystem].join("\n")),
+    ["23:52:44.486 a box asks for the keyboard"],
+  );
+  // The app was stopped and opened again, so both of its processes are ours.
+  const again = `12-31 23:52:47.000  1733  1733 I ImeTracker: ${testApp}:0: onRequestShow at ORIGIN_CLIENT`;
+  const both = [questing, 1733].map((process) =>
+    android("48.000", process, "RemoteInputConnectionImpl", refused("commitText$17:639")),
+  );
+  const told = keyboardStory([asks("44.486"), again, ...both].join("\n"));
+  assert.equal(told.filter((words) => words.includes("OUR APP'S BOX REFUSED TEXT")).length, 2);
+  // Without our app's own line, nobody can say whose box it was.
+  assert.deepEqual(keyboardStory(theirs), [
+    "23:52:46.000 a box refused text from the keyboard, and this log can't say whose. It came with session 0, and the box was at 1",
+  ]);
+});
+
+await test("what is kept of a phone's log is only our own words, whatever the phone wrote", () => {
+  const typed = ["Marta Quill", "(307) 555-0177", "4 8 2 9 1 3"];
+  const log = [
+    asks("44.486"),
+    ...typed.map((words) =>
+      android("45.000", questing, "ImeTracker", `${testApp}:1: onShown ${words}`),
+    ),
+    ...typed.map((words) =>
+      android(
+        "49.085",
+        questing,
+        "RemoteInputConnectionImpl",
+        `${refused("commitText$17:639")} ${words}`,
+      ),
+    ),
+    ...typed.map((words) => line("10:00:01.0", app, `${client} failedConnection ${words}`)),
+    ...typed.map((words) =>
+      line("10:00:02.0", app, `handleKeyboardChange: resignFirstResponder ${words}`),
+    ),
+    "",
+  ].join("\n");
+  const safe = safePhoneLog(log);
+  assert.match(safe, /^The phone wrote 13 lines\./);
+  assert.match(safe, /OUR APP'S BOX REFUSED TEXT/);
+  assert.match(safe, /iOS TOOK THE KEYBOARD AWAY/);
+  for (const words of typed) assert.ok(!safe.includes(words), words);
+  assert.match(safePhoneLog(""), /wrote 0 lines[^]*\nnothing about the keyboard\n$/);
 });
 
 type Step = string | Readonly<Record<string, unknown>>;
 
-/** Every step that types, with the step after it, also inside steps that hold more steps. */
-function typingIn(steps: readonly Step[]): [typed: string, next: Step | undefined][] {
-  return steps.flatMap((step, at) => {
-    if (typeof step === "string") return [];
-    const inside = Object.values(step).flatMap((value) => {
-      const { commands } = (value ?? {}) as { commands?: Step[] };
-      return commands === undefined ? [] : typingIn(commands);
-    });
-    return "inputText" in step ? [[String(step["inputText"]), steps[at + 1]], ...inside] : inside;
-  });
-}
+const taps = join(import.meta.dirname, "../../.maestro");
+const tapFiles = globSync("**/*.{yaml,yml}", { cwd: taps });
+const wordsIn = (file: string) => readFileSync(join(taps, file), "utf8");
+const stepsIn = (file: string) => parseAllDocuments(wordsIn(file)).at(-1)?.toJS() as Step[] | null;
+const inBox = (text: string) => ({ id: "${BOX}", text });
+const brackets = ".${NUMBER.slice(0, 3)}. ${NUMBER.slice(3, 6)}-${NUMBER.slice(6)}";
 
-await test("every file of taps waits for what it typed, so a lost letter fails right there (issue 715)", () => {
-  const folder = join(import.meta.dirname, "../../.maestro");
-  const wordsIn = (file: string) => readFileSync(join(folder, file), "utf8");
-  const stepsIn = (file: string): Step[] => {
-    const steps: unknown = parseAllDocuments(wordsIn(file)).at(-1)?.toJS();
-    return Array.isArray(steps) ? (steps as Step[]) : [];
-  };
-  let found = 0;
-  for (const file of globSync("**/*.{yaml,yml}", { cwd: folder })) {
-    if (file === "type-name.yaml") continue;
-    const typing = typingIn(stepsIn(file));
-    // Any other way to type, or a place this test can't see into, would go unchecked.
-    const all = wordsIn(file).match(/^(?! *#).*\b(?:inputText|inputRandom\w*|pasteText)\b/gm) ?? [];
-    assert.equal(typing.length, all.length, `${file} types in a way that this test can't check`);
-    for (const [typed, next] of typing) {
-      found += 1;
-      const visible = (next as { extendedWaitUntil?: { visible?: string } } | undefined)
-        ?.extendedWaitUntil?.visible;
-      // The sixth number of a code sends it, and then the box is gone. Words can't wait like this, because
-      // Android's keyboard may offer them above its keys while the box is empty. They go through type-name.yaml.
-      const shows = typed === "${CODE}" ? "${THEN}" : typed;
-      const isNumber = /^\d+$|^\$\{(?:CODE|NUMBER)\}$/.test(typed);
-      assert.ok(isNumber && visible?.startsWith(shows), `${file} types ${typed} without a check`);
-    }
-  }
-  assert.ok(found >= 3, `only ${String(found)} found`);
-  // On Android only the box itself counts. On the iPhone, Maestro can't tell which box has the keyboard.
-  const inBox = { text: "${NAME}", focused: true };
-  const waits = (platform: string, visible: unknown) => ({
-    runFlow: { when: { platform }, commands: [{ extendedWaitUntil: { visible, timeout: 20000 } }] },
-  });
+await test("what is typed is looked for in its own box right away, so a lost letter fails there (issue 715)", () => {
+  // Only these three files type. So every other file has their checks. Any other way to type fails here.
+  const typing = tapFiles.filter((file) =>
+    /^(?! *#).*\b(?:inputText|inputRandom\w*|pasteText)\b/m.test(wordsIn(file)),
+  );
+  assert.deepEqual(typing.sort(), [
+    "accounts/type-code.yaml",
+    "type-name.yaml",
+    "type-phone-number.yaml",
+  ]);
   assert.deepEqual(stepsIn("type-name.yaml"), [
     { inputText: "${NAME}" },
-    waits("Android", inBox),
-    waits("iOS", "${NAME}"),
+    { extendedWaitUntil: { visible: inBox("${NAME}"), timeout: 20000 } },
   ]);
+  assert.deepEqual(stepsIn("type-phone-number.yaml"), [
+    { inputText: "${NUMBER}" },
+    { extendedWaitUntil: { visible: inBox(`\${NUMBER}|${brackets}`), timeout: 20000 } },
+    {
+      runFlow: {
+        when: { notVisible: inBox("${NUMBER}") },
+        // Without the first one, the run would never hear that a box was left.
+        commands: [{ evalScript: "${http.get(BOX_LEFT)}" }, { assertVisible: inBox(brackets) }],
+      },
+    },
+  ]);
+  // The sixth number sends the code and takes its box away. So the next screen's own words are the check.
+  assert.deepEqual(stepsIn("accounts/type-code.yaml")?.slice(-2), [
+    { inputText: "${CODE}" },
+    { extendedWaitUntil: { visible: "${THEN}", timeout: 60000 } },
+  ]);
+});
+
+await test("every box that the taps name is in the app, and typed words never count outside their box", () => {
+  const screens = join(import.meta.dirname, "../../app");
+  const inApp = globSync("{screens,ui}/**/*.tsx", { cwd: screens })
+    .filter((file) => !file.endsWith(".test.tsx"))
+    .flatMap((file) => [
+      ...readFileSync(join(screens, file), "utf8").matchAll(/\btestID="([^"]+)"/g),
+    ])
+    .map(([, id]) => id);
+  const named = new Set<string>();
+  /** Each step, also inside steps that hold more steps. */
+  const visit = (file: string, value: unknown, name = "") => {
+    // Maestro takes a plain text, or a text without an id, from anywhere on the screen.
+    const {
+      id,
+      text = value,
+      env,
+      file: other,
+    } = (typeof value === "object" && value !== null ? value : {}) as {
+      id?: unknown;
+      text?: unknown;
+      env?: { BOX?: unknown };
+      file?: unknown;
+    };
+    const looks = ["visible", "notVisible", "assertVisible", "assertNotVisible"].includes(name);
+    if (looks && typeof text === "string" && /^\$\{\w*(?:NAME|PHONE|NUMBER|CODE)\b/.test(text))
+      assert.ok(id !== undefined, `${file} looks for ${text} on the whole screen`);
+    if (typeof other === "string" && /\btype-(?:name|phone-number)\.yaml$/.test(other))
+      assert.equal(typeof env?.BOX, "string", `${file} doesn't say which box it types in`);
+    for (const box of [id, env?.BOX])
+      if (typeof box === "string" && box !== "${BOX}") {
+        assert.ok(inApp.includes(box), `${file} looks at a box that the app doesn't have: ${box}`);
+        named.add(box);
+      }
+    if (typeof value === "object" && value !== null)
+      for (const [inside, next] of Object.entries(value)) visit(file, next, inside);
+  };
+  for (const file of tapFiles) visit(file, stepsIn(file));
+  const boxes = [
+    "code",
+    "contact-name",
+    "contact-phone",
+    "first-name",
+    "last-name",
+    "mobile-number",
+  ];
+  assert.deepEqual([...named].sort(), boxes);
+  // Two boxes with one name would make the wrong one count. Each is written once in the app.
+  for (const box of boxes) assert.equal(inApp.filter((id) => id === box).length, 1, box);
 });

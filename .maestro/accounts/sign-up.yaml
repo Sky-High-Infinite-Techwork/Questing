@@ -14,20 +14,32 @@ appId: ${APP_ID}
 - runFlow:
     file: ../type-name.yaml
     env:
+      BOX: first-name
       NAME: ${FIRST_NAME}
+# The first name is on the screen now, in another box. That must not count for this one, or the check after
+# typing would pass on an empty box.
+- assertNotVisible:
+    id: last-name
+    text: ${FIRST_NAME}
 - tapOn: "Last name"
 - runFlow:
     file: ../type-name.yaml
     env:
+      BOX: last-name
       NAME: ${LAST_NAME}
 - tapOn: "Mobile number"
 - runFlow:
     file: ../type-phone-number.yaml
     env:
+      BOX: mobile-number
       NUMBER: ${PHONE}
 - tapOn: "Continue"
 - extendedWaitUntil:
     visible: "That didn’t send. Nothing was lost. Try again."
     timeout: 40000
-- assertVisible: ${FIRST_NAME}
-- assertVisible: ${LAST_NAME}
+- assertVisible:
+    id: first-name
+    text: ${FIRST_NAME}
+- assertVisible:
+    id: last-name
+    text: ${LAST_NAME}

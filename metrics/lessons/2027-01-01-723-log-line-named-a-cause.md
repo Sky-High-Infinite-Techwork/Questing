@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the run's words for an Android log line named a cause, and could be about another app's box | why: the line gives two session numbers and a process, and the words said more than that | root cause: a log line was explained by the fault being hunted, not by what it says | role: builder

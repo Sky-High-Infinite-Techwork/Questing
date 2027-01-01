@@ -179,6 +179,7 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
       )}
       <Field
         label="Name"
+        testID="contact-name"
         value={contact.name}
         onChangeText={(name) => {
           change({ name });
@@ -192,6 +193,7 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
       />
       <Field
         label="Phone"
+        testID="contact-phone"
         input={phone}
         value={showPhone(contact.phone)}
         onChangeText={(typed) => {

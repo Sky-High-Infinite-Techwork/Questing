@@ -92,12 +92,6 @@ for (const file of files) {
     );
     await relay.close();
     world.stop();
-    try {
-      writeFileSync(join(folder, "phone.log"), phone.log());
-    } catch {
-      // A phone that stopped has no log to give. The journey has already failed by then.
-      console.error("The phone gave no log.");
-    }
     save(codes);
   }
 }

@@ -11,8 +11,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+/** Also finds a code with spaces in it, as a screen reader or a log can spell it: "4 8 2 9 1 3" or "482 913". */
 export function hideCodes(words: string, codes: readonly string[]): string {
-  return codes.reduce((hidden, code) => hidden.replaceAll(code, "[code]"), words);
+  return codes.reduce(
+    // A code is only letters and numbers, so none of it means anything else to the search.
+    (hidden, code) => hidden.replace(new RegExp(code.replace(/\B/g, " ?"), "g"), "[code]"),
+    words,
+  );
 }
 
 /**
