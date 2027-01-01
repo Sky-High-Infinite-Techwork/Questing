@@ -1,12 +1,14 @@
 // Register these pages in the caller's stack, keyed by page, so Back preserves the previous screen.
 import Constants from "expo-constants";
-import { Pressable, ScrollView, View } from "react-native";
+import type { ReactElement, ReactNode } from "react";
+import { Pressable, type RefreshControlProps, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Text } from "../../theme/text";
 import { useTheme } from "../../theme/theme";
 import { Button } from "../../ui/button";
 import { Empty, LoadProblem } from "../../ui/states";
+import { Email, type EmailFixture } from "./account/email";
 import { Help, SupportLink } from "./help/help";
 import { Permissions } from "./permissions/permissions";
 import { SignedInPhones, type PhoneList } from "./signed-in-phones";
@@ -14,6 +16,7 @@ import { SignedInPhones, type PhoneList } from "./signed-in-phones";
 const legal = ["Terms of Service", "Privacy Policy", "Community guidelines"] as const;
 export type SettingsPage =
   | "Settings"
+  | "Email"
   | "Notifications"
   | "Help and support"
   | "Phone permissions"
@@ -34,6 +37,7 @@ interface Props {
   offline?: boolean;
   account?: string;
   phoneList?: PhoneList;
+  email?: EmailFixture;
 }
 const area = "Lincoln County, Wyoming";
 const version = Constants.expoConfig?.version;
@@ -49,9 +53,9 @@ export function Settings({
   offline,
   account,
   phoneList,
+  email,
 }: Props) {
   const { colors, card } = useTheme();
-  const { top, bottom } = useSafeAreaInsets();
   function links(...names: SettingsPage[]) {
     return (
       <View style={[card, { paddingHorizontal: 16 }]}>
@@ -105,6 +109,7 @@ export function Settings({
       case "Notifications":
         return (
           <>
+            {page === "Settings" && links("Email")}
             {unavailable}
             {page === "Settings" && (
               <Text kind="heading" accessibilityRole="header">
@@ -171,8 +176,33 @@ export function Settings({
         return <Empty title="Waiting for sign-off" />;
     }
   }
+  const frame = (body: ReactNode, refreshControl?: ReactElement<RefreshControlProps>) => (
+    <Page page={page} onBack={onBack} refreshControl={refreshControl}>
+      {body}
+    </Page>
+  );
+  return page === "Email" ? (
+    <Email key={account} account={account} fixture={email} offline={offline} frame={frame} />
+  ) : (
+    frame(content())
+  );
+}
+
+function Page({
+  page,
+  onBack,
+  children,
+  refreshControl,
+}: Pick<Props, "page" | "onBack"> & {
+  children: ReactNode;
+  refreshControl: ReactElement<RefreshControlProps> | undefined;
+}) {
+  const { colors } = useTheme();
+  const { top, bottom } = useSafeAreaInsets();
   return (
     <ScrollView
+      testID={page === "Email" ? page : undefined}
+      refreshControl={refreshControl}
       style={{ backgroundColor: colors.background }}
       keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets
@@ -189,7 +219,7 @@ export function Settings({
       <Text accessibilityRole="header" kind="screenTitle">
         {page}
       </Text>
-      {content()}
+      {children}
     </ScrollView>
   );
 }
