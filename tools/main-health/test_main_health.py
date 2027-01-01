@@ -353,8 +353,23 @@ class AuditTests(unittest.TestCase):
     def test_npm_missing_or_stuck_could_not_run(self):
         for trouble in (FileNotFoundError(), subprocess.TimeoutExpired("npm", 300)):
             for answers in ((trouble,), (control(), trouble)):
-                (state, _), asked = self.ask(*answers)
-                self.assertEqual((state, len(asked)), (mh.NOT_RUN, len(answers)), trouble)
+                result, asked = self.ask(*answers)
+                self.assertEqual(result, (mh.NOT_RUN, "npm audit did not start or finish."), trouble)
+                self.assertEqual(len(asked), len(answers), trouble)
+
+    def test_npm_error_without_code_has_no_placeholder(self):
+        for error in ({}, {"code": None}, {"code": ""}):
+            with self.subTest(error=error):
+                self.assertEqual(read(json.dumps({"error": error})),
+                                 (mh.NOT_RUN, "npm audit answered with an error."))
+        self.assertEqual(read(json.dumps({"error": {"code": "ENETDOWN"}})),
+                         (mh.NOT_RUN, "npm audit answered with an error (ENETDOWN)."))
+
+    def test_npm_has_a_two_minute_timeout(self):
+        with mock.patch.object(mh.subprocess, "run", return_value=mock.Mock(stdout="", returncode=0)) as run:
+            mh.ask_npm("{}", LOCK)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.kwargs["timeout"], 120)
 
     def ask(self, *answers, ours=LOCK, ends=(None, None)):
         """Run the audit with npm printing these texts and ending like this. Gives the result and what it got."""
@@ -459,6 +474,69 @@ class AuditTests(unittest.TestCase):
 
 
 class LicenseTests(unittest.TestCase):
+    def test_a_workspace_can_get_its_name_from_an_exact_folder_and_link(self):
+        for folder in ("app", "lib/app"):
+            packages = json.loads(lock(good="MIT"))["packages"]
+            old_workspace = packages.pop("app")
+            del old_workspace["name"]
+            packages[folder] = old_workspace
+            packages[""]["workspaces"] = [folder]
+            del packages["node_modules/@questing/app"]
+            packages["node_modules/app"] = {"resolved": folder, "link": True}
+            text = json.dumps({"packages": packages})
+            with self.subTest(folder=folder):
+                self.assertEqual(mh.license_result(text)[0], mh.OK)
+                (state, _), asked = AuditTests.ask(self, control(), audit(packages=len(packages) - 1), ours=text)
+                self.assertEqual((state, len(asked)), (mh.OK, 2))
+            for changed_link in ({}, {"resolved": "other", "link": True},
+                                 {"resolved": folder, "link": True, "name": "other"}):
+                with self.subTest(folder=folder, link=changed_link):
+                    packages["node_modules/app"] = changed_link
+                    text = json.dumps({"packages": packages})
+                    self.assertEqual(mh.license_result(text)[0], mh.NOT_RUN)
+                    (state, _), asked = AuditTests.ask(self, ours=text)
+                    self.assertEqual((state, asked), (mh.NOT_RUN, []))
+
+    def test_unsupported_paths_are_reported_before_npm_runs(self):
+        def check(packages, message):
+            text = json.dumps({"packages": packages})
+            expected = (mh.NOT_RUN, message)
+            self.assertEqual(mh.license_result(text), expected)
+            self.assertEqual(AuditTests.ask(self, ours=text), (expected, []))
+
+        packages = json.loads(lock(good="MIT"))["packages"]
+        folder = "lib/node_modules/vendor"
+        packages[""]["workspaces"].append(folder)
+        packages[folder] = {"name": "vendor", "version": "1.0.0", "license": "MIT"}
+        check(packages, "package-lock.json: unsupported workspace path.")
+
+        packages = json.loads(lock(good="MIT"))["packages"]
+        packages["lib/../plain"] = {"version": "1.0.0", "license": "MIT"}
+        check(packages, "package-lock.json: noncanonical package path.")
+
+        packages = json.loads(lock(good="MIT"))["packages"]
+        workspace = packages.pop("app")
+        for paths in (("app", "APP"), ("APP", "app")):
+            with self.subTest(paths=paths):
+                packages_with_aliases = dict(packages)
+                for path in paths:
+                    packages_with_aliases[path] = workspace
+                check(packages_with_aliases, "package-lock.json: ambiguous package path.")
+
+    def test_run_licenses_reports_an_unreadable_file(self):
+        for content in (None, b"\xff"):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "package-lock.json")
+                if content is not None:
+                    with open(path, "wb") as file:
+                        file.write(content)
+                here = os.getcwd()
+                os.chdir(folder)
+                try:
+                    self.assertEqual(mh.run_licenses(), (mh.NOT_RUN, "package-lock.json could not be read."))
+                finally:
+                    os.chdir(here)
+
     def test_allowed_and_dual_licenses(self):
         for text in ("MIT", "MPL-2.0", "(MIT OR GPL-2.0)", "GPL-2.0 OR MIT", "MIT and ISC"):
             self.assertTrue(mh.license_ok(text), text)
@@ -663,6 +741,14 @@ class FinishTests(unittest.TestCase):
                 with open(path, encoding="utf-8") as file:
                     self.assertEqual(file.read(), "state=%s\n" % state)
 
+    def test_unwritable_output_reports_failure_before_any_success(self):
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()) as out:
+            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": folder}):
+                self.assertEqual(mh.finish((mh.OK, "line")), 1)
+        self.assertEqual(out.getvalue(), "could not run: GITHUB_OUTPUT could not be written.\n")
+
+    def test_clean_replaces_hash_and_open_bracket_individually(self):
+        self.assertEqual(mh.clean("a#b[c"), "a?b?c")
 
     def test_text_from_outside_cannot_give_the_job_log_a_command(self):
         bad = "GPL\n::error::x\r\x1b[31m\u2028##[group]%0Ax"
