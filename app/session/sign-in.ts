@@ -9,6 +9,8 @@ export type Place =
   | { at: "stuck"; why: "store shut" | "no signal" | "failed" }
   /** The phone didn't save the new sign-in, or didn't delete the last one. Nobody gets in until it does. */
   | { at: "stuck"; why: "not saved" | "not closed" }
+  /** The server doesn't answer an app this old. Only a newer app gets further. */
+  | { at: "update needed"; isSignedIn: boolean }
   | { at: "welcome"; hasEnded: boolean }
   | { at: "onboarding"; firstName: string }
   /** The account is null until its first load. The session is the same object for as long as this sign-in lasts. */
@@ -123,8 +125,12 @@ export function createSignIn({ serverUrl, onKnown }: SignInSetup): SignIn {
     });
     const answer = await sendNow(name, input, tap);
     // Someone else may be signed in by now, and their sign-in has not ended.
-    if (!answer.ok && answer.code === "not_signed_in" && sender !== null && sender === session) {
-      leave(true);
+    if (!answer.ok && sender === session) {
+      if (answer.code === "not_signed_in" && sender !== null) leave(true);
+      if (answer.code === "update_needed") {
+        again = null;
+        show({ at: "update needed", isSignedIn: sender !== null });
+      }
     }
     return answer;
   };
@@ -142,6 +148,7 @@ export function createSignIn({ serverUrl, onKnown }: SignInSetup): SignIn {
     const answer = await send("loadMyAccount", {});
     if (sender === null || sender !== session) return;
     if (!answer.ok) {
+      if (answer.code === "update_needed") return; // Its own screen shows already.
       stick(answer.code === "no_signal" ? "no signal" : "failed", open);
     } else if (answer.data.town === null) {
       show({ at: "onboarding", firstName: answer.data.firstName });

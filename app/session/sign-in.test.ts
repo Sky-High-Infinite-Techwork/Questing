@@ -24,6 +24,8 @@ const accountOf = ({ accountId }: { accountId: string }, firstName: string): Acc
 });
 const ended = { ok: false, code: "not_signed_in", message: "Please sign in and try again." };
 
+const tooOld = { ok: false, code: "update_needed", message: "Update the app." };
+
 const known = jest.fn();
 /** Like the app starting again: only what the phone kept is still there. */
 const newSignIn = () => createSignIn({ serverUrl: "https://questing.test", onKnown: known });
@@ -218,4 +220,36 @@ test("nothing late brings back someone who was forgotten", async () => {
   await settle();
   expect(mockPhone.saved).toBeNull();
   expect(signIn.getPlace()).toEqual({ at: "welcome", hasEnded: false });
+});
+
+test("only the sign-in in use can say that the app is too old", async () => {
+  const waiting = holdServer();
+  mockPhone.saved = { session: rowan, account: accountOf(rowan, "Rowan") };
+  const signIn = newSignIn();
+  await signIn.open();
+  const late = signIn.send("loadMyAccount", {});
+  await settle();
+  signIn.forget();
+  await settle();
+  waiting[0]?.reply(tooOld);
+  await late;
+  expect(signIn.getPlace()).toEqual({ at: "welcome", hasEnded: false });
+
+  const asked = signIn.send("requestLogInCode", { phone: "+13075550148" });
+  await settle();
+  waiting[1]?.reply(tooOld);
+  await asked;
+  expect(signIn.getPlace()).toEqual({ at: "update needed", isSignedIn: false });
+});
+
+test("a load the app is too old for never looks like one that failed", async () => {
+  const waiting = holdServer();
+  mockPhone.saved = { session: rowan, account: null };
+  const signIn = newSignIn();
+  const opened = signIn.open();
+  await settle();
+  waiting[0]?.reply(tooOld);
+  await opened;
+  expect(signIn.getPlace()).toEqual({ at: "update needed", isSignedIn: true });
+  expect(mockPhone.saved).toEqual({ session: rowan, account: null });
 });
