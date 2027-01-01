@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AccessibilityInfo, StyleSheet } from "react-native";
 
 import { ThemeProvider } from "../../../theme/theme";
+import { CHECK, outlines } from "../../../ui/testing";
 import { type Goals, WorkStep } from "./work-step";
 
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
@@ -111,36 +112,17 @@ test("the count moves under the question when larger text fills the line", async
   expect(StyleSheet.flatten(question.props.style)).toMatchObject({ flexShrink: 1 });
 });
 
-/** The outline of every shape drawn in a control, without its colors. */
-function outlines(name: string): string[] {
-  const drawn: string[] = [];
-  const look = (node: ReturnType<typeof screen.toJSON>) => {
-    if (node === null || typeof node === "string") return;
-    if (Array.isArray(node)) {
-      node.forEach(look);
-      return;
-    }
-    if (typeof node.props.d === "string") drawn.push(node.props.d);
-    node.children.forEach((child) => {
-      look(typeof child === "string" ? null : child);
-    });
-  };
-  look(screen.getByRole("checkbox", { name }).toJSON());
-  return drawn;
-}
-
 test("every choice shows it is picked by a check, not only by color", async () => {
   await open();
-  const check = "M19.5 6.8 9.8 16.8 4.8 11.9";
   await toggle("Find work");
   for (const name of ["Post quests", ...jobTypes]) {
-    const before = outlines(name);
+    const before = outlines("checkbox", name);
     expect(before.length).toBeGreaterThan(0);
-    expect(before).not.toContain(check);
+    expect(before).not.toContain(CHECK);
     await toggle(name);
-    expect(outlines(name)).toContain(check);
+    expect(outlines("checkbox", name)).toContain(CHECK);
     await toggle(name);
-    expect(outlines(name)).toEqual(before);
+    expect(outlines("checkbox", name)).toEqual(before);
   }
-  expect(outlines("Find work")).toContain(check);
+  expect(outlines("checkbox", "Find work")).toContain(CHECK);
 });

@@ -8,6 +8,7 @@ For every screen in the app. The parts are in this folder. Use them before you m
 | --- | --- |
 | `Button` | Every button with words. `main` is the one thing to do here, one per screen. `second` is the other choice. `danger` can't be undone. `plain` is a quiet way out. `small` sits beside or under words. `hasTap` gives a light tap in the hand, only for I'm in, Pass, and Confirm and pay |
 | `Field` | Every box a person types in. `problem` says what is wrong and what to do |
+| `PickedMark` | A choice that is picked, when only its color would change. It sits over the corner, so nothing moves |
 | `Sheet` | A question or a short job over the screen. Keep it on the screen and change `isOpen`, so it can slide away |
 | `Skeleton`, `Bone`, `SkeletonRows` | A first load. Copy the shape of what is coming |
 | `Empty` | A list with nothing in it. Say what will show up, or what to do next |

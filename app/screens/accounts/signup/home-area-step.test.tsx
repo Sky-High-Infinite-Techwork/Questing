@@ -1,7 +1,9 @@
+import { serviceTowns } from "@questing/shared/service-area";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { AccessibilityInfo, BackHandler } from "react-native";
 
 import { ThemeProvider } from "../../../theme/theme";
+import { CHECK, outlines } from "../../../ui/testing";
 import type { JoinWaitlist } from "./account-actions";
 import { HomeAreaStep } from "./home-area-step";
 
@@ -133,4 +135,14 @@ test("Android's back button leaves the waitlist for the towns, and the app from 
     expect(listen.mock.lastCall?.[1]({ timeStamp: 0 } as never)).toBe(true);
   });
   expect(screen.getByRole("header", { name: "Where do you live?" })).toBeVisible();
+});
+
+test("only the picked town has a check, so it shows without color", async () => {
+  await open();
+  for (const picked of serviceTowns) {
+    await pick(picked);
+    for (const town of serviceTowns) {
+      expect(outlines("radio", town)).toEqual(town === picked ? [CHECK] : []);
+    }
+  }
 });

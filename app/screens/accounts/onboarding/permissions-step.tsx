@@ -5,6 +5,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { TabIcon } from "../../../shell/tab-icons";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
+import { PickedMark } from "../../../ui/picked-mark";
 import { NEW_STEPS, type Notice, StepFrame } from "../signup/step-frame";
 import { Picture } from "./pictures";
 
@@ -136,6 +137,7 @@ function Permission({ name, about, picture, answer, onAnswer }: PermissionProps)
         <Text weight={isAllowed ? "heavy" : "bold"} color={look.words}>
           {label}
         </Text>
+        {isPicked && <PickedMark />}
       </Pressable>
     );
   }
