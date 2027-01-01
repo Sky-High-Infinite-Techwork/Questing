@@ -3,6 +3,7 @@ import contextlib
 import copy
 import http.client
 import io
+import json
 import os
 import sys
 import tempfile
@@ -259,6 +260,8 @@ class FakeGitHub:
         self.issues = []
         self.comments = {}
         self.events = {}
+        self.files = []  # what every pull request here changes. None is a list that can't be read
+        self.job_labels = ["claimed", "orch:grok"]
         self.checks = {"total_count": 2, "check_runs": [
             {"name": "soft-checks", "status": "completed", "conclusion": "success"},
             {"name": "full-checks", "status": "completed", "conclusion": "success"}]}
@@ -319,17 +322,19 @@ class FakeGitHub:
             return self.history.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if "/events?" in path:
             return self.events.get(int(path.split("/issues/")[1].split("/")[0]), [])
-        if path.endswith("/pulls/28"):
-            pull = self.pulls[0] if self.pulls else {}
+        if "/files?" in path:
+            return [{"filename": name} for name in self.files] if self.files is not None else {}
+        if "/pulls/" in path and path.rsplit("/", 1)[-1].isdigit():
+            pull = next((p for p in self.pulls if p["number"] == int(path.rsplit("/", 1)[-1])), {})
             head = dict(pull.get("head") or {"sha": HEAD})
             head.setdefault("ref", "work")
             head.setdefault("repo", {"full_name": dispatch.pr.DEFAULT_REPO, "id": 1})
-            return dict(pull, labels=pull.get("labels") or [], changed_files=0, head=head,
-                        base=pull.get("base") or {"ref": "main"}, merged_at=None)
-        if "/issues/389/comments" in path:
-            return self.comments.get(389, [])
+            return dict(pull, labels=pull.get("labels") or [], changed_files=len(self.files or []), head=head,
+                        base=pull.get("base") or {"ref": "main"}, merged_at=None, merged=False)
+        if path.split("?")[0].endswith("/comments") and "/issues/" in path:
+            return self.comments.get(int(path.split("/issues/")[1].split("/")[0]), [])
         if path.endswith("/issues/389"):
-            return {"number": 389, "body": "", "labels": [{"name": "claimed"}, {"name": "orch:grok"}],
+            return {"number": 389, "body": "", "labels": [{"name": n} for n in self.job_labels],
                     "state": "open"}
         if "/issues/" in path and path.rsplit("/", 1)[-1].isdigit():
             number = int(path.rsplit("/", 1)[-1])
@@ -455,14 +460,14 @@ class MainTests(unittest.TestCase):
         judge = self.reviewed_before_main_came_in(("all", ""))
         self.fake.pulls = [self.pull(draft=True)]
         self.assertEqual(dispatch.main([]), 0)
-        self.fake.pulls, self.fake.checks = [self.pull()], {"check_runs": []}
+        self.fake.pulls, self.fake.checks = [self.pull()], {"total_count": 0, "check_runs": []}
         self.assertEqual(dispatch.main([]), 0)
         judge.assert_not_called()
         self.assertEqual(self.sent, [])
 
     def test_the_history_is_not_read_when_no_ask_could_go_out(self):
         judge = self.reviewed_before_main_came_in(("none", "it is a new commit"))
-        self.fake.comments[28].append(ask("duet", 1))
+        self.fake.comments[28].append(dict(ask("duet", 1), created_at=ago(1)))
         self.assertEqual(dispatch.main([]), 0)
         judge.assert_not_called()
         self.assertEqual(self.sent, [])
@@ -915,6 +920,273 @@ class MainTests(unittest.TestCase):
             finally:
                 dispatch.Waits = start
 
+    def built_by_claude(self, line="Risky: no", files=("web/app.css",), labels=("claimed", "orch:duet"), named=True):
+        """Claude's pull request for job 389. GPT was asked and didn't start, and another Claude session took each role.
+
+        named=False: only the claim on the job says who built it.
+        """
+        who = "Builder seat: duet\nBuilder provider: claude\nBuilder model: %s" % dispatch.pr.FINAL_MODELS["claude"][0]
+        body = "%s\n%s\nFixes #389" % (who if named else "", line)
+        self.fake.pulls = [self.pull(body=body)]
+        self.fake.files, self.fake.job_labels = files, list(labels)
+        self.fake.comments[28] = [ask("dot", 20, "critic, shield and probe")] + [
+            dict(lease("duet", role), body=lease("duet", role)["body"].replace("Seat: duet", "Seat: duet-9"))
+            for role in dispatch.FULL_ROLES]
+        self.fake.comments[389] = [{"id": 9, "author_association": "MEMBER", "created_at": ago(600),
+                                    "body": "[duet] Claimed\n" + who}]
+        old = dispatch.read_status
+        self.addCleanup(setattr, dispatch, "read_status", old)
+        dispatch.read_status = lambda token: UNDER
+
+    def gate_reads(self):
+        return len([r for r in self.fake.reads if "/files?" in r])
+
+    def test_a_pull_request_the_gate_calls_risky_gets_the_risky_rules(self):
+        """The builder's own company can't fill the place, whatever the text says or leaves out. Issue 600."""
+        safe, risky = ("web/app.css",), ("web/app.css", "server/src/accounts/session.ts")
+        for line in ("Risky: no", ""):
+            for files, extra in ((risky, ()), (safe, ("risky",)), (None, ())):
+                self.sent.clear()
+                self.built_by_claude(line, files, ("claimed", "orch:duet") + extra)
+                self.assertEqual(dispatch.main([]), 0)
+                self.assertEqual([a.to for a in self.sent], ["grok"], (line, files, extra))
+                self.assertIn("This PR is risky", self.sent[0].details)
+
+        # The gate can't say who built it, so it can't answer. That counts as risky too.
+        self.sent.clear()
+        self.built_by_claude()
+        self.fake.comments[389] = []
+        dispatch.main([])
+        self.assertEqual([a.to for a in self.sent], ["grok"])
+
+    def test_an_ordinary_pull_request_does_not_get_the_risky_rules(self):
+        for line in ("Risky: no", ""):
+            self.built_by_claude(line)
+            dispatch.main([])
+            self.assertEqual(self.sent, [])
+        self.fake.comments[28] = []
+        dispatch.main([])
+        self.assertEqual([a.to for a in self.sent], ["dot"])
+        self.assertNotIn("This PR is risky", self.sent[0].details)
+
+    def info_reads(self):
+        """How often the gate's answer was read. Each time starts with the claims on the job."""
+        return len([r for r in self.fake.reads if "/issues/389/comments" in r or r == "comments 389"])
+
+    def test_the_claim_says_who_built_it_when_the_text_does_not(self):
+        """The builder's own company can't fill the place, though the pull request never names it. Issue 600."""
+        for line, files in (("", ("tools/dispatcher/dispatch.py",)), ("Risky: no", ("server/src/accounts/session.ts",)),
+                            ("Risky: yes", ("web/app.css",))):
+            with self.subTest(line=line):
+                self.sent.clear()
+                self.built_by_claude(line, files, named=False)
+                dispatch.main([])
+                self.assertEqual([(a.to, a.roles) for a in self.sent], [("grok", dispatch.FULL_ROLES)])
+        # With nobody asked yet, the builder is never the one to ask, and its own pass never counts.
+        for line in ("Risky: no", "Risky: yes"):
+            self.sent.clear()
+            self.built_by_claude(line, named=False)
+            self.fake.comments[28] = [result("duet", role) for role in dispatch.FULL_ROLES]
+            dispatch.main([])
+            self.assertEqual([(a.to, a.roles) for a in self.sent], [("dot", dispatch.FULL_ROLES)])
+
+    def test_a_second_builder_that_only_the_claim_names_counts_too(self):
+        """Claude and GPT each built a part. Each may check the other's part, and Grok comes first."""
+        self.built_by_claude("Risky: yes")
+        self.fake.comments[28] = []
+        self.fake.comments[389][0]["body"] += "\n\nBuilder seat: dot\nBuilder provider: gpt\nBuilder model: %s" % (
+            dispatch.pr.FINAL_MODELS["gpt"][0])
+        dispatch.main([])
+        self.assertEqual([a.to for a in self.sent], ["grok"])
+        self.sent.clear()
+        dispatch.read_status = lambda token: OVER
+        dispatch.main([])
+        self.assertEqual([a.to for a in self.sent], ["duet"])
+        self.assertNotIn("did not build", self.sent[0].details)
+        self.sent.clear()
+        self.fake.comments[28] = [lease("dot", role) for role in dispatch.FULL_ROLES]
+        dispatch.main([])
+        self.assertEqual(self.sent, [])
+
+    def really_ask(self, args, token):
+        """Post the ask the way the wake tool writes it, so the next run can read it."""
+        self.sent.append(args)
+        self.fake.post(None, 28, token, wake.build_ask(args))
+        return 0
+
+    def run_again(self, minutes=0):
+        self.sent.clear()
+        self.fake.age(minutes)
+        dispatch.main([])
+        return [(a.to, a.roles) for a in self.sent]
+
+    def test_a_place_that_opens_after_the_first_ask_is_asked_for_once(self):
+        """Critic was asked alone, because the builder's company had the others. Then the job turned out to be risky."""
+        for minutes in (6, 40):  # those two leases still run, or they ran out
+            with self.subTest(minutes=minutes):
+                self.built_by_claude()
+                dispatch.wake.do_send = self.really_ask
+                self.fake.comments[28] = self.fake.comments[28][2:]
+                self.assertEqual(self.run_again(), [("dot", ["critic"])])
+                self.fake.comments[28].append(result("dot", "critic"))
+                self.assertEqual(self.run_again(), [])
+                self.fake.job_labels.append("risky")
+                self.assertEqual(self.run_again(minutes), [("dot", ["shield", "probe"])])
+                self.assertEqual(self.run_again(), [])
+                # Nobody starts, so the two move on once. Critic's second place is never asked for.
+                self.assertEqual(self.run_again(6), [("grok", ["shield", "probe"])])
+                self.assertEqual(self.run_again(1), [])
+                self.fake.comments[28] += [lease("grok", "shield"), lease("grok", "probe")]
+                self.assertEqual(self.run_again(6), [])
+
+    def turns_risky(self, first):
+        """A Claude seat built an ordinary pull request. Another one passed the critic. first holds the asks.
+
+        GPT and Grok were out of usage then. Now they are back, and the job turned out to be risky.
+        """
+        self.built_by_claude(labels=("claimed", "orch:claude"))
+        dispatch.wake.do_send = self.really_ask
+        for place in (self.fake.pulls[0], self.fake.comments[389][0]):
+            place["body"] = place["body"].replace("Builder seat: duet", "Builder seat: claude").replace(
+                "[duet]", "[claude]").replace(dispatch.pr.FINAL_MODELS["claude"][0], "claude-opus-5-6")
+        self.fake.comments[28] = first + [result("duet", "critic", model="claude-fable-5-2")] + [
+            result("dot", role) for role in ("shield", "probe")]
+        self.assertEqual(dispatch.pr.why_not_counted("critic", dispatch.pr.results_for(
+            self.fake.comments[28], "critic", HEAD)[0], dispatch.pr.builder_info(dispatch.pr.DEFAULT_REPO, 28, None), False), "")
+
+    def test_an_asked_seat_from_the_builders_company_stops_filling_the_place_once_it_is_risky(self):
+        """The first place needs another company. One is asked for it, and the second place stays by hand."""
+        for asked_first in (dict(ask("duet", 6), created_at=ago(6)), dict(stand_in("duet", 6, "critic"), created_at=ago(6))):
+            with self.subTest(stand_in=dispatch.stands_in(asked_first["body"])):
+                self.turns_risky([asked_first])
+                self.assertEqual(self.run_again(), [])  # an ordinary one needs one check
+                self.fake.job_labels.append("risky")
+                self.assertEqual(self.run_again(), [("dot", ["critic"])])
+                self.assertNotIn(dispatch.CLAIM_WHY, self.sent[0].details)  # nobody was late
+                self.assertEqual(self.run_again(1), [])
+                self.assertEqual(self.run_again(6), [("grok", ["critic"])])
+                self.assertEqual(self.run_again(1), [])
+                self.fake.comments[28].append(lease("grok", "critic"))
+                self.assertEqual(self.run_again(6), [])
+
+    def test_the_second_place_may_be_the_builders_company(self):
+        """GPT has the first place. A person asked Claude for the second one, and Claude took it. Nobody else is asked."""
+        self.turns_risky([dict(ask("dot", 9), created_at=ago(9)), dict(ask("duet", 6), created_at=ago(6))])
+        self.fake.job_labels.append("risky")
+        self.fake.comments[28].append(lease("dot", "critic"))
+        self.assertEqual(self.run_again(), [])
+
+    def test_an_answer_with_no_risk_in_it_never_holds_an_ask_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["DISPATCHER_STATE"] = path = os.path.join(folder, "state.json")
+            self.built_by_claude()
+            dispatch.main([])
+            with open(path, encoding="utf-8") as source:
+                stored = json.load(source)
+            self.assertIs(stored["28 gate"]["who"][3], False)
+            stored["28 gate"]["who"][3] = None
+            with open(path, "w", encoding="utf-8") as target:
+                json.dump(stored, target)
+            self.fake.files = ("tools/dispatcher/dispatch.py",)
+            dispatch.main([])
+            self.assertEqual([a.to for a in self.sent], ["grok"])
+
+    def test_a_refusal_never_repeats_public_text_in_the_log(self):
+        """A claim can hold any text, and an error can quote it."""
+        def refuse(*args, **kwargs):
+            raise dispatch.pr.Refused("bad model: SECRET-WORDS")
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.built_by_claude()
+            self.fake.comments[28] = []
+            dispatch.wake.do_send = refuse
+            with mock.patch.object(dispatch.pr, "builder_info", refuse):
+                dispatch.main([])
+            with mock.patch.object(dispatch.pr, "read_comments", refuse):
+                dispatch.main([])
+            with mock.patch.object(dispatch, "pages", refuse):
+                dispatch.main([])
+                dispatch.report_stuck(dispatch.pr.DEFAULT_REPO, "t")
+        self.assertIn("counts as risky for now", out.getvalue())
+        self.assertIn("was not asked", out.getvalue())
+        self.assertIn("left out of this run", out.getvalue())
+        self.assertNotIn("SECRET-WORDS", out.getvalue())
+        self.assertIn("403", dispatch.why_refused(dispatch.pr.Refused("SECRET-WORDS", status=403)))
+
+    def test_a_lease_that_ran_out_opens_the_place_on_an_ordinary_pull_request_too(self):
+        self.built_by_claude()
+        dispatch.wake.do_send = self.really_ask
+        self.fake.comments[28] = self.fake.comments[28][2:]
+        self.assertEqual(self.run_again(), [("dot", ["critic"])])
+        self.fake.comments[28].append(result("dot", "critic"))
+        self.assertEqual(self.run_again(20), [])
+        self.assertEqual(self.run_again(20), [("dot", ["shield", "probe"])])
+
+    def test_a_newly_open_place_and_a_late_one_go_out_as_two_asks(self):
+        """One ask for both would make the new place look like a stand-in's, and nobody would be asked after it."""
+        late = dict(ask("dot", 6, "critic"), created_at=ago(6))
+        gone = dict(lease("dot", "shield"), created_at=ago(60))
+        now = datetime.now(timezone.utc)
+        actions = dispatch.decide(state([late, gone]), now, UNDER)
+        self.assertEqual([(a["roles"], a["why"]) for a in actions],
+                         [(["critic"], dispatch.CLAIM_WHY), (["shield"], "final test")])
+
+    def test_covered_roles_cost_one_look_at_the_gate_and_a_fresh_ask_costs_none(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["DISPATCHER_STATE"] = os.path.join(folder, "state.json")
+            for line in ("Risky: yes", "Risky: no"):
+                self.fake.reads.clear()
+                self.built_by_claude(line)
+                self.fake.comments[28] = [dict(ask("dot", 1, "critic, shield and probe"), created_at=ago(1))]
+                dispatch.main([])
+                self.assertEqual((self.sent, self.info_reads()), ([], 0))
+                self.fake.comments[28] = [ask("dot", 20, "critic, shield and probe")] + [
+                    lease("grok", role) for role in dispatch.FULL_ROLES]
+                for _ in range(3):
+                    dispatch.main([])
+                self.assertEqual((self.sent, self.info_reads()), ([], 1))
+                self.assertEqual(len([r for r in self.fake.reads if "/check-runs" in r]), 1)
+
+    def test_a_kept_answer_comes_back_whole_and_a_broken_one_is_left_out(self):
+        who = dispatch.pr.Builders(({"duet"}, {"claude"}, "linked issue claim", None, {"m"}))
+        who.proven = frozenset({"claude"})
+        back = dispatch.unpacked(dispatch.packed(who))
+        self.assertEqual((tuple(back), back.proven), (({"duet"}, {"claude"}, "linked issue claim", False, {"m"}), who.proven))
+        plain = ({"duet"}, set(), "", True, set())
+        self.assertEqual(dispatch.unpacked(dispatch.packed(plain)), plain)
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["DISPATCHER_STATE"] = path = os.path.join(folder, "state.json")
+            good = [["duet"], ["claude"], "PR body", True, ["m"], ["claude"]]
+            wrong = [(place, value) for place in range(6) for value in (0, 1, "a", {}, {"a": 1}, [1], [None], [["a"]])
+                     if (place, value) not in ((2, "a"),)] + [(place, None) for place in range(5)] + [
+                         (2, []), (3, []), (3, "false")] + [(place, True) for place in (0, 1, 2, 4, 5)]
+            for broken in [3, None, "abcdef", [], good[:5], good + [1]] + [
+                    good[:place] + [value] + good[place + 1:] for place, value in wrong]:
+                with open(path, "w", encoding="utf-8") as target:
+                    json.dump({"28 gate": {"at": ago(1), "tries": 1, "mark": "x", "who": broken}}, target)
+                self.assertEqual(dispatch.Waits(datetime.now(timezone.utc)).items, {}, broken)
+
+    def test_the_gates_answer_is_kept_for_a_while_and_never_holds_an_ask_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["DISPATCHER_STATE"] = os.path.join(folder, "state.json")
+            self.built_by_claude()
+            for _ in range(3):
+                dispatch.main([])
+            self.assertEqual((self.sent, self.gate_reads()), ([], 1))
+            # A change to the pull request gets a new look.
+            self.fake.files = ("server/src/accounts/session.ts",)
+            self.fake.pulls[0]["body"] += "\nMore words"
+            dispatch.main([])
+            self.assertEqual([a.to for a in self.sent], ["grok"])
+            # With an ordinary answer kept, a place that is really open is still asked for.
+            self.sent.clear()
+            self.built_by_claude()
+            dispatch.main([])
+            self.fake.comments[28] = self.fake.comments[28][:1]
+            dispatch.main([])
+            self.assertEqual([a.to for a in self.sent], ["grok"])
+
     def test_a_broken_or_missing_wait_file_never_stops_an_ask(self):
         with tempfile.TemporaryDirectory() as folder:
             os.environ["DISPATCHER_STATE"] = path = os.path.join(folder, "state.json")
@@ -980,7 +1252,7 @@ class MainTests(unittest.TestCase):
 
     def test_check_results_are_read_only_when_an_ask_could_go_out(self):
         self.fake.pulls = [self.pull()]
-        self.fake.comments[28] = [ask("duet", 1)]
+        self.fake.comments[28] = [dict(ask("duet", 1), created_at=ago(1))]
         dispatch.main([])
         self.assertEqual([r for r in self.fake.reads if "/check-runs" in r], [])
         self.fake.comments[28] = []

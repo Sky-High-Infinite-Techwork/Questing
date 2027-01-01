@@ -7,8 +7,8 @@ import { createServer, request, type RequestListener, type Server } from "node:h
 export const relayPort = 4310;
 
 /**
- * Ask this of the relay to turn off `loseReplies` from inside a file of taps. Starting another file takes
- * about a minute on the iPhone, and a sign-in code can be sent again for only two.
+ * Ask this of the relay to turn off `loseReplies` from inside a file of taps. A new Maestro can take
+ * minutes to start on the iPhone, and a sign-in code can be sent again for only two.
  */
 export const stopLosingPath = "/relay/stop-losing-replies";
 
@@ -17,6 +17,9 @@ interface Seen {
   readonly method: string;
   readonly path: string;
   readonly appCommit: string | undefined;
+  readonly cameAt: string;
+  /** How it ended. A slow server and an app that stopped waiting look the same on the screen. */
+  ended: string;
 }
 
 /** A whole, good answer to the app's question about which commit the server is. */
@@ -38,6 +41,8 @@ export interface Relay {
   readonly loseNextReply: () => void;
   /** Puts another server behind it, for a journey whose actions ours doesn't have yet. */
   readonly passTo: (serverUrl: string) => void;
+  /** Has the app show the test screen where Home would be, from now on. See app/journey/outbox-check.ts. */
+  readonly askForStandIn: () => void;
   /**
    * Loses every reply until it is turned off. On a phone this is the sure one, because the phone may
    * ask again by itself, and the app asks for the server's commit at any time.
@@ -60,6 +65,7 @@ export function createRelay(firstServer: string, port = relayPort): Relay {
   const buildAnswers: BuildAnswer[] = [];
   let losesNextReply = false;
   let losesReplies = false;
+  let asksForStandIn = false;
   let servers: Server[] = [];
 
   const pass: RequestListener = (incoming, reply) => {
@@ -72,9 +78,25 @@ export function createRelay(firstServer: string, port = relayPort): Relay {
       reply.writeHead(204).end();
       return;
     }
+    // Not one of the app's own questions, and it comes twice a second.
+    if (asksForStandIn && path.startsWith("/journey/outbox/")) {
+      reply.setHeader("content-type", "application/json").end('{"standIn":true}');
+      return;
+    }
     const header = incoming.headers["x-questing-app-commit"];
     const appCommit = typeof header === "string" ? header : undefined;
-    seen.push({ method, path, appCommit });
+    const came = Date.now();
+    const asked: Seen = {
+      ...{ method, path, appCommit },
+      ...{ cameAt: new Date(came).toISOString(), ended: "no answer yet" },
+    };
+    seen.push(asked);
+    reply.on("close", () => {
+      const how = reply.writableFinished
+        ? `answered ${String(reply.statusCode)}`
+        : "cut off with no whole answer";
+      asked.ended = `${how} after ${String(Date.now() - came)} ms`;
+    });
     const losesReply = losesNextReply || losesReplies;
     losesNextReply = false;
 
@@ -115,6 +137,7 @@ export function createRelay(firstServer: string, port = relayPort): Relay {
     close,
     loseNextReply: () => (losesNextReply = true),
     passTo: (url) => (serverUrl = url),
+    askForStandIn: () => (asksForStandIn = true),
     loseReplies: (isOn) => (losesReplies = isOn),
     open: async () => {
       if (servers.length > 0) return;

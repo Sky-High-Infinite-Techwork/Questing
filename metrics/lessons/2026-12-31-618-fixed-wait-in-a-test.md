@@ -1,0 +1,1 @@
+- 2026-12-31 | what: four places in the new tests could fail on a busy machine | why: they waited 50 or 100 ms, or gave a program 1.5 seconds to start, and hoped that was enough | root cause: the tests waited for an amount of time instead of for the thing itself | role: builder

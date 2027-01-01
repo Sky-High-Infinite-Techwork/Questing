@@ -7,7 +7,7 @@ import { inboxPassword } from "../../deploy/test/check-site.ts";
 import { db } from "./database.ts";
 import { isGoodPass, passCookie } from "./door.ts";
 import { readInbox } from "./inbox.ts";
-import styles from "./page.module.css";
+import styles from "../page.module.css";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {

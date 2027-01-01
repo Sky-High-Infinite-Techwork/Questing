@@ -1,0 +1,13 @@
+# The app comes back and hears that this sign-in is over. Nothing of the last person is left on the
+# welcome, and someone else starts to log in.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/welcome.yaml
+- assertNotVisible: ".*Sam in .*"
+- tapOn: "Find paid jobs and help requests near you.*"
+- scrollUntilVisible:
+    element: "Your sign-in ended.*"
+- scrollUntilVisible:
+    element: "Find paid jobs and help requests near you.*"
+    direction: UP
+- runFlow: log-in.yaml

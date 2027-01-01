@@ -334,7 +334,7 @@ class PullRequest(github.FakeGitHub):
         seat = tool.board.AI_SEATS[provider][0]
         body = "Fixes #12\nBuilder seat: %s\nBuilder provider: %s\nBuilder model: %s\nRisky: yes" % (
             seat, provider, github.BUILT_ON[provider])
-        passes = [github.result_comment(i, role, HEAD, seat + "-2", provider, "pass") for i, role in enumerate(ROLES)]
+        passes = [github.result_comment(i, role, HEAD, seat + "-2", provider, "pass") for i, role in enumerate(ROLES, 1)]
         # What the gate also wants on a section PR. It is always here, so these tests turn on the reviews alone.
         plan = github.result_comment(20, "plan-check", HEAD, seat + "-2", provider, "pass", final=False, notes=github.PLAN)
         super().__init__(body=body, comments=[plan] + (passes if native_pass else []), checks=github.PHONES, issues={12: {"title": "Job", "labels": []}},
@@ -378,6 +378,7 @@ class WholeRunTests(unittest.TestCase):
         out = io.StringIO()
         ordinary = re.compile(limits.ORDINARY.pattern + r"|app\.py")  # the stand-in box's one ordinary file
         with mock.patch.object(tool.board, "api", fake), mock.patch.object(tool.board, "get_token", lambda: "t"), \
+                mock.patch.object(tool.board, "check_git_trust", lambda repo: None), \
                 mock.patch.object(tool.openrouter, "zdr_list", lambda: self.asked.append("models") or [endpoint(KIMI)]), \
                 mock.patch.object(tool.openrouter, "http_json", model), \
                 mock.patch.object(limits, "ORDINARY", ordinary), \
@@ -615,7 +616,8 @@ class WholeRunTests(unittest.TestCase):
                     fake = PullRequest("claude")
                     fake.issues[13] = {"title": "Another job", "labels": []}
                     vars(fake).update(change, left_out={end: key})
-                    self.assert_refused(fake)
+                    self.assert_refused(fake, "GitHub's answer for PR #24 could not be read"
+                                        if (name, key) == ("the pull request", "body") else self.NEVER_SENT)
         for key in ("title", "body"):
             with self.subTest("a whole section", missing=key):
                 self.assert_refused(self.whole_section(**self.ALONE, left_out={"/issues/%d" % SECTION: key}))
@@ -632,13 +634,15 @@ class WholeRunTests(unittest.TestCase):
         fake.subs = {12: [part(13, title="Tipping")]}
         self.assert_refused(fake)
 
-    def assert_refused(self, fake):
+    NEVER_SENT = "never go to OpenRouter. GPT, Grok or Claude can check it"
+
+    def assert_refused(self, fake, says=NEVER_SENT):
         """Refused by the rule, before OpenRouter is asked anything."""
         model = Model(*full_review())
         code, _, out = self.run_tool(fake, model)
         self.assertEqual((code, self.asked, model.sent, fake.posted), (1, [], [], []), out)
-        self.assertIn("never go to OpenRouter. GPT, Grok or Claude can check it", out)
-        self.assertIn("Nothing was sent", out)
+        self.assertIn(says, out)
+        self.assertIn("Nothing was sent" if says == self.NEVER_SENT else "Nothing was posted", out)
 
     def test_a_whole_section_with_anything_else_is_refused_before_anything_is_sent(self):
         files = self.whole_section().files
@@ -829,15 +833,25 @@ class LimitTests(unittest.TestCase):
                             self.assertIn("touches %s (a line in the change to %s)" % (area, where),
                                           limits.lesson_refusal(dict(good, **{where: self.lesson(sign + "- | what: " + text)})))
         for text in ("API_KEY=abc", "the key: abc", "a.person@example.com", "call (307) 555-0120", "call 307 555 0120", "at 12 Main Street",
-                     "see https://example.com", "[more](//example.invalid)", "[more](/a)", "[more][a]", "[a]: b", "//example.invalid/a", "/\\example.invalid",
+                     "see https://example.com", "//intranet/x", "[more](//example.invalid)", "[more](/a)", "[more][a]", "[a]: b", "//example.invalid/a", "/\\example.invalid",
                      "example.invalid", "www.example.com", "see example.md/a", "a.md.example", "HTTPS:example", "mailto:a", "tel:911", "<a href=x>", "<b", "&#47;",
-                     "&sol;", "%2F%2Fexample", "10.0.0.12", "Zx81kQ02mN55pL77vB13", "code 123456", "l\u043egin", "a\u2028b", "a\rb", "a\x0bb"):
+                     "&sol;", "%2F%2Fexample", "10.0.0.12", "Zx81kQ02mN55pL77vB13", "code 123456", "l\u043egin",
+                     "call 555-0100", "call +44 20 7946 0958", "at 2001:db8::1", "at ::1", "at 2001:db8:0:0:0:0:0:1", "card 4242 4242 4242 4242",
+                     "number 000-00-0000", "12 Example Blvd", "12 example parkway", "12 Example Place", "12 Old Example Circle", "the api key is abc123",
+                     "example[.]invalid", "example (dot) invalid", "www example invalid", "s i g n i n", "p-a-y-d-a-y", "a\u2028b", "a\rb", "a\x0bb"):
             with self.subTest(text):
                 why = limits.lesson_refusal(dict(good, **{path: self.lesson("+- | what: " + text)}))
                 self.assertIn("may hold something private", why)
                 self.assertNotIn(text, why)
                 for around in (self.lesson(" - | what: " + text, "+" + fine), self.lesson("+" + fine).replace(" @@\n", " @@ what: %s\n" % text)):
                     self.assertIn("may hold something private", limits.lesson_refusal(dict(good, **{path: around})))
+
+    def test_a_lesson_with_ordinary_numbers_and_words_is_not_held_back(self):
+        path = "metrics/lessons/2026-12-30-605-edge.md"
+        for text in ("on 2026-12-29 and 2026-12-30 at 16:41:11 it took 24.02 s, 14.9 s and 3 s", "PR 605, lines 62-68 of 119", "from 2026-12-29 to 2026-12-30",
+                     "3 tabs close in one place", "the key was missing", "a circle of 3 repeats in a square box", "2 of 10 were a b c"):
+            with self.subTest(text):
+                self.assertIsNone(limits.lesson_refusal({path: self.lesson("+- 2026-12-30 | what: " + text)}))
 
     def test_a_lesson_that_is_not_a_plain_file_is_refused(self):
         path = "metrics/lessons/2026-12-30-605-edge.md"
@@ -1007,6 +1021,11 @@ class BoxTests(unittest.TestCase):
                         tool.check_allowed(diffs, ["Change"], {}, diffs)
                 else:
                     tool.check_allowed(diffs, ["Change"], {}, diffs)
+        for before, after, why in ((fine, "call 307 555 0120", "may hold something private"), (fine[:-1], fine, None)):
+            box, versions = self.git_box({path: before}, {path: after})
+            with self.subTest(before=before, after=after):
+                why_not = limits.lesson_refusal(box.changes(*versions)[0])
+                self.assertIn(why, why_not) if why else self.assertIsNone(why_not)
         box, versions = self.git_box({path: fine}, {"metrics/lessons/2026-12-30-606-fine.md": fine})
         os.symlink("edge.md", os.path.join(box.repo, "metrics/lessons/2026-12-30-607-link.md"))
         box._git("add", "-A")
@@ -1029,6 +1048,35 @@ class BoxTests(unittest.TestCase):
             return done.returncode, done.stdout.decode("utf-8", "replace")
         box.run = run
         return box, versions
+
+    def test_a_changed_lesson_with_a_fault_stops_the_review_even_when_the_diff_does_not_show_it(self):
+        fine, path = b"- 2026-12-30 | what: a tab jumped | why: a guess | root cause: no test | role: builder\n", "metrics/lessons/2026-12-30-605-edge.md"
+        no_end, not_text = "has no new line at its end", "holds a byte that is not text, on line %d,"
+        def edit(text):
+            return text.replace(b"a guess", b"no guess", 1)
+        far, bad = fine * 8, fine * 7 + b"a \xff byte\n"  # git shows three lines around a change, so not the last one here
+        cases = [(fine, fine[:-1], no_end), (b"", fine[:-1], no_end), (fine[:-1], edit(fine[:-1]), no_end),
+                 (far[:-1], edit(far[:-1]), no_end), (bad, edit(bad), not_text % 8), (fine, edit(fine) + b"\xff\n", not_text % 2),
+                 (fine[:-1], fine, None), (far[:-1], edit(far), None), (bad, edit(far), None), (fine, b"", None)]
+        for place in (path, "LESSONS.md"):
+            for before, after, why in cases:
+                with self.subTest(place, before=before, after=after):
+                    if why:
+                        with self.assertRaisesRegex(sandbox.SandboxError, "%s.* %s.*Nothing was sent" % (re.escape(place), why)):
+                            self.real_box({place: before}, {place: after})
+                    else:
+                        self.assertEqual(list(self.real_box({place: before}, {place: after})[0].diffs), [place])
+        # A fault in a lesson that this change leaves alone, or takes out, or in a file that is no lesson, is not this change's.
+        self.real_box({"LESSONS.md": bad[:-1], "app.py": "one\n"}, {"app.py": b"two \xff"})
+        source, (old, _) = self.git_box({path: bad[:-1], "app.py": "one\n"}, {"app.py": "two\n"})
+        source._git("rm", "-q", path)
+        source._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+        box = sandbox.Sandbox.__new__(sandbox.Sandbox)
+        box.dir = tempfile.mkdtemp()
+        self.addCleanup(sandbox.shutil.rmtree, box.dir)
+        box.repo = os.path.join(box.dir, "repo")
+        box._checkout(source.repo, source._git("rev-parse", "HEAD").strip(), old)
+        self.assertEqual(sorted(box.diffs), ["app.py", path])
 
     PRIVATE_WORDS = "zebra.person@example.invalid"
 
@@ -1081,6 +1129,38 @@ class BoxTests(unittest.TestCase):
                 box.repo = os.path.join(box.dir, "repo")
                 with self.assertRaisesRegex(sandbox.SandboxError, "is a link"):
                     box._checkout(source.repo, source._git("rev-parse", "HEAD").strip(), versions[1])
+
+    def test_a_submodule_in_a_lesson_place_stops_with_our_own_words(self):
+        cases = [(place, "added") for place in ("LESSONS.md", "metrics", "metrics/lessons", "metrics/lessons/more")]
+        for place, when in cases + [("metrics/lessons", "already there"), ("metrics/lessons", "taken out")]:
+            with self.subTest(place, when=when):
+                source, (plain, _) = self.git_box({"app.py": "one\n"}, {"app.py": "two\n"})
+
+                def commit():
+                    source._git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+                    return source._git("rev-parse", "HEAD").strip()
+                source._git("update-index", "--add", "--cacheinfo", "160000,%s,%s" % (plain, place))
+                base, head = plain, commit()
+                if when != "added":
+                    source._git("rm", "-q", "--cached", place if when == "taken out" else "app.py")
+                    base, head = head, commit()
+                box = sandbox.Sandbox.__new__(sandbox.Sandbox)
+                box.dir = tempfile.mkdtemp()
+                self.addCleanup(sandbox.shutil.rmtree, box.dir)
+                box.repo = os.path.join(box.dir, "repo")
+                with self.assertRaisesRegex(sandbox.SandboxError, "submodule") as stop:
+                    box._checkout(source.repo, head, base)
+                self.assertNotIn("failed", str(stop.exception))
+
+    def test_a_lesson_left_in_the_finished_box_stops_the_review(self):
+        real = sandbox.Sandbox._git
+
+        def forgetful(box, *args):
+            return "" if args[0] == "rm" else real(box, *args)
+        for old in ({"LESSONS.md": "words\n"}, {"metrics/lessons/2026-12-29-600-edge.md": "words\n"}):
+            with self.subTest(old), mock.patch.object(sandbox.Sandbox, "_git", forgetful):
+                with self.assertRaisesRegex(sandbox.SandboxError, "could not be left out"):
+                    self.real_box(dict(old, **{"app.py": "one\n"}), {"app.py": "two\n"})
 
     def test_characters_a_reader_would_not_see_are_shown(self):
         for code in (0, 0x0d, 0x1b, 0x7f, 0xa0, 0xad, 0x34f, 0x2800, 0x3000, 0x61c, 0x180e, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x3164, 0xfe0f, 0xfeff,

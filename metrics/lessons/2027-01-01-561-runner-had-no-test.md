@@ -1,0 +1,1 @@
+- 2027-01-01 | what: nothing tested that the phone run prints its failure line or hides codes in it | why: only the helper that makes the line had a test | root cause: the script runs at once when it is opened, so nobody tried it with stand-ins | role: builder

@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a number where a date should be stopped the speed tool | why: the reader only handled text that isn't a date | root cause: the wrong type was never tried on an answer from outside | role: builder

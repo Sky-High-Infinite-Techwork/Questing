@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a file of certificates counted as safe in a folder where others could swap it | why: only the file itself was looked at, and git got the path with its links | root cause: a path was trusted without looking at every step on the way to it | role: builder

@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a small app fix waited for three reviews, and most findings were about a log reader that came with it | why: better failure logs were built in the same pull request as the fix | root cause: work that the fix does not need was not given its own job at the start | role: builder

@@ -1,21 +1,22 @@
 // The app the simulated phone run opens, and never any other build. It is the usual app, always in early
-// January, until the run asks to see someone's account. No screen in the app uses saved answers yet, so this one stands in.
+// January. No screen in the app uses saved answers yet, so when the run asks, one stands in for Home.
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ScrollView } from "react-native";
-import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import App from "../App";
-import { ReadsContext, useRead } from "../data/use-read";
+import { useRead } from "../data/use-read";
 import { FixedLookContext } from "../look/use-view";
 import { Text } from "../theme/text";
-import { ThemeProvider, useTheme } from "../theme/theme";
+import { useTheme } from "../theme/theme";
 import { SkeletonRows } from "../ui/skeleton";
 import { LoadProblem } from "../ui/states";
 import { StatusLine } from "../ui/status-line";
-import { lookAtShownReads, watchShownReads } from "./outbox-check";
+import { lookAtStandIn, people, watchStandIn } from "./outbox-check";
 import "./probe";
+import { storeIsFree } from "./store-check";
 
 /** Snow falls in full, day and night. In some looks only the grass sways, too little to always show in pictures. */
 const EARLY_JANUARY = 0;
@@ -23,25 +24,28 @@ const EARLY_JANUARY = 0;
 const Stack = createNativeStackNavigator<Record<"Account", undefined>>();
 
 export default function JourneyApp() {
-  const reads = useSyncExternalStore(watchShownReads, lookAtShownReads);
-  if (!reads)
-    return (
-      <FixedLookContext value={EARLY_JANUARY}>
-        <App />
-      </FixedLookContext>
-    );
+  const isStandInShown = useSyncExternalStore(watchStandIn, lookAtStandIn);
+  const [isFree, setIsFree] = useState(false);
+  useEffect(() => {
+    void storeIsFree.then(() => {
+      setIsFree(true);
+    });
+  }, []);
+  if (!isFree) return null;
   return (
-    <ThemeProvider>
-      <SafeAreaProvider>
-        <ReadsContext value={reads}>
-          <NavigationContainer>
-            <Stack.Navigator screenOptions={{ headerShown: false }}>
-              <Stack.Screen name="Account" component={AccountScreen} />
-            </Stack.Navigator>
-          </NavigationContainer>
-        </ReadsContext>
-      </SafeAreaProvider>
-    </ThemeProvider>
+    <FixedLookContext value={EARLY_JANUARY}>
+      <App phonePeople={people} {...(isStandInShown && { home: <StandIn /> })} />
+    </FixedLookContext>
+  );
+}
+
+function StandIn() {
+  return (
+    <NavigationContainer>
+      <Stack.Navigator screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="Account" component={AccountScreen} />
+      </Stack.Navigator>
+    </NavigationContainer>
   );
 }
 

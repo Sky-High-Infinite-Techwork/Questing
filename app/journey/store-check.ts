@@ -97,9 +97,13 @@ async function checkStore(): Promise<"new" | "kept"> {
   return isNew ? "new" : "kept";
 }
 
+const checked = checkStore().catch((error: unknown) => `failed: ${String(error)}`);
+
+/** Done once the check is over, so the app may use the phone's one list of keys. It needs no signal. */
+export const storeIsFree = checked.then(() => null);
+
 /** Done once the run was told, or could not be. */
-export const storeWasChecked = checkStore()
-  .catch((error: unknown) => `failed: ${String(error)}`)
+export const storeWasChecked = checked
   .then((found) =>
     fetch(`${serverUrl}/journey/store/${encodeURIComponent(found)}`, {
       headers: { "x-questing-app-commit": commit },

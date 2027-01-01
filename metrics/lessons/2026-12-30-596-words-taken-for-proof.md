@@ -1,0 +1,1 @@
+- 2026-12-30 | what: any error with certificate words in it took a seat out | why: the words were matched loosely | root cause: only failed trust proves a bad certificate, and the other errors were not tried | role: builder

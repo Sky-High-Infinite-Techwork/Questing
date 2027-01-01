@@ -23,6 +23,7 @@ One QA result for the exact head SHA, from a seat other than the builder, posted
 10. If the PR changes words people see, check them against the wording rules in [compliance](../compliance/SKILL.md) step 5.
 11. Speed: start as soon as you are asked, and do your own full run while the simulated phones run. A green full-checks on GitHub never replaces your own run. When the PR needs the phones, hold only the posted result until both have passed on this head. Finished is not enough. If your lease ran out while you waited, take it again before you post.
 12. Decide pass or fail. A fail gives the steps to reproduce.
+    Before you post a fail, look for the rest of each kind of mistake you found, on the paths this PR changes, and list them all. If it can happen in more than a few ways, use "Try them all, don't pick examples" in QUALITY.md, and list what must always be true, what the cases covered, how many ran and every kind that broke.
 13. Post the result with role probe. On any PR into main, add `--final`, or a pass is not posted and does not count. Say what ran, and any platform you could not test.
 14. A final pass must fill in these four lines, each with its answer on the same line. Without them the script does not post it, and the gate does not count it:
     - `Full checks:` the full checks you ran yourself, and how they ended.
@@ -78,7 +79,7 @@ The checker must be a different seat from the builder.
 - Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, permissions, safety, payments, the database, the shared contract, workflows, the tools, or the rule and skill files, or its job has the `risky` label. The risky rule applies to the section-to-main PR.
 
-The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
+The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section is risky, the risky rule above applies.
 PRs into a section branch need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026). Earlier checks and fix rounds may use cheaper models. A person checks by hand.
 
 ## Name the builder on every PR
