@@ -257,6 +257,36 @@ class Tests(unittest.TestCase):
                     fh.write("".join(json.dumps(r) + "\n" for r in self.rows(2) + [odd]))
                 self.check_log_after(log, [odd] + self.rows(2), dict(self.rows(9)[-1]))
 
+    def test_the_order_holds_when_the_new_row_merged_before_the_others(self):
+        """The saved file and the analysis both go by merge time, with a merge time that isn't text first."""
+        rows = [{"pr": r["pr"], "merged_at": r["merged_at"]} for r in self.rows(3)]
+        odd = {"pr": 4, "merged_at": 5}
+        for new in rows:
+            for dry_run in (False, True):
+                with self.subTest(new=new["pr"], dry_run=dry_run), tempfile.TemporaryDirectory() as td:
+                    log, base = os.path.join(td, "new", "log.jsonl"), os.path.join(td, "base.json")
+                    os.mkdir(os.path.dirname(log))
+                    stored = [r for r in rows if r is not new] + [odd]
+                    with open(log, "w", encoding="utf-8") as fh:
+                        fh.write("\n\n".join(json.dumps(r) for r in stored))
+                    with open(base, "w", encoding="utf-8") as fh:
+                        json.dump(BASELINE, fh)
+                    args = ["measure", "--pr", str(new["pr"]), "--log", log, "--baseline", base, "--report"]
+                    with mock.patch.object(sm, "measure_pr", return_value=dict(new)), \
+                            mock.patch.object(sm, "get_token", return_value="tok"), \
+                            mock.patch.object(sm, "analyze", wraps=sm.analyze) as analyze, \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(self.quietly(sm.main, args + ["--dry-run"] * dry_run), (0, ""))
+                    self.assertEqual(analyze.call_args[0][0], [odd] + rows)
+                    with open(log, encoding="utf-8") as fh:
+                        saved = [json.loads(line) for line in fh if line.strip()]
+                    self.assertEqual(saved, stored if dry_run else [odd] + rows)
+
+    def test_the_first_save_makes_the_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            log = os.path.join(td, "metrics", "log.jsonl")
+            self.check_log_after(log, [], self.rows(1)[0])
+
     def test_every_step_of_a_save_can_fail_or_stop_halfway(self):
         """Fail each file step in turn, before it does anything and after half or all of its work."""
         real_open, real_replace, real_dirs, real_stat = builtins.open, os.replace, os.makedirs, os.stat
