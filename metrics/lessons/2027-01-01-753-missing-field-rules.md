@@ -1,0 +1,1 @@
+- 2027-01-01 | what: dropped name capitalization and length limits passed the screen tests | why: the name rows checked the keyboard and autofill but did not assert the native text rules | root cause: the shared field migration had no check that every name caller still passed its own limits | role: builder

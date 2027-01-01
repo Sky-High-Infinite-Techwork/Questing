@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a standalone follow-up for review findings had no lesson files | why: the findings came from the earlier pull request and were carried forward as a new job | root cause: the follow-up did not match its acceptance list against the review findings it resolved | role: builder | again: 2026-12-31-716-one-lesson-for-two-findings
