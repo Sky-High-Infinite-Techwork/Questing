@@ -5,8 +5,8 @@ import {
   type NativeStackScreenProps,
 } from "@react-navigation/native-stack";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
-import type { ComponentProps } from "react";
-import { AppState, Linking } from "react-native";
+import type { ComponentProps, ReactElement } from "react";
+import { AppState, Linking, type RefreshControlProps } from "react-native";
 
 import { BuildInfoProvider } from "../../build-info/build-info";
 import { ThemeProvider } from "../../theme/theme";
@@ -43,11 +43,14 @@ jest.mock("expo-notifications", () => ({
 
 type Routes = { Caller: undefined; Page: { page: SettingsPage } };
 const Stack = createNativeStackNavigator<Routes>();
-type PhoneProps = Pick<ComponentProps<typeof Settings>, "account" | "phoneList" | "offline">;
+type Fixtures = Pick<
+  ComponentProps<typeof Settings>,
+  "account" | "phoneList" | "offline" | "email"
+>;
 async function enter(
   from: "Profile" | "Notifications" = "Profile",
   openSupport?: () => boolean,
-  phones?: PhoneProps,
+  fixtures?: Fixtures,
 ) {
   const entry = from === "Profile" ? "Settings and help" : "Notification settings";
   await show(
@@ -75,7 +78,7 @@ async function enter(
                 openSupport={openSupport}
                 openReport={() => false}
                 offline={from === "Notifications"}
-                {...phones}
+                {...fixtures}
               />
             )}
           </Stack.Screen>
@@ -393,4 +396,200 @@ test("a failed refresh keeps the dated list for reading until retry", async () =
   expect(screen.queryByText(/Active|Using it now|yesterday/)).toBeNull();
   await tap("Try again");
   expect(retry).toHaveBeenCalledTimes(1);
+});
+
+const confirmed = "old@example.com";
+const pending = { address: "new@example.com", linkExpiresAt: "2026-12-09T12:00:01Z" };
+const contact = {
+  account: "one",
+  savedAt,
+  phone: "hidden-number",
+  email: confirmed,
+  unconfirmedEmail: pending,
+};
+const accepted = { ...contact, email: pending.address, unconfirmedEmail: null };
+
+async function openEmail(load: () => Promise<unknown>) {
+  jest.useFakeTimers({ now: savedAt });
+  await enter("Profile", undefined, { account: "one", email: { load } });
+  await tap("Email");
+}
+
+test("Settings → Email distinguishes both addresses until confirmation and returns one level", async () => {
+  const load = jest.fn().mockResolvedValueOnce(contact).mockResolvedValue(accepted);
+  const events = jest.spyOn(AppState, "addEventListener").mockClear();
+  await openEmail(load);
+  expect(screen.getByText("Not confirmed yet")).toBeVisible();
+  expect(screen.getByText("New: new@example.com")).toBeVisible();
+  expect(screen.getByText(/Receipts still go to old@example.com/)).toBeVisible();
+  expect(screen.queryByText(/hidden-number/)).toBeNull();
+  expect(screen.queryByLabelText(/hidden-number/)).toBeNull();
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  await act(() => {
+    for (const [event, listener] of events.mock.calls) if (event === "change") listener("active");
+  });
+  expect(screen.getByText("Your email is confirmed")).toBeVisible();
+  expect(screen.getByText(pending.address)).toBeVisible();
+  expect(screen.queryByText(/old@example|Not confirmed/)).toBeNull();
+  await tap("Back");
+  expect(screen.getByRole("header", { name: "Settings" })).toBeVisible();
+  await tap("Email");
+  expect(load).toHaveBeenCalledTimes(3);
+  await tap("Back");
+  await tap("Back");
+  expect(screen.getByText("Settings and help")).toBeVisible();
+});
+
+test.each([null, confirmed])(
+  "a link expires on screen without becoming a destination, old address %s",
+  async (email) => {
+    await openEmail(() => Promise.resolve({ ...contact, email }));
+    expect(screen.getByText("Not confirmed yet")).toBeVisible();
+    await act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(screen.getByText("Your link ran out")).toBeVisible();
+    expect(screen.getByText(/new@example.com/)).toBeVisible();
+    expect(!!screen.queryByText(/Receipts still go to old@example.com/)).toBe(email !== null);
+    expect(screen.queryByText(/Your email is confirmed|Send again/)).toBeNull();
+  },
+);
+
+test("only a valid empty read shows Not added, even on retry", async () => {
+  const load = jest
+    .fn()
+    .mockRejectedValueOnce(new Error("hidden"))
+    .mockResolvedValue({ ...accepted, email: null });
+  await openEmail(load);
+  expect(screen.queryByText(/Not added|hidden/)).toBeNull();
+  await tap("Try again");
+  expect(screen.getByText("Not added")).toBeVisible();
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+test("failed refresh keeps the dated answer and ignores a slower earlier reply", async () => {
+  const slow = Promise.withResolvers<unknown>();
+  const load = jest
+    .fn()
+    .mockResolvedValueOnce(contact)
+    .mockReturnValueOnce(slow.promise)
+    .mockRejectedValueOnce(new Error())
+    .mockResolvedValue(accepted);
+  const events = jest.spyOn(AppState, "addEventListener").mockClear();
+  await openEmail(load);
+  await act(() =>
+    (
+      screen.getByTestId("Email").props.refreshControl as ReactElement<RefreshControlProps>
+    ).props.onRefresh?.(),
+  );
+  expect(screen.getByText("Updating.")).toBeVisible();
+  await act(() => {
+    for (const [event, listener] of events.mock.calls) if (event === "change") listener("active");
+  });
+  expect(screen.getByText(/Couldn’t update/)).toBeVisible();
+  expect(screen.getByText("Updated just now")).toBeVisible();
+  expect(screen.getByText(/old@example/)).toBeVisible();
+  await tap("Try again");
+  await act(() => {
+    slow.resolve(contact);
+  });
+  expect(screen.getByText("Your email is confirmed")).toBeVisible();
+  expect(screen.queryByText(/old@example|Couldn’t update/)).toBeNull();
+});
+
+test.each([true, false])(
+  "offline email only shows a dated answer when saved: %s",
+  async (hasSaved) => {
+    jest.useFakeTimers({ now: savedAt });
+    const load = jest.fn();
+    await enter("Profile", undefined, {
+      account: "one",
+      offline: true,
+      email: { load, ...(hasSaved && { saved: contact }) },
+    });
+    await tap("Email");
+    if (hasSaved) {
+      expect(screen.getByText(/No signal/)).toBeVisible();
+      expect(screen.getByText("Updated just now")).toBeVisible();
+      expect(screen.getByText(/old@example/)).toBeVisible();
+    } else expect(screen.getByText("Connect to load your settings.")).toBeVisible();
+    expect(screen.queryByText(/Try again|Not added/)).toBeNull();
+    expect(load).not.toHaveBeenCalled();
+  },
+);
+
+test("a prior account's saved and late answers disappear even while the next read waits", async () => {
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  const load = jest.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  function view(account: string) {
+    return (
+      <ThemeProvider>
+        <Settings
+          page="Email"
+          account={account}
+          email={{ saved: contact, load }}
+          open={jest.fn()}
+          onBack={jest.fn()}
+        />
+      </ThemeProvider>
+    );
+  }
+  await render(view("one"));
+  expect(screen.getByText(/old@example/)).toBeVisible();
+  await screen.rerender(view("two"));
+  expect(screen.getByRole("progressbar", { name: "Email" })).toBeVisible();
+  await act(() => {
+    first.resolve(contact);
+  });
+  expect(screen.queryByText(/@example/)).toBeNull();
+  expect(screen.queryByLabelText(/@example/)).toBeNull();
+  await act(() => {
+    second.resolve(contact);
+  });
+  expect(screen.getByText("Couldn’t load your settings.")).toBeVisible();
+  expect(screen.queryByText(/@example/)).toBeNull();
+  expect(screen.queryByLabelText(/@example/)).toBeNull();
+  await screen.rerender(view(" "));
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+test("invalid or contradictory answers never expose even the intact address", async () => {
+  const invalid = [undefined, "", 42, false, {}, []];
+  const answers = [
+    ...["account", "phone", "savedAt", "email", "unconfirmedEmail"].flatMap((field) =>
+      invalid.map((value) => ({ ...contact, [field]: value })),
+    ),
+    ...["address", "linkExpiresAt"].flatMap((field) =>
+      [...invalid, null, "invalid"].map((value) => ({
+        ...contact,
+        unconfirmedEmail: { ...pending, [field]: value },
+      })),
+    ),
+    ...["account", "phone", "savedAt"].map((field) => ({ ...contact, [field]: null })),
+    { ...contact, email: "bad" },
+    { ...contact, email: pending.address.toUpperCase() },
+    { ...contact, savedAt: new Date(NaN) },
+  ];
+  const load = jest.fn(() => Promise.resolve(answers.shift()));
+  const count = answers.length;
+  await openEmail(load);
+  for (let i = 0; i < count; i++) {
+    if (i) await tap("Try again");
+    expect(screen.getByText("Couldn’t load your settings.")).toBeVisible();
+    expect(screen.queryByText(/@example/)).toBeNull();
+    expect(screen.queryByLabelText(/@example/)).toBeNull();
+  }
+  expect(load).toHaveBeenCalledTimes(count);
+});
+
+test("an older snapshot cannot undo a confirmation already seen", async () => {
+  const load = jest
+    .fn()
+    .mockResolvedValue({ ...contact, savedAt: new Date(savedAt.getTime() - 1) });
+  await enter("Profile", undefined, { account: "one", email: { saved: accepted, load } });
+  await tap("Email");
+  expect(screen.getByText("Your email is confirmed")).toBeVisible();
+  expect(screen.getByText(/Couldn’t update/)).toBeVisible();
+  expect(screen.queryByText(/old@example/)).toBeNull();
 });
