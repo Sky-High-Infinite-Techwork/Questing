@@ -5,34 +5,43 @@ import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 
 const baseline = "metrics/speed-baseline.json";
-const git = (...args) => execFileSync("git", args, { maxBuffer: 32 * 1024 * 1024 });
+const run = (input, ...args) => execFileSync("git", args, { input, maxBuffer: 32 * 1024 * 1024 });
+const git = (...args) => run("", ...args);
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 
-function sources(ref, cwd, paths) {
+function sources(ref, cwd) {
   // Materialize only blobs. No checkout filters, symlinks, local config or ignore files.
-  const files = new Map();
+  const found = [];
   const tree = git("ls-tree", "-rz", ref, "--", "app", "server", "shared").toString();
   for (const entry of tree.split("\0")) {
     const tab = entry.indexOf("\t");
     const path = entry.slice(tab + 1);
-    if (paths && !paths.has(path)) continue;
     if (!/\.[cm]?[jt]sx?$/.test(path) || /\.(test|spec)\.[^.]+$/.test(path)) continue;
     const [mode, , id] = entry.slice(0, tab).split(" ");
     if (!mode.startsWith("100")) throw Error("Expected a regular source file");
-    const code = new TextDecoder("utf-8", { fatal: true }).decode(git("cat-file", "blob", id));
+    found.push({ path, id });
+  }
+  // One Git process reads every file: "<id> blob <bytes>", the file, a newline.
+  const blobs = run(found.map(file => file.id + "\n").join(""), "cat-file", "--batch");
+  const files = new Map();
+  let at = 0;
+  for (const { path, id } of found) {
+    const start = blobs.indexOf("\n", at) + 1;
+    const end = start + Number(blobs.toString("utf8", at, start).split(" ")[2]);
+    at = end + 1;
+    const code = new TextDecoder("utf-8", { fatal: true }).decode(blobs.subarray(start, end));
     if (/jscpd:ignore/i.test(code)) throw Error("Inline jscpd suppression in " + JSON.stringify(path));
     const name = String(files.size).padStart(8, "0") + extname(path);
-    files.set(name, { path, id });
+    files.set(name, { path, id, lines: lines(code) });
     writeFileSync(join(cwd, name), code);
   }
   return files;
 }
 
-function scan(ref, dir, base, paths) {
-  const cwd = join(dir, base ? "base" : "head");
+function scan(ref, dir, name) {
+  const cwd = join(dir, name);
   mkdirSync(cwd);
-  const files = sources(ref, cwd, paths);
-  const groups = join(dir, "groups.json");
+  const files = sources(ref, cwd);
   // Invoke only the separately locked CLI. Never search PATH or the root workspace.
   const result = spawnSync(process.execPath, [
     join(import.meta.dirname, "node_modules/jscpd/run-jscpd.js"),
@@ -40,118 +49,149 @@ function scan(ref, dir, base, paths) {
     // Keep TS annotations in the token stream, including for TS ↔ TSX matches.
     "--cross-formats", "typescript,tsx;javascript,jsx",
     // Cover every blob within the Git read limit instead of silently skipping large files.
-    "--max-lines", "33554432", "--max-size", "33554432",
-    "--fail-on-empty", "--no-gitignore", "--reporters", "json", "--output", "report",
-    "--baseline", groups, ...(base ? ["--update-baseline"] : []), ".",
+    "--max-size", "33554432",
+    "--no-gitignore", "--reporters", "json", "--output", "report", ".",
   ], { cwd, timeout: 60000 });
   if (result.status !== 0) throw Error("jscpd failed or scanned no source files");
   const { duplicates, statistics: { total } } = read(join(cwd, "report/jscpd-report.json"));
   if (!Array.isArray(duplicates) || duplicates.length !== total.clones ||
       !Number.isInteger(total.sources) || total.sources <= 0 ||
-      duplicates.some(d => typeof d.isNew !== "boolean" ||
-        !Number.isSafeInteger(d.tokens) || d.tokens <= 0 ||
-        [d.firstFile, d.secondFile].some(f => !files.has(f.name) ||
-          !Number.isSafeInteger(f.start) || !Number.isSafeInteger(f.end) ||
-          f.start < 1 || f.end < f.start || f.end > 33554432))) {
+      duplicates.some(d => [d.firstFile, d.secondFile].some(f => !files.has(f.name) ||
+        !Number.isSafeInteger(f.start) || !Number.isSafeInteger(f.end) ||
+        f.start < 1 || f.end < f.start))) {
     throw Error("Invalid jscpd report");
   }
-  if (base) {
-    const counts = Object.values(read(groups).fingerprints);
-    if (counts.some(n => !Number.isSafeInteger(n) || n <= 0) ||
-        counts.reduce((a, b) => a + b, 0) !== total.clones) throw Error("Invalid jscpd groups");
-  } else if (duplicates.filter(d => d.isNew).length !== total.newClones) {
-    throw Error("Inconsistent jscpd report");
-  }
-  return duplicates.map(({ firstFile, secondFile, tokens, isNew }) => ({
-    sides: [firstFile, secondFile].map(f => ({ ...files.get(f.name), start: f.start, end: f.end })),
-    tokens, isNew,
-  }));
+  const matches = duplicates.map(({ firstFile, secondFile }) =>
+    [firstFile, secondFile].map(f => ({ ...files.get(f.name), start: f.start, end: f.end })));
+  return { files, matches };
 }
 
-// Count lines of this particular old range that survived in the new range.
-// Compare blobs so attributes, filters and working tree edits cannot steer the diff.
-function retainedLines(old, current) {
-  const diff = git("diff", "--no-ext-diff", "--no-textconv", "--text", "-w", "-U0", old.id, current.id).toString();
-  let from = 1, to = 1, retained = 0;
-  function countUntil(end) {
-    const offset = to - from;
-    const first = Math.max(from, old.start, current.start - offset);
-    const last = Math.min(end, old.end, current.end - offset);
-    retained += Math.max(0, last - first + 1);
-  }
-  // A zero-length hunk starts just after the numbered line.
+// Where each line of a file came from: origin[n] is the base line that became
+// line n, or 0 for a line this commit wrote. No base line is ever used twice, so
+// a second copy of old code can never pass as old.
+function trace(old, current) {
+  const diff = git("diff", "--no-ext-diff", "--no-textconv", "--text", "-w", "-U0",
+    "--diff-algorithm=minimal", old.id, current.id).toString();
+  const before = old.lines, after = current.lines;
+  const origin = Array(after.length).fill(0);
+  let from = 1, to = 1;
   const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm;
   for (const [, a, removed = "1", b, added = "1"] of diff.matchAll(hunk)) {
-    countUntil(Number(a) - (removed === "0" ? 0 : 1));
-    from = Number(a) + Math.max(1, Number(removed));
-    to = Number(b) + Math.max(1, Number(added));
+    // A zero-length hunk starts just after the numbered line.
+    const end = Number(b) + (added === "0" ? 1 : 0);
+    while (to < end) origin[to++] = from++;
+    from = Number(a) + (removed === "0" ? 1 : Number(removed));
+    to = end + Number(added);
   }
-  countUntil(old.end);
-  return retained;
+  while (to < after.length) origin[to++] = from++;
+  return { before, after, origin, used: new Set(origin) };
 }
 
-function checkCopies(before, after) {
+// Lines numbered from 1, without the whitespace that the diff ignores too.
+const lines = code => ["", ...code.split("\n")].map(line => line.replace(/\s/g, ""));
+
+// A block that moved inside its file shows up as removed and written again.
+function followMove({ before, after, origin, used }, { start, end }) {
+  // The first and last line can belong to the match only in part.
+  const first = start + 1, size = end - start - 1;
+  for (let at = 1; at + size <= before.length; at++) {
+    let same = 0;
+    while (same < size && before[at + same] === after[first + same]) same++;
+    if (same < size) continue;
+    const free = Array.from({ length: size }, (_, i) => i).filter(i => !used.has(at + i));
+    if (free.length * 2 <= size) continue;
+    for (const i of free) {
+      origin[first + i] = at + i;
+      used.add(at + i);
+    }
+    return;
+  }
+}
+
+// The base lines that one side of a match came from, or nothing if it is new.
+function cameFrom(file, side) {
+  const { before, origin, used } = file;
+  const kept = () => {
+    const found = [];
+    for (let n = side.start; n <= side.end; n++) if (origin[n]) found.push(n);
+    return found;
+  };
+  const enough = found => found.length * 2 > side.end - side.start + 1;
+  let found = kept();
+  if (!enough(found)) {
+    followMove(file, side);
+    found = kept();
+    if (!enough(found)) return;
+  }
+  let low = Infinity, high = 0;
+  for (const n of found) {
+    low = Math.min(low, origin[n]);
+    high = Math.max(high, origin[n]);
+  }
+  // Lines written at an edge replace the base lines removed there.
+  const above = found[0] - side.start, below = side.end - found.at(-1);
+  if (above) while (low > 1 && !used.has(low - 1)) low--;
+  if (below) while (high < before.length - 1 && !used.has(high + 1)) high++;
+  return { low, high, above, below };
+}
+
+// How many lines of code two blocks have in common, in the same order.
+function sharedLines(a, b) {
+  const code = block => block.filter(line => line && !/^(\/\/|\/\*|\*|\{\/\*)/.test(line));
+  const [x, y] = [code(a), code(b)];
+  let start = 0, left = x.length, right = y.length;
+  while (start < left && start < right && x[start] === y[start]) start++;
+  while (left > start && right > start && x[left - 1] === y[right - 1]) left--, right--;
+  const best = new Uint32Array(right - start + 1);
+  for (let i = start; i < left; i++) {
+    let diagonal = 0;
+    for (let j = start; j < right; j++) {
+      const above = best[j - start + 1];
+      best[j - start + 1] = x[i] === y[j] ? diagonal + 1 : Math.max(above, best[j - start]);
+      diagonal = above;
+    }
+  }
+  return start + x.length - left + best[right - start];
+}
+
+// Old code stays old when more than half of both sides was there before, and the
+// two places had at least as many lines in common before as they have now.
+function isOld(files, sides) {
+  const [a, b] = files;
+  if (!a || !b) return false;
+  const [x, y] = files.map((file, i) => cameFrom(file, sides[i]));
+  if (!x || !y) return false;
+  const now = sharedLines(...files.map(({ after }, i) => after.slice(sides[i].start, sides[i].end + 1)));
+  // A line added next to an old copy can equal the old line beside it, so the match
+  // starts or ends on the new one. Look that far past the edge, on one side only:
+  // lines written on both sides are new shared code.
+  const before = (file, from, up, down) =>
+    file.before.slice(Math.max(1, from.low - (up ? from.above : 0)), from.high + 1 + (down ? from.below : 0));
+  return [[0, 0], [0, 1], [1, 0], [1, 1]].some(([up, down]) =>
+    sharedLines(before(a, x, up, down), before(b, y, !up, !down)) >= now);
+}
+
+function checkCopies(originals, matches) {
   // Only pair deleted paths with added ones. Git can recognize a move even
   // when relative imports change. A copy beside its source is never a rename.
   const moves = git("diff", "--name-status", "-z", "--find-renames=50%", "--diff-filter=R",
     base, head, "--", "app", "server", "shared").toString().split("\0");
-  const renamed = new Map();
-  for (let i = 0; i < moves.length - 1; i += 3) renamed.set(moves[i + 1], moves[i + 2]);
-
-  const destination = path => renamed.get(path) ?? path;
-  const originals = new Map();
-  for (const { sides } of before) {
-    for (const { path } of sides) originals.set(destination(path), path);
-  }
-
-  // With three or more occurrences jscpd reports only some pairs. A deletion,
-  // edit or rename can change its choice. Verify a disputed pair in isolation
-  // against the original blobs, with the same detector and thresholds.
-  const key = paths => JSON.stringify(paths.sort());
-  const pairs = Map.groupBy(after, m => key(m.sides.map(f => f.path)));
-  const previous = Map.groupBy(before, m => key(m.sides.map(f => destination(f.path))));
-  const added = [];
-  for (const [id, matches] of pairs) {
-    const unmatched = newCopies(previous.get(id) ?? [], matches, renamed, false);
-    if (!unmatched.length) continue;
-    const paths = new Set(matches[0].sides.map(f => originals.get(f.path)));
-    // Only known paths qualify, and only if another file could have hidden a pair.
-    if (!paths.has(undefined) && originals.size > paths.size) {
-      const prior = scan(base, mkdtempSync(join(dir, "pair-")), true, paths);
-      // Recheck the entire pair, including any direct matches. A fragment
-      // cannot spend the same tokens twice or borrow another pair's budget.
-      if (!newCopies(prior, matches, renamed, true).length) continue;
+  const source = new Map();
+  for (let i = 0; i < moves.length - 1; i += 3) source.set(moves[i + 2], moves[i + 1]);
+  const old = new Map([...originals.values()].map(file => [file.path, file]));
+  const traced = new Map();
+  function history(file) {
+    if (!traced.has(file.path)) {
+      const original = old.get(source.get(file.path) ?? file.path);
+      traced.set(file.path, original && trace(original, file));
     }
-    added.push(...unmatched);
-    if (added.length >= 10) break;
+    return traced.get(file.path);
   }
+  const added = matches.filter(sides => !isOld(sides.map(history), sides));
   for (const pair of added.slice(0, 10)) {
     console.error("New duplication", ...pair.map(f => JSON.stringify(f.path) + ":" + f.start));
   }
   if (added.length) throw Error("New duplication must be removed");
-}
-
-function newCopies(before, after, renamed, verifyRanges) {
-  // An edit can split a single match. Charge each surviving fragment against its
-  // own old pair, never against a total freed by removing an unrelated copy.
-  const added = [];
-  // Reserve unchanged matches first, before assigning split fragments.
-  after.sort((a, b) => Number(a.isNew) - Number(b.isNew));
-  for (const { sides: [a, b], tokens, isNew } of after) {
-    function survives(old, current) {
-      if ((renamed.get(old.path) ?? old.path) !== current.path) return false;
-      // A similar file alone does not establish that the old range moved.
-      // Check the range for edited moves as well as changed fingerprints.
-      const editedMove = old.path !== current.path && old.id !== current.id;
-      if (!verifyRanges && !isNew && !editedMove) return true;
-      return retainedLines(old, current) * 2 > current.end - current.start + 1;
-    }
-    const old = before.find(({ sides: [x, y], tokens: left }) => (isNew ? left >= tokens : left === tokens) &&
-      ((survives(x, a) && survives(y, b)) || (survives(x, b) && survives(y, a))));
-    if (old) old.tokens -= tokens;
-    else added.push([a, b]);
-  }
-  return added;
 }
 
 const base = process.argv[2];
@@ -161,16 +201,16 @@ git("merge-base", "--is-ancestor", base, head);
 const limit = ref => JSON.parse(git("show", ref + ":" + baseline)).duplication;
 const dir = mkdtempSync(join(tmpdir(), "duplication-"));
 try {
-  const original = scan(base, dir, true);
-  const current = scan(head, dir, false);
-  const before = original.length;
-  const after = current.length;
+  const original = scan(base, dir, "base");
+  const current = scan(head, dir, "head");
+  const before = original.matches.length;
+  const after = current.matches.length;
   console.log(`jscpd copies: base ${before}, head ${after}`);
   // The first PR measures the base too, even though it predates the field.
   const recorded = limit(base);
   const initial = recorded === undefined && !git("ls-tree", base, "tools/duplication").length;
   if (!initial && recorded !== before) throw Error("Stale duplication limit on base");
-  checkCopies(original, current);
+  checkCopies(original.files, current.matches);
   if (limit(head) !== after) throw Error(`In ${baseline} set duplication to ${after}`);
 } finally {
   rmSync(dir, { recursive: true, force: true });

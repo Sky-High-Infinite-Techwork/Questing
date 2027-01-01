@@ -1,7 +1,7 @@
 // Exercise the CI command against real Git objects and the locked scanner.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -17,21 +17,24 @@ function fixture(t) {
   git("init", "-q");
   for (const dir of ["app", "metrics", "tools/duplication"]) mkdirSync(join(cwd, dir), { recursive: true });
   const write = (path, data) => writeFileSync(join(cwd, path), data);
-  function commit(count, a = old, b = old) {
-    write("app/a.ts", a);
-    write("app/b.ts", b);
-    write("metrics/speed-baseline.json", JSON.stringify({ duplication: count }));
+  function save() {
     git("add", "app", "metrics", "tools");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture", "--allow-empty");
     return git("rev-parse", "HEAD");
   }
+  function commit(count, a = old, b = old) {
+    write("app/a.ts", a);
+    write("app/b.ts", b);
+    write("metrics/speed-baseline.json", JSON.stringify({ duplication: count }));
+    return save();
+  }
   const base = commit(1);
-  function run(ref = base, script = join(import.meta.dirname, "check.mjs")) {
-    const result = spawnSync(process.execPath, [script, ref], { cwd, encoding: "utf8" });
+  function run(ref = base, script = join(import.meta.dirname, "check.mjs"), env = process.env) {
+    const result = spawnSync(process.execPath, [script, ref], { cwd, env, encoding: "utf8" });
     assert.equal(result.signal, null);
     return { status: result.status, log: result.stdout + result.stderr };
   }
-  return { cwd, commit, write, run };
+  return { cwd, base, commit, save, write, run };
 }
 
 test("hold, repeat and line shifts preserve the same copy", (t) => {
@@ -78,7 +81,7 @@ test("unavailable base, stale trusted count and empty scan fail closed", (t) => 
   assert.equal(f.run("a".repeat(40)).status, 1);
   const stale = f.commit(2);
   f.commit(1);
-  assert.match(f.run(stale).log, /base/);
+  assert.match(f.run(stale).log, /Stale duplication limit on base/);
   f.commit(0, "", "");
   assert.match(f.run().log, /jscpd/);
 });
@@ -216,11 +219,14 @@ test("a move with an import edit keeps the old pair, a replacement at the same c
 test("both copies must retain strictly more than half their lines", (t) => {
   const f = fixture(t);
   for (const changed of [9, 10, 19]) {
-    const edited = old.split("\n").map((line, i) => i < changed ? line.replace("old", "new") : line).join("\n");
-    f.commit(1, edited, edited);
-    const result = f.run();
-    if (changed === 9) assert.equal(result.status, 0, result.log);
-    else assert.match(result.log, /New duplication/);
+    // From the top, then from the bottom.
+    for (const at of [i => i < changed, i => i >= 20 - changed]) {
+      const edited = old.split("\n").map((line, i) => at(i) ? line.replace("old", "new") : line).join("\n");
+      f.commit(1, edited, edited);
+      const result = f.run();
+      if (changed === 9) assert.equal(result.status, 0, result.log);
+      else assert.match(result.log, /New duplication/);
+    }
   }
 });
 
@@ -243,14 +249,14 @@ test("a shifted and reindented old range survives a shared edit", (t) => {
   assert.equal(result.status, 0, result.log);
 });
 
-test("adding a single shared line exceeds the old token limit", (t) => {
+test("adding a single line to both copies is new duplication", (t) => {
   const f = fixture(t);
   const longer = old + "\nconst extra = 20;";
   f.commit(1, longer, longer);
   assert.match(f.run().log, /New duplication/);
 });
 
-test("fragments together must fit the old token limit", (t) => {
+test("a split cannot hide lines added to both copies", (t) => {
   const f = fixture(t);
   const long = old + "\n" + other;
   const base = f.commit(1, long, long);
@@ -261,7 +267,7 @@ test("fragments together must fit the old token limit", (t) => {
   assert.match(result.log, /New duplication/);
 });
 
-test("reserve the original match even when an edited copy comes first", (t) => {
+test("an old pair edited in place still holds while a second copy of it in the same files fails", (t) => {
   const f = fixture(t);
   const edited = old.replace("old9 = 9", "old9 = 90");
   const a = "\nreturn 1;\n" + other + "\ntrue";
@@ -269,7 +275,10 @@ test("reserve the original match even when an edited copy comes first", (t) => {
   const base = f.commit(1, old + a, old + b);
   f.commit(2, edited + a + "\n" + old, edited + b + "\n" + old);
   const result = f.run(base);
-  assert.match(result.log, /New duplication "app\/a.ts":1 "app\/b.ts":1\b/);
+  // It names the lines this commit wrote, not the old pair at the top.
+  assert.equal(result.status, 1);
+  assert.match(result.log, /New duplication "app\/a.ts":43 "app\/b.ts":43\b/);
+  assert.doesNotMatch(result.log, /"app\/[ab].ts":1\b/);
 });
 
 test("a renamed file cannot borrow another pair's fingerprint after a drop", (t) => {
@@ -442,4 +451,265 @@ test("a replacement file with a small shared portion is not a rename", (t) => {
   const result = f.run(base);
   assert.equal(result.status, 1, result.log);
   assert.match(result.log, /New duplication.*a\.ts.*new\.ts/);
+});
+
+// Commit these files with the count the check prints, as a builder would.
+function holds(f, base, files, what) {
+  for (const [path, code] of Object.entries(files)) f.write(path, code);
+  const save = count => {
+    f.write("metrics/speed-baseline.json", JSON.stringify({ duplication: count }));
+    return f.save();
+  };
+  let head = save(0);
+  let result = f.run(base);
+  const count = result.log.match(/set duplication to (\d+)/);
+  if (count) {
+    head = save(Number(count[1]));
+    result = f.run(base);
+  }
+  assert.equal(result.status, 0, what + "\n" + result.log);
+  return head;
+}
+
+const rows = Array.from({ length: 26 }, (_, i) => `const row${i} = ${i};`);
+const text = (...copies) => copies.map((copy, i) => `start(${i});\n${copy.join("\n")}\nstop(${i});\n`).join("");
+
+// Every line is walked in one commit: group n has its own code, and its edit is at line n.
+for (const copies of [2, 3]) {
+  for (const [edit, change] of Object.entries({
+    "line added": (code, n) => code.toSpliced(n, 0, "fresh(1);"),
+    "line changed": (code, n) => code.with(n, "const fresh = 1;"),
+    "line removed": (code, n) => code.toSpliced(n, 1),
+  })) {
+    test(`one ${edit}, at every line of one of ${copies} copies, passes`, (t) => {
+      const f = fixture(t);
+      const first = {};
+      for (let n = 0; n < rows.length; n++) {
+        const code = rows.map(row => row.replace("row", `group${n}row`));
+        for (let i = 0; i < copies; i++) f.write(`app/group${n}copy${i}.ts`, text(code));
+        first[`app/group${n}copy0.ts`] = text(change(code, n));
+      }
+      const base = f.commit(rows.length * (copies - 1), "one();", "two();");
+      holds(f, base, first, edit);
+    });
+  }
+}
+
+const inOneFile = (name, first, code) => ({ [`app/${name}a.ts`]: text(first, code, code) });
+const inTwoFiles = (name, first, code) =>
+  ({ [`app/${name}a.ts`]: text(first, code), [`app/${name}b.ts`]: text(code) });
+for (const [layout, build] of [["one file", inOneFile], ["two files", inTwoFiles]]) {
+  test(`three copies in ${layout}: an edit to one passes, also with a move, and a new copy fails`, (t) => {
+    const f = fixture(t);
+    const edits = Object.entries({
+      start: code => code.with(0, "const fresh = 1;"),
+      middle: code => code.with(12, "const fresh = 1;"),
+      longer: code => code.toSpliced(13, 0, "fresh(1);"),
+      shorterstart: code => code.slice(3),
+      shorterend: code => code.slice(0, -3),
+      removed: () => [],
+    });
+    const own = name => rows.map(row => row.replace("row", name));
+    const all = change => Object.assign({}, ...edits.map(([name, edit]) =>
+      build(name, change ? edit(own(name)) : own(name), own(name))));
+    for (const [path, code] of Object.entries(all(false))) f.write(path, code);
+    const base = f.commit(edits.length * 2, "one();", "two();");
+
+    const extra = build("start", own("start"), own("start"));
+    f.write("app/starta.ts", extra["app/starta.ts"] + text(own("start")));
+    f.commit(edits.length * 2 + 1, "one();", "two();");
+    assert.match(f.run(base).log, /New duplication.*starta/);
+    f.write("app/starta.ts", extra["app/starta.ts"]);
+    f.write("app/new.ts", text(own("start")));
+    f.commit(edits.length * 2 + 1, "one();", "two();");
+    assert.match(f.run(base).log, /New duplication.*new/);
+    rmSync(join(f.cwd, "app/new.ts"));
+
+    const head = holds(f, base, all(true), "edited");
+    assert.equal(f.run(head).status, 0, "next run");
+    const moved = {};
+    for (const [path, code] of Object.entries(all(true))) {
+      if (path.endsWith("a.ts")) rmSync(join(f.cwd, path));
+      moved[path.replace(/a\.ts$/, "z.ts")] = code;
+    }
+    holds(f, base, moved, "edited and moved");
+  });
+}
+
+test("a block moved inside its file stays old, and a second one there is new", (t) => {
+  const f = fixture(t);
+  const rest = block("rest") + "\n" + block("more") + "\n";
+  const base = f.commit(1, old + "\n" + rest);
+  f.commit(1, rest + old);
+  const moved = f.run(base);
+  assert.equal(moved.status, 0, moved.log);
+  f.commit(2, old + "\n" + rest + old);
+  assert.match(f.run(base).log, /New duplication/);
+  // Moving one copy pays for one copy, not for two.
+  f.commit(2, rest + old + "\nagain();\n" + old);
+  assert.match(f.run(base).log, /New duplication/);
+});
+
+test("the second copy in a file can move while the first stays and is edited", (t) => {
+  const f = fixture(t);
+  const rest = block("rest") + "\n" + block("more") + "\n";
+  const base = f.commit(2, text(rows, rows) + rest, text(rows));
+  const first = rows.with(13, "const fresh = 1;");
+  holds(f, base, { "app/a.ts": text(first) + rest + "again();\n" + text([], rows).slice(text([]).length) }, "moved");
+});
+
+test("a file that Git calls binary is still compared line by line", (t) => {
+  const f = fixture(t);
+  const base = f.commit(1, old, "// \0\n" + old);
+  f.commit(1, old, "// \0\n" + other + "\n" + old);
+  const result = f.run(base);
+  assert.equal(result.status, 0, result.log);
+});
+
+test("new lines shared by both copies fail in the middle and at both edges", (t) => {
+  const f = fixture(t);
+  const base = f.commit(1, text(rows), text(rows));
+  for (const n of [0, 13, rows.length]) {
+    const grown = text(rows.toSpliced(n, 0, "fresh(1);"));
+    f.commit(1, grown, grown);
+    assert.match(f.run(base).log, /New duplication/, "line " + n);
+  }
+});
+
+test("a shared line written next to a copy is new, even when the same line stands nearby", (t) => {
+  const f = fixture(t);
+  const near = own => text(["near();", own, ...rows, own, "near();"]);
+  // The line between belongs to one side only, so the match starts or ends beside it.
+  const grown = (own, top, end) =>
+    text(["near();", own, "new " + own, ...top, ...rows, ...end, "new " + own, own, "near();"]);
+  const base = f.commit(1, near("one();"), near("two();"));
+  for (const [top, end] of [[["near();"], []], [[], ["near();"]]]) {
+    f.commit(1, grown("one();", top, end), grown("two();", top, end));
+    assert.match(f.run(base).log, /New duplication/);
+  }
+});
+
+test("a line added beside one copy can equal the old line there", (t) => {
+  const f = fixture(t);
+  // The lines around the two copies differ, so only the copy itself is shared.
+  const files = (a, b) => [text(a), text(b).replace("start(0)", "begin(9)").replace("stop(0)", "close(9)")];
+  const near = ["near();", ...rows, "near();"];
+  const base = f.commit(1, ...files(near, near));
+  const top = ["near();", "fresh(1);", ...near];
+  // Git reads the first near() here as the new line: the added block ends in a blank line.
+  const end = [...near, "fresh(2);", "", "near();"];
+  const both = ["near();", "fresh(1);", ...end];
+  for (const sides of [[both, near], [near, both], [top, end], [end, top]]) {
+    f.commit(1, ...files(...sides));
+    const result = f.run(base);
+    assert.equal(result.status, 0, result.log);
+  }
+});
+
+test("the same comment added to both copies passes", (t) => {
+  const f = fixture(t);
+  const base = f.commit(1, text(rows), text(rows));
+  const noted = text(rows.toSpliced(13, 0, "// Why this is here.", "/* And", " * more. */"));
+  f.commit(1, noted, noted);
+  const result = f.run(base);
+  assert.equal(result.status, 0, result.log);
+});
+
+test("only regular UTF-8 files can be scanned", (t) => {
+  const f = fixture(t);
+  symlinkSync("a.ts", join(f.cwd, "app/c.ts"));
+  f.commit(1);
+  assert.match(f.run().log, /Expected a regular source file/);
+  rmSync(join(f.cwd, "app/c.ts"));
+  f.write("app/c.ts", Buffer.from([0x22, 0xff, 0x22]));
+  f.commit(1);
+  const result = f.run();
+  assert.equal(result.status, 1);
+  assert.match(result.log, /ERR_ENCODING_INVALID_ENCODED_DATA/);
+});
+
+test("a copy counts from 10 lines and 60 tokens, comments left out", (t) => {
+  const f = fixture(t);
+  const wide = Array.from({ length: 10 }, (_, i) => `const wide${i} = [${i}, ${i}, ${i}];`);
+  const exact = Array.from({ length: 12 }, (_, i) => `const exact${i} = ${i};`);
+  const pairs = {
+    "10 lines": [wide, true],
+    "9 lines": [wide.slice(1), false],
+    "60 tokens": [exact, true],
+    "59 tokens": [exact.with(5, "exact5 = 5;"), false],
+  };
+  for (const [what, [code, blocked]] of Object.entries(pairs)) {
+    f.write("app/c.ts", code.join("\n"));
+    f.write("app/d.ts", code.join("\n"));
+    f.commit(1);
+    const result = f.run();
+    assert.equal(result.status, blocked ? 1 : 0, what + "\n" + result.log);
+    if (blocked) assert.match(result.log, /New duplication.*c\.ts.*d\.ts/, what);
+  }
+  f.write("app/c.ts", exact.join("\n"));
+  f.write("app/d.ts", exact.map((line, i) => `// note ${i}\n${line}`).join("\n"));
+  f.commit(1);
+  assert.match(f.run().log, /New duplication.*c\.ts.*d\.ts/);
+});
+
+test("a new copy inside a very long or very large file is found", (t) => {
+  const f = fixture(t);
+  for (const padding of ["//\n".repeat(60000), "// " + "x".repeat(3 * 1024 * 1024) + "\n"]) {
+    f.write("app/c.ts", padding + old);
+    f.commit(1);
+    assert.match(f.run().log, /New duplication.*"app\/c\.ts"/);
+  }
+});
+
+test("an ignore file around the scan folder cannot hide a copy", (t) => {
+  const f = fixture(t);
+  f.write("app/c.ts", old);
+  f.commit(1);
+  f.write(".gitignore", "00000002.ts\n");
+  const result = f.run(undefined, undefined, { ...process.env, TMPDIR: f.cwd });
+  assert.match(result.log, /New duplication.*"app\/c\.ts"/);
+});
+
+test("the base must be a full commit SHA, never a name that can move", (t) => {
+  const f = fixture(t);
+  f.commit(1);
+  for (const ref of ["HEAD", "HEAD^", f.base.slice(0, 12)]) {
+    assert.match(f.run(ref).log, /Expected a full base commit SHA/);
+  }
+});
+
+test("a scanner report with any one field spoiled cannot pass", (t) => {
+  const f = fixture(t);
+  const script = join(f.cwd, "check.mjs");
+  copyFileSync(join(import.meta.dirname, "check.mjs"), script);
+  mkdirSync(join(f.cwd, "node_modules/jscpd"), { recursive: true });
+  const side = (name, start, end) => ({ name, start, end });
+  const report = (change) => {
+    const good = {
+      duplicates: [{ firstFile: side("00000000.ts", 1, 20), secondFile: side("00000001.ts", 1, 20) }],
+      statistics: { total: { clones: 1, sources: 2 } },
+    };
+    change(good);
+    f.write("node_modules/jscpd/run-jscpd.js", `
+        const fs = require("node:fs");
+        fs.mkdirSync("report");
+        fs.writeFileSync("report/jscpd-report.json", ${JSON.stringify(JSON.stringify(good))});`);
+    return f.run(undefined, script);
+  };
+  assert.equal(report(() => {}).status, 0);
+  for (const change of [
+    d => { d.duplicates = {}; d.statistics.total.clones = undefined; },
+    d => { d.statistics.total.clones = 2; },
+    d => { d.statistics.total.sources = 0; },
+    d => { d.statistics.total.sources = "2"; },
+    d => { d.duplicates[0].firstFile.name = "other.ts"; },
+    d => { d.duplicates[0].secondFile.start = 0; },
+    d => { d.duplicates[0].secondFile.start = "1"; },
+    d => { d.duplicates[0].firstFile.end = 20.5; },
+    d => { d.duplicates[0].firstFile.end = 0; },
+  ]) {
+    const result = report(change);
+    assert.equal(result.status, 1, change.toString());
+    assert.match(result.log, /Invalid jscpd report/, change.toString());
+  }
 });

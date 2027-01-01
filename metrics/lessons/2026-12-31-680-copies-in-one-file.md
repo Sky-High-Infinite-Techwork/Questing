@@ -1,0 +1,1 @@
+- 2026-12-31 | what: with two copies in one file and a third elsewhere, a small edit was blocked | why: the scanner picks other pairs after an edit, and the pair rescan covered only some layouts | root cause: each fix handled the layout in the finding, and nobody listed every layout of copies and files first | role: builder | again: 2026-12-31-680-omitted-pairs

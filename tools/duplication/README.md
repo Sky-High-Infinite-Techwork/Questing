@@ -12,30 +12,52 @@ The check reads commits, including the baseline in each commit. It ignores uncom
 Full checks use the pull request or merge group base and the checked-out merge result.
 Daily main checks verify the stored count against main itself.
 
+## What it scans
+
 jscpd scans tracked product sources in app, server and shared, excluding test and spec files.
-It compares TS with TSX and JS with JSX. Keeping these two families separate preserves
-TypeScript annotations. A match needs 10 lines and 60 tokens in weak mode (comments ignored).
+It reads regular UTF-8 files only. It compares TS with TSX and JS with JSX. Keeping these two
+families separate preserves TypeScript annotations. A match needs 10 lines and 60 tokens, and
+comments don't count.
+
+## What counts as new
 
 The allowed number of new copies is zero. Deleting one copy cannot pay for a different one.
-When three or more copies exist, jscpd can change which pairs it reports after a
-deletion, edit or move. If a pair does not match the original report, the checker
-rescans just its original file or files from the base commit. Both paths must have
-participated in old matches. Both ranges must survive, even for a known fingerprint.
-The checker verifies all matches for that pair together, so the extra scan cannot
-give a fragment a second token budget. Only the full scans set the stored count.
 
-Git pairs deleted and added paths as candidate renames at its standard 50% file
-similarity. An edited rename
-(such as a moved file with new imports) must also retain more than half the lines of the
-old match in the moved range. Keeping the original file and copying its code elsewhere
-does not qualify as a rename. This includes moving only a block into another file.
-Git may miss a move coupled with a large rewrite.
-For an edited match, more than half the lines on **each** side must come from that old
-region, ignoring whitespace. A large rewrite may therefore need to be deduplicated.
-Surviving fragments together cannot exceed the original match's token count.
+The scanner's report says where copies are now. Git's diff says where each of those lines was
+in the base. A match is old when both of these are true:
 
-The stored number counts scanner matches. Editing just one side can split one old match
-into two shorter ones. If the check asks you to set `duplication` in
-`metrics/speed-baseline.json`, commit the printed count in the same PR, including on a drop.
-Changing the number cannot authorize new code duplication. Loosening the rule requires
-Skyy's written approval.
+1. More than half the lines on **each** side were already in the base, in the same file.
+2. The two places they came from shared at least as many lines of code then as they do now.
+
+Spaces and comments are ignored when counting shared lines. Anything else is a new copy, and
+the check names the lines where it starts.
+
+So these pass:
+
+- Adding, changing or removing lines inside one copy, or the same lines in all of them.
+- Making the same change to a line in both copies, when they share no more lines than before.
+- Moving a copy inside its file, or moving and renaming the whole file.
+
+These fail:
+
+- A new copy, including one more copy of something that is already there twice.
+- Adding the same new line of code to both copies. Put the shared part in one place instead.
+- Copying a block into another file, even if the first one is deleted.
+
+Git treats a deleted file and an added file as a move when they are at least 50% alike.
+It may miss a move that comes with a large rewrite, and a large rewrite of one copy can drop
+below half. Both may need the copy to be removed.
+
+## The stored count
+
+`duplication` in `metrics/speed-baseline.json` counts scanner matches. Editing just one side can
+split one old match into two shorter ones. If the check asks you to set the count, commit the
+printed number in the same PR, including on a drop. Changing the number cannot authorize new
+code duplication. Loosening the rule requires Skyy's written approval.
+
+## Changing the scanner
+
+A new jscpd version or new scan settings can count the base differently. The check then stops
+with "Stale duplication limit on base", because the new tool reads the old code and finds another
+number. That is meant to happen: it cannot pass by itself. Ask for Skyy's written approval,
+since it changes what the rule catches.

@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a check that the count went up could never run | why: an earlier rule already stopped every case that reached it | root cause: a second guard was added without a case that only it could catch | role: builder
