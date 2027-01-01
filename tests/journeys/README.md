@@ -75,7 +75,7 @@ appId: ${APP_ID}
 | `await taps(file, values)` | Runs one file of [Maestro](https://docs.maestro.dev) taps on the open app. The file reads each value by its name, like `${CODE}`. The server keeps answering the app while they run. Every file uses the same Maestro, so only the first one waits for it to start |
 | `await cutSignal()`, `await bringSignalBack()` | Nothing reaches the server until it is back |
 | `relay.loseNextReply()` | The server does the work, but the phone never hears back |
-| `relay.loseReplies(isOn)` | The same, for every send until you turn it off. Use this one when it must be a certain send, because the phone may ask again by itself. To turn it off in the middle of a file of taps, see `accounts/lost-answer.yaml` |
+| `relay.loseReplies(which)` | The same, for every send until you turn it off. Use this one when it must be a certain send, because the phone may ask again by itself. For a send from the outbox, name its path, such as `"/actions/postQuest"`, because the outbox sends nothing until the server answers its first question. To turn it off in the middle of a file of taps, see `accounts/lost-answer.yaml` |
 | `relay.passTo(url)` | Sends everything from then on to another server, like the test site in `test-site/3-code-from-the-inbox.phone.ts` |
 | `relay.askForStandIn()` | Call it before `openApp()`. The app then shows a test screen with the signed-in person's saved account where Home would be, until a screen of our own shows saved answers |
 | `relay.seen` | What the app tried to send so far: the method, the path and the app's commit. No bodies and no sign-in tokens. It doesn't prove the server answered |

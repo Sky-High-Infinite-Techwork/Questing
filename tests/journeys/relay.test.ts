@@ -166,6 +166,18 @@ await test("replies stay lost until that is turned off", async () => {
   });
 });
 
+await test("one action's replies can be lost while everything else is answered", async () => {
+  await withRelay(async ({ relay, url, reached }) => {
+    relay.loseReplies("/actions/postQuest");
+    await assert.rejects(fetch(`${url}/actions/postQuest`, { method: "POST", body: "one" }));
+    assert.equal((await fetch(`${url}/build`)).status, 201);
+    await assert.rejects(fetch(`${url}/actions/postQuest`, { method: "POST", body: "two" }));
+    assert.deepEqual(reached, ["one", "", "two"]);
+    relay.loseReplies(false);
+    assert.equal((await fetch(`${url}/actions/postQuest`, { method: "POST" })).status, 201);
+  });
+});
+
 await test("taps can end the lost replies themselves, and the server never hears of it", async () => {
   await withRelay(async ({ relay, url, reached }) => {
     relay.loseReplies(true);

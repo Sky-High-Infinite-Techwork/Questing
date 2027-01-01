@@ -46,8 +46,11 @@ export interface Relay {
   /**
    * Loses every reply until it is turned off. On a phone this is the sure one, because the phone may
    * ask again by itself, and the app asks for the server's commit at any time.
+   *
+   * Name one action's path to lose only its replies. A send from the outbox needs that: the outbox asks
+   * the server for its commit first, and sends nothing when that answer is lost too.
    */
-  readonly loseReplies: (isOn: boolean) => void;
+  readonly loseReplies: (which: boolean | `/actions/${string}`) => void;
 }
 
 function commitIn(text: string): string | undefined {
@@ -64,7 +67,7 @@ export function createRelay(firstServer: string, port = relayPort): Relay {
   const seen: Seen[] = [];
   const buildAnswers: BuildAnswer[] = [];
   let losesNextReply = false;
-  let losesReplies = false;
+  let losesReplies: boolean | string = false;
   let asksForStandIn = false;
   let servers: Server[] = [];
 
@@ -97,7 +100,7 @@ export function createRelay(firstServer: string, port = relayPort): Relay {
         : "cut off with no whole answer";
       asked.ended = `${how} after ${String(Date.now() - came)} ms`;
     });
-    const losesReply = losesNextReply || losesReplies;
+    const losesReply = losesNextReply || losesReplies === true || losesReplies === path;
     losesNextReply = false;
 
     const outgoing = request(new URL(url, serverUrl), { method, headers }, (answer) => {
@@ -138,7 +141,7 @@ export function createRelay(firstServer: string, port = relayPort): Relay {
     loseNextReply: () => (losesNextReply = true),
     passTo: (url) => (serverUrl = url),
     askForStandIn: () => (asksForStandIn = true),
-    loseReplies: (isOn) => (losesReplies = isOn),
+    loseReplies: (which) => (losesReplies = which),
     open: async () => {
       if (servers.length > 0) return;
       // "localhost" on a phone can mean either address.

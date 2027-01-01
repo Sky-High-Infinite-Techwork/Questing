@@ -22,8 +22,13 @@ export const journey: PhoneJourney = async (phone) => {
   await taps("posting/start.yaml", { TITLE: lost });
   await taps("posting/add-place.yaml", { ADDRESS: "12 Test Lane" });
   await taps("posting/review.yaml");
-  relay.loseReplies(true);
+  relay.loseReplies("/actions/postQuest");
   await taps("posting/send.yaml", { BUTTON: "Post quest", THEN: "Waiting to send." });
+  await waitUntil(
+    "the post to be sent again after its answer was lost",
+    60_000,
+    () => relay.seen.filter(({ path }) => path === "/actions/postQuest").length > 1,
+  );
   await assertPostedOnce(phone, lost);
   relay.loseReplies(false);
   await taps("posting/live-now.yaml");
