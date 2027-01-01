@@ -1,12 +1,56 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+
+import { hideCodesIn } from "./hide-codes.ts";
 
 const code = "482913";
 const urlOf = (file: string) => JSON.stringify(new URL(file, import.meta.url).href);
+
+function tapFolders(t: TestContext) {
+  const folder = mkdtempSync(join(tmpdir(), "taps-"));
+  t.after(() => {
+    rmSync(folder, { recursive: true });
+  });
+  const step = join(folder, "step");
+  mkdirSync(step);
+  return { folder, step };
+}
+
+await test("hiding in place renames a nested log and masks its text before diagnostics", (t) => {
+  const { folder, step } = tapFolders(t);
+  // Keep even non-UTF-8 bytes around the typed code.
+  writeFileSync(join(step, `typed-${code}.log`), `\xffTyped ${code}\n`, "latin1");
+
+  hideCodesIn(folder, [code]);
+
+  assert.deepEqual(readdirSync(step), ["typed-[code].log"]);
+  assert.equal(readFileSync(join(step, "typed-[code].log"), "latin1"), "\xffTyped [code]\n");
+});
+
+await test("hiding in place rejects a link without changing its target", (t) => {
+  const { folder, step } = tapFolders(t);
+  const outside = join(folder, "outside.log");
+  writeFileSync(outside, code);
+  symlinkSync(outside, join(step, "link.log"));
+
+  assert.throws(() => {
+    hideCodesIn(step, [code]);
+  }, /Unexpected entry in phone proof/);
+  assert.equal(readFileSync(outside, "utf8"), code);
+});
 
 /** A run that saves a phone's log while a code is in it, in a program of its own, so it can break. */
 const run = (ending: string) => `
@@ -40,7 +84,12 @@ function filesAfter(ending: string) {
         .filter((name) => /\.(log|txt)$/.test(name))
         .sort()
         .map((name) => `${name}: ${readFileSync(join(folder, name), "utf8").trim()}`);
-    const written = readdirSync(at).find((name) => name.startsWith("proof-"));
+    const folders = readdirSync(at);
+    assert.deepEqual(
+      folders.filter((name) => name.startsWith("proof-clean-")),
+      [],
+    );
+    const written = folders.find((name) => name.startsWith("proof-"));
     return {
       status,
       stderr,
@@ -118,7 +167,8 @@ await test("the snapshot preserves nested pictures and hides directory names and
     const nested = join(folder, "step-${code}");
     fs.mkdirSync(nested);
     writeFileSync(join(nested, "typed.log"), "Typed ${code}");
-    const bytes = Buffer.from([0, 255, 128, 1]);
+    // A sequence of bytes matching a code must not be rewritten inside a picture.
+    const bytes = Buffer.concat([Buffer.from([0, 255, 128, 1]), Buffer.from("${code}")]);
     writeFileSync(join(nested, "screen.png"), bytes);
     save(["${code}"]);
     const saved = readFileSync(join(process.env.PROOF, "step-[code]", "screen.png"));
