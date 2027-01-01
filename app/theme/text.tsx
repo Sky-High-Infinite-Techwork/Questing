@@ -35,7 +35,7 @@ const kinds = {
   body: { size: 14, line: 1.45, weight: "regular" },
   /** The smallest words on a screen, and the name on a box people type in. */
   small: { size: 13, line: 1.45, weight: "regular" },
-  tab: { size: 11.5, line: 1.25, weight: "semibold" },
+  tab: { size: 13, line: 1.25, weight: "semibold" },
 } as const satisfies Record<string, { size: number; line: number; weight: Weight }>;
 
 type TextColor = {
