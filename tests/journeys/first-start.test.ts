@@ -14,7 +14,8 @@ import { mock, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 
 import { type Ask, type FirstStart, firstStartFile, watchFirstStart } from "./first-start.ts";
-import type { PhoneTools } from "./phone-journey.ts";
+import { createMaestro } from "./maestro.ts";
+import { phoneTools, type PhoneTools } from "./phone-journey.ts";
 import { phones } from "./phones.ts";
 import { createRelay } from "./relay.ts";
 
@@ -51,7 +52,12 @@ const mac: Ask = (program, ...words) => {
 async function watched(work: (say: (words: string) => void) => Promise<void>, run = mac) {
   const folder = mkdtempSync(join(tmpdir(), "first-start-"));
   try {
-    const watch = watchFirstStart("none", folder, { run, firstLook: 40, nextLook: 40, check: 5 });
+    const watch = watchFirstStart("none", folder, folder, {
+      run,
+      firstLook: 40,
+      nextLook: 40,
+      check: 5,
+    });
     mkdirSync(join(folder, "deep"));
     await work((words) => {
       appendFileSync(join(folder, "deep", "xctest_runner_1.log"), words);
@@ -150,7 +156,7 @@ await test("a look that goes wrong is written down and never thrown", async () =
   const broken = () => Promise.reject(new Error("no such Mac"));
   const folder = mkdtempSync(join(tmpdir(), "first-start-"));
   try {
-    const watch = watchFirstStart("none", folder, { run: broken, firstLook: 0, check: 5 });
+    const watch = watchFirstStart("none", folder, folder, { run: broken, firstLook: 0, check: 5 });
     appendFileSync(join(folder, "xctest_runner_1.log"), asking);
     await pause(50);
     assert.match(await watch.stop(), /A look at the phone failed: Error: no such Mac/);
@@ -159,17 +165,16 @@ await test("a look that goes wrong is written down and never thrown", async () =
   }
 });
 
-let copies = 0;
-
 /** Runs taps on a stand-in for Maestro, and gives back what the run printed and saved. */
 async function tapsWith(
   /** What the stand-in does. Without it, there is no Maestro to start. */
   maestro: string | undefined,
-  watchFirstStart: (out: string) => FirstStart,
+  watchFirstStart: (out: string, logs: string) => FirstStart,
   work: (taps: PhoneTools["taps"], folder: string) => Promise<void>,
 ): Promise<string> {
   const folder = mkdtempSync(join(tmpdir(), "first-start-"));
   const path = process.env.PATH ?? "";
+  const open = createMaestro("none");
   let printed = "";
   const kept = (["info", "error"] as const).map((kind) =>
     mock.method(console, kind, (words: string) => (printed += `${words}\n`)),
@@ -177,19 +182,21 @@ async function tapsWith(
   try {
     const standIn = `#!${process.execPath}
       const fs = require("node:fs");
-      const out = process.argv[process.argv.indexOf("--test-output-dir") + 1];
-      const log = require("node:path").join(out, "xctest_runner_1.log");
+      const log = require("node:path").join(process.env.XDG_STATE_HOME, "xctest_runner_1.log");
       fs.appendFileSync(${JSON.stringify(join(folder, "starts"))}, "x");
-      ${maestro ?? ""}`;
+      const run = async (file) => { ${maestro ?? ""} };
+      require("node:readline").createInterface(process.stdin).on("line", async (line) => {
+        const { id, method, params } = JSON.parse(line);
+        if (id === undefined) return;
+        const file = params.arguments?.files?.[0];
+        const error = method === "initialize" ? undefined : await run(file);
+        const text = JSON.stringify({ success: !error, results: [{ file, success: !error, error }] });
+        console.log(JSON.stringify({ id, result: { content: [{ type: "text", text }] } }));
+      });`;
     if (maestro !== undefined) writeFileSync(join(folder, "maestro"), standIn, { mode: 0o755 });
     process.env.PATH = folder;
-    // Only the first start in a program is watched, so every test needs its own copy.
-    copies += 1;
-    const { phoneTools } = (await import(
-      `./phone-journey.ts?copy=${String(copies)}`
-    )) as typeof import("./phone-journey.ts");
     const { taps } = phoneTools({
-      device: "none",
+      maestro: open,
       phone: { ...phones.iphone("none", "none"), commitInApp: () => undefined, watchFirstStart },
       world: {
         serverUrl: "",
@@ -207,6 +214,7 @@ async function tapsWith(
   } finally {
     for (const { mock: spy } of kept) spy.restore();
     process.env.PATH = path;
+    await open.close();
     rmSync(folder, { recursive: true });
   }
 }
@@ -216,13 +224,12 @@ await test("a lost phone still fails the journey, is started only once, and show
   // Maestro as it was in the failed runs: its helper asks, hears nothing, and gives up.
   const loses = `
     fs.writeFileSync(log, ${JSON.stringify(asking)});
-    setTimeout(() => {
-      fs.appendFileSync(log, ${JSON.stringify(lost)});
-      process.exitCode = 1;
-    }, 300);`;
-  const watch = (out: string) => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    fs.appendFileSync(log, ${JSON.stringify(lost)});
+    return "The phone is lost";`;
+  const watch = (out: string, logs: string) => {
     watches += 1;
-    return watchFirstStart("none", out, { run: mac, firstLook: 40, nextLook: 40, check: 5 });
+    return watchFirstStart("none", out, logs, { run: mac, firstLook: 40, nextLook: 40, check: 5 });
   };
   const printed = await tapsWith(loses, watch, async (taps, folder) => {
     await assert.rejects(taps("smoke/tabs.yaml"), /smoke\/tabs\.yaml failed/);
@@ -238,13 +245,13 @@ await test("a lost phone still fails the journey, is started only once, and show
 
 const code = "482913";
 const breaks = () => Promise.reject(new Error("the recorder broke"));
-const recorders: Record<string, (out: string) => FirstStart> = {
-  "that saw a code": (out) =>
-    watchFirstStart("none", out, { run: () => Promise.resolve(`the phone logged ${code}`) }),
+const recorders: Record<string, (out: string, logs: string) => FirstStart> = {
+  "that saw a code": (out, logs) =>
+    watchFirstStart("none", out, logs, { run: () => Promise.resolve(`the phone logged ${code}`) }),
   // A folder in the file's place can't be written or read, even by a test that runs as root.
-  "that can't save": (out) => {
+  "that can't save": (out, logs) => {
     mkdirSync(join(out, firstStartFile));
-    return watchFirstStart("none", out, { run: mac });
+    return watchFirstStart("none", out, logs, { run: mac });
   },
   "that breaks when it stops": () => ({ stop: breaks, addPhoneLog: breaks }),
   "that breaks on the phone's log": () => ({
@@ -254,16 +261,16 @@ const recorders: Record<string, (out: string) => FirstStart> = {
 };
 const endings = [
   { name: "good taps", maestro: "", fails: undefined },
-  { name: "failed taps", maestro: "process.exitCode = 1;", fails: /smoke\/tabs\.yaml failed/ },
+  { name: "failed taps", maestro: `return "Not there";`, fails: /smoke\/tabs\.yaml failed/ },
   { name: "a Maestro that can't start", maestro: undefined, fails: /couldn't start or finish/ },
 ];
 for (const [how, recorder] of Object.entries(recorders))
   for (const { name, maestro, fails } of endings)
     await test(`a recorder ${how} changes nothing about ${name}, and codes stay hidden`, async () => {
       let saved = "";
-      const watch = (out: string) => {
-        writeFileSync(join(out, "maestro.log"), `typed ${code}`);
-        return recorder(out);
+      const watch = (out: string, logs: string) => {
+        writeFileSync(join(logs, "maestro.log"), `typed ${code}\n`);
+        return recorder(out, logs);
       };
       const printed = await tapsWith(maestro, watch, async (taps, folder) => {
         const text = { kind: "code", phone: "+13075550100", code };

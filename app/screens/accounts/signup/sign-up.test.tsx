@@ -124,6 +124,13 @@ test("a new person signs up with their name, number and code", async () => {
   expect(onSignedIn).toHaveBeenCalledWith(session, "Rowan");
 });
 
+test("each box's name is bigger than 12, so it is easy to read", async () => {
+  await openDetails();
+  for (const name of ["First name", "Last name", "Mobile number"]) {
+    expect(screen.getByText(name)).toHaveStyle({ fontSize: 13 });
+  }
+});
+
 test("a person with an account logs in with only their number and code", async () => {
   const { actions, onSignedIn } = await open();
   await tap("I already have an account");

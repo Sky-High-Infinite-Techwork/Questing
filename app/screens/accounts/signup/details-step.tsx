@@ -73,7 +73,7 @@ export function DetailsStep({ isNew, details, onChange }: Props) {
         placeholder="(307) 555-0100"
         autoFocus={!isNew}
       />
-      <Text kind="caption" color="muted">
+      <Text kind="small" color="muted">
         We only text you codes and quest updates. Your number is never shown to other people.
       </Text>
     </>

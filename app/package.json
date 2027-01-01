@@ -54,6 +54,7 @@
   },
   "jest": {
     "preset": "jest-expo",
+    "testEnvironment": "<rootDir>/jest-environment.js",
     "testTimeout": 20000
   }
 }

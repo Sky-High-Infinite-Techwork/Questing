@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a timing run on the simulated iPhone hung after about 75 minutes | why: all its runs shared one phone, and why that phone hung is not known | root cause: the comparison did not copy the real job, which starts a new phone every time, so it now does | role: builder

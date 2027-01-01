@@ -13,6 +13,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 from urllib.error import HTTPError, URLError
+from urllib.parse import unquote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wake  # noqa: E402
@@ -78,6 +79,10 @@ class Board:
             raise wake.pr.Refused("blocked", status=403)
         if method != "GET":
             self.changes.append((method, path.split("/issues/28/")[1], body))
+            if "/labels" in path:  # GitHub answers with the labels that the PR has now
+                names = [n["name"] for n in self.pull["labels"]]
+                gone = unquote(path.rsplit("/", 1)[1])
+                return [{"name": n} for n in (names + body["labels"] if method == "POST" else names) if n != gone or method == "POST"]
             return {"html_url": "https://example.test/1", "id": 2}
         if "labels=pause-all" in path:
             return [{"number": n} for n in self.paused]
@@ -710,14 +715,44 @@ class SendTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Posting the ask may not have gone through", out)
 
+    def test_an_answer_that_does_not_show_the_change_is_a_named_step(self):
+        """GitHub answers with the labels that the PR has now. The ask must not count on a label that isn't there."""
+        for method, answer, says in (("POST", [], "Adding the label wake:duet"), ("POST", [{}], "Adding the label wake:duet"),
+                                     ("POST", {"name": "wake:duet"}, "Adding the label wake:duet"),
+                                     ("DELETE", [{"name": "wake:duet"}], "Taking the old label wake:duet off"),
+                                     ("DELETE", None, "Taking the old label wake:duet off")):
+            class Odd(Board):
+                def __call__(self, verb, path, token, body=None):
+                    real = super().__call__(verb, path, token, body)
+                    return answer if verb == method and "/labels" in path else real
+            with self.subTest(method=method, answer=answer):
+                code, out = send(Odd(labels=["wake:duet"], **DOT_BUILT), to="duet", sender="dot")
+                self.assertEqual(code, 1, out)
+                self.assertIn(says + " may not have gone through", out)
+
+    def test_a_check_list_that_is_not_whole_starts_nobody(self):
+        lint = {"name": "lint", "status": "in_progress", "conclusion": None}
+
+        class Short(Board):
+            def __call__(self, method, path, token, body=None):
+                answer = super().__call__(method, path, token, body)
+                return dict(answer, check_runs=self.checks[:-1]) if "/check-runs" in path else answer
+        self.refused(Short(checks=GREEN + PHONES + [lint]), "gave only")
+
+    def test_an_answer_that_breaks_a_step_is_one_plain_line(self):
+        odd = dict(comment("[claim]\nBuilder seat: duet"), author_association=7)
+        board = Board()
+        board.claims = [odd]
+        self.refused(board, "could not be read (AttributeError")
+
     def test_an_empty_answer_for_the_pr_posts_nothing(self):
         class Empty(Board):
             def __call__(self, method, path, token, body=None):
                 return None if path.endswith("/pulls/28") else super().__call__(method, path, token, body)
-        self.refused(Empty(), "empty answer")
+        self.refused(Empty(), "PR #28 could not be read")
         code, out = run(Empty(), "status", "--pr", "28", "--to", "dot")
         self.assertEqual(code, 1)
-        self.assertIn("empty answer", out)
+        self.assertIn("PR #28 could not be read", out)
 
     def test_a_failed_head_is_not_reviewed_again(self):
         failed = result("duet-5")

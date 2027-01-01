@@ -1,0 +1,1 @@
+- 2026-12-31 | what: one of ten cases in a new test could be emptied with the test still green | why: the case was looked up by how its file name ends, and a second file's name ends the same way | root cause: each case was never broken by itself to see the test fail | role: builder | again: 2026-12-30-598-checks-hid-each-other

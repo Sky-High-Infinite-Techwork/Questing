@@ -1,0 +1,1 @@
+- 2026-12-30 | what: git got the logins in the environment, and its own words were shown | why: a helper program ran with the whole environment | root cause: no short list of what the helper may get and what may be repeated from it | role: builder

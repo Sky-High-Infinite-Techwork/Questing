@@ -74,7 +74,10 @@ function mainThread(report: string): string[] {
 
 export function watchFirstStart(
   device: string,
+  /** Where it writes what it sees. */
   folder: string,
+  /** Where Maestro's helper writes its log. */
+  logs: string,
   // The first look comes after most answers do, so a healthy start is hardly touched.
   { run = ask, firstLook = 10_000, nextLook = 15_000, check = 500 } = {},
 ): FirstStart {
@@ -90,8 +93,8 @@ export function watchFirstStart(
   const stopping = new AbortController();
   /** Everything Maestro's helper has said so far. */
   const helper = () =>
-    globSync("**/xctest_runner*.log", { cwd: folder })
-      .map((name) => readFileSync(join(folder, name), "utf8"))
+    globSync("**/xctest_runner*.log", { cwd: logs })
+      .map((name) => readFileSync(join(logs, name), "utf8"))
       .join("\n");
   const rest = () => pause(check, undefined, { signal: stopping.signal }).catch(() => undefined);
 
