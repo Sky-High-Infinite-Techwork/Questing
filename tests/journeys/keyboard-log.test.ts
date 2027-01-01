@@ -204,20 +204,35 @@ function typingIn(steps: readonly Step[]): [typed: string, next: Step | undefine
 
 await test("every file of taps waits for what it typed, so a lost letter fails right there (issue 715)", () => {
   const folder = join(import.meta.dirname, "../../.maestro");
-  let found = 0;
-  for (const file of globSync("**/*.yaml", { cwd: folder })) {
+  const stepsIn = (file: string): Step[] => {
     const steps: unknown = parseAllDocuments(readFileSync(join(folder, file), "utf8"))
       .at(-1)
       ?.toJS();
-    if (!Array.isArray(steps)) continue;
-    for (const [typed, next] of typingIn(steps as Step[])) {
+    return Array.isArray(steps) ? (steps as Step[]) : [];
+  };
+  let found = 0;
+  for (const file of globSync("**/*.yaml", { cwd: folder })) {
+    if (file === "type-name.yaml") continue;
+    for (const [typed, next] of typingIn(stepsIn(file))) {
       found += 1;
       const visible = (next as { extendedWaitUntil?: { visible?: string } } | undefined)
         ?.extendedWaitUntil?.visible;
-      // The sixth number of a code sends it, and then the box is gone.
+      // The sixth number of a code sends it, and then the box is gone. Words can't wait like this, because
+      // Android's keyboard may offer them above its keys while the box is empty. They go through type-name.yaml.
       const shows = typed === "${CODE}" ? "${THEN}" : typed;
-      assert.ok(visible?.startsWith(shows), `${file} types ${typed} and doesn't wait for it`);
+      const isNumber = /^\d+$|^\$\{(?:CODE|NUMBER)\}$/.test(typed);
+      assert.ok(isNumber && visible?.startsWith(shows), `${file} types ${typed} without a check`);
     }
   }
-  assert.ok(found >= 4, `only ${String(found)} found`);
+  assert.ok(found >= 3, `only ${String(found)} found`);
+  // On Android only the box itself counts. On the iPhone, Maestro can't tell which box has the keyboard.
+  const inBox = { text: "${NAME}", focused: true };
+  const waits = (platform: string, visible: unknown) => ({
+    runFlow: { when: { platform }, commands: [{ extendedWaitUntil: { visible, timeout: 20000 } }] },
+  });
+  assert.deepEqual(stepsIn("type-name.yaml"), [
+    { inputText: "${NAME}" },
+    waits("Android", inBox),
+    waits("iOS", "${NAME}"),
+  ]);
 });
