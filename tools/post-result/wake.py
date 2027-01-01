@@ -551,7 +551,7 @@ def question_gaps(a):
 
 
 def question_marker(a):
-    """The hidden last line of a question. A review ask has another kind, so neither is ever counted as the other."""
+    """The hidden line that ends a question. A review ask has another kind, so neither is ever counted as the other."""
     return "<!-- questing-question to=%s from=%s id=%s -->" % (a.to, a.sender, question_id(a))
 
 
@@ -647,7 +647,8 @@ def do_ask(a, token):
     comments = pr.list_comments(a.repo, a.pr, token)
     label_on = label_is_on(place, a.to)
     start = "[wake %s] question:" % a.to
-    same = [c for c in comments if c["body"].startswith(start) and c["body"].rstrip().endswith(question_marker(a))]
+    # The marker has a line of its own, but not always the last one: Claude's cloud adds its footer to what it posts.
+    same = [c for c in comments if c["body"].startswith(start) and question_marker(a) in c["body"].splitlines()]
     if same:
         waited = minutes_since(posted_at(same[-1])[0])
         answered = any(is_answer(c, a) for c in comments)

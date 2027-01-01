@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a seat's line that it has no secure connection was not counted when Claude's cloud added its footer, so its ask looked unanswered | why: the whole comment had to match the tool's line | root cause: what the tool reads back was tested only as it was written, never with the text a cloud adds | role: builder
