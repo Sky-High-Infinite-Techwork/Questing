@@ -65,6 +65,9 @@ export class File extends Entry {
   bytes() {
     return Promise.resolve(files.readFileSync(this.path));
   }
+  text() {
+    return Promise.resolve(new TextDecoder().decode(files.readFileSync(this.path)));
+  }
   async upload(
     url: string,
     {
