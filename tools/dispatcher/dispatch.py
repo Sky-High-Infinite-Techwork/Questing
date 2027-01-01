@@ -183,13 +183,16 @@ def ask_roles(body):
 
 
 def next_round(comments):
-    """The round for a new head: one more than the highest round already asked on this PR. None after round 6."""
+    """The round for a new head: one more than the highest round already asked on this PR. None after round 6.
+
+    Only a whole ask from wake.py counts, on any head. A question, an answer or a note can name a round or the ask's
+    hidden line, and none of them used up a round.
+    """
     highest = 0
     for comment in comments or []:
         body = comment.get("body") or ""
-        if "questing-wake" not in body:
-            continue
-        highest = max(highest, ask_round(body))
+        if any(pr.asked_roles(comment, seat, sha) for seat, sha in pr.ASK_MARK.findall(body)):
+            highest = max(highest, ask_round(body))
     if highest >= wake.MAX_ROUND:
         return None
     return highest + 1

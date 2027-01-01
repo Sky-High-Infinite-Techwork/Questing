@@ -1,10 +1,12 @@
 """Offline tests for stage_metrics.py. Run: python3 tools/stage-metrics/test_stage_metrics.py"""
+import argparse
 import builtins
 import contextlib
 import importlib.util
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -14,6 +16,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("stage_metrics", os.path.join(HERE, "stage_metrics.py"))
 sm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sm)
+sys.path.insert(0, os.path.join(HERE, "..", "post-result"))
+import wake  # noqa: E402
 
 BASELINE = {
     "budgets": {
@@ -118,6 +122,26 @@ class Tests(unittest.TestCase):
     def check(start, end):
         day = "2026-12-29T"
         return {"started_at": day + start + "Z", "completed_at": (day + end + "Z") if end else None}
+
+    def test_a_question_or_its_answer_is_never_a_claim_or_a_check(self):
+        """Always true: with them or without them, the same comments are left to measure, in the same order."""
+        sha = "a" * 40
+        team = lambda body: {"body": body, "author_association": "MEMBER"}
+        work = [team("Claim 2026-12-26 by duet"), team("Claimed by me. I'll update when I can."),
+                team("<!-- questing-lease role=critic sha=%s -->" % sha), team("[dot] Still on it."),
+                team("[wake dot] Please review PR #7 as seat dot"), team("Answer: see above. Claimed by me.")]
+        starts = []
+        for seat in ("dot", "grok", "duet"):  # as wake.py writes them, so a change there fails here
+            a = argparse.Namespace(to=seat, sender="duet", pr=7, repo="o/r", about="a", facts="f", tried="t", ask="a")
+            answer = wake.answer_start(a)
+            starts += [wake.build_question(a), answer + " ", answer[:-1] + "-76: ", answer.lower() + "\n"]
+        for text in ("Claimed by me?", "Who has Claim 2026-12-26?", "<!-- questing-lease role=critic sha=%s -->" % sha,
+                     "<!-- questing-result role=critic sha=%s seat=dot -->\nVerdict: pass" % sha):
+            for start in starts:
+                for at in range(len(work) + 1):
+                    with self.subTest(text=text, start=start, at=at):
+                        mixed = work[:at] + [team(start + text)] + work[at:]
+                        self.assertEqual(sm.trusted_only(mixed), work)
 
     def test_ci_times_leaves_out_checks_started_after_the_merge(self):
         merged = sm.parse_iso("2026-12-29T18:00:00Z")

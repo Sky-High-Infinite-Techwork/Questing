@@ -562,7 +562,9 @@ def build_question(a):
     lines = ["[wake %s] question: %s" % (a.to, " ".join(about.split())),
              "", "**The facts:** " + facts, "", "**Already tried:** " + tried, "", "**The ask:** " + asked,
              "", "Asked by seat %s. This is a question, not a review, so take no lease and post no result for it. Answer with a "
-             "comment here that starts with `%s`. Put no seat tag in front, because that reads as an update on a review."
+             "comment here that starts with `%s`. Put no seat tag in front, because that reads as an update on a review. "
+             "Copy no hidden comment into it, and start no line in it with \"Builder\" or \"Branch or PR\", because those are "
+             "read as a check or a claim."
              % (a.sender, answer_start(a))]
     if seat_list.base(a.sender) in SEATS:
         # Always with the repo, or a reply to a private question could go to the public default one.

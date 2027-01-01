@@ -354,7 +354,7 @@ python3 tools/post-result/wake.py ask --on 648 --to dot --from duet \
 ```
 
 - All four parts are needed, so the seat never has to ask back. It names each part that is missing or too short.
-- The seat answers with a comment that starts with the line the question gives it, like `Answer 1a2b3c4d5e6f7a8b from dot: yes`. The code says which question it answers. No seat tag goes in front, because `[dot]` keeps dot's lease alive and declines its review ask.
+- The seat answers with a comment that starts with the line the question gives it, like `Answer 1a2b3c4d5e6f7a8b from dot: yes`. The code says which question it answers. No seat tag goes in front, because `[dot]` keeps dot's lease alive and declines its review ask. Copy no hidden comment into it, and start no line with `Builder` or `Branch or PR`.
 - It uses `ask` back only when the other seat has to act. The question gives the command, with the same repo.
 - A question is never a review ask. It uses up no round and no ask, and its answer changes nothing about a review. `status` doesn't show questions.
 - The same question twice posts nothing. If it went up and duet's label didn't, the same command within 5 minutes only adds the label. To ask again, say what is different now.

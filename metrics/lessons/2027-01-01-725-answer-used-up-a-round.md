@@ -1,0 +1,1 @@
+- 2027-01-01 | what: an answer or a note that only mentioned the ask's hidden line and a round made the dispatcher skip rounds, or stop at round 6 | why: it searched every comment for one word and then read any round number on the first line | root cause: a new kind of comment was added without reading every tool that counts comments | role: builder
