@@ -2312,10 +2312,11 @@ PHONE_CHECKS = ("phone-journeys-iphone", "phone-journeys-android")
 PHONE_RUN_TITLE = "Phone journeys for #%d into %s"  # the workflow's run-name
 # When that workflow starts them for a PR into main. A test keeps these the same as the workflow. The gate works it out
 # itself, so a phone run that should have started and didn't is never taken for one that wasn't needed.
-MARKDOWN_FILE = r"\.(md|mdx|markdown)$"
-APP_FILE = r"^(app/|server/|shared/|package\.json$|package-lock\.json$)"
-PHONE_RUN_FILE = (r"^(\.github/workflows/phone-journeys\.yml$|\.maestro/|tests/journeys/|app/journey/|"
-                  r"app/app\.config\.ts$|app/package\.json$)")
+# \Z is the workflow's $. Here $ would also match before a line break at the end of a name.
+MARKDOWN_FILE = r"\.(md|mdx|markdown)\Z"
+APP_FILE = r"^(app/|server/|shared/|package\.json\Z|package-lock\.json\Z|tsconfig\.base\.json\Z)"
+PHONE_RUN_FILE = (r"^(\.github/workflows/phone-journeys\.yml\Z|\.maestro/|tests/journeys/|app/journey/|"
+                  r"app/app\.config\.ts\Z|app/package\.json\Z)")
 MOST_FILES = 3000  # GitHub never lists more of a PR's files than this
 
 
