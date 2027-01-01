@@ -1,11 +1,26 @@
-import { act, fireEvent, render, screen } from "@testing-library/react-native";
-import { type ComponentProps, type ReactElement, useState } from "react";
-import { AccessibilityInfo, Animated, AppState, type RefreshControlProps } from "react-native";
+// Runs Home on a real database, with the test giving the server's answers.
+import { createNavigationContainerRef, NavigationContainer } from "@react-navigation/native";
+import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import { act, fireEvent, screen } from "@testing-library/react-native";
+import type { ReactElement } from "react";
+import { AccessibilityInfo, Animated, type RefreshControlProps, Text } from "react-native";
 
-import { ThemeProvider } from "../../theme/theme";
+import { inputText, saveAnswer } from "../../data/answers";
+import { openReads } from "../../data/open-reads";
+import { ReadsContext, useRead } from "../../data/use-read";
+import { onGoodMoment } from "../../outbox/good-moments";
+import type { Account } from "../../session/phone-store";
+import type { Routes } from "../../shell/routes";
+import { type Database, openDatabase } from "../../store/database";
+import { newFolder } from "../../store/fake-sqlite";
+import { steps } from "../../store/tables";
+import { show } from "../../ui/testing";
 import { Home } from "./home";
-import type { Account, LoadAccount } from "./use-account";
+import { below } from "./places";
 
+jest.mock("../../outbox/good-moments", () => ({ onGoodMoment: jest.fn(() => jest.fn()) }));
+jest.mock("expo-sqlite", () => jest.requireActual<object>("../../store/fake-sqlite"));
+jest.mock("expo-crypto", () => jest.requireActual<object>("../../store/fake-crypto"));
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
 jest.mock(
   "react-native-safe-area-context",
@@ -20,22 +35,27 @@ const rowan: Account = {
   postsQuests: false,
   isIdVerified: true,
 };
-const noSignal = { ok: false, code: "no_signal", message: "No answer came back." } as const;
+const noSignal = "noSignal";
 const broken = { ok: false, code: "server_error", message: "Something went wrong." } as const;
 const loaded = (change: Partial<Account> = {}) =>
   ({ ok: true, data: { ...rowan, ...change } }) as const;
-type Answer = Awaited<ReturnType<LoadAccount>>;
+type Answer = ReturnType<typeof loaded> | typeof broken | typeof noSignal;
 
 const offWords = "No signal. We’ll try again when you’re back online.";
 const savedWords = "Saved on this phone. We’ll update this when you’re back online.";
 const problemWords = "We couldn’t load your next step.";
+const failedWords = "Couldn’t update. Pull down to try again.";
 const later = (ms: number) => act(() => jest.advanceTimersByTimeAsync(ms));
+const Stack = createNativeStackNavigator<Routes>();
+let database: Database;
 
-beforeEach(() => {
+beforeEach(async () => {
   jest.useFakeTimers({ now: new Date(2027, 0, 14, 9, 30) });
+  database = await openDatabase(newFolder(), "ab".repeat(32), steps);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await database.close();
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -43,52 +63,73 @@ afterEach(() => {
 interface Opening {
   /** Each load takes the next answer, and the last one repeats. "never" keeps loading. */
   answers: [...Answer[], Answer | "never"];
+  /** What the phone saved from this answer last time. */
   saved?: Account | null;
+  /** What came with the sign-in. */
+  kept?: Account | null;
   reduceMotion?: boolean;
 }
 
-async function open({ answers, saved = null, reduceMotion = true }: Opening) {
+async function open({ answers, saved = null, kept = null, reduceMotion = true }: Opening) {
   jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockResolvedValue(reduceMotion);
-  const left = [...answers];
-  const load = jest.fn<ReturnType<LoadAccount>, Parameters<LoadAccount>>(() => {
-    const answer = left.length > 1 ? left.shift() : left[0];
-    return answer === undefined || answer === "never"
-      ? new Promise(() => {})
-      : Promise.resolve(answer);
-  });
-  const did = {
-    onLoaded: jest.fn(),
-    onFindWork: jest.fn(),
-    onPostQuest: jest.fn(),
-    onVerifyId: jest.fn(),
-  };
-  function Saver(props: Partial<ComponentProps<typeof Home>>) {
-    const [account, setAccount] = useState(saved);
-    return (
-      <ThemeProvider>
-        <Home
-          {...did}
-          account={account}
-          load={load}
-          onLoaded={(next) => {
-            did.onLoaded(next);
-            setAccount(next);
-          }}
-          endSpace={100}
-          isPaused={false}
-          {...props}
-        />
-      </ThemeProvider>
-    );
+  const write: Database["write"] = (...rows) => database.write(...rows);
+  const store = { accountId: rowan.accountId, read: database.read, write };
+  if (saved) {
+    const question = { name: "loadMyAccount", input: inputText("loadMyAccount", {}) } as const;
+    await saveAnswer(store, question, { data: saved, savedAt: new Date(), openedAt: Date.now() });
   }
-  const view = await render(<Saver />);
+  const left = [...answers];
+  const load = jest.fn(async (): Promise<Response> => {
+    // No real answer is instant. Two asks at the same moment share one.
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const answer = left.length > 1 ? left.shift() : left[0];
+    if (answer === undefined || answer === "never") return new Promise(() => {});
+    if (answer === "noSignal") throw new TypeError("Network request failed");
+    return Response.json(answer);
+  });
+  jest.spyOn(globalThis, "fetch").mockImplementation(load);
+  const reads = openReads({
+    store,
+    signIn: { accountId: rowan.accountId, token: "rowan-token" },
+    serverUrl: "https://questing.test",
+    onSignInEnded: jest.fn(),
+    onUpdateNeeded: jest.fn(),
+  });
+  const onLoaded = jest.fn();
+  const navigation = createNavigationContainerRef<Routes>();
+  await show(
+    <ReadsContext value={reads}>
+      <NavigationContainer ref={navigation}>
+        <Stack.Navigator initialRouteName="Tabs">
+          <Stack.Screen name="Tabs">
+            {() => <Home kept={kept} onLoaded={onLoaded} endSpace={100} />}
+          </Stack.Screen>
+          <Stack.Screen name="PostQuest">{() => <Text>Post page</Text>}</Stack.Screen>
+          <Stack.Screen name="VerifyId">{() => <Text>ID page</Text>}</Stack.Screen>
+          <Stack.Screen name="Account">{() => <Text>Account page</Text>}</Stack.Screen>
+        </Stack.Navigator>
+      </NavigationContainer>
+    </ReadsContext>,
+  );
   await later(10);
   return {
-    ...did,
     load,
-    unmount: view.unmount,
-    show: () => view.rerender(<Saver />),
-    hide: () => view.rerender(<Saver isPaused />),
+    onLoaded,
+    /** Where a tap leads. */
+    leadsTo: async (name: string | RegExp) => {
+      await tap(name);
+      const route = navigation.getCurrentRoute();
+      return { name: route?.name, params: route?.params };
+    },
+    hide: () =>
+      act(() => {
+        navigation.navigate("Account");
+      }),
+    show: () =>
+      act(() => {
+        navigation.goBack();
+      }),
+    signOut: reads.close,
   };
 }
 
@@ -119,31 +160,29 @@ test.each([
 });
 
 test("a new person is sent to the map to find work", async () => {
-  const { onFindWork, onPostQuest } = await open({ answers: [loaded()] });
+  const { leadsTo } = await open({ answers: [loaded()] });
   expect(screen.getByText("Jobs near Afton are on the map.")).toBeVisible();
-  await tap(/Find your first job\./);
-  expect(onFindWork).toHaveBeenCalledTimes(1);
-  await tap(/^Post a quest/);
-  expect(onPostQuest).toHaveBeenCalledTimes(1);
+  expect(await leadsTo(/Find your first job\./)).toEqual({
+    name: "Tabs",
+    params: { screen: "Map" },
+  });
+  expect(await leadsTo(/^Post a quest/)).toMatchObject({ name: "PostQuest" });
 });
 
 test("someone who skipped the ID check can do it from Home, and can still look around", async () => {
-  const { onVerifyId } = await open({ answers: [loaded({ isIdVerified: false })] });
+  const { leadsTo } = await open({ answers: [loaded({ isIdVerified: false })] });
   expect(screen.getByText("Find your first job.")).toBeVisible();
   expect(screen.queryByText("ID verified")).toBeNull();
-  await tap("Verify your ID");
-  expect(onVerifyId).toHaveBeenCalledTimes(1);
+  expect(await leadsTo("Verify your ID")).toMatchObject({ name: "VerifyId" });
 });
 
 test("someone who only posts is set, and can still do either", async () => {
-  const { onFindWork, onPostQuest } = await open({
+  const { leadsTo } = await open({
     answers: [loaded({ findsWork: false, postsQuests: true })],
   });
   expect(screen.getByText("You’re set for now.")).toBeVisible();
-  await tap("Find work");
-  expect(onFindWork).toHaveBeenCalledTimes(1);
-  await tap("post a quest");
-  expect(onPostQuest).toHaveBeenCalledTimes(1);
+  expect(await leadsTo("Find work")).toEqual({ name: "Tabs", params: { screen: "Map" } });
+  expect(await leadsTo("post a quest")).toMatchObject({ name: "PostQuest" });
 });
 
 test("the first load shows a grey card and no made-up name", async () => {
@@ -167,7 +206,7 @@ test("the grey card is still with Reduce Motion on", async () => {
 test("a first load that fails says so once, and pulling down tries again", async () => {
   const { load, onLoaded } = await open({ answers: [broken, loaded()] });
   expect(screen.getByText(problemWords)).toBeVisible();
-  expect(screen.queryByText("Couldn’t update. Pull down to try again.")).toBeNull();
+  expect(screen.queryByText(failedWords)).toBeNull();
   await pull();
   await later(10);
   expect(load).toHaveBeenCalledTimes(2);
@@ -187,7 +226,7 @@ test("pulling down says it is updating until the answer is in", async () => {
 
 test("an update that fails keeps what was there", async () => {
   await open({ saved: rowan, answers: [broken] });
-  expect(screen.getByText("Couldn’t update. Pull down to try again.")).toBeVisible();
+  expect(screen.getByText(failedWords)).toBeVisible();
   expect(screen.getByText("Find your first job.")).toBeVisible();
   expect(screen.queryByText(savedWords)).toBeNull();
 });
@@ -224,7 +263,7 @@ test("a pull with no saved answer replaces the first error with one loading card
 });
 
 test("pulling again after a failed offline retry clears the warning and updates Home", async () => {
-  const { onFindWork } = await open({
+  const { leadsTo } = await open({
     saved: rowan,
     answers: [noSignal, broken, loaded({ town: "Alpine" })],
   });
@@ -232,14 +271,15 @@ test("pulling again after a failed offline retry clears the warning and updates 
   await pull();
   await later(10);
   expect(screen.queryByText(offWords)).toBeNull();
-  const warning = "Couldn’t update. Pull down to try again.";
-  expect(screen.getByText(warning)).toBeVisible();
+  expect(screen.getByText(failedWords)).toBeVisible();
   expect(screen.queryByRole("progressbar")).toBeNull();
-  await tap(/Find your first job\./);
-  expect(onFindWork).toHaveBeenCalledTimes(1);
+  expect(await leadsTo(/Find your first job\./)).toEqual({
+    name: "Tabs",
+    params: { screen: "Map" },
+  });
   await pull();
   await later(10);
-  expect(screen.queryByText(warning)).toBeNull();
+  expect(screen.queryByText(failedWords)).toBeNull();
   expect(screen.getByText("Jobs near Alpine are on the map.")).toBeVisible();
 });
 
@@ -253,15 +293,12 @@ test("out of sight it stops asking, and asks again when it is back", async () =>
   expect(load).toHaveBeenCalledTimes(2);
 });
 
-test("coming back to the app asks again", async () => {
-  const listen = jest.spyOn(AppState, "addEventListener");
+test("coming back to the app, or getting a signal, asks again", async () => {
   const { load } = await open({ answers: [loaded()] });
   await act(() => {
-    listen.mock.calls.forEach(([, change]) => {
-      change("background");
-      change("active");
-    });
+    jest.mocked(onGoodMoment).mock.lastCall?.[0]();
   });
+  await later(10);
   expect(load).toHaveBeenCalledTimes(2);
 });
 
@@ -273,8 +310,8 @@ test("a pull while an answer is on its way does not ask twice", async () => {
 });
 
 test("an answer that comes after signing out is dropped", async () => {
-  let answer: (value: Answer) => void = () => {};
-  const { load, onLoaded, unmount, hide, show } = await open({ answers: [loaded()] });
+  let answer: (value: Response) => void = () => {};
+  const { load, onLoaded, signOut, hide, show } = await open({ answers: [loaded()] });
   onLoaded.mockClear();
   load.mockReturnValueOnce(
     new Promise((resolve) => {
@@ -283,10 +320,87 @@ test("an answer that comes after signing out is dropped", async () => {
   );
   await hide();
   await show();
-  await unmount();
-  answer(loaded({ firstName: "Someone else" }));
+  await later(10);
+  expect(load).toHaveBeenCalledTimes(2);
+  signOut();
+  answer(Response.json(loaded({ firstName: "Someone else" })));
   await later(10);
   expect(onLoaded).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Someone else/)).toBeNull();
+});
+
+test("right after signing in Home greets the person, before its own first answer", async () => {
+  await open({ kept: rowan, answers: ["never"] });
+  expect(screen.getByRole("header", { name: "Good morning, Rowan" })).toBeVisible();
+  expect(screen.getByText("Find your first job.")).toBeVisible();
+  expect(screen.queryByText("Updating.")).toBeNull();
+});
+
+test.each([
+  [noSignal, offWords],
+  [broken, failedWords],
+] as const)("with only what came with the sign-in it never says saved", async (answer, words) => {
+  await open({ kept: rowan, answers: [answer] });
+  expect(screen.getByText(words)).toBeVisible();
+  expect(screen.getByText("Find your first job.")).toBeVisible();
+  expect(screen.queryByText(savedWords)).toBeNull();
+  expect(screen.queryByText(problemWords)).toBeNull();
+});
+
+test("an answer the phone couldn't save is never called saved", async () => {
+  const { load } = await open({ answers: [loaded(), loaded({ town: "Alpine" }), noSignal] });
+  jest.spyOn(database, "write").mockRejectedValue(new Error("The phone is full."));
+  await pull();
+  await later(10);
+  await pull();
+  await later(10);
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(screen.getByText("Jobs near Alpine are on the map.")).toBeVisible();
+  expect(screen.getByText(offWords)).toBeVisible();
+  expect(screen.queryByText(savedWords)).toBeNull();
+});
+
+test.each([
+  ["paused", "Your account is paused"],
+  ["closed", "Your account is closed"],
+] as const)("a %s account says so above the next step, and opens why", async (standing, words) => {
+  const { leadsTo } = await open({ answers: [loaded({ standing })] });
+  const all = screen.getAllByText(/^(Your account is .*|Find your first job\.)$/);
+  expect(all.map(({ props }) => props.children as string)).toEqual([words, "Find your first job."]);
+  expect(await leadsTo(new RegExp(`^${words}`))).toMatchObject({ name: "Account" });
+});
+
+/** A place some section filled, with its own read. */
+const placeOf = (name: "loadMyStanding" | "listMyPosts", words: string) => {
+  function Show() {
+    useRead(name, {});
+    return <Text>{words}</Text>;
+  }
+  return { Show, reads: [name] };
+};
+
+test("places show in order, and a pull loads them all again though one fails", async () => {
+  const before = { ...below };
+  Object.assign(below, {
+    currentJob: placeOf("loadMyStanding", "The job"),
+    nearYou: placeOf("listMyPosts", "The map"),
+  });
+  try {
+    const { load } = await open({ answers: [broken] });
+    const order = screen.getAllByText(/^(The job|Post a quest|The map)$/);
+    expect(order.map(({ props }) => props.children as string)).toEqual([
+      "The job",
+      "Post a quest",
+      "The map",
+    ]);
+    load.mockClear();
+    await pull();
+    await later(10);
+    const asked = (load.mock.calls as unknown as [string][]).map(([url]) => url.split("/").pop());
+    expect(asked.sort()).toEqual(["listMyPosts", "loadMyAccount", "loadMyStanding"]);
+  } finally {
+    Object.assign(below, before);
+  }
 });
 
 test("a screen reader on iPhone hears how an update went", async () => {

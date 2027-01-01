@@ -1,20 +1,14 @@
 // The app's frame: the four tabs, and the screens that open over them.
 // A section adds its screens here and in routes.ts, in a small PR of its own.
 import { type BottomTabBarProps, createBottomTabNavigator } from "@react-navigation/bottom-tabs";
-import {
-  DefaultTheme,
-  NavigationContainer,
-  type NavigationProp,
-  useIsFocused,
-  useNavigation,
-  useRoute,
-} from "@react-navigation/native";
+import { DefaultTheme, NavigationContainer, useRoute } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import type { ReactNode } from "react";
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { BuildLine } from "../build-info/build-line";
+import { AccountPage } from "../screens/accounts/standing/account-page";
 import { Home } from "../screens/home/home";
 import { useSignIn } from "../session/use-sign-in";
 import { Text } from "../theme/text";
@@ -55,6 +49,11 @@ export function Shell() {
             component={ComingSoonOverTabs}
             options={{ title: "Verify your ID" }}
           />
+          <Stack.Screen
+            name="Account"
+            component={AccountScreen}
+            options={{ title: "Your account" }}
+          />
         </Stack.Group>
       </Stack.Navigator>
     </NavigationContainer>
@@ -75,27 +74,18 @@ function Tabs() {
 }
 
 function HomeTab() {
-  const { place, send, keepAccount } = useSignIn();
-  const navigation = useNavigation<NavigationProp<Routes>>();
+  const { place, keepAccount } = useSignIn();
   return (
     <Home
-      account={place.at === "home" ? place.account : null}
-      load={(input) => send("loadMyAccount", input)}
+      kept={place.at === "home" ? place.account : null}
       onLoaded={keepAccount}
-      onFindWork={() => {
-        navigation.navigate("Tabs", { screen: "Map" });
-      }}
-      onPostQuest={() => {
-        navigation.navigate("PostQuest");
-      }}
-      onVerifyId={() => {
-        navigation.navigate("VerifyId");
-      }}
       endSpace={useDockSpace()}
-      isPaused={!useIsFocused()}
     />
   );
 }
+
+/** Its links stay out until the pages they open are built. */
+const AccountScreen = () => <AccountPage />;
 
 /** Holds the place of a screen over the tabs until its section builds it. The phone's own bar has the way back. */
 function ComingSoonOverTabs() {

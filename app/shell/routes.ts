@@ -9,4 +9,6 @@ export type Routes = {
   Tabs: NavigatorScreenParams<Record<TabName, undefined>> | undefined;
   PostQuest: undefined;
   VerifyId: undefined;
+  /** Why an account is paused or closed. */
+  Account: undefined;
 };

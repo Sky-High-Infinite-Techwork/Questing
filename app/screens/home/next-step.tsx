@@ -3,15 +3,15 @@
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
+import type { Account } from "../../session/phone-store";
 import { Text } from "../../theme/text";
 import { useTheme } from "../../theme/theme";
 import { Bone, Skeleton } from "../../ui/skeleton";
 import { Icon, type IconName } from "./icons";
-import type { Account } from "./use-account";
 
 interface Props {
   account: Account;
-  /** True when what shows is what this phone saved last time. */
+  /** True with no signal, when what shows is really saved on this phone. */
   isSaved: boolean;
   onFindWork: () => void;
   onPostQuest: () => void;

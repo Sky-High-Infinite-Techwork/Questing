@@ -62,8 +62,7 @@ export default defineConfig([
   {
     // Colors come from the theme, so every screen works in all four. app/ui/README.md says how.
     files: ["app/screens/**/*.{ts,tsx}"],
-    // Home was built before this rule. #187 moves it over and takes this line out.
-    ignores: ["app/screens/home/home.tsx", "**/*.test.{ts,tsx}"],
+    ignores: ["**/*.test.{ts,tsx}"],
     rules: {
       "no-restricted-syntax": [
         "error",
