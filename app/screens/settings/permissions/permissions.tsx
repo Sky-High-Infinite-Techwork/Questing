@@ -11,6 +11,8 @@ import { Button } from "../../../ui/button";
 import { Sheet } from "../../../ui/sheet";
 import { SkeletonRows } from "../../../ui/skeleton";
 import { LoadProblem } from "../../../ui/states";
+import { StatusLine } from "../../../ui/status-line";
+import { words } from "../../../ui/words";
 
 function status(answer: { granted: boolean; status: string }) {
   return answer.granted ? "On" : answer.status === "undetermined" ? "Not asked yet" : "Off";
@@ -45,8 +47,8 @@ type Rows = Awaited<ReturnType<typeof readPhone>>;
 
 export function Permissions() {
   const { card } = useTheme();
-  const [rows, setRows] = useState<Rows>();
-  const [failed, setFailed] = useState(false);
+  const [reading, setReading] = useState<{ rows: Rows; savedAt: Date }>();
+  const [refreshStatus, setRefreshStatus] = useState<"updating" | "failed" | null>("updating");
   const [retry, setRetry] = useState(0);
   const [selected, select] = useState<Rows[number]>();
   const [manual, setManual] = useState(false);
@@ -55,14 +57,15 @@ export function Permissions() {
     let latest = 0;
     async function refresh() {
       const request = ++latest;
+      setRefreshStatus("updating");
       try {
         const result = await readPhone();
         if (request === latest) {
-          setRows(result);
-          setFailed(false);
+          setReading({ rows: result, savedAt: new Date() });
+          setRefreshStatus(null);
         }
       } catch {
-        if (request === latest) setFailed(true);
+        if (request === latest) setRefreshStatus("failed");
       }
     }
     void refresh();
@@ -85,23 +88,29 @@ export function Permissions() {
       setBusy(false);
     }
   }
+  function tryAgain() {
+    setRetry((n) => n + 1);
+  }
+  const failed = refreshStatus === "failed";
+  const warning = failed ? "Couldn’t load phone permissions." : words.updating;
   return (
     <>
-      {failed && (
-        <LoadProblem
-          what="phone permissions"
-          onRetry={() => {
-            setRetry((n) => n + 1);
-          }}
-        />
+      {reading ? (
+        <>
+          <StatusLine status={refreshStatus} savedAt={reading.savedAt} own={warning} />
+          {failed && <Button label="Try again" size="small" onPress={tryAgain} />}
+        </>
+      ) : failed ? (
+        <LoadProblem what="phone permissions" onRetry={tryAgain} />
+      ) : (
+        <SkeletonRows label="Loading phone permissions" count={4} />
       )}
-      {!rows && !failed && <SkeletonRows label="Loading phone permissions" count={4} />}
-      {rows?.map((row) => (
+      {reading?.rows.map((row) => (
         <Pressable
           key={row[0]}
           accessibilityRole="button"
           accessibilityLabel={row[0]}
-          accessibilityValue={{ text: row[1] }}
+          accessibilityValue={{ text: refreshStatus ? `${warning} ${row[1]}` : row[1] }}
           accessibilityHint={row[2]}
           style={[card, { padding: 16, gap: 6 }]}
           onPress={() => {
@@ -110,7 +119,7 @@ export function Permissions() {
           }}
         >
           <Text kind="heading">{row[0]}</Text>
-          <Text color="accentText" kind="label">
+          <Text color={refreshStatus ? "muted" : "accentText"} kind="label">
             {row[1]}
           </Text>
           <Text color="muted">{row[2]}</Text>
