@@ -1,0 +1,1 @@
+- 2026-12-30 | what: both checks could excuse a folder npm excluded or assigned to a different package | why: list membership was treated as ownership and each check interpreted links differently | root cause: neither check proved the whole workspace map before skipping entries. Both now require unique literal folders, names and matching links | role: builder
