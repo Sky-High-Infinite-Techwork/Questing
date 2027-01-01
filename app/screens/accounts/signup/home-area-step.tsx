@@ -7,11 +7,11 @@ import { TabIcon } from "../../../shell/tab-icons";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { Arrive } from "../../../ui/arrive";
+import { Button } from "../../../ui/button";
 import { ChoicePill } from "../../../ui/choice-pill";
 import { DistancePicker } from "../../../ui/distance";
+import { Icon } from "../../../ui/icon";
 import type { JoinWaitlist } from "./account-actions";
-import { Icon } from "./icons";
-import { MainButton, SecondButton } from "./main-button";
 import { NEW_STEPS, type Notice, problem, StepFrame } from "./step-frame";
 
 export interface HomeArea {
@@ -155,13 +155,13 @@ function NotThereYet({ joinWaitlist, onBack }: { joinWaitlist: JoinWaitlist; onB
           </Text>
         </Arrive>
       ) : (
-        <MainButton
+        <Button
           label={progress === "sending" ? "Sending…" : "Join the waitlist"}
           isBusy={progress === "sending"}
           onPress={() => void join()}
         />
       )}
-      <SecondButton label="I live in Lincoln County" onPress={onBack} />
+      <Button kind="second" label="I live in Lincoln County" onPress={onBack} />
     </StepFrame>
   );
 }

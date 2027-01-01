@@ -3,12 +3,24 @@ import type { ReactNode } from "react";
 import Svg, { Defs, G, Mask, Path } from "react-native-svg";
 
 const shapes = {
+  back: ({ color }) => <Line d="M14.5 18l-6-6 6-6" color={color} width={2.6} />,
   bang: ({ color }) => <Line d="M12 5.5v8M12 18.5h.01" color={color} width={3.2} />,
   check: ({ color }) => <Line d="M19.5 6.8 9.8 16.8 4.8 11.9" color={color} width={3} />,
   clock: ({ color }) => (
     <CutOut id="ui-clock" d="M12 6.8V12l3.4 2.2" width={2.3}>
       <Path d="M2.2 12a9.8 9.8 0 1 0 19.6 0a9.8 9.8 0 1 0-19.6 0z" fill={color} />
     </CutOut>
+  ),
+  lock: ({ color }) => (
+    <>
+      <Line d="M7.8 11V7.6a4.2 4.2 0 0 1 8.4 0V11" color={color} width={2.4} opacity={0.42} />
+      <CutOut id="ui-lock" d="M12 14.4v2.6" width={2.6}>
+        <Path
+          d="M7.5 10h9a3 3 0 0 1 3 3v5.5a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3V13a3 3 0 0 1 3-3z"
+          fill={color}
+        />
+      </CutOut>
+    </>
   ),
   noSignal: ({ color }) => (
     <>
@@ -21,6 +33,13 @@ const shapes = {
       <Path d="M10.3 20a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0z" fill={color} />
       <Line d="M3.5 3l17 17.5" color={color} width={2.6} />
     </>
+  ),
+  plus: ({ color }) => <Line d="M12 5v14M5 12h14" color={color} width={2.8} />,
+  star: ({ color }) => (
+    <Path
+      d="M12 2.2c.5 0 .9.3 1.1.7l2.2 4.8 5.2.7c1 .1 1.4 1.4.7 2.1l-3.8 3.6 1 5.2c.2 1-.9 1.8-1.8 1.3L12 18l-4.6 2.6c-.9.5-2-.3-1.8-1.3l1-5.2-3.8-3.6c-.7-.7-.3-2 .7-2.1l5.2-.7 2.2-4.8c.2-.4.6-.7 1.1-.7z"
+      fill={color}
+    />
   ),
   updating: ({ color }) => (
     <>

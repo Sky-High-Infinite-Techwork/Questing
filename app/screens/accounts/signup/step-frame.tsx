@@ -21,8 +21,8 @@ import { useSpring } from "../../../theme/motion";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { Arrive } from "../../../ui/arrive";
-import { Icon } from "./icons";
-import { MainButton } from "./main-button";
+import { Button } from "../../../ui/button";
+import { Icon } from "../../../ui/icon";
 
 export interface Notice {
   words: string;
@@ -60,7 +60,7 @@ interface Props {
   /** Left out where there is nothing to go back to. */
   onBack?: () => void;
   /** Left out where the screen has its own buttons. */
-  button?: ComponentProps<typeof MainButton>;
+  button?: ComponentProps<typeof Button>;
 }
 
 export function StepFrame(props: Props) {
@@ -144,7 +144,7 @@ export function StepFrame(props: Props) {
       </StepScroll>
       <View style={[styles.foot, { paddingBottom: bottom + 12 }]}>
         {notice && <NoticeLine notice={notice} />}
-        {props.button && <MainButton {...props.button} />}
+        {props.button && <Button {...props.button} />}
       </View>
     </KeyboardAvoidingView>
   );

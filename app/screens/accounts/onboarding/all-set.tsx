@@ -5,10 +5,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { Arrive } from "../../../ui/arrive";
+import { Button } from "../../../ui/button";
 import { showMiles } from "../../../ui/distance";
+import { Icon } from "../../../ui/icon";
 import type { HomeArea } from "../signup/home-area-step";
-import { Icon } from "../signup/icons";
-import { MainButton } from "../signup/main-button";
 import { Picture } from "./pictures";
 import type { Goals } from "./work-step";
 
@@ -26,7 +26,7 @@ function describe({ findsWork, jobTypes }: Goals): string {
 }
 
 export function AllSet({ firstName, area, goals, contactName, onStart }: Props) {
-  const { colors } = useTheme();
+  const { card, colors } = useTheme();
   const { top, bottom } = useSafeAreaInsets();
   const done = <Icon name="check" color={colors.good} size={18} />;
   const lines = [
@@ -66,13 +66,7 @@ export function AllSet({ firstName, area, goals, contactName, onStart }: Props) 
               shows after 6 to 10 jobs.
             </Text>
           </View>
-          <View
-            style={[
-              styles.card,
-              { backgroundColor: colors.surface, boxShadow: colors.cardShadow },
-              colors.cardGradient !== undefined && { backgroundImage: colors.cardGradient },
-            ]}
-          >
+          <View style={[card, styles.card]}>
             {lines.map(({ words, picture, isMissing }, place) => (
               <View
                 key={words}
@@ -97,7 +91,7 @@ export function AllSet({ firstName, area, goals, contactName, onStart }: Props) 
           </View>
         </ScrollView>
         <View style={[styles.foot, { paddingBottom: bottom + 12 }]}>
-          <MainButton label="Start exploring" onPress={onStart} />
+          <Button label="Start exploring" onPress={onStart} />
         </View>
       </Arrive>
     </View>
@@ -116,7 +110,7 @@ const styles = StyleSheet.create({
   },
   words: { gap: 6 },
   title: { letterSpacing: -0.8 },
-  card: { borderRadius: 24, paddingHorizontal: 16, paddingVertical: 2 },
+  card: { paddingHorizontal: 16, paddingVertical: 2 },
   line: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 13 },
   lineWords: { flex: 1 },
   note: {

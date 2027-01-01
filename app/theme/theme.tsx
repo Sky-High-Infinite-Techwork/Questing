@@ -31,8 +31,6 @@ interface Theme {
   colors: Colors;
   /** The style of every card: its color, shadow and corners. */
   card: ViewStyle;
-  /** The look of a main button that can be tapped: its color, edges and glow. */
-  mainButton: ViewStyle;
   /** False when the typeface could not load, so text uses the phone's own. */
   hasTypeface: boolean;
   /** Multiplies font sizes, on top of the phone's own text size setting. */
@@ -80,10 +78,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         backgroundImage: colors.cardGradient,
         borderRadius: 24,
         boxShadow: colors.cardShadow,
-      },
-      mainButton: {
-        backgroundColor: colors.primary,
-        boxShadow: `inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.14), 0 8px 20px -8px ${colors.accent}B3`,
       },
       hasTypeface: fontsLoaded,
       textScale: appearance.largerText ? Math.max(1, LARGER_TEXT / fontScale) : 1,

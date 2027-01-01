@@ -1,6 +1,6 @@
 // The first screen a new person sees.
 import { StatusBar } from "expo-status-bar";
-import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
+import { ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { BuildLine } from "../../../build-info/build-line";
@@ -11,8 +11,8 @@ import type { Colors } from "../../../theme/colors";
 import { Logo } from "../../../theme/logo";
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
-import { Icon, type IconName } from "./icons";
-import { MainButton } from "./main-button";
+import { Button } from "../../../ui/button";
+import { Icon, type IconName } from "../../../ui/icon";
 
 const promises = [
   {
@@ -101,10 +101,8 @@ export function Welcome({ hasEnded, onStart, onLogIn }: Props) {
             <Text weight="semibold">Your sign-in ended. Log in again to keep going.</Text>
           </View>
         )}
-        <MainButton label="Get started" onPress={onStart} />
-        <Pressable accessibilityRole="button" onPress={onLogIn} style={styles.logIn}>
-          <Text kind="label">I already have an account</Text>
-        </Pressable>
+        <Button label="Get started" onPress={onStart} />
+        <Button label="I already have an account" kind="plain" onPress={onLogIn} />
         <Text kind="small" color="muted" style={styles.terms}>
           {/* SIGN-OFF S4: what people agree to by continuing. */}
           Waiting for sign-off
@@ -146,6 +144,5 @@ const styles = StyleSheet.create({
   },
   promiseWords: { flexShrink: 1 },
   ended: { borderRadius: 16, paddingVertical: 12, paddingHorizontal: 14 },
-  logIn: { minHeight: 48, alignItems: "center", justifyContent: "center" },
   terms: { textAlign: "center" },
 });
