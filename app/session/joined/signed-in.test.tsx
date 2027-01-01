@@ -14,7 +14,7 @@ import { sendAll } from "../../outbox/send-all";
 import { countUnsent } from "../../outbox/things";
 import { SendContext } from "../../outbox/use-action";
 import { useOutbox } from "../../outbox/use-outbox";
-import { secureStore } from "../../store/fake-secure-store";
+import { secureStore, setItemAsync } from "../../store/fake-secure-store";
 import { createPeopleStore, type PeopleStore } from "../../store/people-store";
 import { useStore } from "../../store/use-kept";
 import { ThemeProvider } from "../../theme/theme";
@@ -35,7 +35,13 @@ jest.mock(
   () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
 );
 jest.mock("../../outbox/while-closed", () => ({ wakeWhileWaiting: () => jest.fn() }));
-jest.mock("expo-network", () => ({ addNetworkStateListener: () => ({ remove: jest.fn() }) }));
+const mockNetwork = new Set<(state: object) => void>();
+jest.mock("expo-network", () => ({
+  addNetworkStateListener: (listen: (state: object) => void) => {
+    mockNetwork.add(listen);
+    return { remove: () => mockNetwork.delete(listen) };
+  },
+}));
 jest.mock("expo-secure-store", () => jest.requireActual<object>("../../store/fake-secure-store"));
 jest.mock("expo-sqlite", () => jest.requireActual<object>("../../store/fake-sqlite"));
 jest.mock("expo-file-system", () => jest.requireActual<object>("../../store/fake-files"));
@@ -336,6 +342,56 @@ test("signing out with no signal wipes the phone, and ends only that sign-in lat
   expect(have().outbox.list()).toEqual([]);
 });
 
+describe("the server hears that a sign-in is over", () => {
+  /** Robin signed out with no signal, and the app was closed. */
+  async function leaveWithNoSignal() {
+    await openApp();
+    const token = await logIn(robin);
+    server.hasSignal = false;
+    await act(have().signOut);
+    await settle();
+    await screen.unmount();
+    // Long enough that no try from before is still waiting its turn.
+    await act(() => jest.advanceTimersByTimeAsync(1000));
+    return token;
+  }
+
+  test("when the app starts", async () => {
+    const token = await leaveWithNoSignal();
+    jest.clearAllTimers();
+    server.hasSignal = true;
+    await openApp();
+    expect([...ended]).toEqual([token]);
+  });
+
+  test("when a signal is back", async () => {
+    const token = await leaveWithNoSignal();
+    jest.clearAllTimers();
+    await openApp();
+    jest.clearAllTimers(); // Nothing tries by itself, so only the signal can do it.
+    server.hasSignal = true;
+    await act(() => {
+      mockNetwork.forEach((listen) => {
+        listen({ isConnected: true, type: "CELLULAR" });
+      });
+    });
+    await settle();
+    expect([...ended]).toEqual([token]);
+  });
+
+  test("when the sign-in was kept by an older app, with its end key inside", async () => {
+    const sessionToken = "Robin-1";
+    signIns.set(sessionToken, robin);
+    const session = { accountId: robin.accountId, sessionToken, endKey: `key of ${sessionToken}` };
+    secureStore.items.set("session", JSON.stringify({ session, account: null }));
+    await openApp();
+    await act(have().signOut);
+    await settle();
+    expect([...ended]).toEqual([sessionToken]);
+    expect([...secureStore.items.values()].join()).not.toContain(sessionToken);
+  });
+});
+
 describe("things that never sent, after more than 30 days signed out", () => {
   /** They come back after `days`, with the app started again in between. */
   async function comeBackAfter(days: number, ...questIds: string[]) {
@@ -453,6 +509,78 @@ describe("signing out with things waiting", () => {
     expect(server.ran).toEqual([]);
   });
 
+  test("while it asks, only their answer does anything", async () => {
+    await openApp();
+    await logIn(robin);
+    server.hasSignal = false;
+    await save(fence);
+    await start();
+    const asking = { at: "asking", unsent: 1, unsure: 0 };
+    expect(step()).toEqual(asking);
+    server.hasSignal = true;
+    server.holds = true;
+    await start();
+    expect(step()).toEqual(asking);
+  });
+
+  test("it asks again when more may have gone through by now", async () => {
+    await openApp();
+    await logIn(robin);
+    server.hasSignal = false;
+    await save(fence);
+    await start();
+    expect(step()).toEqual({ at: "asking", unsent: 1, unsure: 0 });
+    server.hasSignal = true;
+    server.holds = true;
+    await act(() => jest.advanceTimersByTimeAsync(60_000));
+    await act(have().signingOut.deleteAndLeave);
+    await settle();
+    expect(step()).toEqual({ at: "asking", unsent: 0, unsure: 1 });
+  });
+
+  test("a screen that went away while it was sending signs nobody out", async () => {
+    await openApp();
+    await logIn(robin);
+    server.holds = true;
+    await save(fence);
+    await settle();
+    await start();
+    await screen.rerender(<App home={<Text>Another screen</Text>} />);
+    server.letGo();
+    await settle();
+    expect(server.ran).toHaveLength(1);
+    expect(screen.getByText("Another screen")).toBeVisible();
+  });
+
+  test("nobody is signed out by a yes that nothing asked for", async () => {
+    await openApp();
+    await logIn(robin);
+    await act(have().signingOut.deleteAndLeave);
+    await settle();
+    expect(step()).toEqual({ at: "idle" });
+  });
+
+  test("once they are leaving, staying is too late", async () => {
+    await openApp();
+    await logIn(robin);
+    let finish = () => {};
+    setItemAsync.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await start();
+    expect(step()).toEqual({ at: "leaving" });
+    await act(() => {
+      have().signingOut.stay();
+    });
+    expect(step()).toEqual({ at: "leaving" });
+    finish();
+    await settle();
+    expect(now).toBeNull();
+  });
+
   test("when the phone can't, it says so, and trying again works", async () => {
     await openApp();
     await logIn(robin);
@@ -529,6 +657,23 @@ describe("the phone wakes the app while it is closed", () => {
     await expect(wake({ ...phonePeople, open })).rejects.toThrow("didn't open");
     expect(await wake({ ...phonePeople, open })).not.toBeNull();
     await openApp({ phonePeople });
+  });
+
+  test("when the app finds that nobody is in, it closes what the wake-up had open", async () => {
+    const { phonePeople, token } = await closeWithOne();
+    // No account was saved yet, so the app asks the server first, and no screens take over.
+    secureStore.items.set(
+      "session",
+      JSON.stringify({
+        session: { accountId: robin.accountId, sessionToken: token },
+        account: null,
+      }),
+    );
+    expect(await wake(phonePeople)).not.toBeNull();
+    ended.add(token);
+    await openApp({ phonePeople });
+    expect(screen.getByRole("alert")).toHaveTextContent(/Your sign-in ended/);
+    expect(await wake(phonePeople)).toBeNull();
   });
 
   test("once the server says the sign-in is over, nothing more goes", async () => {

@@ -253,6 +253,35 @@ test("only the sign-in in use can say that the app is too old", async () => {
   expect(signIn.getPlace()).toEqual({ at: "update needed", isSignedIn: false });
 });
 
+test("an answer that nobody is signed in says nothing to someone who isn't", async () => {
+  const waiting = holdServer();
+  const signIn = newSignIn();
+  await signIn.open();
+  const asked = signIn.send("requestLogInCode", { phone: "+13075550148" });
+  await settle();
+  waiting[0]?.reply(ended);
+  await asked;
+  await settle();
+  expect(signIn.getPlace()).toEqual({ at: "welcome", hasEnded: false });
+});
+
+test("once the app is too old, a late tap on Try again does nothing", async () => {
+  const waiting = holdServer();
+  mockPhone.saved = { session: rowan, account: null };
+  const signIn = newSignIn();
+  const opened = signIn.open();
+  await settle();
+  const other = signIn.send("loadMyAccount", {});
+  await settle();
+  waiting[0]?.reply({ ok: false, code: "server_error", message: "Try again." });
+  await opened;
+  expect(signIn.getPlace()).toEqual({ at: "stuck", why: "failed" });
+  waiting[1]?.reply(tooOld);
+  await other;
+  await signIn.tryAgain();
+  expect(signIn.getPlace()).toEqual({ at: "update needed", isSignedIn: true });
+});
+
 test("a load the app is too old for never looks like one that failed", async () => {
   const waiting = holdServer();
   mockPhone.saved = { session: rowan, account: null };
@@ -316,6 +345,26 @@ describe("signing out", () => {
     expect(mockPhone.saved).toBeNull();
   });
 
+  test("Log in again finishes it too, when the phone couldn't say who was here", async () => {
+    await open();
+    for (const isShutStill of [false, true]) {
+      mockPhone.saved = { leaving: rowan.accountId };
+      mockPhone.isShut = true;
+      const signIn = newSignIn();
+      await signIn.open();
+      expect(signIn.getPlace()).toEqual({ at: "stuck", why: "store shut" });
+      mockPhone.isShut = isShutStill;
+      signIn.forget();
+      expect(signIn.getPlace()).toEqual({ at: "opening", isLoading: false });
+      await settle();
+      expect(signIn.getPlace()).toEqual({ at: "welcome", hasEnded: false });
+      expect(mockPhone.saved).toBeNull();
+      // A phone that still can't say who it was can only forget them. Old folders go after 30 days.
+      expect(wipe.mock.calls).toEqual([[rowan.accountId]]);
+      expect(await readKeysToEnd()).toEqual(["rowan-key"]);
+    }
+  });
+
   test("the server ending the sign-in meanwhile still deletes everything", async () => {
     for (const isFull of [false, true]) {
       const signIn = await open();
@@ -331,6 +380,17 @@ describe("signing out", () => {
       expect(mockPhone.saved).toBeNull();
     }
     expect(wipe).toHaveBeenCalledWith(rowan.accountId);
+  });
+
+  test("the server ending it meanwhile never loses the note before all is deleted", async () => {
+    const signIn = await open();
+    wipe.mockRejectedValueOnce(new Error("Still here"));
+    const signedOut = signIn.signOut();
+    signIn.end(openSession(signIn));
+    await signedOut;
+    await settle();
+    expect(mockPhone.saved).toEqual({ leaving: rowan.accountId });
+    expect(signIn.getPlace()).toEqual({ at: "stuck", why: "not closed" });
   });
 
   test("a fresh account that comes meanwhile doesn't undo it", async () => {
@@ -354,5 +414,15 @@ test("a new sign-in keeps its end key apart, and nobody gets in without one kept
   await signIn.tryAgain();
   expect(mockPhone.saved).toEqual({ session: wren, account: null });
   // The sign-in before was never signed out, so the server hears that it is over.
+  expect(await readKeysToEnd()).toEqual(["old-key"]);
+  // Nor does the key come along the next time the sign-in is saved.
+  signIn.keepAccount(accountOf(wren, "Wren"));
+  await settle();
+  expect(mockPhone.saved).toEqual({ session: wren, account: accountOf(wren, "Wren") });
+});
+
+test("a new sign-in with no end key still ends the one before", async () => {
+  await keepEndKey("old-key");
+  await newSignIn().start(wren, "Wren");
   expect(await readKeysToEnd()).toEqual(["old-key"]);
 });

@@ -1,0 +1,1 @@
+- 2027-01-01 | what: after an app update, the first sign-out was never told to the server | why: the old app kept the end key inside the saved sign-in, and the new app reads that record without the key | root cause: a saved record changed shape, and only opening the old one was tried, not each thing the old fields were needed for | role: builder
