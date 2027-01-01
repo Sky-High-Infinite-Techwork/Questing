@@ -1,0 +1,1 @@
+- 2027-01-01 | what: valid workspace lockfiles stopped both checks | why: npm can leave out a name that matches its folder | root cause: fixtures assumed every workspace name was written explicitly | role: builder
