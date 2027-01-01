@@ -94,6 +94,18 @@ function validPhone(phone: string) {
   return (!value.includes("+") || /^\+1[^+]*$/.test(value)) && usPhone.safeParse(value).success;
 }
 
+function phoneProblem(phone: string) {
+  if (validPhone(phone)) return undefined;
+  // Only an explicit +1 is unambiguously a prefix on an incomplete number.
+  const local = phone
+    .trim()
+    .replace(/^\+1/, "")
+    .replace(/[\s().-]/g, "");
+  return /^\d{0,9}$/.test(local)
+    ? "Enter all 10 digits"
+    : "That number doesn’t look right. Check it again.";
+}
+
 type EditorProps = Pick<Props, "stage"> & {
   confirmed: Contact | null;
   pick: Props["pick"];
@@ -106,6 +118,8 @@ function Editor({ confirmed, stage, pick, close }: EditorProps) {
   const { name, phone, relationship } = draft;
   const [removing, remove] = useState(false);
   const [notice, say] = useState("");
+  const [nameError, setNameError] = useState<string>();
+  const [phoneError, setPhoneError] = useState<string>();
   const nameInput = useRef<TextInputInstance>(null);
   const mobile = useRef<TextInputInstance>(null);
   const busy = useRef(false);
@@ -113,6 +127,8 @@ function Editor({ confirmed, stage, pick, close }: EditorProps) {
 
   function change(fields: Partial<Contact>) {
     setDraft((old) => ({ ...old, ...fields }));
+    if (fields.name !== undefined) setNameError(undefined);
+    if (fields.phone !== undefined) setPhoneError(undefined);
     say("");
   }
 
@@ -128,12 +144,13 @@ function Editor({ confirmed, stage, pick, close }: EditorProps) {
 
   function save() {
     const parsed = emergencyContact.safeParse(draft);
-    if (!emergencyContact.shape.name.safeParse(name).success) {
-      nameInput.current?.focus();
-      say(name.trim() ? "Keep this to 100 characters." : "Add a name and a 10-digit phone number");
-    } else if (!validPhone(phone)) {
-      mobile.current?.focus();
-      say("That number doesn’t look right. Check it again.");
+    const badName = !emergencyContact.shape.name.safeParse(name).success;
+    const numberError = phoneProblem(phone);
+    if (badName || numberError) {
+      say("");
+      if (badName) setNameError(name.trim() ? "Keep this to 100 characters." : "Add a name");
+      setPhoneError(numberError);
+      (badName ? nameInput : mobile).current?.focus();
     } else if (!parsed.success || !relationships.includes(relationship)) {
       say("Pick how you know them.");
     } else if (
@@ -194,6 +211,7 @@ function Editor({ confirmed, stage, pick, close }: EditorProps) {
       {pick && <Button kind="second" label="Pick from my contacts" onPress={choose} />}
       <Field
         label="Name"
+        problem={nameError}
         input={nameInput}
         value={name}
         autoComplete="off"
@@ -205,6 +223,7 @@ function Editor({ confirmed, stage, pick, close }: EditorProps) {
       />
       <Field
         label="Mobile number"
+        problem={phoneError}
         input={mobile}
         value={phone}
         inputMode="tel"

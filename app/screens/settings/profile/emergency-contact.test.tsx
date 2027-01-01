@@ -75,6 +75,57 @@ test("Settings adds only a whole valid contact and Safety still shows it waiting
   expect(stage.mock.calls).toEqual([[{ emergencyContact: other }]]);
 });
 
+test("Settings shows both missing fields on Save and clears each correction separately", async () => {
+  await show(<Entry empty />);
+  await tap("Settings and help");
+  await tap("Add");
+  await type("Name", "   ");
+  await tap("Save contact");
+  expect(screen.getByText("Add a name")).toBeVisible();
+  expect(screen.getByLabelText("Name")).toHaveProp("accessibilityHint", "Add a name");
+  expect(screen.getByText("Enter all 10 digits")).toBeVisible();
+  expect(screen.getByLabelText("Mobile number")).toHaveProp(
+    "accessibilityHint",
+    "Enter all 10 digits",
+  );
+  await type("Name", "Sky");
+  expect(screen.queryByText("Add a name")).toBeNull();
+  expect(screen.getByText("Enter all 10 digits")).toBeVisible();
+  await type("Mobile number", other.phone);
+  expect(screen.queryByText("Enter all 10 digits")).toBeNull();
+  expect(stage).not.toHaveBeenCalled();
+  await choose("Friend");
+  await tap("Save contact");
+  expect(stage.mock.calls).toEqual([[{ emergencyContact: other }]]);
+});
+
+test("Safety distinguishes incomplete numbers from malformed ones without staging either", async () => {
+  await show(<Entry />);
+  await tap("Safety and SOS");
+  await tap("Edit");
+  const digits = "3075550101";
+  for (let length = 0; length < digits.length; length++) {
+    await type("Mobile number", digits.slice(0, length));
+    await tap("Save contact");
+    expect(screen.getByText("Enter all 10 digits")).toBeVisible();
+  }
+  for (const phone of ["(307) 555-010", "+1 307-555-010"]) {
+    await type("Mobile number", phone);
+    await tap("Save contact");
+    expect(screen.getByText("Enter all 10 digits")).toBeVisible();
+  }
+  for (const phone of ["1234567890", "3071550101", "+3075550101", "30755501012", "3075550101x"]) {
+    await type("Mobile number", phone);
+    await tap("Save contact");
+    expect(screen.getByText("That number doesn’t look right. Check it again.")).toBeVisible();
+    expect(screen.queryByText("Enter all 10 digits")).toBeNull();
+  }
+  expect(stage).not.toHaveBeenCalled();
+  await type("Mobile number", digits);
+  await tap("Save contact");
+  expect(stage.mock.calls).toEqual([[{ emergencyContact: { ...confirmed, phone: other.phone } }]]);
+});
+
 test("Safety prefills all fields, Close discards and removal needs confirmation", async () => {
   await show(<Entry />);
   await tap("Safety and SOS");
