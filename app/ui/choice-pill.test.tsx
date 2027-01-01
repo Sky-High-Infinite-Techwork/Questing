@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react-native";
+import { screen, userEvent } from "@testing-library/react-native";
 import { StyleSheet, type TextStyle, useColorScheme, type ViewStyle } from "react-native";
 
 import { themeColors } from "../theme/colors";
@@ -37,7 +37,7 @@ test("a choice that is not picked has no check", async () => {
 
 test.each([true, false])("a tap answers once, also when picked is %s", async (isPicked) => {
   const { onPress, pill } = await open(isPicked);
-  await fireEvent.press(pill);
+  await userEvent.press(pill); // A real touch: fireEvent would call the prop even if the pill dropped it.
   expect(onPress).toHaveBeenCalledTimes(1);
 });
 
