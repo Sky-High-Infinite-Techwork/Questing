@@ -9,7 +9,15 @@ import { parseAllDocuments } from "yaml";
 const folder = join(import.meta.dirname, "../../.maestro");
 
 /** Plain words that are never a button, so a tap on them changes nothing on any screen. */
-const plainWords = ["Step . of .", "Find paid jobs and help requests near you.*"];
+const plainWords = [
+  "Step . of .",
+  "Step . of 3, .*",
+  "Find paid jobs and help requests near you.*",
+  "Your quest is live",
+  "Waiting to send.",
+  "Your post",
+  "Your quests",
+];
 
 type Settings = Record<string, unknown>;
 

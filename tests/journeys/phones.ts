@@ -11,6 +11,12 @@ import { relayPort } from "./relay.ts";
 /** The test app's id on both phones, from app/app.config.ts. */
 export const appId = "com.skyhighinfinitetechwork.questing.test";
 
+/** A place on the map, in degrees. */
+export interface Spot {
+  readonly latitude: number;
+  readonly longitude: number;
+}
+
 export interface Phone {
   /** The commit written inside the built app file. */
   readonly commitInApp: () => string | undefined;
@@ -29,6 +35,8 @@ export interface Phone {
   readonly setNetwork: (isOn: boolean) => void;
   /** Puts the people in a .vcf file in the phone's own contacts, where the app has a button to pick one. */
   readonly addContacts: (file: string) => void;
+  /** Puts the phone at this spot, and lets the app read it. Call it while the app is closed. */
+  readonly standAt: (spot: Spot) => void;
   /** Every file and folder the app has saved, by its path. Undefined where the phone won't show them. */
   readonly savedByApp: () => string[] | undefined;
   readonly setLook: (look: "light" | "dark") => void;
@@ -119,6 +127,10 @@ export const phones = {
       addContacts: (file) => {
         simctl("addmedia", file);
       },
+      standAt: ({ latitude, longitude }) => {
+        simctl("privacy", "grant", "location", appId);
+        simctl("location", "set", `${String(latitude)},${String(longitude)}`);
+      },
       savedByApp: () => {
         const folder = simctl("get_app_container", appId, "data").toString().trim();
         return readdirSync(folder, { recursive: true, encoding: "utf8" });
@@ -188,6 +200,12 @@ export const phones = {
       },
       // The app has no such button on Android yet, so there a person types.
       addContacts: () => undefined,
+      standAt: ({ latitude, longitude }) => {
+        for (const kind of ["COARSE", "FINE"])
+          adb("shell", "pm", "grant", appId, `android.permission.ACCESS_${kind}_LOCATION`);
+        // The emulator wants the longitude first.
+        adb("emu", "geo", "fix", String(longitude), String(latitude));
+      },
       savedByApp: () => undefined,
       setLook: (look) => {
         adb("shell", "cmd", "uimode", "night", look === "dark" ? "yes" : "no");

@@ -1,0 +1,32 @@
+# Someone else on the same phone finds none of Pat's posts, an empty form, and no saved place.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/home.yaml
+- tapOn: "Home"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Quests"
+- tapOn: "Posted.*"
+- extendedWaitUntil:
+    visible: "You haven.t posted a quest yet.*"
+    timeout: 20000
+- assertNotVisible: ".*(Shovel the front walk|Help stack firewood|Clean the gutters).*"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Home"
+- tapOn: "Post a quest.*"
+- extendedWaitUntil:
+    visible: "Step 1 of 3, Details"
+    timeout: 20000
+- assertNotVisible: "This is the quest you didn.t finish."
+- assertNotVisible: ".*(Shovel the front walk|Help stack firewood|Clean the gutters).*"
+- scrollUntilVisible:
+    element: "Add the address"
+    centerElement: true
+- tapOn: "Add the address"
+- extendedWaitUntil:
+    visible: "Use where I am now"
+    timeout: 20000
+- assertNotVisible: "12 Test Lane.*"

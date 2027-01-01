@@ -1,0 +1,14 @@
+# The app was closed and opened with no signal. The post still waits, once, on the Posted side.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/home.yaml
+- tapOn: "Home"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Quests"
+- tapOn: "Posted.*"
+- scrollUntilVisible:
+    element: "Open ${TITLE}.*"
+- assertVisible: "Waiting to send.*"
+- assertVisible: "Change or delete ${TITLE}"

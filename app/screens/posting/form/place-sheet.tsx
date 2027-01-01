@@ -86,6 +86,7 @@ export function PlaceSheet({ saved, online, onClose, onPick }: Props) {
         ))}
         <Field
           label="Address"
+          testID="job-address"
           value={address}
           editable={!busy}
           maxLength={200}

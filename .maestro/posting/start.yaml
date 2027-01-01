@@ -1,0 +1,7 @@
+# From Home to an empty post form, with the title typed. TITLE also picks the job type by itself.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/home.yaml
+- tapOn: "Home"
+- tapOn: "Post a quest.*"
+- runFlow: type-title.yaml

@@ -232,8 +232,10 @@ await test("every box that the taps name is in the app, and typed words never co
     "contact-name",
     "contact-phone",
     "first-name",
+    "job-address",
     "last-name",
     "mobile-number",
+    "quest-title",
   ];
   assert.deepEqual([...named].sort(), boxes);
   // Two boxes with one name would make the wrong one count. Each is written once in the app.

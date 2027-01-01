@@ -1,0 +1,31 @@
+# Writes only a title, closes the form, and finds the title again. Then it goes to Home.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Your quests"
+- runFlow:
+    file: ../open-tab.yaml
+    env:
+      TAB: "Home"
+- tapOn: "Post a quest.*"
+- runFlow: type-title.yaml
+- tapOn: "Close"
+- extendedWaitUntil:
+    visible:
+      text: "Home"
+      selected: true
+    timeout: 20000
+- tapOn: "Post a quest.*"
+- extendedWaitUntil:
+    visible: "This is the quest you didn.t finish."
+    timeout: 20000
+- assertVisible:
+    id: quest-title
+    text: ${TITLE}
+- tapOn: "Close"
+- extendedWaitUntil:
+    visible:
+      text: "Home"
+      selected: true
+    timeout: 20000

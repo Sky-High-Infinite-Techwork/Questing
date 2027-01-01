@@ -1,0 +1,12 @@
+# The post that waited is live now, and the phone no longer holds it.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: "Live · no offers yet"
+    timeout: 120000
+- extendedWaitUntil:
+    notVisible: "Change or delete.*"
+    timeout: 120000
+- assertVisible: "Open ${TITLE}.*"

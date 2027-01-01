@@ -1,0 +1,30 @@
+# Opens the quest from the Posted side and raises its pay by $5.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Your quests"
+- scrollUntilVisible:
+    element: "Open ${TITLE}.*"
+- tapOn: "Open ${TITLE}.*"
+- extendedWaitUntil:
+    visible: "Your post"
+    timeout: 20000
+- scrollUntilVisible:
+    element: "Edit quest"
+- tapOn: "Edit quest"
+- extendedWaitUntil:
+    visible: "You can change almost anything until you pick someone."
+    timeout: 20000
+- scrollUntilVisible:
+    element: "Increase pay"
+- tapOn: "Increase pay"
+- scrollUntilVisible:
+    element: "Save changes"
+- tapOn: "Save changes"
+- extendedWaitUntil:
+    notVisible: "Save changes"
+    timeout: 40000
+- extendedWaitUntil:
+    visible: ".*[$]65.*"
+    timeout: 40000
