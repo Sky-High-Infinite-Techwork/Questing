@@ -32,6 +32,12 @@ in the base. A match is old when both of these are true:
 Spaces and comments are ignored when counting shared lines. Anything else is a new copy, and
 the check names the lines where it starts.
 
+Git can't always tell a new copy from the old one. Change a line in an old copy and add a whole
+one beside it, and Git may call the new one old. So the check also counts lines. An old match is
+blocked when more than half of its lines now stand once more in the same file than they did in
+the base, in the same order and within a stretch twice as long as the match. If the failure names
+the old copy, the other one is the new one.
+
 So these pass:
 
 - Adding, changing or removing lines inside one copy, or the same lines in all of them.
@@ -43,10 +49,15 @@ These fail:
 - A new copy, including one more copy of something that is already there twice.
 - Adding the same new line of code to both copies. Put the shared part in one place instead.
 - Copying a block into another file, even if the first one is deleted.
+- Editing an old copy and adding a whole copy to the same file.
+- Pasting a file that is mostly the same as an old copy below that copy in the same file.
 
 Git treats a deleted file and an added file as a move when they are at least 50% alike.
 It may miss a move that comes with a large rewrite, and a large rewrite of one copy can drop
 below half. Both may need the copy to be removed.
+
+The check judges only what the scanner reports. A pasted piece that is under 10 lines or 60 tokens
+when set against every other copy is not reported, so it can pass.
 
 ## The stored count
 

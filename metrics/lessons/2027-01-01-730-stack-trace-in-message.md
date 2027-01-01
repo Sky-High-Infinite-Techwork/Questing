@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a blocked change printed a stack trace under its plain message | why: the script ended by throwing, and tests only looked for the message somewhere in the output | root cause: nobody read the whole failure the way a builder sees it | role: builder

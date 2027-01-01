@@ -495,6 +495,77 @@ for (const copies of [2, 3]) {
   }
 }
 
+// The same walk, but the commit also writes a whole extra copy. Git then traces half of each
+// copy, or all of the new one, so neither looks new by its history alone.
+for (const size of [13, 20]) {
+  for (const copies of [2, 3]) {
+    for (const [edit, change] of Object.entries({
+      "line added": (code, n) => code.toSpliced(n, 0, "fresh(1);"),
+      "line changed": (code, n) => code.with(n, "const fresh = 1;"),
+      "line removed": (code, n) => code.toSpliced(n, 1),
+    })) {
+      test(`one ${edit} at any of ${size} lines, in one of ${copies} copies, cannot hide an extra copy`, (t) => {
+        const f = fixture(t);
+        const heads = {};
+        const places = { after: (a, b) => [a, b], before: (a, b) => [b, a] };
+        for (let n = 0; n < size; n++) {
+          for (const [place, join] of Object.entries(places)) {
+            const name = `${place}${n}`;
+            const code = Array.from({ length: size }, (_, i) => `const ${name}row${i} = ${i};`);
+            for (let i = 0; i < copies; i++) f.write(`app/${name}copy${i}.ts`, code.join("\n"));
+            heads[name] = join(change(code, n), code).flat().join("\n");
+          }
+        }
+        const base = f.commit(size * 2 * (copies - 1) + 1);
+        for (const [name, head] of Object.entries(heads)) f.write(`app/${name}copy0.ts`, head);
+        f.commit(1);
+        const { status, log } = f.run(base);
+        assert.equal(status, 1);
+        for (const name of Object.keys(heads)) {
+          assert.match(log, new RegExp(`New duplication.*"app/${name}copy0\\.ts"`), name);
+        }
+      });
+    }
+  }
+}
+
+test("a second copy needs more than half the lines, close together, that were not there before", (t) => {
+  const code = rows.slice(0, 20);
+  const apart = gap => code.flatMap((row, i) => [row, ...Array.from({ length: gap }, (_, j) => `gap${i}x${j}();`)]);
+  // The old copy is 22 lines: these 20, with one above and one below.
+  // Twelve of them already stand in a lookalike, each with a line of its own beside it.
+  const alike = code.slice(1, 13).flatMap((row, i) => [row, `own${i}();`]);
+  for (const [what, before, after, blocked] of [
+    ["half the lines", [], code.slice(0, 11), false],
+    ["one more than half", [], code.slice(0, 12), true],
+    ["every line, far apart", [], apart(4), false],
+    ["every line, close together", [], apart(1), true],
+    ["one more line in an old lookalike", alike, [code[0], ...alike], false],
+  ]) {
+    const f = fixture(t);
+    f.write("app/one.ts", text(code, before));
+    f.write("app/two.ts", text(code));
+    const base = f.commit(2);
+    f.write("app/one.ts", text(code, after));
+    f.commit(2);
+    const { status, log } = f.run(base);
+    assert.equal(status, blocked ? 1 : 0, what + "\n" + log);
+    if (blocked) assert.match(log, /New duplication.*one\.ts/, what);
+  }
+});
+
+test("a blocked change says what to do without a stack trace", (t) => {
+  const f = fixture(t);
+  f.write("app/c.ts", old);
+  f.commit(2);
+  assert.match(f.run().log, /New duplication must be removed\n$/);
+  rmSync(join(f.cwd, "app/c.ts"));
+  f.commit(0);
+  assert.match(f.run().log, /\nIn metrics\/speed-baseline\.json set duplication to 1\n$/);
+  const wrong = f.commit(7);
+  assert.match(f.run(wrong).log, /\nStale duplication limit on base\n$/);
+});
+
 const inOneFile = (name, first, code) => ({ [`app/${name}a.ts`]: text(first, code, code) });
 const inTwoFiles = (name, first, code) =>
   ({ [`app/${name}a.ts`]: text(first, code), [`app/${name}b.ts`]: text(code) });

@@ -135,9 +135,10 @@ function cameFrom(file, side) {
   return { low, high, above, below };
 }
 
+const code = block => block.filter(line => line && !/^(\/\/|\/\*|\*|\{\/\*)/.test(line));
+
 // How many lines of code two blocks have in common, in the same order.
 function sharedLines(a, b) {
-  const code = block => block.filter(line => line && !/^(\/\/|\/\*|\*|\{\/\*)/.test(line));
   const [x, y] = [code(a), code(b)];
   let start = 0, left = x.length, right = y.length;
   while (start < left && start < right && x[start] === y[start]) start++;
@@ -152,6 +153,21 @@ function sharedLines(a, b) {
     }
   }
   return start + x.length - left + best[right - start];
+}
+
+// Whether most of a block now stands twice in its file where it stood once. Git
+// can't tell which of the two is the old one, and can even trace half of each, so
+// this counts lines and doesn't ask the trace.
+function isDoubled({ before, after }, { start, end }) {
+  const count = list => list.reduce((all, line) => all.set(line, (all.get(line) ?? 0) + 1), new Map());
+  const [then, now] = [count(before), count(after)];
+  const block = code(after.slice(start, end + 1));
+  const risen = block.filter(line => now.get(line) > (then.get(line) ?? 0));
+  // The other copy stands close together. Look at each stretch twice as long as the
+  // block, so a brace here and a tag there don't add up to a copy.
+  const again = new Set(risen);
+  return [after.slice(1, start), after.slice(end + 1)].some(rest => rest.some((line, at) =>
+    again.has(line) && sharedLines(risen, rest.slice(at, at + block.length * 2)) * 2 > block.length));
 }
 
 // Old code stays old when more than half of both sides was there before, and the
@@ -171,6 +187,9 @@ function isOld(files, sides) {
     sharedLines(before(a, x, up, down), before(b, y, !up, !down)) >= now);
 }
 
+// The check worked and the answer is no.
+class Blocked extends Error {}
+
 function checkCopies(originals, matches) {
   // Only pair deleted paths with added ones. Git can recognize a move even
   // when relative imports change. A copy beside its source is never a rename.
@@ -188,10 +207,14 @@ function checkCopies(originals, matches) {
     return traced.get(file.path);
   }
   const added = matches.filter(sides => !isOld(sides.map(history), sides));
-  for (const pair of added.slice(0, 10)) {
+  // Where a file already has a new copy named, a doubled block there may be the old one.
+  const named = new Set(added.flat().map(f => f.path));
+  added.push(...matches.filter(sides =>
+    sides.some(f => !named.has(f.path) && isDoubled(history(f), f))));
+  for (const pair of added.slice(0, 100)) {
     console.error("New duplication", ...pair.map(f => JSON.stringify(f.path) + ":" + f.start));
   }
-  if (added.length) throw Error("New duplication must be removed");
+  if (added.length) throw new Blocked("New duplication must be removed");
 }
 
 const base = process.argv[2];
@@ -209,9 +232,14 @@ try {
   // The first PR measures the base too, even though it predates the field.
   const recorded = limit(base);
   const initial = recorded === undefined && !git("ls-tree", base, "tools/duplication").length;
-  if (!initial && recorded !== before) throw Error("Stale duplication limit on base");
+  if (!initial && recorded !== before) throw new Blocked("Stale duplication limit on base");
   checkCopies(original.files, current.matches);
-  if (limit(head) !== after) throw Error(`In ${baseline} set duplication to ${after}`);
+  if (limit(head) !== after) throw new Blocked(`In ${baseline} set duplication to ${after}`);
+} catch (error) {
+  // The message says what to do. Only a fault in the check itself needs its stack.
+  if (!(error instanceof Blocked)) throw error;
+  console.error(error.message);
+  process.exitCode = 1;
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
