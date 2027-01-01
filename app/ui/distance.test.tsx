@@ -80,6 +80,15 @@ test("a common distance is one tap, and shows which one is picked", async () => 
   expect(screen.getByRole("radio", { name: "25 miles" })).not.toBeChecked();
 });
 
+test("every common distance has a 44 by 44 minimum even when the row is narrow", async () => {
+  await open(25);
+  const choices = screen.getAllByRole("radio");
+  expect(choices).toHaveLength(5);
+  for (const choice of choices) {
+    expect(choice).toHaveStyle({ minWidth: 44, minHeight: 44 });
+  }
+});
+
 test.each([
   ["1250", 1250, "1,250"],
   ["1,2505", 12505, "12,505"],
