@@ -3,8 +3,8 @@ import { useRef } from "react";
 import { StyleSheet, type TextInputInstance, View } from "react-native";
 
 import { Text } from "../../../theme/text";
+import { Field } from "../../../ui/field";
 import { phoneDigits, showPhone } from "./phone";
-import { Field } from "./text-field";
 
 export interface Details {
   firstName: string;
