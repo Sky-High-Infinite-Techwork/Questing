@@ -8,6 +8,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-cont
 import { Text } from "../../theme/text";
 import { ThemeProvider, useTheme } from "../../theme/theme";
 import { Button } from "../button";
+import { ChoicePill } from "../choice-pill";
 import { Field } from "../field";
 import { GlassButton } from "../glass-button";
 import { Icon } from "../icon";
@@ -50,6 +51,7 @@ function Parts() {
       <Looks />
       <Buttons />
       <Fields />
+      <Choices />
       <Sheets />
       <Toasts />
       <Section title="How the last update went">
@@ -208,6 +210,26 @@ function Fields() {
         placeholder="What still isn’t right?"
         multiline
       />
+    </Section>
+  );
+}
+
+function Choices() {
+  const [picked, setPicked] = useState("Afton");
+  return (
+    <Section title="A picked choice">
+      <View accessibilityRole="radiogroup" accessibilityLabel="Town" style={styles.row}>
+        {["Afton", "Thayne", "Star Valley Ranch"].map((name) => (
+          <ChoicePill
+            key={name}
+            label={name}
+            isPicked={name === picked}
+            onPress={() => {
+              setPicked(name);
+            }}
+          />
+        ))}
+      </View>
     </Section>
   );
 }

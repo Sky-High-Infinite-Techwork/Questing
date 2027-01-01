@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a second script decided who may check a pull request from its text only, and disagreed with the gate | why: the gate also reads files, labels and claims | root cause: the same rule was written twice instead of asking the one place that owns it | role: builder

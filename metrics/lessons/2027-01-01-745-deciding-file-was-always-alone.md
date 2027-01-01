@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a phone rule that looked only at the first changed file would have passed every test | why: every test list had one file, or none that started the phones | root cause: the test tried many names but not many places in the list | role: builder

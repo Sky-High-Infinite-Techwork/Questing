@@ -12,6 +12,12 @@ jest.mock(
   "react-native-safe-area-context",
   () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
 );
+jest.mock("expo-secure-store", () => jest.requireActual<object>("../store/fake-secure-store"));
+jest.mock("../outbox/while-closed", () => ({ wakeWhileWaiting: () => jest.fn() }));
+jest.mock("expo-network", () => ({ addNetworkStateListener: () => ({ remove: jest.fn() }) }));
+jest.mock("expo-crypto", () => jest.requireActual<object>("../store/fake-crypto"));
+jest.mock("expo-sqlite", () => jest.requireActual<object>("../store/fake-sqlite"));
+jest.mock("expo-file-system", () => jest.requireActual<object>("../store/fake-files"));
 
 // Someone is signed in, and there is no signal.
 const mockSaved = {
@@ -62,10 +68,14 @@ test("opens on Home, with the four tabs in the design's order", async () => {
   expect(screen.getByRole("tab", { name: "Home" })).toBeSelected();
 });
 
-test.each(["Map", "Quests", "Profile"])("tapping %s opens it and marks it", async (name) => {
+test.each([
+  ["Map", "Map"],
+  ["Quests", "Your quests"],
+  ["Profile", "Profile"],
+])("tapping %s opens it and marks it", async (name, title) => {
   await openApp();
   await fireEvent.press(screen.getByRole("tab", { name }));
-  expect(screen.getByRole("header", { name })).toBeVisible();
+  expect(screen.getByRole("header", { name: title })).toBeVisible();
   expect(screen.getByRole("tab", { name })).toBeSelected();
   expect(screen.getByRole("tab", { name: "Home" })).not.toBeSelected();
 });

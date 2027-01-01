@@ -1,0 +1,5 @@
+# Runs once on the iPhone, before the first journey. See "firstTaps" in tests/journeys/phones.ts.
+appId: com.apple.Preferences
+---
+- launchApp
+- pressKey: home

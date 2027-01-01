@@ -1,0 +1,1 @@
+- 2027-01-01 | what: no test showed that a texted code in the Android log is hidden | why: the log was new on Android, and only the iPhone log had that test | root cause: a new place for private words was added without its own test | role: builder

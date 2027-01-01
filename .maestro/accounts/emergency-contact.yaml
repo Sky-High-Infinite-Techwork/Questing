@@ -1,0 +1,71 @@
+# From the code to a filled in emergency contact. The iPhone picks Maria from its own contacts.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+# Changes nothing, and stays in place when the keyboard moves the rest.
+- tapOn: "Step . of ."
+- tapOn: "Afton"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: 'What brings you here\?'
+    timeout: 20000
+- tapOn: "Find work"
+- scrollUntilVisible:
+    element: "Snow removal"
+- tapOn: "Snow removal"
+- tapOn: "Continue"
+- extendedWaitUntil:
+    visible: "Emergency contact"
+    timeout: 20000
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      # Leaving the picker changes nothing, and it opens again.
+      - tapOn: "Pick from my contacts"
+      - extendedWaitUntil:
+          visible: "Maria Ellis"
+          timeout: 30000
+      - takeScreenshot: contact-picker
+      - swipe:
+          start: 50%,10%
+          end: 50%,95%
+      - extendedWaitUntil:
+          visible: "Pick from my contacts"
+          timeout: 20000
+      - assertVisible: 'Who should we alert\?'
+      - tapOn: "Pick from my contacts"
+      - extendedWaitUntil:
+          visible: "Maria Ellis"
+          timeout: 30000
+      - tapOn: "Maria Ellis"
+      # Only the app writes her number this way in the box, so the picker is gone.
+      - extendedWaitUntil:
+          visible:
+            id: contact-phone
+            text: '\(307\) 555-0142'
+          timeout: 20000
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - assertNotVisible: "Pick from my contacts"
+      - tapOn: "Name"
+      - runFlow:
+          file: ../type-name.yaml
+          env:
+            BOX: contact-name
+            NAME: "Maria Ellis"
+      - tapOn: "Phone"
+      - runFlow:
+          file: ../type-phone-number.yaml
+          env:
+            BOX: contact-phone
+            NUMBER: "3075550142"
+- assertVisible:
+    id: contact-name
+    text: "Maria Ellis"
+- scrollUntilVisible:
+    element: "Parent"
+- tapOn: "Parent"

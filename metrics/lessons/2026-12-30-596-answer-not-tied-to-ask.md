@@ -1,0 +1,1 @@
+- 2026-12-30 | what: one line answered two asks, and a copied ask was answered | why: the line did not name the ask it belonged to | root cause: an answer was matched by time and place and not by the number of the ask | role: builder

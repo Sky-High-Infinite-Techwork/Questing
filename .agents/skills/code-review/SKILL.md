@@ -35,6 +35,8 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    - After a fix, review what changed since that head and the code it calls, and re-check every earlier finding.
    - After main came in, run main's copy of the gate first. An old pass that still counts needs no new check. When you do check, look at what main brought. If it is only notes or team tools, and the PR's own changes are the same, re-check the earlier findings. If it touched the app, the server, shared code, packages, the phone tests or the build, check again that the PR works with it, before you post on the new head.
 7. Decide pass or fail. A fail lists every must-fix finding at once, so one fix round can cover them.
+   Before you post a fail, look for the rest of each kind of mistake you found. Check every place in the changed files, and in the code they call, where the same kind can happen, and list them all in this result. Say which places you checked. If it can happen in more than a few ways, use "Try them all, don't pick examples" in QUALITY.md, and list what must always be true, what the cases covered, how many ran and every kind that broke. The fixer should not learn about the second place in the next round.
+   On a later round, if a must-fix was already there on a head you reviewed before, still fail it, and write "missed earlier" next to it.
    If a finding is new or repeats, note it so the fixer can add a lesson file. [LESSONS.md](../../../LESSONS.md) says how.
 8. Post the result with role critic. On any PR into main, add `--final`, or a pass is not posted and does not count.
 
@@ -79,7 +81,7 @@ The checker must be a different seat from the builder.
 - Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, permissions, safety, payments, the database, the shared contract, workflows, the tools, or the rule and skill files, or its job has the `risky` label. The risky rule applies to the section-to-main PR.
 
-The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
+The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section is risky, the risky rule above applies.
 PRs into a section branch need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026). Earlier checks and fix rounds may use cheaper models. A person checks by hand.
 
 ## Name the builder on every PR

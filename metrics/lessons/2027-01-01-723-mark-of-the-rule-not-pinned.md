@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the mark that limits when our box skips a write could stay up forever and every test still passed | why: the new test read the rule, and not the lines that put its mark up and down | root cause: only one line of the fix was broken on purpose, not each line | role: builder | again: 2027-01-01-723-own-rule-had-no-test

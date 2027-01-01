@@ -1,11 +1,24 @@
 import { finishOnboarding as contract } from "@questing/shared/actions/accounts";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
-import { AccessibilityInfo } from "react-native";
+import { Directory, File, Paths } from "expo-file-system";
+import { AccessibilityInfo, Platform } from "react-native";
 
 import { ThemeProvider } from "../../../theme/theme";
+import { CHECK, outlines } from "../../../ui/testing";
 import type { FinishOnboarding } from "../signup/account-actions";
 import { Onboarding } from "./onboarding";
 
+const mockPickContact = jest.fn<Promise<unknown>, []>();
+const mockLoadPicker = jest.fn(() => ({ presentContactPickerAsync: mockPickContact }));
+jest.mock("expo", () => {
+  const expo = jest.requireActual<typeof import("expo")>("expo");
+  return {
+    ...expo,
+    requireNativeModule: (name: string) =>
+      name === "ExpoContacts" ? mockLoadPicker() : expo.requireNativeModule<unknown>(name),
+  };
+});
+jest.mock("expo-file-system", () => jest.requireActual<object>("../../../store/fake-files"));
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
 jest.mock(
   "react-native-safe-area-context",
@@ -217,6 +230,23 @@ test("the phone is only asked after Allow, and its no counts as not now", async 
   expect(screen.getByRole("radio", { name: "Not now, Location" })).toBeChecked();
 });
 
+test("only the picked answer has a check, so it shows without color", async () => {
+  await openPermissions();
+  const all = ["Location", "Notifications"].flatMap((what) => [
+    `Allow, ${what}`,
+    `Not now, ${what}`,
+  ]);
+  const checked = () => all.filter((name) => outlines("radio", name).includes(CHECK));
+  expect(checked()).toEqual([]);
+  await pick("Allow, Location");
+  expect(checked()).toEqual(["Allow, Location"]);
+  await pick("Not now, Notifications");
+  expect(checked()).toEqual(["Allow, Location", "Not now, Notifications"]);
+  await pick("Not now, Location");
+  await pick("Allow, Notifications");
+  expect(checked()).toEqual(["Not now, Location", "Allow, Notifications"]);
+});
+
 test.each([
   ["no_signal", "That didn’t send. Nothing was lost. Try again."],
   ["outside_area", "Questing is not in that town yet."],
@@ -254,4 +284,152 @@ test("a fast second tap or Back while saving does nothing", async () => {
   });
   expect(finishOnboarding).toHaveBeenCalledTimes(1);
   expect(title("You’re all set, Rowan")).toBeVisible();
+});
+
+async function openContact() {
+  await open();
+  await pick("Afton");
+  await tap("Continue");
+  await toggle("Post quests");
+  await tap("Continue");
+}
+
+const picker = "Pick from my contacts";
+// What the iPhone's picker really sends: the parts of the name, and never a whole `name`.
+const person = { id: "fake", contactType: "person", firstName: "Alex", lastName: "Example" };
+
+test("picking fills editable fields from the first usable US number and keeps the relationship", async () => {
+  await openContact();
+  await pick("Friend");
+  mockPickContact.mockResolvedValueOnce({
+    ...person,
+    phoneNumbers: [
+      { label: "mobile", number: "+44 20 7946 0000" },
+      { label: "mobile", number: "+1 (307) 555-0142", countryCode: "US" },
+      { label: "mobile", number: "3075550101" },
+    ],
+  });
+  await tap(picker);
+  expect(screen.getByDisplayValue("Alex Example")).toBeVisible();
+  expect(screen.getByDisplayValue("(307) 555-0142")).toBeVisible();
+  await type("Name", "Lee");
+  await type("Phone", "3075550103");
+  expect(screen.getByDisplayValue("Lee")).toBeVisible();
+  expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
+  expect(screen.getByRole("radio", { name: "Friend", checked: true })).toBeVisible();
+});
+
+test.each([
+  [
+    "Hank M. Zakroff Jr.",
+    { firstName: "Hank ", middleName: "M.", lastName: "Zakroff", nameSuffix: "Jr." },
+  ],
+  ["Alex", { firstName: "Alex", nickname: "Lex", company: "Star Valley Vet" }],
+  ["Lex", { nickname: "Lex", company: "Star Valley Vet" }],
+  ["Star Valley Vet", { company: "Star Valley Vet" }],
+  ["", {}],
+])("a picked contact fills in the name %j", async (name, parts) => {
+  await openContact();
+  mockPickContact.mockResolvedValueOnce({
+    ...parts,
+    phoneNumbers: [{ label: "mobile", number: "3075550142" }],
+  });
+  await tap(picker);
+  expect(screen.getByLabelText("Name")).toHaveProp("value", name);
+  expect(screen.getByDisplayValue("(307) 555-0142")).toBeVisible();
+});
+
+test("cancelling or declining leaves both fields alone and typing still works", async () => {
+  await openContact();
+  await type("Name", "Lee");
+  await type("Phone", "3075550103");
+  mockPickContact.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("Unavailable"));
+  await tap(picker);
+  expect(screen.getByDisplayValue("Lee")).toBeVisible();
+  expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
+  await tap(picker);
+  expect(screen.getByText(/Couldn’t open that contact/)).toBeVisible();
+  expect(screen.getByDisplayValue("Lee")).toBeVisible();
+  expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
+  await type("Name", "Alex");
+  expect(screen.queryByText(/Couldn’t open that contact/)).toBeNull();
+});
+
+const photos = new Directory(Paths.cache, "Contacts");
+const withNumber = { ...person, phoneNumbers: [{ label: "mobile", number: "3075550142" }] };
+
+/** What the iPhone's picker does with the photo of the person it hands over. */
+async function savePhoto() {
+  photos.create();
+  await new File(photos, "fake-imageData.png").write(new Uint8Array([1]));
+}
+
+test.each([
+  ["picked", () => Promise.resolve(withNumber)],
+  ["picked without a US number", () => Promise.resolve(person)],
+  ["left half read", () => Promise.reject(new Error("Unreadable"))],
+])("the photo of someone %s doesn't stay on the phone", async (_, answer) => {
+  await openContact();
+  mockPickContact.mockImplementationOnce(async () => {
+    await savePhoto();
+    return answer();
+  });
+  await tap(picker);
+  expect(mockPickContact).toHaveBeenCalled();
+  expect(photos.exists).toBe(false);
+});
+
+test("a photo that can't be deleted never loses the contact, and goes after the next pick", async () => {
+  await openContact();
+  await savePhoto();
+  jest.spyOn(Directory.prototype, "delete").mockImplementationOnce(() => {
+    throw new Error("The phone said no.");
+  });
+  mockPickContact.mockResolvedValueOnce(withNumber).mockResolvedValueOnce(null);
+  await tap(picker);
+  expect(screen.getByDisplayValue("Alex Example")).toBeVisible();
+  expect(photos.exists).toBe(true);
+  await tap(picker);
+  expect(photos.exists).toBe(false);
+});
+
+test("missing and non-US numbers never pair a new name with an old phone", async () => {
+  await openContact();
+  await type("Name", "Lee");
+  await type("Phone", "3075550103");
+  mockPickContact.mockResolvedValueOnce(person).mockResolvedValueOnce({
+    ...person,
+    phoneNumbers: [
+      { label: "mobile", number: "+33 555 55555" },
+      { label: "mobile", number: "3075550142 ext 4" },
+      { label: "mobile", number: "4165550101", countryCode: "ca" },
+    ],
+  });
+  for (const name of ["Lee", "Sam"]) {
+    await type("Name", name);
+    await tap(picker);
+    expect(screen.getByText(/No US phone number found/)).toBeVisible();
+    expect(screen.getByDisplayValue(name)).toBeVisible();
+    expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
+  }
+});
+
+test("a build without the contacts module still accepts manual entry", async () => {
+  await openContact();
+  mockLoadPicker.mockImplementationOnce(() => {
+    throw new Error("Native module unavailable");
+  });
+  await tap(picker);
+  expect(screen.getByText(/Couldn’t open that contact/)).toBeVisible();
+  await type("Phone", "3075550103");
+  expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
+});
+
+test("Android offers manual entry without asking for contacts", async () => {
+  jest.replaceProperty(Platform, "OS", "android");
+  await openContact();
+  expect(screen.queryByRole("button", { name: picker })).toBeNull();
+  await type("Name", "Lee");
+  await type("Phone", "3075550103");
+  expect(screen.getByDisplayValue("(307) 555-0103")).toBeVisible();
 });

@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a new test failed by chance when another test file ran at the same time | why: it counted folders in the temp folder that all tests share | root cause: a test looked at a place it does not own. Give it a folder of its own | role: builder

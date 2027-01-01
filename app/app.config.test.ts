@@ -114,6 +114,20 @@ test("the app never asks for the microphone, and says why it asks for the camera
   });
 });
 
+test("the app never reads the phone's contacts, and the iPhone app has the words Apple wants anyway", () => {
+  const { android, plugins } = appConfig({});
+  expect(android?.blockedPermissions).toEqual(
+    expect.arrayContaining([
+      "android.permission.READ_CONTACTS",
+      "android.permission.WRITE_CONTACTS",
+    ]),
+  );
+  expect(plugins).toContainEqual([
+    "expo-contacts",
+    { contactsPermission: "Questing gets only the person you pick." },
+  ]);
+});
+
 test("the Update button's address must be https", () => {
   const address = "https://example.com/app";
   expect(appConfig({ QUESTING_UPDATE_URL: address }).extra?.updateUrl).toBe(address);

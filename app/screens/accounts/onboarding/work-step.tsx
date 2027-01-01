@@ -100,7 +100,7 @@ export function WorkStep({ goals, onChange, onBack, onNext }: Props) {
       {findsWork && (
         <>
           <View style={styles.question}>
-            <Text kind="button" accessibilityRole="header">
+            <Text kind="button" accessibilityRole="header" style={styles.questionWords}>
               What kind of work?
             </Text>
             <Text kind="small" weight="bold" color="muted">
@@ -131,11 +131,12 @@ export function WorkStep({ goals, onChange, onBack, onNext }: Props) {
                     },
                   ]}
                 >
-                  <Picture
-                    name={pictures[name]}
-                    color={isPicked ? colors.accentText : colors.ink}
-                    size={15}
-                  />
+                  {/* The check takes the picture's place, so picks show without color and nothing moves. */}
+                  {isPicked ? (
+                    <Icon name="check" color={colors.accentText} size={15} />
+                  ) : (
+                    <Picture name={pictures[name]} color={colors.ink} size={15} />
+                  )}
                   <Text weight="bold" color={isPicked ? "accentText" : "ink"}>
                     {name}
                   </Text>
@@ -143,7 +144,7 @@ export function WorkStep({ goals, onChange, onBack, onNext }: Props) {
               );
             })}
           </View>
-          <Text kind="caption" color="muted">
+          <Text kind="small" color="muted">
             We show these first. You can still see every quest on the map.
           </Text>
         </>
@@ -183,7 +184,7 @@ function GoalCard({ title, about, picture, isPicked, onPress }: GoalCardProps) {
       </View>
       <View style={styles.goalWords}>
         <Text kind="button">{title}</Text>
-        <Text kind="caption" color="muted">
+        <Text kind="small" color="muted">
           {about}
         </Text>
       </View>
@@ -196,13 +197,17 @@ const styles = StyleSheet.create({
   goal: { flex: 1, padding: 14, gap: 10, borderRadius: 18, borderWidth: 1.5 },
   goalTop: { flexDirection: "row", justifyContent: "space-between" },
   goalWords: { gap: 2 },
+  // Wraps, so the count moves under the question when larger text needs the room.
   question: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "baseline",
     justifyContent: "space-between",
-    gap: 8,
+    columnGap: 8,
+    rowGap: 2,
     paddingTop: 4,
   },
+  questionWords: { flexShrink: 1 },
   jobTypes: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   jobType: {
     minHeight: 44,

@@ -1,0 +1,1 @@
+- 2026-12-31 | what: raw logs sat in the folder that gets uploaded before they were cleaned | why: they were written there first and cleaned at the end, so a run that broke midway would have uploaded them | root cause: the order was safe only when every step worked, so raw logs now stay elsewhere until they are clean | role: builder

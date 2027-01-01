@@ -19,6 +19,39 @@ Only comments from repo owners, members and collaborators count as leases, resul
 - A final critic, shield or probe pass that doesn't name a top model. See "Top models" below. On a PR into main, the lease is refused up front when `--model` is missing, names another model, or is not confirmed with `--proof own` or `--proof setting`. Grok's confirmed model is `grok-4.7` from the owner's setting, the same way GPT's setting counts. A fail still counts from any model once that confirmed lease is held.
 - A lease when another seat already holds it. On a risky section-to-main PR, each check role has two lease slots, except plan-check and phone-check, which have one.
 - A check result (critic, shield, probe, compliance, plan-check, phone-check) when the seat holds no live lease for that role and tip.
+- A lease from a computer that can't make a secure connection to GitHub. See "The network check" below.
+
+## The network check
+
+A seat that can't reach GitHub safely can't check anything, but a review that it was asked for would sit there. So the script looks before it posts a lease: git asks GitHub for main's newest commit. If git finds twice that it can't trust GitHub's certificate, there is no lease, and the PR gets one line from the seat that says so. `wake.py` reads that line as a no to the ask it names, and names the next seat right away. Each ask gets one line, whatever roles it names and however many sessions of the seat try. Without an ask from `wake.py` for that seat, head and role, nothing is posted. Nothing is posted either when other seats already fill every place for that check, or when a fail already blocks the head.
+
+If the check could not finish, for example because git is missing or the connection broke off, there is no lease either, and no line on the PR, because that doesn't show that the seat is broken.
+
+To keep it to one line, a session first reads everything: the pause, the head, the builder, the ask and the free places. Then it puts a "confused" reaction on the ask. GitHub gives that reaction to one session only. A reaction with no line after 10 minutes was left behind, and the next session takes it over. After the reaction everything is read once more before the line goes out. A dry run writes neither.
+
+Reviews of older commits can take minutes to look up. So that comes first, and then everything is read again until nothing new had to be looked up. A lease, a line, a result and an ask from `wake.py` all go out only on what was read after the slow part. That is all of it: the builder, the checks and phones, the free places and the newest ask too. A refusal and `wake.py status` go by the same. The head and the pause are read last. A pause doesn't stop a result, because work that has begun may end.
+
+When GitHub's answer to a change is lost, or is a server error, the change may still be there. The script then says that it may have gone through. Look at the PR before you try again. It keeps the reaction in that case, so no other session posts a second line.
+
+Git runs with no login. It takes only two things from this computer, here and when it reads a PR's history: the proxy in the environment, and who to trust. A proxy address with a login in it is left out. Who to trust comes from `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `CURL_CA_BUNDLE`, or from `http.sslCAInfo`, `http.sslCAPath` and `http.sslBackend` in the git settings for the whole computer (`git config --system`). A user's own git settings don't count. A path has to be a full path to something that is there and isn't inside a repo. It has to belong to root or to you, and nobody else may be able to change it. The same goes for every folder and every link on the way to it. Only a shared folder like `/tmp`, where others can't swap your things, is fine on the way. Git gets the real place that was checked, not the link. Windows has no owners or modes to look at here, so there only the full path and the repo count. A certificate check that is turned off is still done here. The script never shows what git said, because it can hold a login. To see it, run `git ls-remote` yourself.
+
+Run the same check without a PR at the start of a heartbeat. It also asks GitHub's API once, and posts nothing:
+
+```
+python3 tools/post-result/post_result.py network
+```
+
+It ends in one of three ways:
+
+- "The connection to GitHub works." Go on as usual.
+- "can't make a secure connection". Take no lease and no new job in that run. On the usage board, show your seat as out for this run only, with the reason "no secure connection". That is not the same as out of usage: your quota is still there, and the next run looks again. For each PR you were asked to review, run the command below, which posts the line and never takes a lease. If the API is what fails, the script can't post it, so say it on the PR another way, on a line that starts with your seat in brackets, like `[dot]`. Fix the cause on that computer, and never turn the certificate check off.
+- "The check could not finish", for example because GitHub is down or the connection broke off. That does not show that your seat is broken, so don't show it as out. Take no lease until the check passes, and try again in a few minutes.
+
+Both of the last two end with an error code. This looks again, and answers your seat's asks on one PR if the connection is still not secure:
+
+```
+python3 tools/post-result/post_result.py network --pr <number> --sha <40-char head> --seat dot --provider gpt
+```
 
 ## Builder lines
 
@@ -63,6 +96,8 @@ Every `Builder model:` line, and every model a check names, must be one that the
 - When a provider gets a new model, add it to the list before its first job. That is a small PR like any other. Until then, its builder lines and its passes are refused, and the refusal says so.
 - A short name like `opus` or `grok` means the model it stands for in the list. Keep it on that model when a newer one comes, because merged PRs still use it, and write new names in full.
 - Never remove a model. Merged PRs still name it.
+- GPT builds with more than one model: `gpt-6.2-sol` for everyday code and `gpt-6.3-astra` for the hard jobs (Skyy, Dec 31, 2026). So a GPT builder names the model that did this job, and takes it from the run's own record. Vin's task setting, under "Top models" below, is proof for a final check only. It never fills in a builder's model. A run that can't show its model holds the job there and says so. If it already did some work, it still adds its `Builder seat:` and `Builder provider:` lines to the PR body leaves out the `Builder model:` line, and keeps the lines of every earlier builder. The tool then refuses the PR until the real model is known. Saying it only in words is not enough: the tool then sees only the earlier builders, and this one could check its own work.
+- If two models built one PR, give each its own three builder lines.
 
 ## The builder's model
 
@@ -134,6 +169,7 @@ A final critic, shield or probe pass counts only when `--model` is one of its pr
 
 - Names must match exactly. `claude-fable-5-2` counts, `fable` does not.
 - The builder's model can't check its own work. If the PR was built with a provider's only top model, its final checks need another provider or a person, unless none can. See "The builder's model" above.
+- `gpt-6.2-sol` builds, but its final critic, shield or probe pass never counts. GPT's final checks stay on Astra.
 - Name the model that really did the check. If it wasn't a top model, do the check again on one. Never change only the name.
 - Sign only with a model that this exact run can show it used, such as its own session record. A task's setting or prompt shows only which model was asked for. If the run can't show its model, the seat says so, takes no lease and posts no result, and the place stays open.
 - GPT is one exception (Skyy, Dec 27, 2026). When a GPT run has no evidence of its own, the top model set on the task that is running counts as proof. A default or empty setting, another task's setting, or a model named only in the prompt or the request does not. If anything points to another model, don't sign.

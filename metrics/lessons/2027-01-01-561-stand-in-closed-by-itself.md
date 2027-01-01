@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the only test for closing Maestro when a run breaks passed some of the time without that code | why: the stand-in also closed when the run just died, so its closing proved nothing | root cause: the break was tried once and called caught, not tried many times | role: builder

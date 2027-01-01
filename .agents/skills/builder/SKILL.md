@@ -26,6 +26,8 @@ When you think the work is done, run this before you call the PR ready. Full ste
 1. Rerun the same checks the merge or merge queue will run, on your own machine, on the exact commit.
 2. Reread your own diff against the part's finished result and acceptance list. Confirm it is really done.
 3. Do a quick bug hunt on edge cases, error paths and the common AI mistakes list in QUALITY.md.
+   If the change saves data, reads something from outside or is risky, follow "Try them all, don't pick examples" in QUALITY.md now. Don't wait for a review to find the first gap.
+   If you changed a tool or a workflow, also try to break it the way a checker will. List everything it reads from outside: GitHub answers, files, settings and command output. For each one, try it missing, empty, the wrong type, with extra text, and changed between the read and the write. Then run it twice, and stop it halfway. Use made-up answers and a scratch folder for all of this, never the live service. When an action needs something the tool can't read, the action must stop. When the tool can do without it, it says it couldn't read it, or uses the fallback its code and tests already have. Either way, never report that a check passed when it couldn't be read. Add a test for each case that matters, and keep the tests that are there.
 4. Mark the PR ready only when all of it is clean. Record the proof in the PR: the full commit SHA, the commands and results, and what you found and fixed.
 
 ## Build habits
@@ -99,7 +101,7 @@ The checker must be a different seat from the builder.
 - Risky section-to-main PR: two different checker seats, neither the builder. At least one passing checker must be from a different company than the builder, or a human. When several companies built parts of a PR, the checkers together must cover every part that way. For example, if Claude built it, a GPT, Grok or human checker must pass.
 - Risky means the section touches login, permissions, safety, payments, the database, the shared contract, workflows, the tools, or the rule and skill files, or its job has the `risky` label. The risky rule applies to the section-to-main PR.
 
-The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section touches login, payments, the database or workflows, the risky rule above applies.
+The big final pass is not per PR. It runs once, on the PR from the section branch (section/<name>) into main, when the whole section is done. It is full-checks plus the Critic, Shield and Probe roles on the reviewing seat's top model. Its lease and result are tied to that section-to-main PR's tip SHA. If the section is risky, the risky rule above applies.
 PRs into a section branch need only green soft-checks. No other AI reviews them (Skyy, Dec 26, 2026). Earlier checks and fix rounds may use cheaper models. A person checks by hand.
 
 ## Name the builder on every PR

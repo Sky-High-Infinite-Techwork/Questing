@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a fix round went back to review with one lesson for two fixed findings | why: the second finding was written as a side note, so only the must-fix was counted | root cause: the lesson files were checked against the must-fix, not against the list of what the round fixed | role: builder

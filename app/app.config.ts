@@ -1,6 +1,6 @@
 // The one app config: ids, name, icon, version, and what the build is told through `extra`.
 import type { ExpoConfig } from "expo/config";
-import { withAndroidManifest } from "expo/config-plugins";
+import { withAndroidManifest, withMainApplication } from "expo/config-plugins";
 
 import { themeColors } from "./theme/colors.ts";
 
@@ -89,6 +89,26 @@ function allowPlainHttp(config: ExpoConfig): ExpoConfig {
   });
 }
 
+const packageList = "PackageList(this).packages.apply {";
+
+/** Puts modules/keep-typing ahead of React Native's own box on Android, which takes the first one it finds. */
+export function putOurBoxFirst(mainApplication: string): string {
+  if (mainApplication.split(packageList).length !== 2) {
+    throw new Error(
+      `Expo's MainApplication no longer has one "${packageList}", so boxes lose letters.`,
+    );
+  }
+  const ours = "com.skyhighinfinitetechwork.questing.keeptyping.KeepTypingPackage()";
+  return mainApplication.replace(packageList, `${packageList}\n          add(0, ${ours})`);
+}
+
+function keepTyping(config: ExpoConfig): ExpoConfig {
+  return withMainApplication(config, (android) => {
+    android.modResults.contents = putOurBoxFirst(android.modResults.contents);
+    return android;
+  });
+}
+
 export function appConfig(env: Env): ExpoConfig {
   const site = readSite(env.QUESTING_APP);
   const serverUrl = readServerUrl(env.QUESTING_SERVER_URL);
@@ -118,6 +138,9 @@ export function appConfig(env: Env): ExpoConfig {
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
+        // Expo adds these automatically. Contact selection never reads or writes the address book.
+        "android.permission.READ_CONTACTS",
+        "android.permission.WRITE_CONTACTS",
         // The sign-in is kept without asking for a face or a finger.
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT",
@@ -147,6 +170,9 @@ export function appConfig(env: Env): ExpoConfig {
           },
         },
       ],
+      // The iPhone's own picker hands over one person and never asks this. Apple refuses an app that holds
+      // contact code without the words (ITMS-90683).
+      ["expo-contacts", { contactsPermission: "Questing gets only the person you pick." }],
       ["expo-secure-store", { faceIDPermission: false }],
       // Everything the app saves is encrypted. Without this the app refuses to save at all.
       ["expo-sqlite", { useSQLCipher: true }],
@@ -184,4 +210,4 @@ export function appConfig(env: Env): ExpoConfig {
   return serverUrl?.startsWith("http:") ? allowPlainHttp(config) : config;
 }
 
-export default appConfig(process.env);
+export default keepTyping(appConfig(process.env));

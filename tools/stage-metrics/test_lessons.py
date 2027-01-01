@@ -124,6 +124,54 @@ class LessonTests(unittest.TestCase):
         for words in ("10-link.md is not a plain file", "11-two.md does not hold one lesson", "no-date.md is not named"):
             self.assertIn(words, err)
 
+    def test_a_byte_that_is_not_text_or_a_missing_last_line_end_is_said_and_the_rest_is_still_shown(self):
+        good = line("a tab jumped")
+        for path, text in (("LESSONS.md", "# Lessons\n" + OLD), ("metrics/lessons/2026-12-30-10-a.md", good)):
+            for raw, words in ((text.encode().replace(b"a guess", b"a \xff guess", 1), "holds a byte that is not text, on line %d" % (1 + text[:text.index("a guess")].count("\n"))),
+                               (text.encode()[:-1], "has no new line at its end")):
+                with self.subTest(path, words=words):
+                    self.setUp()
+                    self.add("2026-12-30-10-a", "a tab jumped")
+                    self.add("2026-12-30-11-b", "a list was empty")
+                    with open(os.path.join(self.root, path), "wb") as fh:
+                        fh.write(raw)
+                    code, _, out, err = self.show()
+                    self.assertEqual((code, err), (1, "Fix this: %s %s\n" % (path, words)))
+                    for shown in ("a color was wrong", "a map was blank", "a tab jumped", "a list was empty", "\n4 lessons.\n"):
+                        self.assertIn(shown, out)
+
+    def test_every_kind_of_line_end_is_read_and_only_the_plain_one_is_fine(self):
+        path = "metrics/lessons/2026-12-30-10-a.md"
+        said = "Fix this: %s holds a Windows line end, a curly quote or another character that is not plain, on line 1\n" % path
+        for end, err in ((b"\n", ""), (b"\r\n", said), (b"\r", said + "Fix this: %s has no new line at its end\n" % path)):
+            with self.subTest(end):
+                with open(os.path.join(self.root, path), "wb") as fh:
+                    fh.write(line("a tab jumped").encode().replace(b"\n", end) + end)
+                code, _, out, found = self.show()
+                self.assertEqual((code, found), (1 if err else 0, err))
+                self.assertIn("  " + line("a tab jumped"), out)  # still read as one lesson, with no odd end left on it
+
+    def test_an_odd_file_name_stays_on_one_line(self):
+        self.add("2026-12-30-10-a", "a tab jumped")
+        for name in ("odd\n::error::name.md", "odd\rname.md", "a \x1b[2Jname.md", b"odd \xff.md".decode("utf-8", "surrogateescape")):
+            for text, words in ((line("a list was empty"), "is not named date, number, short name"), ("words\n", "does not hold one lesson in the format"),
+                                (line("a list was empty", " | again: 2026-12-30-9-gone"), "fits no lesson")):
+                with self.subTest(name, words=words):
+                    self.write("metrics/lessons/" + name, text)
+                    code, _, out, err = self.show()
+                    os.remove(os.path.join(self.root, "metrics/lessons", name))
+                    self.assertEqual(code, 1)
+                    self.assertIn(words, err)
+                    self.assertTrue(all(row.startswith("Fix this: ") for row in err.splitlines()), err)
+                    self.assertTrue((out + err).replace("\n", "").isprintable())
+                    self.assertFalse(any(row.startswith("::") for row in out.splitlines()))
+        os.symlink("gone", os.path.join(self.root, "metrics/lessons/odd\n::error::link.md"))
+        self.assertEqual(self.show()[3], 'Fix this: "metrics/lessons/odd\\n::error::link.md" is not a plain file, so it was not opened\n')
+
+    def test_an_empty_lesson_file_is_said_once(self):
+        self.write("metrics/lessons/2026-12-30-10-a.md", "")
+        self.assertEqual(self.show()[3], "Fix this: 2026-12-30-10-a.md does not hold one lesson in the format\n")
+
     def test_a_link_in_place_of_the_older_lessons_or_a_folder_is_never_followed(self):
         for place in ("LESSONS.md", "metrics", "metrics/lessons"):
             for target in ("outside", "gone"):
