@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a runaway chain that started during the pause was missed on a quiet machine and caught on a busy one | why: only our own waiting turns were counted, and the turns inside the pause were not | root cause: the limit counted what the checker did, not how long the chain itself was | role: builder

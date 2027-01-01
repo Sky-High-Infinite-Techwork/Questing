@@ -13,9 +13,14 @@ function busyChain(turns) {
   return `test("passes", () => { setImmediate(() => setImmediate(() => { ${block(30)}; ${work}; })); });`;
 }
 
+const inTest = (work) => `test("passes", () => { ${work} });`;
+
 // A chain of immediates that ends by itself.
 const chain = (turns, work = "") =>
-  `test("passes", () => { let turn = 0; function next() { ${work}; if (++turn < ${turns}) setImmediate(next); } setImmediate(next); });`;
+  `{ let turn = 0; const next = () => { ${work}; if (++turn < ${turns}) setImmediate(next); }; setImmediate(next); }`;
+
+// Starts while the check is in its first pause. Nothing holds the worker open until then.
+const inPause = (work) => `setTimeout(() => { ${work} }, 5).unref();`;
 
 const files = {
   "long-timer": `test("passes", () => { setTimeout(() => {}, 30000); });`,
@@ -34,11 +39,24 @@ const files = {
   "chained-after-pause": `test("passes", () => { setTimeout(() => { ${block(30)}; setImmediate(() => setImmediate(() => { setTimeout(() => {}, 30000); })); }, 5).unref(); });`,
   cancelled: `test("passes", () => { clearImmediate(setImmediate(() => setTimeout(() => {}, 30000))); });`,
   endless: `test("passes", () => { function spin() { setImmediate(spin); } setImmediate(spin); });`,
-  // Just past the limit on turns. The extra ones would fit into the first pause.
-  "too-long": chain(10100),
+  // The limit is exact, and the same for a chain that starts during the pause.
+  "at-limit": inTest(chain(10000)),
+  "too-long": inTest(chain(10001)),
+  "too-long-in-pause": inTest(inPause(chain(10001))),
   // Few turns, past the limit on time.
-  "too-slow": chain(6, block(700)),
-  "long-chain": chain(5000),
+  "too-slow": inTest(chain(4, block(700))),
+  "too-slow-in-pause": inTest(inPause(chain(4, block(700)))),
+  // A promise in between doesn't start a new chain.
+  "promise-chain": inTest(
+    "(async () => { for (let turn = 0; turn < 10001; turn++) await new Promise(setImmediate); })();",
+  ),
+  // A timer does, and so does a new test. A long chain inside a test is that test's own business.
+  "timer-between": inTest(
+    "let turn = 0; const next = () => { if (++turn === 6000) setTimeout(next, 1); else if (turn < 12000) setImmediate(next); }; setImmediate(next);",
+  ),
+  "earlier-tests": `test("waits", async () => { for (let turn = 0; turn < 10001; turn++) await new Promise(setImmediate); }); ${inTest(chain(200))}`,
+  // Only time after the last test counts.
+  "slow-test": `test("waits", async () => { for (let turn = 0; turn < 4; turn++) { ${block(700)}; await new Promise(setImmediate); } ${chain(200)} });`,
   many: `test("passes", () => { for (let i = 0; i < 50; i++) setTimeout(() => {}, 30000); });`,
   "failed-too": `test("fails", () => { setTimeout(() => {}, 30000); throw new Error("real fault"); });`,
   "short-timer": `test("passes", () => { setTimeout(() => {}, 16); });`,
@@ -47,10 +65,11 @@ const files = {
   pretend: `test("passes", () => { jest.useFakeTimers(); setTimeout(() => {}, 30000); });`,
 };
 
-test("a test file that leaves a timer running fails, and says where it started", () => {
+/** Runs each text as its own test file. Gives back what Jest said about each. */
+function run(texts) {
   const folder = mkdtempSync(join(tmpdir(), "timers-"));
   try {
-    for (const [name, text] of Object.entries(files))
+    for (const [name, text] of Object.entries(texts))
       writeFileSync(join(folder, `${name}.test.js`), text);
     const config = {
       rootDir: folder,
@@ -63,43 +82,72 @@ test("a test file that leaves a timer running fails, and says where it started",
       [jest, "--ci", "--json", "--runInBand", "--forceExit", "--config", JSON.stringify(config)],
       { cwd: folder, encoding: "utf8" },
     );
-    const { testResults } = JSON.parse(stdout);
-    const messageOf = (name) =>
-      testResults.find((file) => basename(file.name) === `${name}.test.js`)?.message;
-    for (const name of [
-      "long-timer",
-      "interval",
-      "chained",
-      "chained-interval",
-      "late",
-      "busy-late",
-      "four-turns",
-      "eight-turns",
-      "sixteen-turns",
-      "after-pause",
-      "chained-after-pause",
-      "many",
-      "failed-too",
-    ]) {
-      expect(messageOf(name)).toContain("left a timer running");
-      expect(messageOf(name)).toContain(`/${name}.test.js:1:`);
-    }
-    for (const name of ["endless", "too-long", "too-slow"]) {
-      expect(messageOf(name)).toContain("still scheduling immediates");
-      expect(messageOf(name)).toContain(`/${name}.test.js:1:`);
-    }
-    for (const { name, message } of testResults) {
-      for (const other of Object.keys(files)) {
-        if (basename(name) !== `${other}.test.js`)
-          expect(message).not.toContain(`/${other}.test.js:`);
-      }
-    }
-    // One line of code that leaves many timers is named once.
-    expect(messageOf("many").split("/many.test.js:1:")).toHaveLength(2);
-    expect(messageOf("failed-too")).toContain("real fault");
-    for (const name of ["short-timer", "cleared", "let-go", "pretend", "cancelled", "long-chain"])
-      expect(messageOf(name)).toBe("");
+    return JSON.parse(stdout).testResults;
   } finally {
     rmSync(folder, { recursive: true });
   }
+}
+
+test("a test file that leaves a timer running fails, and says where it started", () => {
+  const testResults = run(files);
+  const messageOf = (name) =>
+    testResults.find((file) => basename(file.name) === `${name}.test.js`)?.message;
+  for (const name of [
+    "long-timer",
+    "interval",
+    "chained",
+    "chained-interval",
+    "late",
+    "busy-late",
+    "four-turns",
+    "eight-turns",
+    "sixteen-turns",
+    "after-pause",
+    "chained-after-pause",
+    "many",
+    "failed-too",
+  ]) {
+    expect(messageOf(name)).toContain("left a timer running");
+    expect(messageOf(name)).toContain(`/${name}.test.js:1:`);
+  }
+  for (const name of [
+    "endless",
+    "too-long",
+    "too-long-in-pause",
+    "too-slow",
+    "too-slow-in-pause",
+    "promise-chain",
+  ]) {
+    expect(messageOf(name)).toContain("still scheduling immediates");
+    expect(messageOf(name)).toContain(`/${name}.test.js:1:`);
+  }
+  for (const { name, message } of testResults) {
+    for (const other of Object.keys(files)) {
+      if (basename(name) !== `${other}.test.js`)
+        expect(message).not.toContain(`/${other}.test.js:`);
+    }
+  }
+  // One line of code that leaves many timers is named once.
+  expect(messageOf("many").split("/many.test.js:1:")).toHaveLength(2);
+  expect(messageOf("failed-too")).toContain("real fault");
+  for (const name of [
+    "short-timer",
+    "cleared",
+    "let-go",
+    "pretend",
+    "cancelled",
+    "at-limit",
+    "timer-between",
+    "earlier-tests",
+    "slow-test",
+  ])
+    expect(messageOf(name)).toBe("");
+});
+
+// On its own, because an interval that is never stopped keeps going into the next file.
+test("an interval that starts immediates faster than they end is still reported", () => {
+  const storm = inTest(`setInterval(() => { ${block(5)}; setImmediate(() => {}); }, 1);`);
+  const [{ message }] = run({ storm });
+  expect(message).toContain("left a timer running");
+  expect(message).toContain("/storm.test.js:1:");
 });

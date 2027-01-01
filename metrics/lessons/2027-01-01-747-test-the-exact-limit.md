@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a chain of exactly 10,000 turns failed although the limit was 10,000 | why: the tests used lengths well past the limit, so an off by one stayed hidden | root cause: a limit had no test at its exact value and one past it | role: builder
