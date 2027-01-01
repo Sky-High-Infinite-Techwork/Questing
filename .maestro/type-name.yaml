@@ -4,6 +4,21 @@
 appId: ${APP_ID}
 ---
 - inputText: ${NAME}
-- extendedWaitUntil:
-    visible: ${NAME}
-    timeout: 20000
+# Android's keyboard offers the same name above its keys, also when the box is empty. Only the box is focused.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible:
+            text: ${NAME}
+            focused: true
+          timeout: 20000
+# Maestro can't tell which box is focused on the iPhone.
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible: ${NAME}
+          timeout: 20000
