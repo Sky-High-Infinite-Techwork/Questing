@@ -263,9 +263,11 @@ const styles = StyleSheet.create({
   },
   typed: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 },
   number: { padding: 0, textAlign: "right", letterSpacing: -0.5, fontVariant: ["tabular-nums"] },
-  chips: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
+  // The 320-wide signup screen gives the choices 242 points: five targets and four 5-point gaps fit.
+  chips: { flexDirection: "row", flexWrap: "wrap", rowGap: 7, columnGap: 5 },
   chip: {
     flexGrow: 1,
+    minWidth: 44,
     minHeight: 44,
     borderRadius: 22,
     borderWidth: 1,

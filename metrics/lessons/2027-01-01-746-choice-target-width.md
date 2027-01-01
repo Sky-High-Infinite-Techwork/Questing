@@ -1,0 +1,1 @@
+- 2027-01-01 | what: common choices were under 44 points wide on a small screen | why: the wrapping row set a minimum height but let widths depend on the space left after gaps | root cause: tests checked selection without checking the minimum size of each tap target | role: builder
