@@ -128,12 +128,12 @@ Use this when the same mistake could happen in more than a few ways, such as a s
 
 First write what must always be true, in one plain line. Then write one test that goes through the ways by itself:
 
-- **Steps that can fail**, like saves, reads, network calls and commands: run the whole path once and count those calls. Then run it once for each call, with only that call failing, and check your line each time. Use stand-ins, never the live service.
-- **Answers from outside**, like GitHub, files and settings: start from one good answer and spoil one field at a time. Make it missing, null, empty, the wrong type, negative or a fraction where that can apply, and at odds with another field. Fields that don't matter go on a short list in the test, with the reason.
+- **Steps that can fail**, like saves, reads, network calls and commands: run the whole path once and count those calls. Then run it once for each call, with only that call going wrong, and check your line each time. Make it go wrong two ways: it does nothing, and it does half its work, like a save that stops partway. Then run the next step on what it left behind. Use stand-ins, never the live service.
+- **Answers from outside**, like GitHub, files and settings: start from one good answer that you made up, never real data, and spoil one field at a time. Make it missing, null, empty, the wrong type, negative or a fraction where that can apply, and at odds with another field. Fields that don't matter go on a short list in the test, with the reason.
 - **Text, dates and amounts**: compare with an answer you can trust, like the standard library, over the whole range.
-- **Lists and copies**: try 0, 1, 2 and 3 of the same thing. Then add, remove, change and move one.
+- **Lists and copies**: try 0, 1, 2 and 3 of the same thing. Then add, remove, change and move one. Compare each result with an answer you can trust: one worked out by hand, or by a simpler way that doesn't use the code you are testing.
 
-Keep a normal case that must still pass, and see the test fail once, like any new test. If the whole range is too slow for every run, run it once by hand and keep a smaller set in the test. In the PR, give your one line and how many cases ran.
+Keep a normal case that must still pass, and see the test fail once, like any new test. If the whole range is too slow for every run, run it once by hand and keep a smaller set in the test. In the PR, give your one line, what the cases covered and how many ran, like "every text of 0 to 3 letters from a list of 7, 400 cases". The number alone doesn't say what was left out.
 
 If your own rule keeps failing the test, don't patch it again. Follow the published standard, or use something already in the repo that gets it right.
 
