@@ -1,13 +1,14 @@
 // Every shared part in every state, on one long screen, to look at and to try with a screen reader.
 // It is only in the app when EXPO_PUBLIC_QUESTING_GALLERY is 1. A normal build leaves it out.
 import { type ReactNode, useState } from "react";
-import { ScrollView, StyleSheet, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Text } from "../../theme/text";
 import { ThemeProvider, useTheme } from "../../theme/theme";
 import { Button } from "../button";
 import { Field } from "../field";
+import { PickedMark } from "../picked-mark";
 import { SendingLine } from "../sending-line";
 import { Sheet } from "../sheet";
 import { Bone, Skeleton, SkeletonRows } from "../skeleton";
@@ -46,6 +47,7 @@ function Parts() {
       <Looks />
       <Buttons />
       <Fields />
+      <Choices />
       <Sheets />
       <Toasts />
       <Section title="How the last update went">
@@ -191,6 +193,39 @@ function Fields() {
   );
 }
 
+function Choices() {
+  const { colors } = useTheme();
+  const [picked, setPicked] = useState("Afton");
+  return (
+    <Section title="A picked choice">
+      <View accessibilityRole="radiogroup" accessibilityLabel="Town" style={styles.row}>
+        {["Afton", "Thayne", "Star Valley Ranch"].map((name) => (
+          <Pressable
+            key={name}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: name === picked }}
+            onPress={() => {
+              setPicked(name);
+            }}
+            style={[
+              styles.choice,
+              {
+                backgroundColor: name === picked ? colors.accentSoft : colors.surface,
+                borderColor: name === picked ? colors.accent : colors.line,
+              },
+            ]}
+          >
+            <Text weight="bold" color={name === picked ? "accentText" : "ink"}>
+              {name}
+            </Text>
+            {name === picked && <PickedMark />}
+          </Pressable>
+        ))}
+      </View>
+    </Section>
+  );
+}
+
 function Sheets() {
   const [open, setOpen] = useState<"short" | "long" | null>(null);
   const [why, setWhy] = useState("");
@@ -266,5 +301,12 @@ const styles = StyleSheet.create({
   page: { paddingHorizontal: 18, gap: 28 },
   section: { gap: 12 },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  choice: {
+    minHeight: 44,
+    paddingHorizontal: 14,
+    borderRadius: 22,
+    borderWidth: 1,
+    justifyContent: "center",
+  },
   sky: { padding: 16, borderRadius: 24 },
 });

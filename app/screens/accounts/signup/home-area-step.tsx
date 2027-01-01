@@ -8,6 +8,7 @@ import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { Arrive } from "../../../ui/arrive";
 import { DistancePicker } from "../../../ui/distance";
+import { PickedMark } from "../../../ui/picked-mark";
 import type { JoinWaitlist } from "./account-actions";
 import { Icon } from "./icons";
 import { MainButton, SecondButton } from "./main-button";
@@ -87,6 +88,7 @@ export function HomeAreaStep({ joinWaitlist, picked, onPicked }: Props) {
               <Text weight="bold" color={isPicked ? "accentText" : "ink"}>
                 {name}
               </Text>
+              {isPicked && <PickedMark />}
             </Pressable>
           );
         })}
