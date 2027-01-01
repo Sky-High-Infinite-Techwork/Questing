@@ -2,12 +2,7 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     "tests": {
-      "entry": [
-        "**/*.test.ts",
-        "journeys/*/*.{journey,phone}.ts",
-        "journeys/*/seed.ts",
-        "journeys/map-and-search/*.ts"
-      ],
+      "entry": ["**/*.test.ts", "journeys/*/*.{journey,phone}.ts", "journeys/*/seed.ts"],
       "ignoreBinaries": ["adb", "ffmpeg", "ffprobe"]
     }
   }

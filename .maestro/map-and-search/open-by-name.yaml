@@ -1,0 +1,7 @@
+# Opens a pin on the open map by its spoken name.
+appId: ${APP_ID}
+---
+- tapOn: ${NAME}
+- extendedWaitUntil:
+    visible: ".*Opened ${NAME}[.]"
+    timeout: 10000
