@@ -2814,6 +2814,15 @@ class OtherPullRequests(unittest.TestCase):
                   'server/"', "shared/\\", '.maestro/a"b.yaml', 'tests/journeys/a\\b.md', 'app/a"b.md', "app/a\\b.mdx", "app/a\nb.md",
                   "app/a.md\n", "app/a.md\nb.ts", "docs/x\napp/y.ts", "docs/x.md\n", 'docs/a"b.txt', '"app/x.ts', "package.json\n",
                   "x\npackage.json", "app/package.json\n", "x\n.maestro/a.yaml", "-n", "docs/x\n::error::y"]
+        # Names one step away from a rule, so a dot that stands for any sign, or a missing end, shows.
+        names += ["app/xmd", "app/x.md.ts", "packagexjson", "package.json.x", "package-lockxjson", "package-lock.json.x", "package-lock.json\n",
+                  "tsconfigxbase.json", "tsconfig.basexjson", "tsconfig.base.json\n", "xgithub/workflows/phone-journeys.yml",
+                  ".github/workflows/phone-journeysxyml", ".github/workflows/phone-journeys.yml.x", ".github/workflows/phone-journeys.yml\n",
+                  "xmaestro/a.yaml", "app/appxconfig.ts", "app/app.configxts", "app/app.config.ts.x", "app/app.config.ts\n",
+                  "app/packagexjson", "app/package.json.x"]
+        # Names that end in the first half of a letter. Outside the C locale, bash's read takes the sign after one of these with it.
+        halves = ["\udcc2", "\udcdf", "r\udce9sum\udce9", "\udce2\udc82", "\udcf4", "\udcfd"]
+        names += ["zz" + half for half in halves]
         with tempfile.TemporaryDirectory() as repo:
             env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GITHUB_OUTPUT=os.path.join(repo, ".git/out"),
                        RUNNER_TEMP=os.path.join(repo, ".git"))
@@ -2835,7 +2844,7 @@ class OtherPullRequests(unittest.TestCase):
 
             def decide(base_commit, branch, base, **kw):
                 return subprocess.run(("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script), cwd=repo, capture_output=True,
-                                      text=True, env=dict(env, BASE=base_commit, BASE_REF=base, HEAD_REF=branch), **kw)
+                                      text=True, env=dict(env, LC_ALL="C.UTF-8", BASE=base_commit, BASE_REF=base, HEAD_REF=branch), **kw)
 
             git("init", "-q")
             write("app/old.ts")
@@ -2844,7 +2853,11 @@ class OtherPullRequests(unittest.TestCase):
             start = git("rev-parse", "HEAD")
             cases = [([name], lambda name=name: write(name)) for name in names]
             cases += [([], lambda: None), (["docs/new.ts", "app/old.ts", "docs/x"], lambda: write("docs/x") or git("mv", "app/old.ts", "docs/new.ts"))]
-            cases += [(["README.md", "docs/x.txt"], lambda: write("README.md") or write("docs/x.txt"))]
+            # The file that decides can stand anywhere in the list.
+            groups = [["README.md", "docs/x.txt"], ["README.md", "app/x.ts"], ["docs/a.txt", "docs/b.txt", "shared/x.ts"],
+                      ["README.md", "tests/journeys/a.md"], ["docs/a.txt", "tests/journeys/a.md", "tools/x.py"]]
+            groups += [["docs/" + half, "package.json"] for half in halves]
+            cases += [(files, lambda files=files: [write(name) for name in files]) for files in groups]
             for files, change in cases:
                 commit(change)
                 for branch, base in (("section/x", "main"), ("work", "main"), ("section/x", "section/y")):

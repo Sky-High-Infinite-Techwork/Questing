@@ -54,6 +54,8 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
+          # Names are bytes, not always text. In any other locale, read can take the end of an odd name with it and lose the next file.
+          export LC_ALL=C
           # -z gives each name as it is. Without it a name with a quote, a backslash or an accent comes out in quotes, and no
           # rule below matches it. In a file first, so a list that can't be read fails this step.
           git diff --no-renames --name-only -z "$BASE"...HEAD > "$RUNNER_TEMP/changed-files"
