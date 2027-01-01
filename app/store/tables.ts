@@ -38,4 +38,6 @@ export const steps: readonly string[] = [
     checked_at INTEGER NOT NULL
   )`,
   "ALTER TABLE outbox ADD COLUMN sent_files_again INTEGER NOT NULL DEFAULT 0",
+  // The server is asked about a photo each time it is opened, so when it last was doesn't matter.
+  "ALTER TABLE files DROP COLUMN checked_at",
 ];

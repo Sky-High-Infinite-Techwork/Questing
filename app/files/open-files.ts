@@ -7,18 +7,14 @@ import { createSend } from "../actions/send";
 import type { Store } from "../store/people-store";
 import {
   addCopy,
-  deleteFile,
+  deleteDenied,
   findFile,
   isNearlyFull,
   makeFolder,
-  markChecked,
   markOpened,
   onDisk,
 } from "./phone-files";
 import { checkedLink, transfer } from "./private-link";
-
-/** How long a copy shows before the server is asked again whether this person may still see it. */
-const DAY = 24 * 60 * 60 * 1000;
 
 export type OpenedFile =
   /** Looking on the phone, for a moment. Show nothing yet, so a loading shape doesn't flash. */
@@ -106,26 +102,28 @@ export function openFiles({
     if (file) {
       if (entry.shown.status !== "ready") {
         show(entry, { status: "ready", uri: onDisk(store, file.id).uri });
-        await markOpened(store, file.id);
+        // It only decides which copy goes first when room runs out, so the server is asked without it.
+        await markOpened(store, file.id).catch(() => null);
+        if (isOver()) return;
       }
-      const isFresh = Math.abs(Date.now() - file.checkedAt) < DAY;
-      if (file.isWaiting || file.fileId === null || isFresh) return;
+      if (file.isWaiting || file.fileId === null) return;
     } else if (entry.shown.status !== "failed" || entry.shown.why === "failed") {
       // With no signal the app tries again by itself, so that stays until there is an answer.
       show(entry, { status: "loading" });
     }
 
+    // Asked each time, a copy that shows already too, because this person may have lost the right to it.
     const fileId = file?.fileId ?? entry.id;
     const answer = await send("openFile", { fileId });
     if (isOver()) return;
     if (answer.ok) {
-      if (file) await markChecked(store, file.id);
-      else await loadCopy(entry, fileId, answer.data.openUrl);
+      if (!file) await loadCopy(entry, fileId, answer.data.openUrl);
       return;
     }
     if (gone.has(answer.code)) {
       show(entry, { status: "gone" });
-      if (file) await deleteFile(store, file.id);
+      // A row that can't go now goes at the next start. Its photo is off the phone already.
+      if (file) await deleteDenied(store, file.id).catch(() => null);
       return;
     }
     // A copy stays on screen. The server didn't say no.
@@ -177,9 +175,10 @@ export function openFiles({
       if (isOver()) return;
       const entry = entryOf(id);
       entry.loading ??= load(entry)
-        // The phone couldn't read or save. What is on screen stays.
+        // The phone couldn't read or save, so it can't tell whether the server must be asked about this
+        // photo. One that can't be checked doesn't show, not even its owner's. Nothing is deleted.
         .catch(() => {
-          if (entry.shown.status !== "ready") show(entry, { status: "failed", why: "failed" });
+          show(entry, { status: "failed", why: "failed" });
         })
         .finally(() => {
           entry.loading = null;

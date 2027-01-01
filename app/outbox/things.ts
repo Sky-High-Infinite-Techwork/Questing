@@ -187,7 +187,8 @@ export function sendFilesAgain(database: Database, thing: Thing): Promise<boolea
     if (files.length === 0 || thing.sentFilesAgain) return false;
     for (const { id, file_id: fileId } of files) {
       input = input.replaceAll(String(fileId), String(id));
-      await run("UPDATE files SET file_id = NULL WHERE id = ?", String(id));
+      // Not a copy of anything on the server any more, even if it was accepted once.
+      await run("UPDATE files SET file_id = NULL, is_waiting = 1 WHERE id = ?", String(id));
     }
     await run(
       `UPDATE outbox SET stage = 'new', errors = 0, sent_files_again = 1, request_id = ?, input = ?

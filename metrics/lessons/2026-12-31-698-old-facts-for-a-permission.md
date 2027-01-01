@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a photo accepted while it showed could stay on screen without a permission check when the phone couldn't read | why: the fix for a failed read reused what an earlier read had found, and the photo had changed since | root cause: a remembered copy of saved facts was trusted for a permission; when the facts can't be read, show nothing | role: builder

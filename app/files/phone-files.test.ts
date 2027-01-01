@@ -13,6 +13,7 @@ import {
   keepAsCopies,
   makeFolder,
   markOpened,
+  markSent,
   onDisk,
   tidyFiles,
 } from "./phone-files";
@@ -73,6 +74,25 @@ test("a full phone says so, and nothing half-saved stays", async () => {
   expect(await store.read("SELECT * FROM files")).toEqual([]);
 });
 
+test("photos from before a newer app stay", async () => {
+  const folder = newFolder();
+  const key = "ab".repeat(32);
+  const older = await openDatabase(folder, key, steps.slice(0, 5));
+  await older.write(({ run }) => run("INSERT INTO files VALUES ('old', NULL, 1, 3, 1, 0)"));
+  await older.close();
+  const newer = await openDatabase(folder, key, steps);
+  const kept = { folder: new Directory(`file://${folder}`), read: newer.read, write: newer.write };
+  makeFolder(kept);
+  await onDisk(kept, "old").write(picture);
+  expect(await findFile(kept, "old")).toEqual({
+    id: "old",
+    fileId: null,
+    isWaiting: true,
+    size: 3,
+  });
+  await newer.close();
+});
+
 test("the oldest copies go when they no longer fit, and one that a form uses stays", async () => {
   await copy("used", 120);
   await keep({ photo: "used" });
@@ -93,6 +113,35 @@ test("a photo of theirs is never deleted to make room, and is a copy once it was
   expect(await findFile(store, id)).toMatchObject({ isWaiting: true });
   await keepAsCopies(store, { fileId: id });
   expect(await findFile(store, id)).toMatchObject({ isWaiting: false });
+});
+
+test("an accepted photo counts as a copy before it is marked as one", async () => {
+  const id = await photo();
+  await store.write(({ run }) =>
+    run(
+      `INSERT INTO outbox (request_id, action, input, happened_at, words, refreshes, limit_ms, ask_at,
+        stage, reason, errors) VALUES ('', 'addProof', ?, '', '', '', 0, 0, 'done', '', 0)`,
+      JSON.stringify({ photo: id }),
+    ),
+  );
+  expect(await findFile(store, id)).toMatchObject({ isWaiting: false });
+  await deleteUnneeded(store, { photo: id });
+  later(2);
+  await tidyFiles(store);
+  expect(await findFile(store, id)).not.toBeNull();
+  await copy("big", 299);
+  await copy("bigger", 299);
+  expect(await findFile(store, id)).toBeNull();
+});
+
+test("an accepted photo is a copy, and stays while a form still uses it", async () => {
+  const id = await photo();
+  await keep({ photos: [id] });
+  await keepAsCopies(store, { photo: id });
+  expect(await findFile(store, id)).toMatchObject({ isWaiting: false });
+  await copy("big", 299);
+  await copy("bigger", 299);
+  expect(await findFile(store, id)).not.toBeNull();
 });
 
 test("a photo that a form still uses stays when what it was in goes", async () => {
@@ -117,6 +166,18 @@ test("a start clears files nobody knows, and photos nothing uses after a day", a
   expect(await findFile(store, unused)).toBeNull();
   expect(await findFile(store, used)).not.toBeNull();
   expect(await findFile(store, "copy")).not.toBeNull();
+});
+
+test("a row whose file is gone doesn't hide a newer copy, and a start clears it", async () => {
+  const id = await photo();
+  await markSent(store, id, "sent");
+  await keepAsCopies(store, { photo: "sent" });
+  onDisk(store, id).delete();
+  expect(await findFile(store, "sent")).toBeNull();
+  await copy("sent");
+  expect(await findFile(store, "sent")).toMatchObject({ id: "sent" });
+  await tidyFiles(store);
+  expect(await store.read("SELECT id FROM files")).toEqual([{ id: "sent" }]);
 });
 
 test("a file id can't point outside the folder", () => {

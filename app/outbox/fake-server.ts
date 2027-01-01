@@ -17,7 +17,8 @@ interface Asked {
 }
 
 const address = "https://questing.test";
-const storeAddress = "https://store.test";
+/** Part of our server, like the test site's. */
+const storeAddress = `${address}/files`;
 
 export function createFakeServer() {
   const answers = new Map<string, { input: string; answer: Answer }>();

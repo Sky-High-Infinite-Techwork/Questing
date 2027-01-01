@@ -41,7 +41,7 @@ flowchart TD
 
 **Outside services** sit behind [server interfaces](../server/src/services/slots.ts). The test inbox stands in for SMS. Live texting and ID verification are still disconnected.
 
-**Private files** take a separate path. The [server](../server/src/files/files.ts) authorizes access and issues short-lived links. The phone transfers bytes using those links. The [test file store](../server/src/services/files/stand-in.ts) keeps bytes in PostgreSQL. A live store still needs connecting.
+**Private files** take a separate path. The [server](../server/src/files/files.ts) authorizes access and issues short-lived links. The phone transfers bytes using those links. It follows them [only to our own server](../app/files/private-link.ts). The [test file store](../server/src/services/files/stand-in.ts) keeps bytes in PostgreSQL. A live store still needs connecting.
 
 ## Planned paid quest
 
