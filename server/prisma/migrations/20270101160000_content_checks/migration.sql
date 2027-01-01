@@ -36,6 +36,26 @@ CREATE TABLE "ContentCheck" (
 );
 
 -- CreateTable
+CREATE TABLE "ContentOpening" (
+    "id" UUID NOT NULL,
+    "checkId" UUID NOT NULL,
+    "adminId" UUID NOT NULL,
+    "openedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "ContentOpening_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ModerationCall" (
+    "id" UUID NOT NULL,
+    "accountId" UUID NOT NULL,
+    "calledAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "answered" BOOLEAN NOT NULL,
+
+    CONSTRAINT "ModerationCall_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
 CREATE TABLE "CheckAgreement" (
     "id" UUID NOT NULL,
     "accountId" UUID NOT NULL,
@@ -58,6 +78,15 @@ CREATE INDEX "ContentCheck_fileMark_idx" ON "ContentCheck"("fileMark");
 CREATE INDEX "ContentCheck_createdAt_idx" ON "ContentCheck"("createdAt");
 
 -- CreateIndex
+CREATE INDEX "ContentOpening_checkId_idx" ON "ContentOpening"("checkId");
+
+-- CreateIndex
+CREATE INDEX "ModerationCall_accountId_calledAt_idx" ON "ModerationCall"("accountId", "calledAt");
+
+-- CreateIndex
+CREATE INDEX "ModerationCall_calledAt_idx" ON "ModerationCall"("calledAt");
+
+-- CreateIndex
 CREATE INDEX "CheckAgreement_accountId_answeredAt_idx" ON "CheckAgreement"("accountId", "answeredAt");
 
 -- AddForeignKey
@@ -71,6 +100,15 @@ ALTER TABLE "ContentCheck" ADD CONSTRAINT "ContentCheck_lookedById_fkey" FOREIGN
 
 -- AddForeignKey
 ALTER TABLE "ContentCheck" ADD CONSTRAINT "ContentCheck_heldById_fkey" FOREIGN KEY ("heldById") REFERENCES "Account"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ContentOpening" ADD CONSTRAINT "ContentOpening_checkId_fkey" FOREIGN KEY ("checkId") REFERENCES "ContentCheck"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ContentOpening" ADD CONSTRAINT "ContentOpening_adminId_fkey" FOREIGN KEY ("adminId") REFERENCES "Account"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ModerationCall" ADD CONSTRAINT "ModerationCall_accountId_fkey" FOREIGN KEY ("accountId") REFERENCES "Account"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "CheckAgreement" ADD CONSTRAINT "CheckAgreement_accountId_fkey" FOREIGN KEY ("accountId") REFERENCES "Account"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -88,8 +126,8 @@ ALTER TABLE "ContentCheck"
   ADD CONSTRAINT "ContentCheck_fine_keeps_no_words" CHECK (
     "answer" IS DISTINCT FROM 'fine' OR "words" IS NULL),
   ADD CONSTRAINT "ContentCheck_words_or_photo" CHECK ("words" IS NULL OR "fileId" IS NULL),
-  ADD CONSTRAINT "ContentCheck_asked_about_a_no" CHECK (
-    "askedAt" IS NULL OR "answer" IS NOT DISTINCT FROM 'no'),
+  ADD CONSTRAINT "ContentCheck_asked_about_a_doubt" CHECK (
+    "askedAt" IS NULL OR ("answer" IS NOT NULL AND "answer" <> 'fine')),
   ADD CONSTRAINT "ContentCheck_line_was_asked" CHECK ("askedLine" IS NULL OR "askedAt" IS NOT NULL),
   ADD CONSTRAINT "ContentCheck_look_is_whole" CHECK (
     num_nulls("lookedAt", "lookedById", "letUp") IN (0, 3)),

@@ -607,16 +607,18 @@ test("a photo has one answer, and can't be deleted while it has one", async () =
   await db.storedFile.delete({ where: { id } });
 });
 
-test("another look is asked about a no, and decided or held by someone else", async () => {
+test("another look is asked about a no or an unsure answer, and decided or held by someone else", async () => {
   const { accountId, admin, fine, no, add } = await checkCase();
   const ask = { askedAt: two, askedLine: "It's a garden knife." };
   const look = { lookedAt: two, lookedById: admin, letUp: true };
   const hold = { heldAt: two, heldById: admin };
   await add({ ...no, ...ask, ...look });
   await add({ ...no, askedAt: two, ...hold });
-  const aboutNo = /ContentCheck_asked_about_a_no/;
-  await assert.rejects(add({ ...fine, askedAt: two }), aboutNo);
-  await assert.rejects(add({ askedAt: two }), aboutNo);
+  // An unsure photo stays back, so the person can ask about that too.
+  await add({ ...no, answer: "not_sure", ...ask });
+  const doubt = /ContentCheck_asked_about_a_doubt/;
+  await assert.rejects(add({ ...fine, askedAt: two }), doubt);
+  await assert.rejects(add({ askedAt: two }), doubt);
   await assert.rejects(add({ ...no, ...ask, askedAt: null }), /ContentCheck_line_was_asked/);
   for (const missing of Object.keys(look)) {
     await assert.rejects(add({ ...no, ...look, [missing]: null }), /ContentCheck_look_is_whole/);
@@ -627,6 +629,14 @@ test("another look is asked about a no, and decided or held by someone else", as
   const own = /ContentCheck_nobody_decides_their_own/;
   await assert.rejects(add({ ...no, ...look, lookedById: accountId }), own);
   await assert.rejects(add({ ...no, ...hold, heldById: accountId }), own);
+});
+
+test("who opened a photo on the list goes when its answer goes", async () => {
+  const { admin, no, file, add } = await checkCase();
+  const { id: checkId } = await add({ ...no, fileId: (await file()).id });
+  await db.contentOpening.create({ data: { checkId, adminId: admin } });
+  await db.contentCheck.delete({ where: { id: checkId } });
+  assert.equal(await db.contentOpening.count({ where: { checkId } }), 0);
 });
 
 test("a yes to the check names a version, and a no names none", async () => {

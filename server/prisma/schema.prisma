@@ -99,7 +99,9 @@ model Account {
   contentChecks    ContentCheck[]      @relation("contentChecked")
   contentLooks     ContentCheck[]      @relation("contentLookedAt")
   contentHolds     ContentCheck[]      @relation("contentHeld")
+  contentOpenings  ContentOpening[]
   checkAgreements  CheckAgreement[]
+  moderationCalls  ModerationCall[]
 }
 
 /// Everything personal about an account. Deleting the account deletes this row.
@@ -1198,7 +1200,8 @@ model ContentCheck {
   reason       ContentReason?
   callForHelp  Boolean        @default(false)
   urgent       Boolean        @default(false)
-  /// The person asked for another look, with or without a line.
+  /// The person asked for another look, with or without a line. An unsure photo stays back too, so
+  /// they can ask about that as well as about a no.
   askedAt      DateTime?      @db.Timestamptz(3)
   askedLine    String?
   /// An admin's answer. Letting it go up counts for this person, in any place they send it.
@@ -1211,9 +1214,37 @@ model ContentCheck {
   heldById     String?        @db.Uuid
   heldBy       Account?       @relation("contentHeld", fields: [heldById], references: [id])
 
+  openings ContentOpening[]
+
   @@index([accountId])
   @@index([fileMark])
   @@index([createdAt])
+}
+
+/// An admin opened a photo on the list. Kept as long as the answer it belongs to.
+model ContentOpening {
+  id       String       @id @default(uuid()) @db.Uuid
+  checkId  String       @db.Uuid
+  check    ContentCheck @relation(fields: [checkId], references: [id], onDelete: Cascade)
+  adminId  String       @db.Uuid
+  admin    Account      @relation(fields: [adminId], references: [id])
+  openedAt DateTime     @default(now()) @db.Timestamptz(3)
+
+  @@index([checkId])
+}
+
+/// One call to the service that checks words and photos, for the hourly limit and for noticing an
+/// outage. It never holds what was sent, and it is deleted after a few days.
+model ModerationCall {
+  id        String   @id @default(uuid()) @db.Uuid
+  accountId String   @db.Uuid
+  account   Account  @relation(fields: [accountId], references: [id])
+  calledAt  DateTime @default(now()) @db.Timestamptz(3)
+  /// False when no usable answer came back. Those don't count toward the person's limit.
+  answered  Boolean
+
+  @@index([accountId, calledAt])
+  @@index([calledAt])
 }
 
 /// A person's answer about an outside service checking what they send. The newest one counts.

@@ -129,7 +129,16 @@ export const loadMyAccount = defineAction({
 export const startIdCheck = defineAction({
   input: z.object({}),
   output: z.object({ checkUrl: z.url({ protocol: /^https$/ }) }),
-  failures: ["already_verified", "still_checking", "under_18", "provider_unavailable"],
+  failures: [
+    "already_verified",
+    "still_checking",
+    "under_18",
+    "provider_unavailable",
+    /** An admin is still looking at a name the person said is real. */
+    "name_being_checked",
+    /** The name has to change first. */
+    "name_not_allowed",
+  ],
 });
 
 /**
