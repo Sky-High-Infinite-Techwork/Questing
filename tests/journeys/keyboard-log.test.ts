@@ -94,7 +94,19 @@ await test("proof that isn't clear counts as no proof", () => {
   const unclear: Readonly<Record<string, readonly [readonly string[], readonly string[]]>> = {
     "no word about the box": [[], ["10:00:10.0"]],
     "the app closed it": [[gained("10:00:01.0"), lost("10:00:08.0")], ["10:00:10.0"]],
-    "iOS kept its link": [[taken("10:00:08.0"), lost("10:00:08.0")], ["10:00:10.0"]],
+    // Three things in the right second, with one of them wrong each time.
+    "iOS kept its link": [
+      [gained("10:00:07.9"), taken("10:00:08.0"), lost("10:00:08.0")],
+      ["10:00:10.0"],
+    ],
+    "iOS left the keyboard alone": [
+      [linkLost("10:00:08.0"), gained("10:00:08.0"), lost("10:00:08.0")],
+      ["10:00:10.0"],
+    ],
+    "no box lost focus": [
+      [linkLost("10:00:08.0"), taken("10:00:08.0"), gained("10:00:08.0")],
+      ["10:00:10.0"],
+    ],
     "iOS only did it later": [first, ["10:00:07.0"]],
     "the box has focus again": [[...first, gained("10:00:09.0")], ["10:00:10.0"]],
     "one loss for two boxes": [first, ["10:00:10.0", "10:00:20.0"]],
