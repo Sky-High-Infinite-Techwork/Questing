@@ -3,8 +3,8 @@ import { useRef } from "react";
 import { StyleSheet, type TextInputInstance, View } from "react-native";
 
 import { Text } from "../../../theme/text";
+import { Field } from "../../../ui/field";
 import { phoneDigits, showPhone } from "./phone";
-import { Field } from "./text-field";
 
 export interface Details {
   firstName: string;
@@ -32,6 +32,7 @@ export function DetailsStep({ isNew, details, onChange }: Props) {
           <View style={styles.name}>
             <Field
               label="First name"
+              testID="first-name"
               value={details.firstName}
               onChangeText={(firstName) => {
                 onChange({ firstName });
@@ -46,6 +47,7 @@ export function DetailsStep({ isNew, details, onChange }: Props) {
           <View style={styles.name}>
             <Field
               label="Last name"
+              testID="last-name"
               input={lastName}
               value={details.lastName}
               onChangeText={(name) => {
@@ -61,6 +63,7 @@ export function DetailsStep({ isNew, details, onChange }: Props) {
       )}
       <Field
         label="Mobile number"
+        testID="mobile-number"
         start="+1"
         input={phone}
         value={showPhone(details.phone)}

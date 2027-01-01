@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the phone's whole log was saved with the public files, and could hold typed words in a form that hiding misses | why: codes were hidden by looking for the exact code | root cause: private words were taken out of a log one by one, when only known safe lines should be kept | role: builder

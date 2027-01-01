@@ -7,7 +7,9 @@ appId: ${APP_ID}
     env:
       THEN: "That didn.t send.*"
 - evalScript: ${http.get(STOP_LOSING)}
-- assertVisible: ${CODE}
+- assertVisible:
+    id: code
+    text: ${CODE}
 - tapOn: "Continue"
 - extendedWaitUntil:
     visible: 'Where do you live\?'

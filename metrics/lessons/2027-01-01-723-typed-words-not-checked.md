@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a name typed in the phone run never reached its box, and the run failed a minute later for another reason | why: the steps that typed it never looked at the box afterwards | root cause: typing was taken as proof that the words arrived. Look for them right after typing, and never type them again, because that hides the fault | role: builder

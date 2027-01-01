@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the test that lets no other file type missed typing inside a start step, random words, pasted words and files ending in .yml | why: it looked for one way of typing, in one kind of file | root cause: the ways Maestro can type were written from memory, not read from its list of commands | role: builder

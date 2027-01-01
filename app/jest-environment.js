@@ -1,11 +1,15 @@
 // The place each app test file runs in: jest-expo's own, plus one check at the end of the file.
 // A timer left running holds Jest's worker open, or goes off while another file is being tested.
 const { createHook } = require("node:async_hooks");
+const { performance } = require("node:perf_hooks");
+const { setImmediate: nextTurn, setTimeout: delay } = require("node:timers/promises");
 
 const Environment = require(require("jest-expo/jest-preset").testEnvironment);
 
 const PAUSE_MS = 20;
 const LONGEST_WAIT_MS = 1000;
+// A self-rescheduling callback is a test failure, not a reason to wait forever.
+const MAX_DRAIN_TURNS = 1024;
 
 /** The lines of our own code that led to a timer, or every line when none is ours. */
 function placeOf(started) {
@@ -18,15 +22,22 @@ function placeOf(started) {
 
 module.exports = class extends Environment {
   timers = new Map();
+  immediates = new Map();
   isOurs = false;
   // Jest's own --detectOpenHandles watches the same way, but it doesn't see these timers.
   watch = createHook({
     init: (id, type, _trigger, timer) => {
-      if (type === "Timeout" && !this.isOurs)
-        this.timers.set(id, { timer, started: new Error("started") });
+      if (this.isOurs) return;
+      if (type === "Immediate") this.immediates.set(id, timer);
+      if (type === "Timeout") this.timers.set(id, { timer, started: new Error("started") });
+    },
+    // Running callbacks finish before we can sample again. Their children get new IDs.
+    before: (id) => {
+      this.immediates.delete(id);
     },
     destroy: (id) => {
       this.timers.delete(id);
+      this.immediates.delete(id);
     },
   });
 
@@ -35,25 +46,41 @@ module.exports = class extends Environment {
     this.watch.enable();
   }
 
-  /** Waits a moment. The test's timers can end or start others meanwhile, and those still count. */
-  pause() {
-    return new Promise((resolve) => {
-      this.isOurs = true;
-      setTimeout(resolve, PAUSE_MS);
+  // Ignore only our own scheduling call. Its callbacks and other work still count.
+  wait(schedule) {
+    this.isOurs = true;
+    try {
+      return schedule();
+    } finally {
       this.isOurs = false;
-    });
+    }
   }
 
   async handleTestEvent({ name }, state) {
     if (name !== "run_finish") return;
     // A timer that was let go with unref() holds nothing open.
     const left = () => [...this.timers.values()].filter(({ timer }) => timer.hasRef());
-    // React Native's own test animations leave timers of 16 ms, so short ones get time to end.
-    // The first pause is for every file, because work that is still going can start a timer late.
+    let turns = 0;
     let waited = 0;
     do {
-      await this.pause();
+      // Give 16 ms animations time to end and unreferenced timers time to start work.
+      await this.wait(() => delay(PAUSE_MS));
       waited += PAUSE_MS;
+      // A busy worker can spend that whole pause before a queued chain runs.
+      // Cancelled callbacks leave the map through the destroy hook.
+      // Charge slow callbacks to the existing wait budget, too.
+      while (this.immediates.size && turns < MAX_DRAIN_TURNS && waited < LONGEST_WAIT_MS) {
+        const start = performance.now();
+        await this.wait(nextTurn);
+        waited += performance.now() - start;
+        turns++;
+      }
+      if (this.immediates.size) {
+        // Stop the runaway chain here so it cannot leak into the next file.
+        for (const handle of this.immediates.values()) clearImmediate(handle);
+        state.unhandledErrors.push(new Error("This test file is still scheduling immediates."));
+        break;
+      }
     } while (left().length && waited < LONGEST_WAIT_MS);
     if (!left().length) return;
     // Each place once: a loop can leave thousands of timers.

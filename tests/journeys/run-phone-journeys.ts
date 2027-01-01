@@ -25,7 +25,14 @@ const maestro = createMaestro(device);
 
 /** What this machine is busy with. A machine with too much to do drops taps and answers too late. */
 function busiest(): string {
-  const programs = execFileSync("ps", ["-A", "-o", "pcpu=,comm="], { encoding: "utf8" })
+  let list: string;
+  try {
+    list = execFileSync("ps", ["-A", "-o", "pcpu=,comm="], { encoding: "utf8" });
+  } catch {
+    // Only a help for reading the log. It must never stop a run or take the place of a journey's error.
+    return "What this machine is busy with couldn't be read.";
+  }
+  const programs = list
     .split("\n")
     .map((line) => ({ percent: Number.parseFloat(line), name: basename(line) }))
     .filter(({ percent }) => percent >= 5)
@@ -40,7 +47,7 @@ const files = globSync("*/*.phone.ts", { cwd: import.meta.dirname }).sort();
 if (files.length === 0) throw new Error("No phone journeys were found, so nothing was proven.");
 console.info(`Phone journeys on ${kind}:\n${files.map((file) => `- ${file}`).join("\n")}`);
 
-for (const file of files) {
+const runJourney = async (file: string): Promise<void> => {
   console.info(`\n=== ${file}\n${busiest()}`);
   // Each journey gets its own world and a clean app, so their order never matters.
   const { folder, save } = hiddenProof(join(proof, file.replaceAll("/", "-")));
@@ -95,11 +102,16 @@ for (const file of files) {
     try {
       writeFileSync(join(folder, "phone.log"), phone.log());
     } catch {
-      // A phone that stopped has no log to give. The journey has already failed by then.
+      // This can't say why. The rest of the proof is still saved.
       console.error("The phone gave no log.");
     }
     save(codes);
   }
+};
+
+try {
+  for (const file of files) await runJourney(file);
+} finally {
+  // This run can't end while Maestro is open. One that breaks must not leave it open on the phone either.
+  await maestro.close();
 }
-// This run can't end while Maestro is open.
-await maestro.close();

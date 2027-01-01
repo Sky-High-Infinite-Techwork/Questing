@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a fix went to review with no lesson files, no list of finished items and no bug hunt result | why: the proof was written from the commands that ran, not from the list in QUALITY.md | root cause: the pre-flight list was not read again right before opening the pull request | role: builder
