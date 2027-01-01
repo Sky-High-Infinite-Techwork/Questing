@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the rule at the heart of a fix could be made wider and every test still passed | why: the tests covered the library code it leans on and that it is built in, not the rule itself | root cause: nobody broke the fix on purpose to see a test fail | role: builder | again: 2026-12-30-598-checks-hid-each-other

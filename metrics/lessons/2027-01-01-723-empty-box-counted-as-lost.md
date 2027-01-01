@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a pull request said 20 of 40 names were lost, and it was 18 | why: in 2 tries the box never showed, and the count took every try without the name as lost | root cause: the summary line was copied without reading the tries it added up | role: builder

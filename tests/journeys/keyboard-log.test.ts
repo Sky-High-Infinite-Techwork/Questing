@@ -204,16 +204,19 @@ function typingIn(steps: readonly Step[]): [typed: string, next: Step | undefine
 
 await test("every file of taps waits for what it typed, so a lost letter fails right there (issue 715)", () => {
   const folder = join(import.meta.dirname, "../../.maestro");
+  const wordsIn = (file: string) => readFileSync(join(folder, file), "utf8");
   const stepsIn = (file: string): Step[] => {
-    const steps: unknown = parseAllDocuments(readFileSync(join(folder, file), "utf8"))
-      .at(-1)
-      ?.toJS();
+    const steps: unknown = parseAllDocuments(wordsIn(file)).at(-1)?.toJS();
     return Array.isArray(steps) ? (steps as Step[]) : [];
   };
   let found = 0;
-  for (const file of globSync("**/*.yaml", { cwd: folder })) {
+  for (const file of globSync("**/*.{yaml,yml}", { cwd: folder })) {
     if (file === "type-name.yaml") continue;
-    for (const [typed, next] of typingIn(stepsIn(file))) {
+    const typing = typingIn(stepsIn(file));
+    // Any other way to type, or a place this test can't see into, would go unchecked.
+    const all = wordsIn(file).match(/^(?! *#).*\b(?:inputText|inputRandom\w*|pasteText)\b/gm) ?? [];
+    assert.equal(typing.length, all.length, `${file} types in a way that this test can't check`);
+    for (const [typed, next] of typing) {
       found += 1;
       const visible = (next as { extendedWaitUntil?: { visible?: string } } | undefined)
         ?.extendedWaitUntil?.visible;

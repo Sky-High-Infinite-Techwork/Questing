@@ -87,3 +87,16 @@ test("on Android, React Native still takes the first box it finds, and ours goes
   assert.throws(() => putOurBoxFirst("PackageList(this).packages"), /no longer has one/);
   assert.throws(() => putOurBoxFirst(before + before), /no longer has one/);
 });
+
+test("on Android, our box skips only an empty write into an empty box", async () => {
+  // No phone run clears a box, so a wider rule here could stop the app from clearing one and nothing would say so.
+  const path =
+    "modules/keep-typing/android/src/main/java/com/skyhighinfinitetechwork/questing/keeptyping/KeepTypingPackage.kt";
+  const code = await readFile(join(app, path), "utf8");
+  const [, rule] = /override fun setText\(.*?\{\n(.*?)\n {2}\}\n/s.exec(code) ?? [];
+  assert.equal(
+    rule,
+    `    if (isReactWriting && words.isNullOrEmpty() && text.isNullOrEmpty()) return
+    super.setText(words, type)`,
+  );
+});

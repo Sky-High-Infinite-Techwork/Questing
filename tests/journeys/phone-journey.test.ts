@@ -73,11 +73,14 @@ setInterval(() => {
 
 const notFound = `text("Failed to run flow: Device with id none is not connected", true)`;
 
-/** For taps: lets the phone log these words, and waits until it did. */
+/** For taps: lets the phone log these words, and waits until it did. They fail when no log was started. */
 const phoneLogs = (words: string) => `
   fs.writeFileSync(phoneSays + "-soon", ${words});
   fs.renameSync(phoneSays + "-soon", phoneSays);
-  while (fs.existsSync(phoneSays)) await new Promise((resolve) => setTimeout(resolve, 5));`;
+  for (const end = Date.now() + 20_000; fs.existsSync(phoneSays); ) {
+    if (Date.now() > end) return "The phone's log never started";
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }`;
 
 interface Seen {
   /** What the app asked for. */
@@ -429,30 +432,31 @@ await test("taps that fail on Android say when it threw letters away (issue 715)
   assert.match(printed, /what the keyboard did\n23:52:49\.085 Android THREW A LETTER AWAY/);
 });
 
-await test("the iPhone's log is saved for each file of taps, without the code, and then stopped", async () => {
-  const code = "482913";
-  const saved: string[] = [];
-  const { logs } = await tapsWith(phoneLogs(`"Typed 482913 in " + file + "\\nTyped 482"`), {
-    kind: "iphone",
-    code,
-    journey: async ({ taps }) => {
-      await taps("smoke/tabs.yaml");
-      await taps("smoke/home.yaml");
-    },
-    look: (first) => {
-      for (const name of ["1-smoke-tabs", "2-smoke-home"])
-        saved.push(
-          readFileSync(join(first, "..", `${name}.yaml`, "phone-during-taps.log"), "utf8"),
-        );
-    },
+for (const kind of ["iphone", "android"] as const)
+  await test(`the ${kind}'s log is saved for each file of taps, without the code, and then stopped`, async () => {
+    const code = "482913";
+    const saved: string[] = [];
+    const { logs } = await tapsWith(phoneLogs(`"Typed 482913 in " + file + "\\nTyped 482"`), {
+      kind,
+      code,
+      journey: async ({ taps }) => {
+        await taps("smoke/tabs.yaml");
+        await taps("smoke/home.yaml");
+      },
+      look: (first) => {
+        for (const name of ["1-smoke-tabs", "2-smoke-home"])
+          saved.push(
+            readFileSync(join(first, "..", `${name}.yaml`, "phone-during-taps.log"), "utf8"),
+          );
+      },
+    });
+    assert.deepEqual(
+      saved.map((words) => words.replace(/ in .*\.maestro\//, " in ")),
+      ["Typed [code] in smoke/tabs.yaml\n", "Typed [code] in smoke/home.yaml\n"],
+    );
+    assert.equal(logs.length, 2);
+    for (const log of logs) assert.throws(() => process.kill(log, 0), /ESRCH/);
   });
-  assert.deepEqual(
-    saved.map((words) => words.replace(/ in .*\.maestro\//, " in ")),
-    ["Typed [code] in smoke/tabs.yaml\n", "Typed [code] in smoke/home.yaml\n"],
-  );
-  assert.equal(logs.length, 2);
-  for (const log of logs) assert.throws(() => process.kill(log, 0), /ESRCH/);
-});
 
 /** Taps that all work, but a box was left before they did that. They say so, and the phone logs these lines. */
 const boxLeft = (log: readonly string[], end = "a later line") => `
