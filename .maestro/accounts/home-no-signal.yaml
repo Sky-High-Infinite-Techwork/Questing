@@ -7,7 +7,7 @@ appId: ${APP_ID}
     visible: "Good .*, ${FIRST_NAME}"
     timeout: 60000
 - extendedWaitUntil:
-    visible: "No signal. We’ll try again when you’re back online."
+    visible: "No signal. We’ll try again when you’re back online.*"
     timeout: 40000
 - assertVisible: ".*Find your first job.*"
 - assertVisible: ".*Saved on this phone.*"

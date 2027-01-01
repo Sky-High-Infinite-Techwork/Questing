@@ -36,6 +36,14 @@ jest.mock("../session/phone-store", () => ({
   writeSaved: () => Promise.resolve(),
 }));
 
+const mockPaused = {
+  standing: "paused",
+  reason: "abusing_disputes",
+  why: "Two people said the job wasn’t done.",
+  pausedAt: "2026-12-14T18:00:00.000Z",
+  side: null,
+};
+
 const homeTitle = "Good morning, Rowan";
 
 beforeEach(() => {
@@ -89,6 +97,25 @@ test.each(["Post a quest", "Verify your ID"])("%s opens over the tabs", async (n
     await jest.advanceTimersByTimeAsync(1000);
   });
   expect(screen.getByText("Coming soon.")).toBeVisible();
+});
+
+test("a paused account says so on Home, and its row opens the page that says why", async () => {
+  jest
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(((url: string) =>
+      Promise.resolve(
+        Response.json(
+          url.endsWith("/loadMyStanding")
+            ? { ok: true, data: mockPaused }
+            : { ok: true, data: { ...mockSaved.account, standing: "paused" } },
+        ),
+      )) as typeof fetch);
+  await openApp();
+  await fireEvent.press(screen.getByRole("button", { name: /^Your account is paused/ }));
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(1000);
+  });
+  expect(screen.getByText(mockPaused.why)).toBeVisible();
 });
 
 test("tapping the tab a person is already on keeps them there", async () => {
