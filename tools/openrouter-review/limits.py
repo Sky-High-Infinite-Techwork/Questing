@@ -64,11 +64,12 @@ LESSON = re.compile(r"LESSONS\.md|metrics/lessons/.+")
 # What looks private in a lesson: an address, a link in any form, a phone number, a set value, a long code, or a character
 # that can hide a word. A dotted name counts as a link unless it ends like one of our files. The name of another lesson file is long too, but fine.
 OUR_FILES = r"(?:md|py|tsx?|jsx?|mjs|cjs|json|ya?ml|sh|css|html|sql|prisma|png|jpe?g|svg|txt|toml)"
+NOT_PLAIN = r"[^\t\n -~]"  # all but plain keyboard characters. tools/stage-metrics/lessons.py has the same rule.
 PRIVATE = re.compile(
     r"@|//|\\|\]\s*[(\[:]|<\S|&#?\w+;|%[0-9A-Fa-f]{2}|(?i:(?<![\w-])[a-z][a-z+.-]*:(?=[a-z/?#])|(?<![a-z])(tel|sms|mailto|data):)|"
     r"\d+\.\d+\.\d+\.\d+|(?i:(?<![\w.-])(?![\w.-]*\." + OUR_FILES + r"(?![\w/-]|[.?#]\w))[\w.-]*[\w-]\.[a-z][\w-]+)|"
     r"\+?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}(?!\d)|\d{6}|(?i:key|secret|token|passw(or)?d|pwd|credentials?)[\"'`]?\s*[:=]|"
-    r"(?<![\w+/=-])(?!\d{4}-\d\d-\d\d-\d+-[a-z-]+(?![\w+/=-]))(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])[\w+/=-]{20,}|[^\t -~]|"
+    r"(?<![\w+/=-])(?!\d{4}-\d\d-\d\d-\d+-[a-z-]+(?![\w+/=-]))(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])[\w+/=-]{20,}|" + NOT_PLAIN + r"|"
     r"(?i:\d+ [\w. ]{1,30}\b(street|st|road|rd|lane|ln|avenue|ave|drive|dr|highway|hwy|way|court|ct)\b)|"
     # An address of a machine, a site name with its dots hidden, a word spelled out with gaps, and a key told in words.
     r"::|(?i:(?<![\w:])([0-9a-f]{1,4}:){3,}[0-9a-f])|(?i:[\[({] ?(\.|dot) ?[\])}]|(?<!\w)www(?!\w))|"
@@ -78,7 +79,8 @@ PRIVATE = re.compile(
     r"\d+ ([A-Z][\w.]* ){1,4}(Place|Pl|Circle|Cir|Square|Sq|Close|Loop|Trail)\b")
 # Seven or more digits, however they are grouped, once the dates are out: a phone, card or ID number from any country.
 DATE = re.compile(r"(?<!\d)20\d\d-[01]\d-[0-3]\d(?!\d)")
-LONG_NUMBER = re.compile(r"\d([-. ()/]{0,3}\d){6}")
+BETWEEN_DIGITS = "-. ()/"
+LONG_NUMBER = re.compile(r"\d([%s]{0,3}\d){6}" % BETWEEN_DIGITS)
 NO_LAST_LINE_END = "\\ No newline at end of file"  # Git writes this under a line. Lines of the file start with +, - or a space.
 
 
@@ -86,6 +88,12 @@ def area_of(text, areas=AREAS):
     """Which of the four areas a name or a line of code hints at, or None."""
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "-", text).lower()  # signIn reads like sign-in
     return next((area for area, words in areas if re.search(words, spaced)), None)
+
+
+def has_long_number(line):
+    """True when a long number is left once the dates are out. The words around a date are joined, so a date can't split one."""
+    around = (part.strip(BETWEEN_DIGITS) for part in DATE.split(line))
+    return bool(LONG_NUMBER.search(" ".join(part for part in around if part)))
 
 
 def code_refusal(diffs):
@@ -117,7 +125,7 @@ def lesson_refusal(diffs):
             area = area_of(line, AREAS + CODE)
             if area:
                 return "this pull request touches %s (a line in the change to %s). %s. %s" % (area, path, RULE, WHO)
-            if PRIVATE.search(line) or LONG_NUMBER.search(DATE.sub("date", line)):  # the line itself is not repeated here
+            if PRIVATE.search(line) or has_long_number(line):  # the line itself is not repeated here
                 return "a line in the change to %s may hold something private, so read it before anyone else does. %s" % (path, WHO)
     return None
 
