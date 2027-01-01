@@ -9,6 +9,7 @@ import { Button } from "../../ui/button";
 import { Empty, LoadProblem } from "../../ui/states";
 import { Help, SupportLink } from "./help/help";
 import { Permissions } from "./permissions/permissions";
+import { SignedInPhones, type PhoneList } from "./signed-in-phones";
 
 const legal = ["Terms of Service", "Privacy Policy", "Community guidelines"] as const;
 export type SettingsPage =
@@ -16,6 +17,7 @@ export type SettingsPage =
   | "Notifications"
   | "Help and support"
   | "Phone permissions"
+  | "Signed-in phones"
   | "About Questing"
   | "Open source licenses"
   | "Copyright complaints"
@@ -30,6 +32,8 @@ interface Props {
   openTrustLine?: () => boolean;
   retrySettings?: () => void;
   offline?: boolean;
+  account?: string;
+  phoneList?: PhoneList;
 }
 const area = "Lincoln County, Wyoming";
 const version = Constants.expoConfig?.version;
@@ -43,6 +47,8 @@ export function Settings({
   openTrustLine,
   retrySettings,
   offline,
+  account,
+  phoneList,
 }: Props) {
   const { colors, card } = useTheme();
   const { top, bottom } = useSafeAreaInsets();
@@ -110,10 +116,13 @@ export function Settings({
               Support
             </Text>
             {links("Help and support", ...legal, "About Questing")}
+            {page === "Settings" && links("Signed-in phones")}
             {report}
             {details}
           </>
         );
+      case "Signed-in phones":
+        return <SignedInPhones account={account} list={phoneList} offline={offline} />;
       case "Phone permissions":
         return <Permissions />;
       case "Help and support":

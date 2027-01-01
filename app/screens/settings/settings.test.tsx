@@ -4,13 +4,16 @@ import {
   createNativeStackNavigator,
   type NativeStackScreenProps,
 } from "@react-navigation/native-stack";
-import { act, fireEvent, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import type { ComponentProps } from "react";
 import { AppState, Linking } from "react-native";
 
 import { BuildInfoProvider } from "../../build-info/build-info";
+import { ThemeProvider } from "../../theme/theme";
 import { Button } from "../../ui/button";
 import { show } from "../../ui/testing";
 import { Settings, type SettingsPage } from "./settings";
+import type { PhoneList } from "./signed-in-phones";
 
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
 jest.mock(
@@ -40,7 +43,12 @@ jest.mock("expo-notifications", () => ({
 
 type Routes = { Caller: undefined; Page: { page: SettingsPage } };
 const Stack = createNativeStackNavigator<Routes>();
-async function enter(from: "Profile" | "Notifications" = "Profile", openSupport?: () => boolean) {
+type PhoneProps = Pick<ComponentProps<typeof Settings>, "account" | "phoneList" | "offline">;
+async function enter(
+  from: "Profile" | "Notifications" = "Profile",
+  openSupport?: () => boolean,
+  phones?: PhoneProps,
+) {
   const entry = from === "Profile" ? "Settings and help" : "Notification settings";
   await show(
     <BuildInfoProvider>
@@ -67,6 +75,7 @@ async function enter(from: "Profile" | "Notifications" = "Profile", openSupport?
                 openSupport={openSupport}
                 openReport={() => false}
                 offline={from === "Notifications"}
+                {...phones}
               />
             )}
           </Stack.Screen>
@@ -237,4 +246,151 @@ test("an older grant cannot clear a newer failure, and a late failure cannot rep
   });
   expect(screen.getByRole("button", { name: "Camera", value: { text: "Off" } })).toBeVisible();
   expect(screen.queryByText(/Updating|Updated|Couldn’t load phone permissions/)).toBeNull();
+});
+
+const here = {
+  id: "11111111-1111-4111-8111-111111111111",
+  isThisPhone: true,
+  model: "Private model",
+  town: "Hidden town",
+  lastUsedAt: "2026-12-01T12:00:00Z",
+};
+const other = {
+  ...here,
+  id: "22222222-2222-4222-8222-222222222222",
+  isThisPhone: false,
+  model: "Pixel",
+  lastUsedAt: "2026-12-08T12:00:00Z",
+};
+const unknownModel = {
+  ...other,
+  id: "33333333-3333-4333-8333-333333333333",
+  model: null,
+  lastUsedAt: new Date(2026, 11, 2, 12).toISOString(),
+};
+const savedAt = new Date("2026-12-09T12:00:00Z");
+const saved = { account: "one", savedAt, phones: [unknownModel, other, here] };
+const list = { saved, status: null, retry: jest.fn() };
+const page = "Signed-in phones";
+
+test("Settings shows only the current marker and other phones by most recent use, then Back", async () => {
+  await enter("Profile", undefined, { account: "one", phoneList: list });
+  const row = screen.getByRole("button", { name: page });
+  await fireEvent.press(row);
+  await fireEvent.press(row);
+  expect(screen.getByRole("header", { name: page })).toBeVisible();
+  const labels = screen.getAllByText(/^(This phone|Pixel|A phone)$/);
+  expect(labels).toHaveLength(3);
+  expect(labels[0]).toHaveTextContent("This phone");
+  expect(labels[1]).toHaveTextContent("Pixel");
+  expect(labels[2]).toHaveTextContent("A phone");
+  expect(screen.getByText("Using it now")).toBeVisible();
+  expect(screen.getByText("Active")).toBeVisible();
+  expect(screen.getByText("Last used yesterday")).toBeVisible();
+  expect(screen.getByText("Last used Dec 2")).toBeVisible();
+  expect(JSON.stringify(screen.toJSON())).not.toMatch(
+    /Hidden town|Private model|22222222|Sign out|only signed in/i,
+  );
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  expect(saved.phones[0]).toBe(unknownModel);
+  await tap("Back");
+  expect(screen.getByRole("button", { name: page })).toBeVisible();
+  await tap("Back");
+  expect(screen.getByText("Settings and help")).toBeVisible();
+});
+
+test("only a confirmed current phone on its own earns the single-phone message", async () => {
+  await enter("Profile", undefined, {
+    account: "one",
+    phoneList: { ...list, saved: { ...saved, phones: [here] } },
+  });
+  await tap(page);
+  expect(screen.getByText("You’re only signed in here.")).toBeVisible();
+});
+
+test.each([
+  { phones: [] },
+  { phones: [other] },
+  { phones: [here, { ...other, isThisPhone: true }] },
+  { phones: [here, { ...other, id: here.id }] },
+  { phones: [here, { ...other, lastUsedAt: "invalid" }] },
+])("invalid phone snapshot %# asks for refresh without claiming a session", async ({ phones }) => {
+  const retry = jest.fn();
+  await enter("Profile", undefined, {
+    account: "one",
+    phoneList: { ...list, retry, saved: { ...saved, phones } },
+  });
+  await tap(page);
+  expect(screen.queryByText(/This phone|Active|Pixel|only signed in/)).toBeNull();
+  await tap("Try again");
+  expect(retry).toHaveBeenCalledTimes(1);
+});
+
+test("a saved list offline is dated and does not assert live activity", async () => {
+  jest.useFakeTimers({ now: savedAt });
+  await enter("Profile", undefined, { account: "one", phoneList: list, offline: true });
+  await tap(page);
+  expect(screen.getByText("Pixel")).toBeVisible();
+  expect(screen.getByText(/No signal/)).toBeVisible();
+  expect(screen.getByText("Updated just now")).toBeVisible();
+  expect(screen.queryByText(/Using it now|Active|only signed in/)).toBeNull();
+});
+
+test("missing data never implies only this phone", async () => {
+  await enter();
+  await tap(page);
+  expect(screen.getByText("Couldn’t load your settings.")).toBeVisible();
+  expect(screen.queryByText(/This phone|Active|only signed in/)).toBeNull();
+});
+
+test("account switches hide the previous result immediately, including a late reply", async () => {
+  function view(account: string, phoneList: PhoneList) {
+    return (
+      <ThemeProvider>
+        <Settings
+          account={account}
+          phoneList={phoneList}
+          page={page}
+          onBack={jest.fn()}
+          open={jest.fn()}
+        />
+      </ThemeProvider>
+    );
+  }
+  await render(view("one", list));
+  expect(screen.getByText("Pixel")).toBeVisible();
+  await screen.rerender(view("two", { ...list, status: "updating" }));
+  expect(screen.getByRole("progressbar", { name: page })).toBeVisible();
+  expect(screen.queryByText("Pixel")).toBeNull();
+  await screen.rerender(view("two", { ...list, saved: { ...saved } }));
+  expect(screen.queryByText(/This phone|Active|Pixel/)).toBeNull();
+  await screen.rerender(view("", { ...list, saved: { ...saved, account: "" } }));
+  expect(screen.queryByText(/This phone|Active|Pixel/)).toBeNull();
+});
+
+test("no signal without an answer keeps the list unavailable", async () => {
+  await enter("Profile", undefined, {
+    account: "one",
+    offline: true,
+    phoneList: { status: "failed", retry: jest.fn() },
+  });
+  await tap(page);
+  expect(screen.getByText("Connect to load your settings.")).toBeVisible();
+  expect(screen.queryByText(/Active|Try again|only signed in/)).toBeNull();
+});
+
+test("a failed refresh keeps the dated list for reading until retry", async () => {
+  const retry = jest.fn();
+  jest.useFakeTimers({ now: savedAt });
+  await enter("Profile", undefined, {
+    account: "one",
+    phoneList: { saved, status: "failed", retry },
+  });
+  await tap(page);
+  expect(screen.getByText("Pixel")).toBeVisible();
+  expect(screen.getByText("Couldn’t update.")).toBeVisible();
+  expect(screen.getByText("Updated just now")).toBeVisible();
+  expect(screen.queryByText(/Active|Using it now|yesterday/)).toBeNull();
+  await tap("Try again");
+  expect(retry).toHaveBeenCalledTimes(1);
 });
