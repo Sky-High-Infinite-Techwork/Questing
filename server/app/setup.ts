@@ -19,6 +19,8 @@ import { chooseEmail } from "../src/services/email/email.ts";
 import { limitTime } from "../src/services/email/time-limit.ts";
 import { standInFiles } from "../src/services/files/stand-in.ts";
 import { chooseTexts } from "../src/services/sms/texts.ts";
+import { createWeatherActions } from "../src/services/weather/load-weather.ts";
+import { chooseWeather } from "../src/services/weather/weather.ts";
 import { deliverToInbox } from "./test-inbox/inbox.ts";
 
 // Connects on the first question it is asked, so the build and the tests need no database.
@@ -72,6 +74,7 @@ export const actions: RegisteredActions = {
   ...createOnboardingActions(db),
   ...createStandingActions(db),
   ...createIdActions({ db, identity, clock }),
+  ...createWeatherActions({ weather: chooseWeather(process.env), clock }),
   // Each section that has files adds its rule for who may open them.
   ...fileActions({ ...files, openRules: [] }),
 };

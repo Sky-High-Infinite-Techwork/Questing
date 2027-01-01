@@ -64,6 +64,8 @@ const openToAnyone = [
   "startUpload",
   "takeBack",
   "updateProfile",
+  // The weather in a town, for the sky on Home.
+  "loadWeather",
   // Looking at quests.
   "loadQuest",
   "saveQuest",
