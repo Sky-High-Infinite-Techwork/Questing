@@ -115,6 +115,7 @@ const reads = {
 const send = jest.fn<Promise<object>, unknown[]>();
 const onBack = jest.fn();
 const onPostAsNew = jest.fn();
+const onPostAgain = jest.fn();
 
 beforeEach(async () => {
   jest.clearAllMocks();
@@ -148,6 +149,7 @@ const page = (picksTime: boolean) =>
       picksTime={picksTime}
       onBack={onBack}
       onPostAsNew={onPostAsNew}
+      onPostAgain={onPostAgain}
       isPaused={false}
     />,
   );
@@ -204,6 +206,11 @@ describe("before anyone is booked", () => {
     expect(button("Edit quest")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Add extra work" })).toBeNull();
     seesNot("Terms are locked");
+  });
+
+  test("it says when the post ends by itself", async () => {
+    await show(posted);
+    sees(/^If nobody is booked in 30 days, .* the quest expires and you pay nothing\.$/);
   });
 
   test("a private post says why, and can be edited", async () => {
@@ -496,6 +503,43 @@ describe("once someone is booked", () => {
     await show({ ...booked, extraWork: [extra("denied")] });
     await act(() => new Promise((done) => setTimeout(done, 50)));
     seesNot("Maya said no to the extra work");
+  });
+});
+
+describe("when it ended with nobody booked", () => {
+  const ended: MyPost = { ...posted, status: "canceled", endedBecause: "expired" };
+
+  test.each([
+    ["expired", "This quest expired", "It was up for 30 days and nobody was booked", true],
+    ["job_passed", "This quest expired", "The day passed and nobody was booked", true],
+    ["account_closed", "This quest came down", "It came down when your account was closed.", false],
+  ] as const)("%s says why, and it can be posted again", async (because, title, line, hasTip) => {
+    await show({ ...ended, endedBecause: because });
+    expect(screen.getByRole("header", { name: title })).toBeOnTheScreen();
+    sees(line);
+    if (hasTip) sees("More people may offer if you raise the pay or change the day.");
+    else seesNot(/^More people may offer/);
+    seesNot("Canceled");
+    seesNot(/the quest expires and you pay nothing/);
+    await tap("Post it again");
+    expect(onPostAgain).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ["on_its_way", "Your card", "Anything held or charged goes back in full"],
+    ["done", "Your card is all clear", "Anything held or charged went back in full"],
+  ] as const)("the card is %s", async (cardBack, title, line) => {
+    await show({ ...ended, cardBack });
+    expect(screen.getByRole("header", { name: title })).toBeOnTheScreen();
+    sees("You pay nothing for this quest");
+    sees(line);
+  });
+
+  test("a help request has no card, and no pay to raise", async () => {
+    const { payCents: _cents, payUnit: _unit, ...rest } = quest;
+    await show({ ...ended, quest: { ...rest, kind: "help" }, cardBack: null });
+    seesNot(/^Your card/);
+    sees("More people may offer if you change the day.");
   });
 });
 

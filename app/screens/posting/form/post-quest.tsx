@@ -30,24 +30,29 @@ interface Props {
   account: Account | null;
   /** Extra work someone said no to, to post as its own quest. */
   extraWork?: ExtraJob | undefined;
+  /** A quest that ended, to post again. */
+  again?: Draft | undefined;
   onClose: () => void;
   onPosted: (posted: { outboxId: number; quest: QuestDetails; names: readonly string[] }) => void;
   onVerifyId: () => void;
 }
 
-export function PostQuest({ outboxId, account, extraWork, onClose, onPosted, onVerifyId }: Props) {
+export function PostQuest(props: Props) {
+  const { outboxId, account, extraWork, again, onClose, onPosted, onVerifyId } = props;
   const read = useRead("loadMyAccount", {});
   const store = useStore();
   const outbox = useOutbox();
-  const [incoming] = useState(
-    () =>
-      extraWork && {
+  const [incoming] = useState(() => {
+    const draft = again ?? (extraWork && extraJobDraft(extraWork, new Date()));
+    return (
+      draft && {
         accountId: store.accountId,
-        requestId: extraWork.extraWorkId,
-        draft: extraJobDraft(extraWork, new Date()),
+        requestId: draft.extraWorkId ?? draft.postKey,
+        draft,
         onDismiss: onClose,
-      },
-  );
+      }
+    );
+  });
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;

@@ -20,6 +20,7 @@ import { EditQuest } from "../form/edit-quest";
 import type { ExtraJob } from "../form/extra-job-facts";
 import { Card, EditRow } from "./card";
 import { EditSheet } from "./edit-sheet";
+import { Ended } from "./ended";
 import { ExtraWork } from "./extra-work";
 import { type MyPost, places } from "./places";
 import { Summary } from "./summary";
@@ -31,6 +32,8 @@ interface Props {
   picksTime: boolean;
   onBack: () => void;
   onPostAsNew: (extra: ExtraJob) => void;
+  /** Starts a new post with everything from this one. */
+  onPostAgain: () => void;
   /** Set while the screen is out of sight. */
   isPaused: boolean;
 }
@@ -38,7 +41,8 @@ interface Props {
 /** Nobody is booked, so it can all still change. */
 const canEdit = ({ status }: MyPost) => status === "open" || status === "private";
 
-export function YourPost({ questId, picksTime, onBack, onPostAsNew, isPaused }: Props) {
+export function YourPost(props: Props) {
+  const { questId, picksTime, onBack, onPostAsNew, onPostAgain, isPaused } = props;
   const read = useRead("loadMyPost", { questId });
   const now = useNow(isPaused);
   const post = read.status === "ready" ? read.data : null;
@@ -110,6 +114,7 @@ export function YourPost({ questId, picksTime, onBack, onPostAsNew, isPaused }: 
               now={now}
               isOnline={isOnline}
               onPostAsNew={onPostAsNew}
+              onPostAgain={onPostAgain}
             />
           )}
           <places.Cancel post={read.data} />
@@ -188,6 +193,11 @@ function BeforeBooking({
       {!isPrivate && !(hasEnded(post, now) && post.waitingOffers === 0) && (
         <places.Offers post={post} />
       )}
+      {/* SIGN-OFF S6: "booked", and the words for a job further away than 30 days. */}
+      <Text kind="small" color="muted">
+        If nobody is booked in 30 days, or by the job’s end time if that’s later, the quest expires
+        and you pay nothing.
+      </Text>
     </>
   );
 }
@@ -197,13 +207,16 @@ function AfterBooking({
   now,
   isOnline,
   onPostAsNew,
-}: PartProps & { isOnline: boolean; onPostAsNew: (extra: ExtraJob) => void }) {
+  onPostAgain,
+}: PartProps & Pick<Props, "onPostAsNew" | "onPostAgain"> & { isOnline: boolean }) {
   // A deleted account has no name anymore.
   const who = post.hired?.firstName ?? "Someone";
   switch (post.status) {
     case "done":
       return null;
     case "canceled":
+      if (post.endedBecause)
+        return <Ended post={post} because={post.endedBecause} onPostAgain={onPostAgain} />;
       return (
         <>
           <Text kind="label" weight="heavy" color="muted">

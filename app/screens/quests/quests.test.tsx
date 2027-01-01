@@ -70,6 +70,7 @@ const links = {
   onPostQuest: jest.fn(),
   onOpenPost: jest.fn(),
   onPickTime: jest.fn(),
+  onPostAgain: jest.fn(),
   onChangeWaiting: jest.fn(),
   onVerifyId: jest.fn(),
 };
@@ -234,6 +235,29 @@ test("live posts come first, then the finished ones, and each opens its post", a
   await press("Pick a new time for Quest 2");
   expect(links.onPickTime).toHaveBeenCalledWith(idOf(2));
   expect(links.onOpenPost).toHaveBeenCalledTimes(3);
+});
+
+test("a post that ended with nobody booked says why, and can be posted again", async () => {
+  const ended = (n: number, endedBecause: string | null) =>
+    card(n, { status: "canceled", endedBecause });
+  posts.finished = {
+    posts: [
+      ended(1, "expired"),
+      ended(2, "job_passed"),
+      ended(3, "account_closed"),
+      ended(4, null),
+      card(5, { status: "done", hiredFirstName: "Maya" }),
+    ],
+    nextCursor: null,
+  };
+  await open();
+  expect(await sees("Expired. Nobody was booked in 30 days.")).toBeOnTheScreen();
+  expect(screen.getByText("Expired. The day passed and nobody was booked.")).toBeOnTheScreen();
+  expect(screen.getAllByText(/ · Canceled$/)).toHaveLength(2);
+  expect(screen.getAllByText("Post again")).toHaveLength(3);
+  await press("Post Quest 2 again");
+  expect(links.onPostAgain).toHaveBeenCalledWith(idOf(2));
+  expect(links.onOpenPost).not.toHaveBeenCalled();
 });
 
 test("a long list comes a page at a time, and a page that fails can be tried again", async () => {

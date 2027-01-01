@@ -136,6 +136,7 @@ const booked = {
     ],
   },
 };
+let myPost: object = booked;
 const standingAs = (standing: string) => ({
   status: "ready",
   data: { standing },
@@ -145,7 +146,7 @@ let account = standingAs("fine");
 const reads = {
   look: (name: string, input: string) => {
     if (name === "loadMyAccount") return account;
-    if (name === "loadMyPost") return booked;
+    if (name === "loadMyPost") return myPost;
     return input.includes("active") ? saved : opening;
   },
   watch: () => () => undefined,
@@ -267,6 +268,19 @@ test("the form takes Android's back button, except while the ID check covers it"
   });
   await settle();
   expect(top().name).toBe("Tabs");
+});
+
+test("a quest that expired opens the form with its answers", async () => {
+  // The form only takes times on the quarter hour.
+  const times = { startsAt: "2026-08-20T16:00:00.000Z", endsAt: "2026-08-20T18:00:00.000Z" };
+  const ended = { status: "canceled", endedBecause: "expired", quest: { ...quest, ...times } };
+  myPost = { ...booked, data: { ...booked.data, ...ended } };
+  await openPosted();
+  await press("button", /^Open Mend a fence/);
+  await press("button", "Post it again");
+  expect(top()).toEqual({ name: "PostQuest", params: { againId: questId } });
+  expect(screen.getByDisplayValue(quest.title)).toBeVisible();
+  myPost = booked;
 });
 
 test("a paused person sees why instead of the form, also with no signal", async () => {

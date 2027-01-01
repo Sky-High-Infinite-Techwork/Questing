@@ -26,7 +26,9 @@ import { ReadsContext } from "../data/use-read";
 import { AccountPage } from "../screens/accounts/standing/account-page";
 import { useStanding } from "../screens/accounts/standing/use-standing";
 import { Home } from "../screens/home/home";
+import type { Draft } from "../screens/posting/form/draft";
 import { FormFrame } from "../screens/posting/form/form-frame";
+import { PostAgain } from "../screens/posting/form/post-again";
 import { PostQuest } from "../screens/posting/form/post-quest";
 import { YourPost } from "../screens/posting/manage/your-post";
 import { Posted } from "../screens/posting/posted/posted";
@@ -140,6 +142,9 @@ function OpenQuests({ route, navigation: tabs }: BottomTabScreenProps<TabRoutes,
       onChangeWaiting={(outboxId) => {
         navigation.navigate("PostQuest", { outboxId });
       }}
+      onPostAgain={(againId) => {
+        navigation.navigate("PostQuest", { againId });
+      }}
       onVerifyId={() => {
         navigation.navigate("VerifyId");
       }}
@@ -183,8 +188,9 @@ function OpenPostQuest({ navigation, route }: NativeStackScreenProps<Routes, "Po
         <AccountPage />
       </FormFrame>
     );
-  return (
+  const form = (again?: Draft) => (
     <PostQuest
+      again={again}
       outboxId={start && "outboxId" in start ? start.outboxId : undefined}
       extraWork={start && "extraWork" in start ? start.extraWork : undefined}
       account={place.at === "home" ? place.account : null}
@@ -196,6 +202,12 @@ function OpenPostQuest({ navigation, route }: NativeStackScreenProps<Routes, "Po
         navigation.navigate("VerifyId");
       }}
     />
+  );
+  if (!start || !("againId" in start)) return form();
+  return (
+    <PostAgain questId={start.againId} onClose={navigation.goBack}>
+      {form}
+    </PostAgain>
   );
 }
 
@@ -213,6 +225,9 @@ function OpenYourPost({ navigation, route }: NativeStackScreenProps<Routes, "You
       onBack={navigation.goBack}
       onPostAsNew={(extraWork) => {
         navigation.navigate("PostQuest", { extraWork });
+      }}
+      onPostAgain={() => {
+        navigation.navigate("PostQuest", { againId: questId });
       }}
       isPaused={!useIsFocused()}
     />

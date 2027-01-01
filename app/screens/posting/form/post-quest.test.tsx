@@ -20,7 +20,9 @@ import { words } from "../../../ui/words";
 import { newDraft, newPostDraft } from "./draft";
 import type { ExtraJob } from "./extra-job-facts";
 import { EditQuest } from "./edit-quest";
+import { jobDays } from "./job-days";
 import { lockWords } from "./locks";
+import { againDraft, PostAgain } from "./post-again";
 import { PostQuest } from "./post-quest";
 import { fromQuest } from "./to-quest";
 
@@ -101,8 +103,9 @@ const outbox = {
 
 const refresh = jest.fn(() => Promise.resolve());
 const opening = { status: "opening" };
+let myPost: object = opening;
 const reads = {
-  look: (name: string) => (name === "loadMyAccount" ? account : opening),
+  look: (name: string) => (name === "loadMyAccount" ? account : myPost),
   watch: () => () => undefined,
   load: () => Promise.resolve(),
   refresh,
@@ -244,6 +247,84 @@ describe("extra work a worker said no to", () => {
     });
     await render(screenFor(undefined, extra));
     expect(await screen.findByDisplayValue("Changed by hand")).toBeVisible();
+  });
+});
+
+describe("a quest that ended, posted again", () => {
+  const now = new Date();
+  const ready = (title = quest.title) => ({
+    status: "ready",
+    data: { quest: { ...quest, title } },
+    update: null,
+  });
+  const again = () =>
+    around(
+      <PostAgain questId={questId} onClose={onClose}>
+        {(draft) => (
+          <PostQuest
+            again={draft}
+            account={null}
+            onClose={onClose}
+            onPosted={onPosted}
+            onVerifyId={onVerifyId}
+          />
+        )}
+      </PostAgain>,
+    );
+  afterEach(() => {
+    myPost = opening;
+  });
+
+  test("everything is copied, for tomorrow at the same hours, as a new post", () => {
+    const { postKey: newKey, ...copied } = againDraft(quest, now) ?? {};
+    const { postKey: oldKey, ...before } = draftOf(quest);
+    expect(copied).toEqual({ ...before, day: jobDays(now).tomorrow });
+    expect(newKey).not.toBe(oldKey);
+  });
+
+  test("it goes out as its own post", async () => {
+    enqueue.mockResolvedValue({ ok: true, id: 7 });
+    myPost = ready();
+    await render(again());
+    await screen.findByDisplayValue(quest.title);
+    await toReview();
+    await tap("Post quest");
+    expect(enqueue).toHaveBeenCalledWith(
+      "postQuest",
+      expect.objectContaining({ fromExtraWorkId: null }),
+      expect.objectContaining({ questId: null }),
+    );
+  });
+
+  test("a newer copy from the server doesn't change what is on the form", async () => {
+    myPost = ready();
+    const view = await render(again());
+    await screen.findByDisplayValue(quest.title);
+    myPost = ready("Something newer");
+    await view.rerender(again());
+    expect(screen.getByDisplayValue(quest.title)).toBeVisible();
+  });
+
+  test("an unfinished quest is asked about first", async () => {
+    await newPostDraft(store).save({ ...draftOf(quest), title: "Half done" });
+    myPost = ready();
+    await render(again());
+    expect(await screen.findByText("You have an unfinished quest.")).toBeVisible();
+  });
+
+  test.each([
+    ["loading", { status: "loading" }, "Loading your post"],
+    ["no signal", { status: "failed", why: "noSignal" }, words.needsSignal],
+    ["a failure", { status: "failed", why: "failed" }, /your post/],
+    ["a quest that is gone", { status: "gone", message: "x" }, "This quest is no longer up."],
+  ])("%s has its own words, and Close works", async (_, state, line) => {
+    myPost = state;
+    await render(again());
+    expect(
+      screen.queryAllByText(line).length + screen.queryAllByLabelText(line).length,
+    ).toBeGreaterThan(0);
+    await tap("Close");
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 
