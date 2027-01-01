@@ -3,6 +3,8 @@
 import type { QuestDetails } from "@questing/shared/actions/posting";
 import type { NavigatorScreenParams } from "@react-navigation/native";
 
+import type { ExtraJob } from "../screens/posting/form/extra-job-facts";
+
 export type TabRoutes = {
   Home: undefined;
   Map: undefined;
@@ -17,8 +19,11 @@ export type TabName = keyof TabRoutes;
 export type Routes = {
   Tabs: NavigatorScreenParams<TabRoutes> | undefined;
   Quest: { questId: string };
-  /** With an id, it opens that post, which is still in this phone's outbox. */
-  PostQuest: { outboxId: number } | undefined;
+  /**
+   * With an id, it opens that post, which is still in this phone's outbox. With extra work someone
+   * said no to, it starts a post for that.
+   */
+  PostQuest: { outboxId: number } | { extraWork: ExtraJob } | undefined;
   /** The form puts this in its own place, so Back never returns to a form that was sent. */
   QuestPosted: { outboxId: number; quest: QuestDetails; names: readonly string[] };
   /** The poster's own post. `pickTime` opens it on its day and time. */

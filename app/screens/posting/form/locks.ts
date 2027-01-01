@@ -51,16 +51,19 @@ interface Form {
   draft: Draft;
   onChange: (patch: Partial<Draft>) => void;
   posted: PostedQuest | null;
+  /** Says why it can't change. Without it a toast does, which a sheet would cover. */
+  onLocked?: ((why: string) => void) | undefined;
 }
 
 /** Draws a choice that makes one change, or says why it can't. */
-export function useLockedChoice({ draft, onChange, posted }: Form) {
+export function useLockedChoice({ draft, onChange, posted, onLocked }: Form) {
   const toast = useToast();
   return (label: string, selected: boolean, patch: Partial<Draft>, onPicked?: () => void) => {
     const why = whyLocked(draft, patch, posted);
     const pick = () => {
       if (why) {
-        toast(why, "heads up");
+        if (onLocked) onLocked(why);
+        else toast(why, "heads up");
         return;
       }
       onChange(patch);

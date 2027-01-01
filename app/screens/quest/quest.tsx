@@ -1,7 +1,7 @@
 // Quest details, the screen a worker reads before they apply: what the job is, when, where, and what
 // it pays. The buttons and the other sections' parts go in places.tsx.
 import { metersBetween } from "@questing/shared/distance";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 import { StyleSheet, View } from "react-native";
 
 import { useRead } from "../../data/use-read";
@@ -13,27 +13,34 @@ import { useTheme } from "../../theme/theme";
 import { useAnnounce } from "../../ui/announce";
 import { Button } from "../../ui/button";
 import { GlassButton } from "../../ui/glass-button";
-import { Icon as SharedIcon } from "../../ui/icon";
+import { Icon } from "../../ui/icon";
 import { Bone, Skeleton } from "../../ui/skeleton";
 import { LoadProblem } from "../../ui/states";
 import { StatusLine } from "../../ui/status-line";
 import { words } from "../../ui/words";
 import { Details } from "./details";
-import { Icon } from "./icons";
 import { buttonsFor, places, type Quest as QuestData } from "./places";
 
 interface Props {
   questId: string;
+  /** The signed-in person. Their own quest opens as their post instead. */
+  ownId: string | null;
+  onOwn: () => void;
   onBack: () => void;
   onFindWork: () => void;
   /** Set while the screen is out of sight. */
   isPaused: boolean;
 }
 
-export function Quest({ questId, onBack, onFindWork, isPaused }: Props) {
+export function Quest({ questId, ownId, onOwn, onBack, onFindWork, isPaused }: Props) {
   const read = useRead("loadQuest", { questId });
   const now = useNow(isPaused);
-  const quest = read.status === "ready" ? read.data : null;
+  const isOwn = read.status === "ready" && read.data.posterId === ownId;
+  const quest = read.status === "ready" && !isOwn ? read.data : null;
+  const openOwn = useEffectEvent(onOwn);
+  useEffect(() => {
+    if (isOwn) openOwn();
+  }, [isOwn]);
   const milesAway = useMilesAway(quest, isPaused);
 
   let shown: ReactNode = null;
@@ -58,6 +65,7 @@ export function Quest({ questId, onBack, onFindWork, isPaused }: Props) {
       shown = <Gone />;
       break;
     case "ready": {
+      if (!quest) break;
       // A quiet refresh says nothing. One that was pulled does.
       const status = read.isPulled ? "updating" : read.update === "updating" ? null : read.update;
       shown = (
@@ -71,7 +79,7 @@ export function Quest({ questId, onBack, onFindWork, isPaused }: Props) {
               />
             </View>
           )}
-          <Details quest={read.data} now={now} milesAway={milesAway} />
+          <Details quest={quest} now={now} milesAway={milesAway} />
         </>
       );
     }
@@ -156,7 +164,7 @@ function Gone() {
       accessibilityLiveRegion="polite"
       style={[styles.message, styles.gone, { backgroundColor: colors.helpSoft }]}
     >
-      <SharedIcon name="warning" color={colors.help} size={16} />
+      <Icon name="warning" color={colors.help} size={16} />
       <Text kind="small" weight="semibold" color="help" style={styles.goneWords}>
         {goneWords}
       </Text>

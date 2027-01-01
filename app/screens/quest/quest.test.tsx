@@ -30,6 +30,8 @@ const Stack = createNativeStackNavigator();
 let databases: Database[];
 let server: FakeServer;
 let reads: Reads;
+const ownId = "44444444-4444-4444-8444-444444444444";
+const onOwn = jest.fn();
 const onBack = jest.fn();
 const onFindWork = jest.fn();
 
@@ -67,6 +69,8 @@ const open = (isPaused = false) =>
             {() => (
               <Quest
                 questId={questId}
+                ownId={ownId}
+                onOwn={onOwn}
                 onBack={onBack}
                 onFindWork={onFindWork}
                 isPaused={isPaused}
@@ -187,4 +191,14 @@ test("a pull says it is updating, then shows what changed", async () => {
   await waitFor(() => {
     expect(screen.queryByText("Updating.")).toBeNull();
   });
+});
+
+test("the poster's own quest opens as their post, and none of its details show here", async () => {
+  says({ posterId: ownId });
+  await open();
+  await waitFor(() => {
+    expect(onOwn).toHaveBeenCalledTimes(1);
+  });
+  expect(screen.queryByText("Dana")).toBeNull();
+  expect(screen.queryByText(testQuest().title)).toBeNull();
 });

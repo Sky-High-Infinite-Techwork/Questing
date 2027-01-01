@@ -5,6 +5,7 @@ import { StyleSheet, View } from "react-native";
 import { useFeature } from "../../flags/use-feature";
 import { Text } from "../../theme/text";
 import { useTheme } from "../../theme/theme";
+import { Icon as SharedIcon } from "../../ui/icon";
 import { Chip } from "./chip";
 import { Icon } from "./icons";
 import { places, type Quest } from "./places";
@@ -212,7 +213,7 @@ function Note({ back, children }: NoteProps) {
   return (
     <View style={[styles.note, { backgroundColor: colors[back] }]}>
       <View style={[styles.noteTile, { backgroundColor: colors.surface }]}>
-        <Icon name="lock" color={colors.accentText} size={16} />
+        <SharedIcon name="lock" color={colors.accentText} size={16} />
       </View>
       <Text kind="small" style={styles.noteWords}>
         {children}

@@ -3,7 +3,7 @@
 import type { ActionResult } from "@questing/shared/action";
 import type { loadMyAccount } from "@questing/shared/actions/accounts";
 import { postQuest, type QuestDetails } from "@questing/shared/actions/posting";
-import { type ComponentProps, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useRead } from "../../../data/use-read";
 import type { Outbox } from "../../../outbox/outbox";
@@ -14,6 +14,8 @@ import { Text } from "../../../theme/text";
 import { useToast } from "../../../ui/toast";
 import { words } from "../../../ui/words";
 import { type Draft, newPostDraft } from "./draft";
+import { extraJobDraft } from "./extra-job";
+import type { ExtraJob } from "./extra-job-facts";
 import type { FormLinks } from "./form";
 import { FormFrame } from "./form-frame";
 import { NewPost } from "./new-post";
@@ -26,17 +28,26 @@ interface Props {
   outboxId?: number | undefined;
   /** What the sign-in already knows, until the saved answer opens. */
   account: Account | null;
-  /** A post another screen started, such as one for extra work. */
-  incoming?: ComponentProps<typeof NewPost>["incoming"];
+  /** Extra work someone said no to, to post as its own quest. */
+  extraWork?: ExtraJob | undefined;
   onClose: () => void;
   onPosted: (posted: { outboxId: number; quest: QuestDetails; names: readonly string[] }) => void;
   onVerifyId: () => void;
 }
 
-export function PostQuest({ outboxId, account, incoming, onClose, onPosted, onVerifyId }: Props) {
+export function PostQuest({ outboxId, account, extraWork, onClose, onPosted, onVerifyId }: Props) {
   const read = useRead("loadMyAccount", {});
   const store = useStore();
   const outbox = useOutbox();
+  const [incoming] = useState(
+    () =>
+      extraWork && {
+        accountId: store.accountId,
+        requestId: extraWork.extraWorkId,
+        draft: extraJobDraft(extraWork, new Date()),
+        onDismiss: onClose,
+      },
+  );
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -69,7 +80,11 @@ export function PostQuest({ outboxId, account, incoming, onClose, onPosted, onVe
     const saved = await outbox.enqueue(
       "postQuest",
       { postKey: draft.postKey, quest, fromExtraWorkId: draft.extraWorkId },
-      { questId: null, words: { name: "your quest" }, refreshes: ["listMyPosts"] },
+      {
+        questId: null,
+        words: { name: "your quest" },
+        refreshes: draft.extraWorkId === null ? ["listMyPosts"] : ["listMyPosts", "loadMyPost"],
+      },
     );
     if (!saved.ok) return saved.why === "full" ? words.phoneFull : words.sendFailed;
     // It is safe in the outbox now. If this fails, the old draft still has the same key, so posting

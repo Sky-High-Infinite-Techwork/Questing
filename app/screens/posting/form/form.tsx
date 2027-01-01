@@ -17,7 +17,7 @@ import { OptionsStep } from "../options/options-step";
 import { type Draft, newPostDraft } from "./draft";
 import { announceStep, FormFrame, type Step } from "./form-frame";
 import { Hiring } from "./hiring";
-import { jobInstants } from "./job-days";
+import { hasStartPassed, startPassedWords } from "./job-days";
 import { JobFields, validPay } from "./job-fields";
 import { keepLocked } from "./locks";
 import type { Place } from "./place-lookup";
@@ -58,18 +58,29 @@ interface Props extends FormLinks {
   isNew: boolean;
   /** Set for a quest that is already up. */
   posted: { hasOffers: boolean } | null;
+  /** What they already changed in `initial`, on the screen before this one. */
+  changes?: Partial<Draft> | undefined;
 }
 
-const startPassedWords = "That start time has passed. Pick a new one.";
-
-const startsTooSoon = (draft: Draft) => Date.parse(jobInstants(draft).startsAt) <= Date.now();
-
-export function Form({ initial, store, isNew, posted, online, idCheck, onClose, onSend }: Props) {
+export function Form({
+  initial,
+  store,
+  isNew,
+  posted,
+  changes,
+  online,
+  idCheck,
+  onClose,
+  onSend,
+}: Props) {
   const { accountId } = store;
   const { colors } = useTheme();
   const toast = useToast();
   const slot = isNew ? newPostDraft(store) : null;
-  const [answers, setAnswers] = useState(initial);
+  const [answers, setAnswers] = useState<Answers>(() => ({
+    ...initial,
+    draft: { ...initial.draft, ...changes },
+  }));
   const scroll = useRef<ScrollViewInstance>(null);
   const [step, setStep] = useState<Step>(1);
   const [problem, setProblem] = useState("");
@@ -79,7 +90,7 @@ export function Form({ initial, store, isNew, posted, online, idCheck, onClose, 
   const [placeResult, setPlaceResult] = useState<KeepResult>("saved");
   const [isSending, setIsSending] = useState(false);
   const [sendProblem, setSendProblem] = useState("");
-  const current = useRef(initial);
+  const current = useRef(answers);
   const pending = useRef<Promise<KeepResult> | null>(null);
   const unsaved = useRef(false);
   const closeAfterSave = useRef<(() => void) | null>(null);
@@ -162,19 +173,12 @@ export function Form({ initial, store, isNew, posted, online, idCheck, onClose, 
     toast("Started over");
   }
 
-  /** A quest that is up keeps its time, even once it has passed. Only a new time is checked. */
-  function hasStartPassed() {
-    const { day, start } = initial.draft;
-    const isSameTime = posted !== null && draft.day === day && draft.start === start;
-    return !isSameTime && startsTooSoon(draft);
-  }
-
   /** Time goes by while someone fills in the steps, or while they do the ID check. */
   async function send() {
     if (sending.current) return;
     postsOnceChecked.current = false;
     setSendProblem("");
-    if (hasStartPassed()) {
+    if (hasStartPassed(draft, posted && initial.draft)) {
       goTo(1);
       setProblem(startPassedWords);
       toast(startPassedWords, "heads up");
@@ -337,7 +341,7 @@ export function Form({ initial, store, isNew, posted, online, idCheck, onClose, 
                 scroll.current?.scrollTo({ y: 0 });
                 return;
               }
-              if (hasStartPassed()) {
+              if (hasStartPassed(draft, posted && initial.draft)) {
                 setProblem(startPassedWords);
                 return;
               }

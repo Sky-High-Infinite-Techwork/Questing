@@ -2,16 +2,17 @@ import { jobSuggestions } from "@questing/shared/job-suggestions";
 import { jobTypes, type JobType } from "@questing/shared/job-types";
 import { isWholeDollarsWithin, payLimits } from "@questing/shared/posting-limits";
 import { useState, type ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 
 import { Text } from "../../../theme/text";
-import { useTheme } from "../../../theme/theme";
 import { Button } from "../../../ui/button";
 import { Field } from "../../../ui/field";
+import { Amount } from "./amount";
 import type { Draft } from "./draft";
 import { type PostedQuest, useLockedChoice } from "./locks";
 
-function suggestions(title: string) {
+/** The kinds of work these words sound like, the best match first. */
+export function suggestions(title: string) {
   const words = title
     .toLowerCase()
     .split(/[^a-z]+/)
@@ -48,46 +49,15 @@ export function validPay(draft: Draft) {
   return /^\d+$/.test(value) && isWholeDollarsWithin(Number(value) * 100, payLimits[draft.payUnit]);
 }
 
-function Pay({ draft, onChange, posted }: Props) {
-  const lockedChoice = useLockedChoice({ draft, onChange, posted });
+export function Pay({
+  draft,
+  onChange,
+  posted,
+  onLocked,
+}: Props & { onLocked?: (why: string) => void }) {
+  const lockedChoice = useLockedChoice({ draft, onChange, posted, onLocked });
   const { payUnit } = draft;
   const job = payUnit === "job";
-  const limits = payLimits[payUnit];
-  const step = job ? 5 : 1;
-  const value = job ? draft.jobPay : draft.hourPay;
-  const amount = Number(value);
-  const valid = validPay(draft);
-  function change(next: string) {
-    onChange(job ? { jobPay: next } : { hourPay: next });
-  }
-  const { colors } = useTheme();
-  function adjust(up: boolean) {
-    const floor = limits.least / 100;
-    const disabled = !valid || (up ? amount >= 2000 : amount <= floor);
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={up ? "Increase pay" : "Decrease pay"}
-        disabled={disabled}
-        accessibilityState={{ disabled }}
-        style={{
-          minWidth: 48,
-          minHeight: 48,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: colors.surfaceSoft,
-          borderRadius: 16,
-        }}
-        onPress={() => {
-          change(String(up ? Math.min(2000, amount + step) : Math.max(floor, amount - step)));
-        }}
-      >
-        <Text kind="heading" color={disabled ? "muted" : "ink"}>
-          {up ? "+" : "−"}
-        </Text>
-      </Pressable>
-    );
-  }
   return (
     <>
       <Text weight="bold">Pay</Text>
@@ -95,25 +65,22 @@ function Pay({ draft, onChange, posted }: Props) {
         {lockedChoice("By the job", job, { payUnit: "job" })}
         {lockedChoice("By the hour", !job, { payUnit: "hour" })}
       </View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        {adjust(false)}
-        <View style={{ flex: 1 }}>
-          <Field
-            key={payUnit}
-            label="Whole dollars"
-            start="$"
-            value={value}
-            keyboardType="number-pad"
-            onChangeText={change}
-            problem={
-              valid
-                ? undefined
-                : "Pay starts at $10 for a job, or $8 an hour, and goes up to $99,999."
-            }
-          />
-        </View>
-        {adjust(true)}
-      </View>
+      <Amount
+        key={payUnit}
+        what="pay"
+        label="Whole dollars"
+        value={job ? draft.jobPay : draft.hourPay}
+        onChange={(next) => {
+          onChange(job ? { jobPay: next } : { hourPay: next });
+        }}
+        least={payLimits[payUnit].least / 100}
+        step={job ? 5 : 1}
+        problem={
+          validPay(draft)
+            ? undefined
+            : "Pay starts at $10 for a job, or $8 an hour, and goes up to $99,999."
+        }
+      />
     </>
   );
 }

@@ -28,6 +28,7 @@ import { useStanding } from "../screens/accounts/standing/use-standing";
 import { Home } from "../screens/home/home";
 import { FormFrame } from "../screens/posting/form/form-frame";
 import { PostQuest } from "../screens/posting/form/post-quest";
+import { YourPost } from "../screens/posting/manage/your-post";
 import { Posted } from "../screens/posting/posted/posted";
 import { Quest } from "../screens/quest/quest";
 import { Quests } from "../screens/quests/quests";
@@ -62,12 +63,8 @@ export function Shell() {
         <Stack.Screen name="Quest" component={QuestOverTabs} />
         <Stack.Screen name="PostQuest" component={PostQuestOverTabs} />
         <Stack.Screen name="QuestPosted" component={QuestPosted} />
+        <Stack.Screen name="YourPost" component={YourPostOverTabs} />
         <Stack.Group screenOptions={{ headerShown: true, headerBackTitle: "Back" }}>
-          <Stack.Screen
-            name="YourPost"
-            component={ComingSoonOverTabs}
-            options={{ title: "Your post" }}
-          />
           <Stack.Screen
             name="VerifyId"
             component={ComingSoonOverTabs}
@@ -153,9 +150,15 @@ function OpenQuests({ route, navigation: tabs }: BottomTabScreenProps<TabRoutes,
 }
 
 function QuestOverTabs({ navigation, route }: NativeStackScreenProps<Routes, "Quest">) {
+  const { place } = useSignIn();
+  const { questId } = route.params;
   return (
     <Quest
-      questId={route.params.questId}
+      questId={questId}
+      ownId={place.at === "home" ? (place.account?.accountId ?? null) : null}
+      onOwn={() => {
+        navigation.replace("YourPost", { questId });
+      }}
       onBack={navigation.goBack}
       onFindWork={() => {
         navigation.popTo("Tabs", { screen: "Map" });
@@ -173,6 +176,7 @@ function PostQuestOverTabs(screen: NativeStackScreenProps<Routes, "PostQuest">) 
 /** A paused or closed person sees why instead of the form, also with no signal. */
 function OpenPostQuest({ navigation, route }: NativeStackScreenProps<Routes, "PostQuest">) {
   const { place } = useSignIn();
+  const start = route.params;
   if (useStanding() !== "fine")
     return (
       <FormFrame onClose={navigation.goBack} isPage>
@@ -181,7 +185,8 @@ function OpenPostQuest({ navigation, route }: NativeStackScreenProps<Routes, "Po
     );
   return (
     <PostQuest
-      outboxId={route.params?.outboxId}
+      outboxId={start && "outboxId" in start ? start.outboxId : undefined}
+      extraWork={start && "extraWork" in start ? start.extraWork : undefined}
       account={place.at === "home" ? place.account : null}
       onClose={navigation.goBack}
       onPosted={(posted) => {
@@ -190,6 +195,26 @@ function OpenPostQuest({ navigation, route }: NativeStackScreenProps<Routes, "Po
       onVerifyId={() => {
         navigation.navigate("VerifyId");
       }}
+    />
+  );
+}
+
+/** Reads saved answers too. */
+function YourPostOverTabs(screen: NativeStackScreenProps<Routes, "YourPost">) {
+  return use(ReadsContext) ? <OpenYourPost {...screen} /> : <ComingSoon />;
+}
+
+function OpenYourPost({ navigation, route }: NativeStackScreenProps<Routes, "YourPost">) {
+  const { questId, pickTime = false } = route.params;
+  return (
+    <YourPost
+      questId={questId}
+      picksTime={pickTime}
+      onBack={navigation.goBack}
+      onPostAsNew={(extraWork) => {
+        navigation.navigate("PostQuest", { extraWork });
+      }}
+      isPaused={!useIsFocused()}
     />
   );
 }
