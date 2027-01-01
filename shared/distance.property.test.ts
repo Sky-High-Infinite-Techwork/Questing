@@ -69,3 +69,45 @@ test("a reading must be clear at tap time before its distance can prove arrival"
     }
   }
 });
+
+// Start on the job's meridian. Rotate a unit vector toward the bearing by a known
+// arc, then read off the destination. This does not use the distance under test.
+function destination(job: Point, bearingDegrees: number, meters: number): Point {
+  const degree = Math.PI / 180;
+  const latitude = job.latitude * degree;
+  const bearing = bearingDegrees * degree;
+  const angle = meters / radius;
+  const up = Math.cos(angle);
+  const north = Math.sin(angle) * Math.cos(bearing);
+  const east = Math.sin(angle) * Math.sin(bearing);
+  const x = up * Math.cos(latitude) - north * Math.sin(latitude);
+  const z = up * Math.sin(latitude) + north * Math.cos(latitude);
+  const longitude = job.longitude + Math.atan2(east, x) / degree;
+  return {
+    latitude: Math.atan2(z, Math.hypot(x, east)) / degree,
+    longitude: ((longitude + 540) % 360) - 180,
+  };
+}
+
+test("the arrival limit applies in every direction, including east, west and diagonals", () => {
+  const random = generator(772);
+  const tappedAt = new Date("2027-01-04T19:00:00Z");
+  for (let bearing = 0; bearing < 360; bearing++) {
+    const job = { latitude: random() * 170 - 85, longitude: random() * 360 - 180 };
+    for (const meters of [149.99, 150.01]) {
+      const spot = destination(job, bearing, meters);
+      const context = { job, spot, bearing, meters };
+      assert.ok(Math.abs(metersBetween(job, spot) - meters) < 0.001, JSON.stringify(context));
+      for (const accuracyMeters of [10, 100, 100.01]) {
+        const reading = { ...spot, accuracyMeters, readAt: tappedAt.toISOString() };
+        const expected =
+          accuracyMeters > 100 ? "location_unclear" : meters <= 150 ? "on_site" : "not_on_site";
+        assert.equal(
+          checkOnSite(job, reading, tappedAt),
+          expected,
+          JSON.stringify({ ...context, accuracyMeters }),
+        );
+      }
+    }
+  }
+});

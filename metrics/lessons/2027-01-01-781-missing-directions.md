@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the arrival property passed when the check ignored longitude | why: every generated reading stayed on the job's meridian | root cause: the generator varied range but held direction to one axis. Exercise every compass degree on both sides of the limit with independently constructed points | role: builder
