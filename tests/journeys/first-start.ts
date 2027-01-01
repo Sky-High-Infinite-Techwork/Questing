@@ -25,7 +25,7 @@ export type Ask = (program: string, ...words: string[]) => Promise<string>;
 
 const ask: Ask = async (program, ...words) => {
   try {
-    const options = { maxBuffer: 100_000_000, timeout: 90_000 };
+    const options = { maxBuffer: 100_000_000, timeout: 90_000, killSignal: "SIGKILL" } as const;
     return (await execute(program, words, options)).stdout;
   } catch (error) {
     return `${program} gave no answer: ${String(error).split("\n")[0] ?? ""}`;
@@ -85,9 +85,9 @@ export function watchFirstStart(
   const write = (...lines: string[]) => {
     try {
       appendFileSync(file, `${lines.join("\n")}\n`);
-    } catch (error) {
+    } catch {
       // What was seen is lost, but the taps go on and the last line is still printed.
-      console.error(`The recording of the first start can't be saved: ${String(error)}`);
+      console.error("The recording of the first start can't be saved.");
     }
   };
   const stopping = new AbortController();

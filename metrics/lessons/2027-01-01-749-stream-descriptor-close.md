@@ -1,0 +1,1 @@
+- 2027-01-01 | what: closing a descriptor could leave a child running | why: the caller never received its stop function | root cause: the start path had no cleanup for partial success | role: builder

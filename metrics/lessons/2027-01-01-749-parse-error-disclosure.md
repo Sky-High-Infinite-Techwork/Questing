@@ -1,0 +1,1 @@
+- 2027-01-01 | what: an unreadable codes file hid the journey error and exposed part of a text | why: the parser quoted the broken input | root cause: the failure reporter relied on the same data that failed to load | role: builder
