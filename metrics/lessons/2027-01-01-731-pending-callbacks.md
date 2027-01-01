@@ -1,0 +1,1 @@
+- 2027-01-01 | what: late timers escaped the originating file | why: a busy worker exhausted a fixed number of turns before the last callback | root cause: the check matched one example instead of tracking pending work through completion or cancellation | role: builder
