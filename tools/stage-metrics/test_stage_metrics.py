@@ -1,8 +1,14 @@
 """Offline tests for stage_metrics.py. Run: python3 tools/stage-metrics/test_stage_metrics.py"""
+import builtins
+import contextlib
 import importlib.util
+import io
+import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("stage_metrics", os.path.join(HERE, "stage_metrics.py"))
@@ -159,6 +165,155 @@ class Tests(unittest.TestCase):
         self.assertIn(want, sm.format_report(an))
         self.assertIn("[1 of 3 PRs over budget]", sm.bottleneck_checklist([], an))
         self.assertNotIn("PRs over", sm.format_report(sm.analyze([{"pr": 1, "ci_min": 6}], BASELINE)))
+
+    # "Try them all" from QUALITY.md. The line that must always hold for parse_iso:
+    # a value is either the exact time it says, or None, and it never raises.
+    WRONG_TYPES = (None, "", 0, 1, -1, 1.5, True, False, [], [1], {}, {"a": 1}, b"2026-12-29T10:00:00Z", object())
+
+    def test_parse_iso_gives_the_time_or_none_for_every_kind_of_value(self):
+        good = "2026-12-29T10:00:00Z"
+        self.assertEqual(sm.parse_iso(good), datetime(2026, 12, 29, 10, tzinfo=timezone.utc))
+        cut = [good[:n] for n in range(len(good))]
+        for value in list(self.WRONG_TYPES) + cut + [good + "Z", "2026-02-30T10:00:00Z", "not a time"]:
+            with self.subTest(value=value):
+                self.assertIsNone(sm.parse_iso(value))
+
+    def test_measure_pr_never_records_a_merge_time_it_cannot_read(self):
+        for value in self.WRONG_TYPES + ("2026-12-29",):
+            pr = {"number": 9, "merged_at": value, "created_at": "2026-12-29T09:59:00Z",
+                  "head": {"sha": "a" * 40}, "base": {"ref": "main"}, "body": ""}
+            fake = lambda method, path, token, body=None: pr if path.endswith("/pulls/9") else []
+            with self.subTest(value=value), mock.patch.object(sm, "api", fake), \
+                    mock.patch.object(sm, "collect_ci_detail", lambda *a: {}), \
+                    mock.patch.object(sm, "collect_resources", lambda *a: {}):
+                with self.assertRaises(ValueError):
+                    sm.measure_pr("org/repo", 9, "tok")
+
+    # The line that must always hold for the log: whatever happens to one write or one row, every other
+    # finished row is still read, and measuring the same PR again leaves it in the log exactly once.
+    @staticmethod
+    def rows(count):
+        return [{"pr": n, "merged_at": "2026-12-29T10:0%d:00Z" % n, "ci_min": n, "ci_jobs": [{"name": "caf\u00e9"}]}
+                for n in range(1, count + 1)]
+
+    @staticmethod
+    def quietly(call, *args):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            return call(*args), err.getvalue()
+
+    def check_log_after(self, log, kept, new):
+        """The log reads, loses nothing finished, and takes the new row once. Nothing unreadable stays in the file."""
+        rows, _ = self.quietly(sm.load_rows, log)
+        self.assertEqual([r for r in rows if r["pr"] != new["pr"]], kept)
+        for _ in range(2):
+            self.quietly(sm.append_row_idempotent, log, new)
+            self.assertEqual(self.quietly(sm.load_rows, log), (kept + [new], ""))
+        with open(log, encoding="utf-8") as fh:
+            self.assertEqual([json.loads(line) for line in fh], kept + [new])
+
+    def test_a_last_row_cut_at_any_byte_costs_only_that_row(self):
+        cases = 0
+        for count in (1, 2, 3):
+            rows = self.rows(count)
+            lines = [(json.dumps(r, sort_keys=True) + "\n").encode() for r in rows]
+            for cut in range(len(lines[-1]) + 1):
+                # Only the newline missing still leaves the whole row.
+                kept = rows if cut >= len(lines[-1]) - 1 else rows[:-1]
+                with self.subTest(count=count, cut=cut), tempfile.TemporaryDirectory() as td:
+                    log = os.path.join(td, "log.jsonl")
+                    with open(log, "wb") as fh:
+                        fh.write(b"".join(lines[:-1]) + lines[-1][:cut])
+                    self.check_log_after(log, kept, dict(self.rows(9)[-1]))
+                cases += 1
+        self.assertEqual(cases, 291)
+
+    def test_an_unreadable_line_anywhere_costs_only_that_line_and_is_reported(self):
+        rows = self.rows(3)
+        bad = [b"{", b"null", b"7", b"-1.5", b'"text"', b"[]", b"true", b"\x00\x00", b"\xff\xfe", b'{"pr": 5, "ci'
+               + json.dumps(rows[0]).encode()]
+        for line in bad:
+            for at in range(4):
+                for copies in (1, 2, 3):
+                    with self.subTest(line=line, at=at, copies=copies), tempfile.TemporaryDirectory() as td:
+                        log = os.path.join(td, "log.jsonl")
+                        lines = [json.dumps(r).encode() for r in rows]
+                        lines[at:at] = [line] * copies
+                        with open(log, "wb") as fh:
+                            fh.write(b"\n".join(lines) + b"\n")
+                        got, said = self.quietly(sm.load_rows, log)
+                        self.assertEqual(got, rows)
+                        self.assertIn("Skipped %d unreadable" % copies, said)
+                        self.check_log_after(log, rows, dict(self.rows(9)[-1]))
+
+    def test_a_merge_time_of_the_wrong_type_does_not_break_the_order(self):
+        for value in (None, "", 0, 1, 1.5, True, [], {}):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as td:
+                log = os.path.join(td, "log.jsonl")
+                odd = {"pr": 4, "merged_at": value}
+                with open(log, "w", encoding="utf-8") as fh:
+                    fh.write("".join(json.dumps(r) + "\n" for r in self.rows(2) + [odd]))
+                self.check_log_after(log, [odd] + self.rows(2), dict(self.rows(9)[-1]))
+
+    def test_every_step_of_a_save_can_fail_or_stop_halfway(self):
+        """Fail each file step in turn, before it does anything and after half or all of its work."""
+        real_open, real_replace, real_dirs = builtins.open, os.replace, os.makedirs
+        rows, new = self.rows(2), dict(self.rows(9)[-1])
+
+        def save(log, fail_at=None, done=0.0):
+            steps = []
+
+            def step(name, work):
+                steps.append(name)
+                if len(steps) - 1 == fail_at:
+                    left = work(done)
+                    if isinstance(left, File):
+                        left.fh.close()
+                    raise OSError("stand-in failure at " + name)
+                return work(1.0)
+
+            class File:
+                def __init__(self, fh):
+                    self.fh = fh
+                def __enter__(self):
+                    return self
+                def __exit__(self, *exc):
+                    self.fh.close()
+                def __iter__(self):
+                    return iter(step("read", lambda part: list(self.fh)))
+                def write(self, text):
+                    return step("write", lambda part: self.fh.write(text[:int(len(text) * part)]))
+
+            def fake_open(path, *args, **kw):
+                return step("open", lambda part: File(real_open(path, *args, **kw)) if part == 1.0 else None)
+
+            with mock.patch.object(builtins, "open", fake_open), \
+                    mock.patch.object(os, "makedirs", lambda *a, **k: step("makedirs", lambda part: part and real_dirs(*a, **k))), \
+                    mock.patch.object(os, "replace", lambda a, b: step("replace", lambda part: part == 1.0 and real_replace(a, b))):
+                try:
+                    sm.append_row_idempotent(log, new)
+                except OSError:
+                    pass
+            return steps
+
+        def fresh(td):
+            log = os.path.join(td, "log.jsonl")
+            with real_open(log, "w", encoding="utf-8") as fh:
+                fh.write("".join(json.dumps(r) + "\n" for r in rows))
+            return log
+
+        with tempfile.TemporaryDirectory() as td:
+            steps = save(fresh(td))
+        self.assertIn("write", steps)
+        for fail_at, name in enumerate(steps):
+            for done in (0.0, 0.1, 0.5, 0.9, 1.0):
+                with self.subTest(step=name, fail_at=fail_at, done=done), tempfile.TemporaryDirectory() as td:
+                    log = fresh(td)
+                    save(log, fail_at, done)
+                    # No half-written row may reach the log at all.
+                    got, said = self.quietly(sm.load_rows, log)
+                    self.assertEqual(said, "")
+                    self.assertIn(got, (rows, rows + [new]))
+                    self.check_log_after(log, rows, new)
 
 
 if __name__ == "__main__":

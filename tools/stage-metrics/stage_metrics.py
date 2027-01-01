@@ -173,7 +173,7 @@ def parse_iso(value):
         return None
     try:
         return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    except ValueError:
+    except (TypeError, ValueError):
         return None
 
 
@@ -280,6 +280,8 @@ def measure_pr(repo, pr_num, token):
 
     pr_created = parse_iso(pr.get("created_at"))
     pr_merged = parse_iso(pr.get("merged_at"))
+    if not pr_merged:
+        raise ValueError("PR #%d has a merge time that can't be read, so it is not measured." % pr_num)
 
     claim_wait_min = None
     build_min = None
@@ -366,28 +368,51 @@ def measure_pr(repo, pr_num, token):
     return row
 
 
+def merge_order(row):
+    """Sort key for the log: the merge time, or first when a row has none that is text."""
+    merged_at = row.get("merged_at")
+    return merged_at if isinstance(merged_at, str) else ""
+
+
 def load_rows(log_path):
+    """Every readable row, oldest merge first. A line that isn't a whole row is skipped and reported, never fatal."""
     if not log_path or not os.path.exists(log_path):
         return []
-    rows = []
-    with open(log_path, encoding="utf-8") as fh:
+    rows, unreadable = [], 0
+    with open(log_path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
-    rows.sort(key=lambda r: r.get("merged_at") or "")
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                row = None
+            if isinstance(row, dict):
+                rows.append(row)
+            else:
+                unreadable += 1
+    if unreadable:
+        print("Skipped %d unreadable line(s) in %s." % (unreadable, log_path), file=sys.stderr)
+    rows.sort(key=merge_order)
     return rows
 
 
 def append_row_idempotent(log_path, row):
+    """Add the row unless its PR is already there.
+
+    The whole log is written to a second file that then takes its place, so a write that stops partway leaves the
+    old log as it was. It also drops unreadable lines, which the workflow would take for a PR already measured.
+    """
     rows = load_rows(log_path)
     if any(r.get("pr") == row.get("pr") for r in rows):
         return rows
-    os.makedirs(os.path.dirname(log_path) or ".", exist_ok=True)
-    with open(log_path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, sort_keys=True) + "\n")
     rows.append(row)
-    rows.sort(key=lambda r: r.get("merged_at") or "")
+    rows.sort(key=merge_order)
+    os.makedirs(os.path.dirname(log_path) or ".", exist_ok=True)
+    partial = log_path + ".partial"
+    with open(partial, "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
+    os.replace(partial, log_path)
     return rows
 
 
@@ -543,7 +568,7 @@ def main(argv=None):
         rows = load_rows(a.log) if a.dry_run else append_row_idempotent(a.log, row)
         if a.dry_run and not any(r.get("pr") == row.get("pr") for r in rows):
             rows = rows + [row]
-        rows.sort(key=lambda r: r.get("merged_at") or "")
+        rows.sort(key=merge_order)
         if a.report or a.open_issue:
             analysis = analyze(rows, baseline, a.window)
             analysis["checklist"] = bottleneck_checklist(rows, analysis, a.window)
