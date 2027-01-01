@@ -1,0 +1,1 @@
+- 2027-01-01 | what: when a phone test failed and the list of phones couldn't be read, the test's own error was never printed and the other tests didn't run | why: the code that explains a failure could fail itself | root cause: extra questions asked after a failure had no fallback of their own | role: builder

@@ -110,7 +110,7 @@ async function tapsWith(
     runner?: string;
     kind?: keyof typeof phones;
     watchFirstStart?: NonNullable<Phone["watchFirstStart"]>;
-    isOn?: boolean;
+    isOn?: boolean | Error;
     /** A code that was texted before the taps. */
     code?: string;
     values?: Record<string, string>;
@@ -149,7 +149,10 @@ async function tapsWith(
       ...phones[kind]("none", "none"),
       watchFirstStart,
       commitInApp: () => undefined,
-      isOn: () => isOn,
+      isOn: () => {
+        if (isOn instanceof Error) throw isOn;
+        return isOn;
+      },
       screenshot: (file: string) => {
         writeFileSync(file, "a picture");
       },
@@ -611,6 +614,11 @@ await test("taps are tried once more when Maestro didn't find a phone that is on
   await assert.rejects(tapsWith(failsUntil(3, notFound)), /failed\. .*is not connected/);
   // A phone that stopped, and any failure after that, still end the journey at once.
   await assert.rejects(tapsWith(failsUntil(2, notFound), { isOn: false }), /failed/);
+  // Nor when the list of phones can't be read. The taps' own error is still the one that shows.
+  await assert.rejects(
+    tapsWith(failsUntil(2, notFound), { isOn: new Error("No list.") }),
+    /smoke\/tabs\.yaml failed\. .*is not connected/,
+  );
   await assert.rejects(tapsWith(failsUntil(2, `"Assertion is false"`)), /failed/);
   // Taps that had started never run twice, even when the phone got lost during them.
   await assert.rejects(tapsWith(failsUntil(2, `"Device with id none is not connected"`)), /failed/);

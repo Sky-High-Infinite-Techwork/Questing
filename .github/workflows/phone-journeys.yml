@@ -398,7 +398,12 @@ jobs:
           adb devices || true
           free -m
           ps aux --sort=-rss | head -8 | cut -c1-160
-          sudo dmesg | grep -iE 'out of memory|oom-kill|killed process|segfault' || echo 'Nothing was stopped for lack of memory.'
+          # This log always holds the machine's own start, so an empty one wasn't really read.
+          if log=$(sudo dmesg) && [ -n "$log" ]; then
+            printf '%s\n' "$log" | grep -iE 'out of memory|oom-kill|killed process|segfault' || echo 'Nothing was stopped for lack of memory.'
+          else
+            echo "This machine's own log couldn't be read, so this can't say if anything was stopped for lack of memory."
+          fi
           tail -60 "$RUNNER_TEMP/proof/emulator.log" || true
       - name: Save the pictures and logs
         if: ${{ !cancelled() }}

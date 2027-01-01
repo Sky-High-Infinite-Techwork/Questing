@@ -61,11 +61,25 @@ export interface Phone {
   readonly watchFirstStart?: (folder: string, logs: string) => FirstStart;
 }
 
-/** The first line about a journey that failed. It says only what was seen, never a guess at the cause. */
+/** `isOn`, for when something already failed. Undefined when the list of phones can't be read. */
+export function isListed(phone: Pick<Phone, "isOn">): boolean | undefined {
+  try {
+    return phone.isOn();
+  } catch {
+    // Thrown on, this would take the place of the error that is being looked into.
+    return undefined;
+  }
+}
+
+/** The first words about a journey that failed. They say only what was seen, never a guess at the cause. */
 export function failedLine(phone: Pick<Phone, "isOn">, kind: string, file: string, error: unknown) {
-  return phone.isOn()
-    ? `::error::${file} failed on ${kind}. ${error instanceof Error ? error.message : ""}`
-    : `::error::The simulated ${kind} wasn't listed as available when ${file} failed. That doesn't say why. See "Fix the cause, not the symptom" in START-HERE.md.`;
+  const listed = isListed(phone);
+  if (listed === false)
+    return `::error::The simulated ${kind} wasn't listed as ready when ${file} failed. That doesn't say why. See "Fix the cause, not the symptom" in START-HERE.md.`;
+  const failed = `::error::${file} failed on ${kind}. ${error instanceof Error ? error.message : ""}`;
+  return listed
+    ? failed
+    : `${failed}\nThe list of simulated phones couldn't be read either, so this can't say if the ${kind} was ready.`;
 }
 
 /** Runs one command. The first word is the program. */
