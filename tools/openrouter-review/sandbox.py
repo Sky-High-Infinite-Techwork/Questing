@@ -20,6 +20,8 @@ import tempfile
 import time
 import urllib.request
 
+import limits
+
 NOBODY = 65534
 OUTPUT_LIMIT = 12_000
 DISK_LIMIT = 10 << 30  # all a review may write. Installing and building the whole app takes about 2 GB.
@@ -306,13 +308,14 @@ class Sandbox:
                 continue
             if not self._git("ls-tree", "-z", head, "--", path).startswith(("100644 ", "100755 ")):
                 continue
-            raw = self._file(head, path).encode("utf-8", "surrogateescape")
-            try:
-                raw.decode("utf-8")
-            except UnicodeDecodeError as bad:
-                raise SandboxError("%s holds a byte that is not text, on line %d, so take it out. Nothing was sent"
-                                   % (quoted(path[:200]), raw.count(b"\n", 0, bad.start) + 1)) from None
-            if raw and not raw.endswith(b"\n"):
+            text = self._file(head, path)
+            odd = re.search(limits.NOT_PLAIN, text)
+            if odd:
+                what = "a byte that is not text" if "\udc80" <= odd[0] <= "\udcff" else \
+                    "a Windows line end, a curly quote or another character that is not plain"
+                raise SandboxError("%s holds %s, on line %d, so take it out. Nothing was sent"
+                                   % (quoted(path[:200]), what, text.count("\n", 0, odd.start()) + 1))
+            if text and not text.endswith("\n"):
                 raise SandboxError("%s has no new line at its end, so add one. Nothing was sent" % quoted(path[:200]))
 
     def changes(self, base, head):

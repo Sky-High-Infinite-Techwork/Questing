@@ -8,7 +8,7 @@ import Svg, { Circle, Path } from "react-native-svg";
 
 import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
-import { PickedMark } from "../../../ui/picked-mark";
+import { ChoicePill } from "../../../ui/choice-pill";
 import { phoneDigits, showPhone } from "../signup/phone";
 import { NEW_STEPS, type Notice, StepFrame } from "../signup/step-frame";
 import { Field } from "../signup/text-field";
@@ -210,31 +210,16 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
         accessibilityLabel="Relationship"
         style={styles.relationships}
       >
-        {RELATIONSHIPS.map((relationship) => {
-          const isPicked = relationship === contact.relationship;
-          return (
-            <Pressable
-              key={relationship}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: isPicked }}
-              onPress={() => {
-                change({ relationship });
-              }}
-              style={[
-                styles.relationship,
-                {
-                  backgroundColor: isPicked ? colors.accentSoft : colors.surface,
-                  borderColor: isPicked ? colors.accent : colors.line,
-                },
-              ]}
-            >
-              <Text weight="bold" color={isPicked ? "accentText" : "ink"}>
-                {relationship}
-              </Text>
-              {isPicked && <PickedMark />}
-            </Pressable>
-          );
-        })}
+        {RELATIONSHIPS.map((relationship) => (
+          <ChoicePill
+            key={relationship}
+            label={relationship}
+            isPicked={relationship === contact.relationship}
+            onPress={() => {
+              change({ relationship });
+            }}
+          />
+        ))}
       </View>
       <Pressable accessibilityRole="button" onPress={onSkip} style={styles.skip}>
         <Text weight="bold" color="muted">
@@ -257,12 +242,5 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   relationships: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
-  relationship: {
-    minHeight: 44,
-    paddingHorizontal: 14,
-    borderRadius: 22,
-    borderWidth: 1,
-    justifyContent: "center",
-  },
   skip: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center", marginVertical: -10 },
 });
