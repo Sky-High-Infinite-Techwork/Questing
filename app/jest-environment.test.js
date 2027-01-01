@@ -4,13 +4,18 @@ const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { basename, join } = require("node:path");
 
+const block = (ms) => `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms})`;
+
 // Spend the pause before the last callbacks get a chance to run.
 function busyChain(turns) {
   let work = "setTimeout(() => {}, 30000)";
   for (let turn = turns; turn > 2; turn--) work = `setImmediate(() => ${work})`;
-  const block = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30)";
-  return `test("passes", () => { setImmediate(() => setImmediate(() => { ${block}; ${work}; })); });`;
+  return `test("passes", () => { setImmediate(() => setImmediate(() => { ${block(30)}; ${work}; })); });`;
 }
+
+// A chain of immediates that ends by itself.
+const chain = (turns, work = "") =>
+  `test("passes", () => { let turn = 0; function next() { ${work}; if (++turn < ${turns}) setImmediate(next); } setImmediate(next); });`;
 
 const files = {
   "long-timer": `test("passes", () => { setTimeout(() => {}, 30000); });`,
@@ -25,8 +30,15 @@ const files = {
   "sixteen-turns": busyChain(16),
   // Nothing holds the worker open until this deliberately unreferenced timer fires.
   "after-pause": `test("passes", () => { setTimeout(() => { setTimeout(() => {}, 30000); }, 5).unref(); });`,
+  // The timer uses up the pause, so its immediates only get their turns after it.
+  "chained-after-pause": `test("passes", () => { setTimeout(() => { ${block(30)}; setImmediate(() => setImmediate(() => { setTimeout(() => {}, 30000); })); }, 5).unref(); });`,
   cancelled: `test("passes", () => { clearImmediate(setImmediate(() => setTimeout(() => {}, 30000))); });`,
   endless: `test("passes", () => { function spin() { setImmediate(spin); } setImmediate(spin); });`,
+  // Just past the limit on turns. The extra ones would fit into the first pause.
+  "too-long": chain(10100),
+  // Few turns, past the limit on time.
+  "too-slow": chain(6, block(700)),
+  "long-chain": chain(5000),
   many: `test("passes", () => { for (let i = 0; i < 50; i++) setTimeout(() => {}, 30000); });`,
   "failed-too": `test("fails", () => { setTimeout(() => {}, 30000); throw new Error("real fault"); });`,
   "short-timer": `test("passes", () => { setTimeout(() => {}, 16); });`,
@@ -65,13 +77,17 @@ test("a test file that leaves a timer running fails, and says where it started",
       "eight-turns",
       "sixteen-turns",
       "after-pause",
+      "chained-after-pause",
       "many",
       "failed-too",
     ]) {
       expect(messageOf(name)).toContain("left a timer running");
       expect(messageOf(name)).toContain(`/${name}.test.js:1:`);
     }
-    expect(messageOf("endless")).toContain("still scheduling immediates");
+    for (const name of ["endless", "too-long", "too-slow"]) {
+      expect(messageOf(name)).toContain("still scheduling immediates");
+      expect(messageOf(name)).toContain(`/${name}.test.js:1:`);
+    }
     for (const { name, message } of testResults) {
       for (const other of Object.keys(files)) {
         if (basename(name) !== `${other}.test.js`)
@@ -81,7 +97,7 @@ test("a test file that leaves a timer running fails, and says where it started",
     // One line of code that leaves many timers is named once.
     expect(messageOf("many").split("/many.test.js:1:")).toHaveLength(2);
     expect(messageOf("failed-too")).toContain("real fault");
-    for (const name of ["short-timer", "cleared", "let-go", "pretend", "cancelled"])
+    for (const name of ["short-timer", "cleared", "let-go", "pretend", "cancelled", "long-chain"])
       expect(messageOf(name)).toBe("");
   } finally {
     rmSync(folder, { recursive: true });

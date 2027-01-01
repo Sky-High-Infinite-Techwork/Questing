@@ -8,11 +8,14 @@ const Environment = require(require("jest-expo/jest-preset").testEnvironment);
 
 const PAUSE_MS = 20;
 const LONGEST_WAIT_MS = 1000;
-// A self-rescheduling callback is a test failure, not a reason to wait forever.
-const MAX_DRAIN_TURNS = 1024;
+// A chain of immediates past either limit is a test failure, not a reason to wait forever. Turns are
+// the main limit, because a busy machine counts the same number. The time is only for slow callbacks.
+// Sharing one processor with six busy programs, 10,000 quick turns took under 1 second.
+const MAX_DRAIN_TURNS = 10000;
+const LONGEST_DRAIN_MS = 2000;
 
-/** The lines of our own code that led to a timer, or every line when none is ours. */
-function placeOf(started) {
+/** The lines of our own code that led here, or every line when none is ours. */
+function placeOf({ started }) {
   const lines = started.stack.split("\n").slice(1);
   const ours = lines.filter(
     (line) => !/node_modules|node:|jest-environment|<anonymous>/.test(line),
@@ -20,21 +23,23 @@ function placeOf(started) {
   return (ours.length ? ours : lines).join("\n");
 }
 
+/** Each place once: a loop can leave thousands. */
+const placesOf = (entries) => [...new Set(entries.map(placeOf))].join("\n\n");
+
 module.exports = class extends Environment {
   timers = new Map();
   immediates = new Map();
   isOurs = false;
+  turns = 0;
+  drainedMs = 0;
   // Jest's own --detectOpenHandles watches the same way, but it doesn't see these timers.
   watch = createHook({
-    init: (id, type, _trigger, timer) => {
+    init: (id, type, _trigger, handle) => {
       if (this.isOurs) return;
-      if (type === "Immediate") this.immediates.set(id, timer);
-      if (type === "Timeout") this.timers.set(id, { timer, started: new Error("started") });
+      if (type === "Immediate") this.immediates.set(id, { handle, started: new Error("started") });
+      if (type === "Timeout") this.timers.set(id, { handle, started: new Error("started") });
     },
-    // Running callbacks finish before we can sample again. Their children get new IDs.
-    before: (id) => {
-      this.immediates.delete(id);
-    },
+    // Called after the callback ran, and also when it was cancelled.
     destroy: (id) => {
       this.timers.delete(id);
       this.immediates.delete(id);
@@ -56,40 +61,49 @@ module.exports = class extends Environment {
     }
   }
 
+  /** Lets waiting immediates run, and the ones they start. False when they don't end. */
+  async drain() {
+    while (this.immediates.size) {
+      if (this.turns >= MAX_DRAIN_TURNS || this.drainedMs >= LONGEST_DRAIN_MS) return false;
+      const start = performance.now();
+      await this.wait(nextTurn);
+      this.drainedMs += performance.now() - start;
+      this.turns++;
+    }
+    return true;
+  }
+
+  // Not followed: work that waits on something other than a timer or an immediate, like a chain of
+  // file reads. On a busy machine a timer that starts after such a chain can still be missed.
   async handleTestEvent({ name }, state) {
     if (name !== "run_finish") return;
     // A timer that was let go with unref() holds nothing open.
-    const left = () => [...this.timers.values()].filter(({ timer }) => timer.hasRef());
-    let turns = 0;
-    let waited = 0;
-    do {
+    const left = () => [...this.timers.values()].filter(({ handle }) => handle.hasRef());
+    // Before the pause, so every turn is counted, however many a quiet machine fits into the pause.
+    let isDrained = await this.drain();
+    for (let waited = 0; isDrained && waited < LONGEST_WAIT_MS; waited += PAUSE_MS) {
       // Give 16 ms animations time to end and unreferenced timers time to start work.
       await this.wait(() => delay(PAUSE_MS));
-      waited += PAUSE_MS;
-      // A busy worker can spend that whole pause before a queued chain runs.
-      // Cancelled callbacks leave the map through the destroy hook.
-      // Charge slow callbacks to the existing wait budget, too.
-      while (this.immediates.size && turns < MAX_DRAIN_TURNS && waited < LONGEST_WAIT_MS) {
-        const start = performance.now();
-        await this.wait(nextTurn);
-        waited += performance.now() - start;
-        turns++;
-      }
-      if (this.immediates.size) {
-        // Stop the runaway chain here so it cannot leak into the next file.
-        for (const handle of this.immediates.values()) clearImmediate(handle);
-        state.unhandledErrors.push(new Error("This test file is still scheduling immediates."));
-        break;
-      }
-    } while (left().length && waited < LONGEST_WAIT_MS);
+      // After the pause, because a busy machine can spend all of it before that work gets its turn.
+      isDrained = await this.drain();
+      if (!left().length) break;
+    }
+    if (!isDrained) {
+      const chain = [...this.immediates.values()];
+      // Stop the chain here so it cannot leak into the next file.
+      for (const { handle } of chain) clearImmediate(handle);
+      state.unhandledErrors.push(
+        new Error(
+          `This test file is still scheduling immediates. End the chain. Started here:\n${placesOf(chain)}`,
+        ),
+      );
+    }
     if (!left().length) return;
-    // Each place once: a loop can leave thousands of timers.
-    const places = new Set(left().map(({ started }) => placeOf(started)));
     // Added to what Jest has, not thrown, so a test that failed is still shown.
     state.unhandledErrors.push(
       new Error(
         "This test file, or one run just before it, left a timer running. End what it started: answer each held request, " +
-          `close each outbox, clear each interval. Started here:\n${[...places].join("\n\n")}`,
+          `close each outbox, clear each interval. Started here:\n${placesOf(left())}`,
       ),
     );
   }
