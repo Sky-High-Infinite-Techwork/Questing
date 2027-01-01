@@ -42,7 +42,9 @@ appId: ${APP_ID}
       - tapOn: "Maria Ellis"
       # Only the app writes her number this way in the box, so the picker is gone.
       - extendedWaitUntil:
-          visible: '\(307\) 555-0142'
+          visible:
+            id: contact-phone
+            text: '\(307\) 555-0142'
           timeout: 20000
 - runFlow:
     when:
@@ -50,14 +52,20 @@ appId: ${APP_ID}
     commands:
       - assertNotVisible: "Pick from my contacts"
       - tapOn: "Name"
-      - inputText: "Maria Ellis"
+      - runFlow:
+          file: ../type-name.yaml
+          env:
+            BOX: contact-name
+            NAME: "Maria Ellis"
       - tapOn: "Phone"
-      - inputText: "3075550142"
-      # The brackets come when the box is left.
-      - extendedWaitUntil:
-          visible: "3075550142"
-          timeout: 20000
-- assertVisible: "Maria Ellis"
+      - runFlow:
+          file: ../type-phone-number.yaml
+          env:
+            BOX: contact-phone
+            NUMBER: "3075550142"
+- assertVisible:
+    id: contact-name
+    text: "Maria Ellis"
 - scrollUntilVisible:
     element: "Parent"
 - tapOn: "Parent"

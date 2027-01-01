@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a new check for typed words passed on 7 empty boxes | why: Android's keyboard offers the same words above its keys, and the check looked at the whole screen | root cause: the check looked for the words anywhere, not in the box they belong in. Trying it on the broken app first is what showed it | role: builder

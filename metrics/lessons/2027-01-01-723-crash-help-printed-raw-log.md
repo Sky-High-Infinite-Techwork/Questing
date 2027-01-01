@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a fix that keeps the phone's words out of the public files left them in what a failed run prints | why: the list of places called those lines needed, so they stayed | root cause: a place on the list was excused, not fixed or given its own job | role: builder | again: 2027-01-01-723-raw-phone-log-was-kept
