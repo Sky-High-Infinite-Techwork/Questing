@@ -1,6 +1,6 @@
-// Read-only Email. Both the saved answer and subsequent reads come from the fixture caller.
+// Read-only Email and Phone. Both the saved answer and subsequent reads come from the fixture caller.
 import { loadMyNumberAndEmail } from "@questing/shared/actions/contact";
-import { emailAddress } from "@questing/shared/fields";
+import { emailAddress, usPhone } from "@questing/shared/fields";
 import { useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { AppState, RefreshControl, type RefreshControlProps, View } from "react-native";
 import { z } from "zod";
@@ -18,7 +18,7 @@ const snapshot = contact
   .extend({
     account: z.string(),
     savedAt: z.date(),
-    phone: contact.shape.phone.trim().min(1),
+    phone: contact.shape.phone.refine((value) => value.trim().length > 0),
     email: emailAddress.nullable(),
     unconfirmedEmail: contact.shape.unconfirmedEmail
       .unwrap()
@@ -27,32 +27,40 @@ const snapshot = contact
   })
   .refine(({ email, unconfirmedEmail }) => email !== unconfirmedEmail?.address);
 
-export interface EmailFixture {
+export interface ContactFixture {
   saved?: z.input<typeof snapshot>;
   load: () => Promise<unknown>;
 }
 
-function read(account: string | undefined, answer: unknown) {
+type Page = "Email" | "Phone";
+
+function read(page: Page, account: string | undefined, answer: unknown) {
   if (!account?.trim()) return;
   const result = snapshot.safeParse(answer);
   if (!result.success || result.data.account !== account) return;
-  const { email, unconfirmedEmail, savedAt } = result.data;
-  return { email, unconfirmedEmail, savedAt };
+  const { email, unconfirmedEmail, phone, savedAt } = result.data;
+  if (page === "Email") return { page, email, unconfirmedEmail, savedAt };
+
+  // A16 returns a canonical number. Don't repair a malformed reply as if it were typed input.
+  const parsed = usPhone.safeParse(phone);
+  if (!parsed.success || parsed.data !== phone) return;
+  return { page, phone, savedAt };
 }
 
 interface Props {
+  page: Page;
   account: string | undefined;
-  fixture: EmailFixture | undefined;
+  fixture: ContactFixture | undefined;
   offline: boolean | undefined;
   frame: (body: ReactNode, refresh?: ReactElement<RefreshControlProps>) => ReactNode;
 }
 
-export function Email({ account, fixture, offline, frame }: Props) {
+export function Contact({ page, account, fixture, offline, frame }: Props) {
   const { colors } = useTheme();
   const [{ saved, status }, setResult] = useState<{
     saved: ReturnType<typeof read>;
     status: "updating" | "failed" | null;
-  }>(() => ({ saved: read(account, fixture?.saved), status: "updating" }));
+  }>(() => ({ saved: read(page, account, fixture?.saved), status: "updating" }));
   const [attempt, setAttempt] = useState(0);
   const load = account?.trim() && !offline ? fixture?.load : undefined;
   function retry() {
@@ -72,11 +80,11 @@ export function Email({ account, fixture, offline, frame }: Props) {
   useEffect(() => {
     if (!load) return;
     let current = true;
-    async function refresh(get: EmailFixture["load"]) {
+    async function refresh(get: ContactFixture["load"]) {
       setResult((previous) => ({ ...previous, status: "updating" }));
       let next;
       try {
-        next = read(account, await get());
+        next = read(page, account, await get());
       } catch {
         next = undefined;
       }
@@ -91,7 +99,7 @@ export function Email({ account, fixture, offline, frame }: Props) {
     return () => {
       current = false;
     };
-  }, [account, load, attempt]);
+  }, [page, account, load, attempt]);
 
   if (!account?.trim() || !fixture)
     return frame(
@@ -110,7 +118,7 @@ export function Email({ account, fixture, offline, frame }: Props) {
     if (offline) return frame(<Empty title="Connect to load your settings." />);
     return frame(
       status === "updating" ? (
-        <SkeletonRows label="Email" count={2} />
+        <SkeletonRows label={page} count={2} />
       ) : (
         <LoadProblem what="your settings" onRetry={retry} />
       ),
@@ -123,13 +131,26 @@ export function Email({ account, fixture, offline, frame }: Props) {
       {update === "failed" && (
         <Button label="Try again" size="small" kind="second" onPress={retry} />
       )}
-      <Addresses {...saved} />
+      {saved.page === "Phone" ? <NumberCard phone={saved.phone} /> : <Addresses {...saved} />}
     </>,
     pull,
   );
 }
 
-function Addresses({ email, unconfirmedEmail: pending }: NonNullable<ReturnType<typeof read>>) {
+function NumberCard({ phone }: { phone: string }) {
+  const { card } = useTheme();
+  const number = phone.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, "($1) $2-$3");
+  return (
+    <View style={[card, { padding: 16 }]}>
+      <Text kind="intro">Now {number}. You use it to log in.</Text>
+    </View>
+  );
+}
+
+function Addresses({
+  email,
+  unconfirmedEmail: pending,
+}: Extract<ReturnType<typeof read>, { page: "Email" }>) {
   const { card } = useTheme();
   const expires = pending ? Date.parse(pending.linkExpiresAt) : 0;
   const [now, setNow] = useState(Date.now);

@@ -45,7 +45,7 @@ type Routes = { Caller: undefined; Page: { page: SettingsPage } };
 const Stack = createNativeStackNavigator<Routes>();
 type Fixtures = Pick<
   ComponentProps<typeof Settings>,
-  "account" | "phoneList" | "offline" | "email"
+  "account" | "phoneList" | "offline" | "email" | "phone"
 >;
 async function enter(
   from: "Profile" | "Notifications" = "Profile",
@@ -554,23 +554,27 @@ test("a prior account's saved and late answers disappear even while the next rea
   expect(load).toHaveBeenCalledTimes(2);
 });
 
-test("invalid or contradictory answers never expose even the intact address", async () => {
+function malformedContacts(answer: typeof contact) {
   const invalid = [undefined, "", 42, false, {}, []];
-  const answers = [
+  return [
     ...["account", "phone", "savedAt", "email", "unconfirmedEmail"].flatMap((field) =>
-      invalid.map((value) => ({ ...contact, [field]: value })),
+      invalid.map((value) => ({ ...answer, [field]: value })),
     ),
     ...["address", "linkExpiresAt"].flatMap((field) =>
       [...invalid, null, "invalid"].map((value) => ({
-        ...contact,
+        ...answer,
         unconfirmedEmail: { ...pending, [field]: value },
       })),
     ),
-    ...["account", "phone", "savedAt"].map((field) => ({ ...contact, [field]: null })),
-    { ...contact, email: "bad" },
-    { ...contact, email: pending.address.toUpperCase() },
-    { ...contact, savedAt: new Date(NaN) },
+    ...["account", "phone", "savedAt"].map((field) => ({ ...answer, [field]: null })),
+    { ...answer, email: "bad" },
+    { ...answer, email: pending.address.toUpperCase() },
+    { ...answer, savedAt: new Date(NaN) },
   ];
+}
+
+test("invalid or contradictory answers never expose even the intact address", async () => {
+  const answers = malformedContacts(contact);
   const load = jest.fn(() => Promise.resolve(answers.shift()));
   const count = answers.length;
   await openEmail(load);
@@ -592,4 +596,220 @@ test("an older snapshot cannot undo a confirmation already seen", async () => {
   expect(screen.getByText("Your email is confirmed")).toBeVisible();
   expect(screen.getByText(/Couldn’t update/)).toBeVisible();
   expect(screen.queryByText(/old@example/)).toBeNull();
+});
+
+const current = { ...contact, phone: "+13075550148" };
+const updated = { ...current, phone: "+13075550199" };
+const ordinary = { account: "one", standing: "fine" } as const;
+const sensitive = /0148|0199|@example/;
+
+async function openPhone(load: () => Promise<unknown>) {
+  jest.useFakeTimers({ now: savedAt });
+  await enter("Profile", undefined, { account: "one", phone: { ...ordinary, load } });
+  await tap("Phone");
+}
+
+test("Settings → Phone shows just the current number, refreshes on return and goes Back", async () => {
+  const load = jest.fn().mockResolvedValueOnce(current).mockResolvedValue(updated);
+  const events = jest.spyOn(AppState, "addEventListener").mockClear();
+  await openPhone(load);
+  expect(screen.getByText(/Now \(307\) 555-0148\. You use it to log in\./)).toBeVisible();
+  expect(screen.queryByText(/@example/)).toBeNull();
+  expect(screen.queryByLabelText(/@example/)).toBeNull();
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  await act(() => {
+    for (const [event, listener] of events.mock.calls) if (event === "change") listener("active");
+  });
+  expect(screen.getByText(/555-0199/)).toBeVisible();
+  expect(screen.queryByText(/0148/)).toBeNull();
+  await tap("Back");
+  expect(screen.getByRole("header", { name: "Settings" })).toBeVisible();
+  await tap("Phone");
+  expect(load).toHaveBeenCalledTimes(3);
+  await tap("Back");
+  await tap("Back");
+  expect(screen.getByText("Settings and help")).toBeVisible();
+});
+
+test("failed Phone reads retry, keeping a dated result against stale or out-of-order replies", async () => {
+  const slow = Promise.withResolvers<unknown>();
+  const load = jest
+    .fn()
+    .mockRejectedValueOnce(new Error(current.phone))
+    .mockResolvedValueOnce(current)
+    .mockReturnValueOnce(slow.promise)
+    .mockResolvedValueOnce(updated)
+    .mockResolvedValue({ ...current, savedAt: new Date(savedAt.getTime() - 1) });
+  await openPhone(load);
+  expect(screen.getByText("Couldn’t load your settings.")).toBeVisible();
+  expect(screen.queryByText(sensitive)).toBeNull();
+  await tap("Try again");
+  const pull = () =>
+    act(() =>
+      (
+        screen.getByTestId("Phone").props.refreshControl as ReactElement<RefreshControlProps>
+      ).props.onRefresh?.(),
+    );
+  await pull();
+  expect(screen.getByText("Updating.")).toBeVisible();
+  expect(screen.getByText(/555-0148/)).toBeVisible();
+  await pull();
+  await act(() => {
+    slow.resolve(current);
+  });
+  expect(screen.getByText(/555-0199/)).toBeVisible();
+  await pull();
+  expect(screen.getByText(/Couldn’t update/)).toBeVisible();
+  expect(screen.getByText("Updated just now")).toBeVisible();
+  expect(screen.getByText(/555-0199/)).toBeVisible();
+  expect(screen.queryByText(/0148/)).toBeNull();
+});
+
+test("offline Phone uses only a valid matching snapshot and never requests a read", async () => {
+  jest.useFakeTimers({ now: savedAt });
+  const load = jest.fn();
+  for (const saved of [
+    undefined,
+    current,
+    { ...current, account: "two" },
+    { ...current, phone: "invalid" },
+  ]) {
+    await enter("Profile", undefined, {
+      account: "one",
+      offline: true,
+      phone: { ...ordinary, ...(saved && { saved }), load },
+    });
+    await tap("Phone");
+    if (saved === current) {
+      expect(screen.getByText(/555-0148/)).toBeVisible();
+      expect(screen.getByText(/No signal/)).toBeVisible();
+      expect(screen.getByText("Updated just now")).toBeVisible();
+    } else {
+      expect(screen.getByText("Connect to load your settings.")).toBeVisible();
+      expect(screen.queryByText(sensitive)).toBeNull();
+    }
+    await screen.unmount();
+  }
+  expect(load).not.toHaveBeenCalled();
+});
+
+test("Phone drops the previous account immediately, even during a slow read", async () => {
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  const load = jest.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  function view(account: string) {
+    return (
+      <ThemeProvider>
+        <Settings
+          page="Phone"
+          account={account}
+          phone={{ ...ordinary, account, saved: current, load }}
+          open={jest.fn()}
+          onBack={jest.fn()}
+        />
+      </ThemeProvider>
+    );
+  }
+  await render(view("one"));
+  expect(screen.getByText(/555-0148/)).toBeVisible();
+  await screen.rerender(view("two"));
+  expect(screen.getByRole("progressbar", { name: "Phone" })).toBeVisible();
+  await act(() => {
+    first.resolve(current);
+  });
+  expect(screen.queryByText(sensitive)).toBeNull();
+  await act(() => {
+    second.resolve(current);
+  });
+  expect(screen.getByText("Couldn’t load your settings.")).toBeVisible();
+  expect(screen.queryByLabelText(sensitive)).toBeNull();
+  expect(screen.queryByText(sensitive)).toBeNull();
+});
+
+test("only a matching ordinary account can enter Phone or read it directly", async () => {
+  const load = jest.fn();
+  const good = { ...ordinary, saved: current, load };
+  for (const phone of [
+    good,
+    { ...good, account: "two" },
+    { ...good, standing: "closed" },
+    { ...good, standing: "paused" },
+  ] as const) {
+    const account = phone === good ? " " : "one";
+    await enter("Profile", undefined, { account, phone });
+    expect(screen.queryByRole("button", { name: "Phone" })).toBeNull();
+    await screen.rerender(
+      <ThemeProvider>
+        <Settings
+          page="Phone"
+          account={account}
+          phone={phone}
+          open={jest.fn()}
+          onBack={jest.fn()}
+        />
+      </ThemeProvider>,
+    );
+    expect(screen.getByText("Couldn’t load your settings.")).toBeVisible();
+    expect(screen.queryByText(sensitive)).toBeNull();
+    expect(screen.queryByLabelText(sensitive)).toBeNull();
+    await screen.unmount();
+  }
+  expect(load).not.toHaveBeenCalled();
+});
+
+test("a malformed contact never reveals the number or either address on Phone", async () => {
+  const answers = [
+    ...malformedContacts(current),
+    ...[
+      " ",
+      "+3075550148",
+      " +13075550148 ",
+      "307555014",
+      "+130755501480",
+      "+13071550148",
+      "hidden-number",
+      "3075550148+",
+    ].map((phone) => ({ ...current, phone })),
+  ];
+  const count = answers.length;
+  const load = jest.fn(() => Promise.resolve(answers.shift()));
+  await openPhone(load);
+  for (let i = 0; i < count; i++) {
+    if (i) await tap("Try again");
+    expect(screen.getByText("Couldn’t load your settings.")).toBeVisible();
+    expect(screen.queryByText(sensitive)).toBeNull();
+    expect(screen.queryByLabelText(sensitive)).toBeNull();
+  }
+  expect(load).toHaveBeenCalledTimes(count);
+});
+
+test("switching between Email and Phone never reuses the other page’s data", async () => {
+  const next = Promise.withResolvers<unknown>();
+  const load = () => next.promise;
+  function view(page: SettingsPage) {
+    return (
+      <ThemeProvider>
+        <Settings
+          page={page}
+          account="one"
+          phone={{ ...ordinary, load }}
+          email={{ saved: current, load }}
+          open={jest.fn()}
+          onBack={jest.fn()}
+        />
+      </ThemeProvider>
+    );
+  }
+  await render(view("Email"));
+  expect(screen.getByText(/old@example/)).toBeVisible();
+  await screen.rerender(view("Phone"));
+  expect(screen.getByRole("progressbar", { name: "Phone" })).toBeVisible();
+  expect(screen.queryByText(sensitive)).toBeNull();
+  await act(() => {
+    next.resolve({ ...current, email: null, unconfirmedEmail: null });
+  });
+  expect(screen.getByText(/555-0148/)).toBeVisible();
+  await screen.rerender(view("Email"));
+  expect(screen.queryByText(/0148/)).toBeNull();
+  expect(screen.getByText("Not added")).toBeVisible();
 });
