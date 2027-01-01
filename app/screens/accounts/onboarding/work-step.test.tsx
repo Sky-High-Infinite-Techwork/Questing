@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
 import { useState } from "react";
-import { AccessibilityInfo } from "react-native";
+import { AccessibilityInfo, StyleSheet } from "react-native";
 
 import { ThemeProvider } from "../../../theme/theme";
 import { type Goals, WorkStep } from "./work-step";
@@ -99,4 +99,13 @@ test("Back goes back", async () => {
   const { onBack } = await open();
   await fireEvent.press(screen.getByRole("button", { name: "Back" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+test("the count moves under the question when larger text fills the line", async () => {
+  await open();
+  await toggle("Find work");
+  const question = screen.getByText("What kind of work?");
+  // Tests have no real layout, so this pins the two styles that keep both readable.
+  expect(StyleSheet.flatten(question.parent?.props.style)).toMatchObject({ flexWrap: "wrap" });
+  expect(StyleSheet.flatten(question.props.style)).toMatchObject({ flexShrink: 1 });
 });
