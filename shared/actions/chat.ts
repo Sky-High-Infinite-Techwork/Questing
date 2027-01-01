@@ -12,7 +12,7 @@ export const sendMessage = defineAction({
     text: words(2000),
   }),
   output: z.object({ messageId: id, sentAt: moment }),
-  failures: ["blocked", "chat_closed"],
+  failures: ["blocked", "chat_closed", "words_not_allowed"],
 });
 
 export const markNotificationsSeen = defineAction({

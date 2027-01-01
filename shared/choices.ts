@@ -140,3 +140,30 @@ export type ExportStatus = z.infer<typeof exportStatus>;
 
 export const recordingConsent = z.enum(["one_party", "all_party"]);
 export type RecordingConsent = z.infer<typeof recordingConsent>;
+
+/** Where the checked words or photo were sent. A name is a person's own, and a dispute is a report, evidence or an appeal. */
+export const contentPlace = z.enum([
+  "post",
+  "edit",
+  "extra_work",
+  "message",
+  "proof",
+  "fix",
+  "offer",
+  "profile",
+  "name",
+  "visit_note",
+  "dispute",
+]);
+export type ContentPlace = z.infer<typeof contentPlace>;
+
+export const contentAnswer = z.enum(["fine", "no", "not_sure"]);
+export type ContentAnswer = z.infer<typeof contentAnswer>;
+
+export const contentReason = z.enum([
+  "illegal_or_unsafe",
+  "harassing_or_hateful",
+  "sexual",
+  "photo_not_allowed",
+]);
+export type ContentReason = z.infer<typeof contentReason>;

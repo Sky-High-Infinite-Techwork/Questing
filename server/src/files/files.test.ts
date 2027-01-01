@@ -88,6 +88,7 @@ async function makeWorld({ db, poster, worker, paid }: Fixture, t: TestContext) 
           ownerId: file.ownerId,
           questId: null,
           contentTypes: photoType.options,
+          check: "not_checked",
           now,
           ...change,
         }),

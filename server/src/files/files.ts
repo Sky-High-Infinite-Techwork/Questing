@@ -173,26 +173,41 @@ function isCleanPhoto(content: Uint8Array): boolean {
 }
 
 /**
+ * What the section knows about the check on photos. "must_have_passed" refuses a photo that has no
+ * fine answer, so a section that forgets to ask can't show one. "checked_after" is for what is always
+ * accepted, such as evidence: show it only the way its answer allows. "not_checked" is for what only
+ * admins see, or what already passed somewhere else.
+ */
+type PhotoCheck = "must_have_passed" | "checked_after" | "not_checked";
+
+/**
  * The one way to use a file, in the transaction that saves what uses it. False when it isn't this
- * person's, isn't for this quest, isn't a kind the section takes, or hasn't passed checkArrived.
- * Using it again is fine, like when someone edits a post and keeps its photo.
+ * person's, isn't for this quest, isn't a kind the section takes, hasn't passed checkArrived, or
+ * hasn't passed the check on photos when it must. Using it again is fine, like when someone edits a post and keeps its photo.
  */
 export async function takeFile(
   tx: Prisma.TransactionClient,
   {
     now,
     contentTypes,
+    check,
     ...file
   }: {
     readonly id: string;
     readonly ownerId: string;
     readonly questId: string | null;
     readonly contentTypes: readonly string[];
+    readonly check: PhotoCheck;
     readonly now: Date;
   },
 ): Promise<boolean> {
   const { count } = await tx.storedFile.updateMany({
-    where: { ...file, contentType: { in: [...contentTypes] }, arrivedAt: { not: null } },
+    where: {
+      ...file,
+      contentType: { in: [...contentTypes] },
+      arrivedAt: { not: null },
+      ...(check === "must_have_passed" && { contentCheck: { is: { answer: "fine" } } }),
+    },
     data: { usedAt: now },
   });
   return count === 1;
@@ -216,15 +231,24 @@ export function fileJobs({ db, store, clock }: FileSetup) {
       run: async () => {
         const before = new Date(clock().getTime() - keepUnusedMs);
         await inTransaction(db, async (tx) => {
-          const unused = await tx.$queryRaw<Pick<StoredFile, "storageKey">[]>`
-            DELETE FROM "StoredFile"
-            WHERE "id" IN (
-              SELECT "id" FROM "StoredFile"
-              WHERE "usedAt" IS NULL AND "createdAt" < ${before}::timestamptz
-              LIMIT 200
-              FOR UPDATE SKIP LOCKED
-            )
-            RETURNING "storageKey"`;
+          // A photo that was refused or is held stays, because an admin may still need it. Its own
+          // delete comes with the check on words and photos.
+          const unused = await tx.$queryRaw<Pick<StoredFile, "id" | "storageKey">[]>`
+            SELECT "id", "storageKey" FROM "StoredFile"
+            WHERE "usedAt" IS NULL AND "createdAt" < ${before}::timestamptz
+              AND NOT EXISTS (
+                SELECT 1 FROM "ContentCheck"
+                WHERE "fileId" = "StoredFile"."id"
+                  AND ("answer" IS DISTINCT FROM 'fine' OR "heldAt" IS NOT NULL)
+              )
+            LIMIT 200
+            FOR UPDATE SKIP LOCKED`;
+          const ids = unused.map(({ id }) => id);
+          // A photo can't go while its answer points to it, so the fine ones go first.
+          await tx.contentCheck.deleteMany({
+            where: { fileId: { in: ids }, answer: "fine", heldAt: null },
+          });
+          await tx.storedFile.deleteMany({ where: { id: { in: ids } } });
           for (const { storageKey } of unused) await deleteSoon(tx, storageKey, clock());
         });
       },

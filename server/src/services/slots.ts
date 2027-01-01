@@ -59,6 +59,19 @@ export interface Services {
      */
     now(town: ServiceTown): Promise<Weather>;
   };
+  /**
+   * Scores words or a photo from 0 to 1 for each kind of problem. Our own rules decide what a score
+   * means. Any error counts as no answer, so what was sent waits. It may never answer, so give it a
+   * time limit.
+   */
+  moderation: {
+    /** True when what it gets goes to another company, which needs the person's yes first. */
+    readonly leavesOurServer: boolean;
+    /** Gets only the words, never who wrote them or where they were typed. */
+    scoreWords(text: string): Promise<Scores<WordKind>>;
+    /** Gets only the picture. */
+    scorePhoto(photo: Uint8Array): Promise<Scores<PhotoKind>>;
+  };
   identity: {
     /**
      * Gives a page where the person can send their photos. Their newest check is opened again while
@@ -94,6 +107,22 @@ export interface Services {
     delete(key: string): Promise<void>;
   };
 }
+
+/** What words can have wrong with them. "illegal" is things like drugs or a weapon for sale. */
+export type WordKind =
+  | "harassment"
+  | "threat"
+  | "hate"
+  | "sexual"
+  | "sexual_minors"
+  | "self_harm"
+  | "violence"
+  | "illegal";
+
+/** What the service can see in a photo. */
+export type PhotoKind = "sexual" | "violence" | "self_harm";
+
+export type Scores<Kind extends string> = Readonly<Record<Kind, number>>;
 
 interface FileLink {
   readonly url: string;
