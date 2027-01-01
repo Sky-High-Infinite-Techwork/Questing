@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a test changed to cover a new case no longer covered the old one | why: the thing that had to wait its turn was moved so it could go first | root cause: the changed test was checked against the new case only, not against the list of what it covered before | role: builder

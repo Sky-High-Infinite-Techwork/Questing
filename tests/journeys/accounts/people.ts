@@ -1,5 +1,6 @@
 // What the accounts journeys share: a new person, and how to read what the server answered.
 import assert from "node:assert/strict";
+import { setTimeout } from "node:timers/promises";
 
 import { connectDatabase } from "../../../server/prisma/client.ts";
 import type { Database } from "../seed/world.ts";
@@ -42,6 +43,18 @@ export async function withDatabase<T>(url: string, ask: (db: Database) => Promis
   }
 }
 
+/** Waits until one question to the database is stuck on this kind of lock. */
+export async function untilWaiting(db: Database, kind: "advisory" | "relation" | "transactionid") {
+  for (let tries = 0; tries < 50; tries += 1) {
+    const [row] = await db.$queryRaw<{ waiting: number }[]>`
+      SELECT count(*)::int AS "waiting" FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = ${kind}`;
+    if (row?.waiting === 1) return;
+    await setTimeout(100);
+  }
+  assert.fail(`Nothing waited for the ${kind} lock`);
+}
+
 /** Who is on the waitlist, and for which town. */
 export function waitlist(databaseUrl: string): Promise<{ phone: string; town: string }[]> {
   return withDatabase(databaseUrl, (db) =>
@@ -56,7 +69,11 @@ export async function assertNothingLeaked(
 ): Promise<void> {
   const texts = textsIn(world.textsFile);
   const saved = await withDatabase(world.databaseUrl, async (db) =>
-    JSON.stringify([await db.loginCode.findMany(), await db.session.findMany()]),
+    JSON.stringify([
+      await db.loginCode.findMany(),
+      await db.session.findMany(),
+      await db.emailLink.findMany(),
+    ]),
   );
   const log = world.serverLog();
   for (const text of texts) {
@@ -69,7 +86,7 @@ export async function assertNothingLeaked(
     assert.ok(!log.includes(text.phone.slice(-10)), "The server printed a phone number.");
   }
   for (const token of tokens) {
-    assert.ok(!log.includes(token), "The server printed a session token.");
-    assert.ok(!saved.includes(token), "The database holds a session token as it was given.");
+    assert.ok(!log.includes(token), "The server printed a token.");
+    assert.ok(!saved.includes(token), "The database holds a token as it was given.");
   }
 }

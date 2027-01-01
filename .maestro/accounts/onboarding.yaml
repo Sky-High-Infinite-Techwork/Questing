@@ -1,26 +1,11 @@
-# Every step after the code, up to Home. The answers are saved once, at the last Continue.
+# From a filled in emergency contact to Home. The answers are saved once, at the last Continue.
 appId: ${APP_ID}
 ---
 - launchApp:
     stopApp: false
-# Changes nothing, and stays in place when the keyboard moves the rest.
+# Changes nothing.
 - tapOn: "Step . of ."
-- tapOn: "Afton"
 - tapOn: "Continue"
-- extendedWaitUntil:
-    visible: 'What brings you here\?'
-    timeout: 20000
-- tapOn: "Find work"
-- scrollUntilVisible:
-    element: "Snow removal"
-- tapOn: "Snow removal"
-- tapOn: "Continue"
-- extendedWaitUntil:
-    visible: "Emergency contact"
-    timeout: 20000
-- scrollUntilVisible:
-    element: "Skip for now"
-- tapOn: "Skip for now"
 - extendedWaitUntil:
     visible: "The Questing promise"
     timeout: 20000

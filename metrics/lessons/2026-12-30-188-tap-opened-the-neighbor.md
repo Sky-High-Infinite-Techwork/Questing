@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a tap on one map pin opened the pin next to it | why: the map library looks 22 points around a finger unless told otherwise, and that reaches the next pin | root cause: a library's default was kept without reading what it does. Set `hitbox` to 1 on every side | role: builder

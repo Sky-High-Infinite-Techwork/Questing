@@ -11,15 +11,23 @@ appId: ${APP_ID}
     visible: "Let’s get you set up"
     timeout: 20000
 - tapOn: "First name"
-- inputText: ${FIRST_NAME}
+- runFlow:
+    file: ../type-name.yaml
+    env:
+      BOX: first-name
+      NAME: ${FIRST_NAME}
 - tapOn: "Last name"
-- inputText: ${LAST_NAME}
+- runFlow:
+    file: ../type-name.yaml
+    env:
+      BOX: last-name
+      NAME: ${LAST_NAME}
 - tapOn: "Mobile number"
-- inputText: ${NOT_MADE_UP}
-# The app can still be taking the numbers in. The brackets come when the box is left.
-- extendedWaitUntil:
-    visible: ${NOT_MADE_UP}
-    timeout: 20000
+- runFlow:
+    file: ../type-phone-number.yaml
+    env:
+      BOX: mobile-number
+      NUMBER: ${NOT_MADE_UP}
 - tapOn: "Continue"
 - extendedWaitUntil:
     visible: "We couldn’t text you. Try again."
@@ -27,10 +35,11 @@ appId: ${APP_ID}
 # The number is still there, so it is taken out before the next one is typed.
 - tapOn: "Mobile number"
 - eraseText: 20
-- inputText: ${PHONE}
-- extendedWaitUntil:
-    visible: ${PHONE}
-    timeout: 20000
+- runFlow:
+    file: ../type-phone-number.yaml
+    env:
+      BOX: mobile-number
+      NUMBER: ${PHONE}
 - tapOn: "Continue"
 - extendedWaitUntil:
     visible: "Enter your code"

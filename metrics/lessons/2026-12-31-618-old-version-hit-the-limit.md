@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a speed comparison lost its before half | why: the timing tool stops a run after 30 minutes unless told otherwise, and the old version takes longer | root cause: the limit was not checked against the slowest version before an hour of Mac time was spent | role: builder

@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the phone run skipped the phones for a changed file with a quote or a backslash in its name, while the gate still asked for them | why: the step read Git's list as lines, and Git puts such a name in quotes | root cause: the test tried only names with an accent or a space, not every kind of name Git writes differently | role: builder

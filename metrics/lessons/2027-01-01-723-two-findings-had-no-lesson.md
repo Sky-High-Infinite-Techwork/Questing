@@ -1,0 +1,1 @@
+- 2027-01-01 | what: two findings of the first review went back to review without a lesson | why: they were fixed together with others, and only the others got a file | root cause: the lesson files were not counted against the list of findings | role: builder | again: 2026-12-31-716-one-lesson-for-two-findings

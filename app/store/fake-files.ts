@@ -12,7 +12,11 @@ const files = jest.requireActual<{
   writeFileSync: (path: string, content: Uint8Array) => void;
 }>("node:fs");
 
-export const Paths = { document: `file://${newFolder()}`, availableDiskSpace: 1e9 };
+export const Paths = {
+  document: `file://${newFolder()}`,
+  cache: `file://${newFolder()}`,
+  availableDiskSpace: 1e9,
+};
 
 class Entry {
   readonly uri: string;

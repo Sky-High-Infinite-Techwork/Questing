@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a check for timers left running missed a timer that another timer started | why: it stopped recording while it waited for short timers to end | root cause: the test cases only had timers the test started itself, never one started during the wait | role: builder

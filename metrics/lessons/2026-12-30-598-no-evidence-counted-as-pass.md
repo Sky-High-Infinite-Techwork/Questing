@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a text box that lost focus went unnoticed, so the run passed with no warning | why: the check read Maestro's printed output, which leaves out the steps of a file inside a file | root cause: finding no evidence counted as nothing wrong, instead of the taps reporting it directly | role: builder

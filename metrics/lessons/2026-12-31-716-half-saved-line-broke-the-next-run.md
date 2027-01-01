@@ -1,0 +1,1 @@
+- 2026-12-31 | what: one half-written line in the speed history stopped every later run, and its PR looked measured already | why: the save added to the end of the file, and tests only tried a save that failed cleanly | root cause: no test made a step do half its work | role: builder

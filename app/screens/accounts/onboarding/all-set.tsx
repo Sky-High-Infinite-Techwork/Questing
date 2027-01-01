@@ -90,7 +90,7 @@ export function AllSet({ firstName, area, goals, contactName, onStart }: Props) 
           </View>
           <View style={[styles.note, { backgroundColor: colors.accentSoft }]}>
             <Picture name="map" color={colors.accentText} size={17} />
-            <Text kind="caption" style={styles.lineWords}>
+            <Text kind="small" style={styles.lineWords}>
               Look around as long as you like. We’ll only ask for more when you’re ready to apply,
               post or get paid.
             </Text>

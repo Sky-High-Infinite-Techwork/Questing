@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a test that calls are not sent too close together failed on a busy machine | why: it timed when each call arrived, so one late arrival made the next one look too early | root cause: the test ran on the real clock and measured something the code under test does not control | role: builder

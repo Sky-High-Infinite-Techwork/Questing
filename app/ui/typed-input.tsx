@@ -5,6 +5,9 @@
 // Native takes no notice of them. They are lost, or the next ones land in the wrong place. So this
 // keeps the text in the box and only listens. React Native also writes the same text again by
 // itself, and modules/keep-typing stops that.
+//
+// On Android that same write made a keyboard that was still starting lose every letter. The module
+// stops that too.
 import { type Ref, useRef, useState } from "react";
 import {
   StyleSheet,

@@ -2,6 +2,8 @@
 
 See the Questing page and try the preview.
 
+Follow a request from the phone to the server in the [architecture map](docs/architecture.md).
+
 Contributors and bots: read [START-HERE.md](START-HERE.md).
 
 To report a security problem, see [SECURITY.md](SECURITY.md).

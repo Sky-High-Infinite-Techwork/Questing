@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a test passed whatever command the code ran | why: the stand-in program never looked at what it was asked | root cause: the stand-in was made for its answers only | role: builder

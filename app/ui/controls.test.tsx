@@ -116,3 +116,8 @@ test("a field shows that a person is typing in it, and still tells the screen", 
   expect([onFocus, onBlur].map((heard) => heard.mock.calls.length)).toEqual([1, 1]);
   await act(async () => Promise.resolve());
 });
+
+test("a field's name is bigger than 12, so it is easy to read", async () => {
+  await show(<Field label="Title" {...empty} />);
+  expect(screen.getByText("Title")).toHaveStyle({ fontSize: 13 });
+});

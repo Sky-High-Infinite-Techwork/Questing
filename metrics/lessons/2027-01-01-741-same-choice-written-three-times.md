@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the same picked choice was written by hand in three places, so a missing check mark had to be added three times | why: each screen copied the choice from the one before it, and nobody made it a shared part | root cause: the builder fixed each copy and did not ask why there were copies | role: builder

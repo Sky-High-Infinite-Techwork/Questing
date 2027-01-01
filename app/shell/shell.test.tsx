@@ -12,6 +12,12 @@ jest.mock(
   "react-native-safe-area-context",
   () => jest.requireActual<{ default: object }>("react-native-safe-area-context/jest/mock").default,
 );
+jest.mock("expo-secure-store", () => jest.requireActual<object>("../store/fake-secure-store"));
+jest.mock("../outbox/while-closed", () => ({ wakeWhileWaiting: () => jest.fn() }));
+jest.mock("expo-network", () => ({ addNetworkStateListener: () => ({ remove: jest.fn() }) }));
+jest.mock("expo-crypto", () => jest.requireActual<object>("../store/fake-crypto"));
+jest.mock("expo-sqlite", () => jest.requireActual<object>("../store/fake-sqlite"));
+jest.mock("expo-file-system", () => jest.requireActual<object>("../store/fake-files"));
 
 // Someone is signed in, and there is no signal.
 const mockSaved = {

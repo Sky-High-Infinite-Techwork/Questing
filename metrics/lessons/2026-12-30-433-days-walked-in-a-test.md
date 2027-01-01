@@ -1,0 +1,1 @@
+- 2026-12-30 | what: one outbox test went past its time limit | why: it walked the clock through 31 days, and the app asked the server every 5 minutes on the way, 8,646 times | root cause: the test moved time with the helper made for short waits, and nobody looked at how much work that starts | role: builder

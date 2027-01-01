@@ -1,6 +1,6 @@
 // Opens the part of the app a person belongs in: the welcome, onboarding, or the app itself.
 import { StatusBar } from "expo-status-bar";
-import { useEffect } from "react";
+import { type ReactNode, useEffect } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 
 import { askForLocation, askForNotifications } from "../permissions/ask-phone";
@@ -10,22 +10,22 @@ import { SignUp } from "../screens/accounts/signup/sign-up";
 import { useSignIn } from "../session/use-sign-in";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
-import { Shell } from "./shell";
 
 const askPhone = { location: askForLocation, notifications: askForNotifications };
 
-export function FrontDoor() {
+/** `home` is the app itself, for someone who is all the way in. */
+export function FrontDoor({ home }: { home: ReactNode }) {
   const { colorMode } = useTheme();
   return (
     <>
       <StatusBar style={colorMode === "dark" ? "light" : "dark"} />
-      <Opened />
+      <Opened home={home} />
     </>
   );
 }
 
-function Opened() {
-  const { place, send, open, start, forget, onboarded, goHome } = useSignIn();
+function Opened({ home }: { home: ReactNode }) {
+  const { place, send, open, tryAgain, start, forget, onboarded, goHome } = useSignIn();
 
   useEffect(() => {
     void open();
@@ -35,7 +35,7 @@ function Opened() {
     case "opening":
       return <Opening isLoading={place.isLoading} />;
     case "stuck":
-      return <Stuck why={place.why} onRetry={() => void open()} onLogIn={forget} />;
+      return <Stuck why={place.why} onRetry={() => void tryAgain()} onLogIn={forget} />;
     case "welcome":
       return (
         <SignUp
@@ -64,7 +64,7 @@ function Opened() {
         />
       );
     case "home":
-      return <Shell />;
+      return home;
   }
 }
 
@@ -92,6 +92,14 @@ const problems = {
   failed: {
     title: "We couldn’t load your account",
     about: "You’re still signed in. Try again in a moment.",
+  },
+  "not saved": {
+    title: "We couldn’t save your sign-in",
+    about: "Your phone didn’t let us keep it. Try again in a moment.",
+  },
+  "not closed": {
+    title: "We couldn’t close the last sign-in",
+    about: "Your phone didn’t let us. Try again before anyone logs in.",
   },
 };
 

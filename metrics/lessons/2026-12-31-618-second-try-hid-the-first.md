@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a second try could replace what the first one found wrong, so a real fault could pass | why: the run tried again whenever the tool said no tap had happened, without asking what the first try had already seen | root cause: the rule for trying again trusted one signal and not the evidence already collected | role: builder
