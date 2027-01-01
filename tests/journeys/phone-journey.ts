@@ -75,9 +75,9 @@ function printLogs(folder: string): void {
     try {
       const seen = readFileSync(firstStart, "utf8");
       console.error(`--- the phone during Maestro's first start\n${seen}`);
-    } catch (error) {
+    } catch {
       // Only a help for reading the log. The taps' own error matters more.
-      console.error(`The recording of the first start can't be read: ${String(error)}`);
+      console.error("The recording of the first start can't be read.");
     }
   }
   for (const file of globSync("**/{answer.json,*.log}", { cwd: folder })) {
@@ -138,7 +138,12 @@ function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): 
 
 export function phoneTools({ maestro, phone, world, relay, proof }: Setup): PhoneTools {
   let count = 0;
-  maestro.hideCodesFrom(() => codesIn(world.textsFile));
+  maestro.hideCodesFrom(() => {
+    const codes = codesIn(world.textsFile);
+    if (codes.some((code) => typeof code !== "string" || !code.trim()))
+      throw new Error("Invalid sign-in code record.");
+    return codes;
+  });
   const taps: PhoneTools["taps"] = async (file, values = {}) => {
     count += 1;
     const out = join(proof, `${String(count)}-${file.replaceAll("/", "-")}`);
@@ -163,10 +168,10 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
         await stopLog?.();
         try {
           if (watching === undefined) return;
-          console.info(await watching.stop());
+          console.info(hide(await watching.stop()));
           if (!isGood) await watching.addPhoneLog();
         } catch (error) {
-          console.error(`The recording of the first start broke: ${String(error)}`);
+          console.error(hide(`The recording of the first start broke: ${String(error)}`));
         } finally {
           saveLogs();
         }
@@ -180,14 +185,26 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
         ending = await maestro.run(join(flows, file), given);
       } catch (cause) {
         // Maestro can't start, stopped by itself or took too long.
-        await finish(false);
-        printLogs(out);
+        try {
+          await finish(false);
+          printLogs(out);
+        } catch {
+          console.error("Maestro's logs couldn't be saved or read.");
+        }
         throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
       } finally {
         stop();
       }
-      save("answer.json", ending.answer);
-      await finish(ending.isGood);
+      try {
+        try {
+          save("answer.json", ending.answer);
+        } finally {
+          await finish(ending.isGood);
+        }
+      } catch (cause) {
+        if (ending.isGood) throw cause;
+        throw new Error(`The taps in .maestro/${file} failed. ${hide(ending.reason)}`, { cause });
+      }
       return { ...ending, leftAt };
     };
     let ending = await start();
@@ -207,9 +224,13 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
       } catch {
         console.error("The phone gave no picture of the screen.");
       }
-      save("screen.json", (await maestro.look().catch(() => undefined)) ?? "");
-      printLogs(out);
-      printWhatHappened(out, relay.seen.slice(askedBefore), phone);
+      try {
+        save("screen.json", (await maestro.look().catch(() => undefined)) ?? "");
+        printLogs(out);
+        printWhatHappened(out, relay.seen.slice(askedBefore), phone);
+      } catch (cause) {
+        throw new Error(problem, { cause });
+      }
       throw new Error(problem);
     };
     if (!ending.isGood)

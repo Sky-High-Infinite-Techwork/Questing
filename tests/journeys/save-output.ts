@@ -8,12 +8,16 @@ import { closeSync, openSync, readFileSync, truncateSync } from "node:fs";
  */
 export function saveOutput(file: string, program: string, ...words: string[]): () => Promise<void> {
   const saved = openSync(file, "w");
-  const running = spawn(program, words, { stdio: ["ignore", saved, saved] });
-  closeSync(saved);
+  let running;
+  try {
+    running = spawn(program, words, { stdio: ["ignore", saved, saved] });
+  } finally {
+    closeSync(saved);
+  }
   let ending: string | undefined;
   const ended = new Promise<void>((resolve) => {
-    running.once("error", (error) => {
-      ending ??= String(error);
+    running.once("error", () => {
+      ending ??= "the log command failed";
       resolve();
     });
     running.once("exit", (status, signal) => {
@@ -30,8 +34,8 @@ export function saveOutput(file: string, program: string, ...words: string[]): (
     try {
       // Only whole lines, because half a sign-in code can't be found to hide.
       truncateSync(file, readFileSync(file).lastIndexOf("\n") + 1);
-    } catch (error) {
-      console.error(`${file} can't be read: ${String(error)}`);
+    } catch {
+      console.error("The phone log couldn't be trimmed.");
     }
   };
 }

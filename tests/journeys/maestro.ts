@@ -124,7 +124,13 @@ export function createMaestro(
   };
   const print = (to: NodeJS.WriteStream, line: string) => {
     // Asked for each line, because a code can be texted while the taps run.
-    to.write(`${hideCodes(line, codes())}\n`);
+    try {
+      to.write(`${hideCodes(line, codes())}\n`);
+    } catch {
+      // This callback runs outside the journey's try/catch. A parse error can quote a code too.
+      process.exitCode = 1;
+      console.error("Sign-in codes couldn't be read. Maestro output withheld.");
+    }
   };
 
   const logFolder = () => (logs ??= mkdtempSync(join(tmpdir(), "maestro-")));
@@ -216,9 +222,10 @@ export function createMaestro(
     const closing = open;
     open = undefined;
     if (closing) await stop(closing.program);
-    if (logs !== undefined) rmSync(logs, { recursive: true, force: true });
+    const previousLogs = logs;
     logs = undefined;
     saved.clear();
+    if (previousLogs !== undefined) rmSync(previousLogs, { recursive: true, force: true });
   }
 
   async function stop(program: ChildProcessWithoutNullStreams): Promise<void> {

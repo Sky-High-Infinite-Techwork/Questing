@@ -45,27 +45,165 @@ ${clings ? "setInterval(() => {}, 1000);" : 'lines.on("close", () => says("close
 
 /** Each world has a text with a code in it, like after a log in. */
 const world = (stop: string) => `
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 export async function startWorld() {
   const textsFile = join(mkdtempSync(join(tmpdir(), "sent-")), "texts");
   writeFileSync(textsFile, JSON.stringify({ phone: "+13075550120", code: "${code}" }) + "\\n");
   const serverLog = () => "The server sent ${code}.";
-  const stop = () => { ${stop} };
+  const stop = () => { unlinkSync(textsFile); ${stop} };
   return { serverUrl: "http://127.0.0.1:9", databaseUrl: "", textsFile, emailsFile: "", serverLog, stop };
 }`;
 
 const journey = (ending: string) => `
 import { appendFileSync } from "node:fs";
-export async function journey({ taps }) {
+export async function journey({ taps, world }) {
   await taps("smoke/tabs.yaml");
   appendFileSync(process.env.EVENTS, "a journey tapped\\n");
   ${ending}
 }`;
 
+// Run a fresh copy of the CLI per fault in one isolated process. The fake children keep
+// the sweep fast, but hold the event loop open like real processes until explicitly stopped.
+const sweepRunner = String.raw`
+import assert from "node:assert/strict";
+import child from "node:child_process";
+import fs from "node:fs";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { syncBuiltinESMExports } from "node:module";
+import { basename } from "node:path";
+import os from "node:os";
+
+let calls, fault, partial, active = 0;
+function breaks(name) {
+  calls.push(name);
+  return calls.length === fault;
+}
+function fail() { throw new Error("Synthetic fault ${code}"); }
+// Ignore module loading and the stand-in server's seed and test records.
+for (const name of ["readFileSync", "writeFileSync", "appendFileSync", "openSync", "truncateSync", "cpSync", "rmSync"]) {
+  const real = fs[name];
+  fs[name] = (file, ...args) => {
+    if (typeof file !== "string" || file.endsWith(".ts") || file === process.env.EVENTS ||
+        (file.endsWith("/texts") && name === "writeFileSync") ||
+        (name === "openSync" && !file.endsWith("device-simulator.log")) ||
+        !breaks(name + " " + basename(file).replace(/^(proof|maestro)-.+$/, "$1"))) return real(file, ...args);
+    if (partial) {
+      if (name === "readFileSync") real(file, ...args).slice(0, 2);
+      if (name === "writeFileSync" || name === "appendFileSync") real(file, args[0].slice(0, 3));
+      if (name === "cpSync") fs.mkdirSync(args[0], { recursive: true });
+      if (name === "openSync" || name === "truncateSync") fs.writeFileSync(file, "");
+      if (name === "rmSync") real(file, ...args);
+    }
+    fail();
+  };
+}
+child.execFileSync = (name, args, options) => {
+  if (!options.timeout || options.stdio !== "pipe") console.error("Unbounded or unhidden " + name);
+  if (breaks(name + " " + args.join(" "))) {
+    if (partial) throw Error("Command failed: " + name + "\npartial ${code}");
+    fail();
+  }
+  if (name === "ps") return "8 /busy-${code}";
+  if (name === "unzip") return Buffer.from("{}");
+  return Buffer.from("none\tdevice\nPhone said ${code}");
+};
+child.execFile = (name, args, options, callback) => callback(null, { stdout: "test" });
+child.spawn = (name, args, options) => {
+  const broken = breaks(name);
+  if (broken && !partial) fail();
+  const program = new EventEmitter();
+  const timer = setInterval(() => {}, 1000);
+  active++;
+  program.kill = () => {
+    if (program.exitCode === 0) return;
+    program.exitCode = 0;
+    clearInterval(timer);
+    active--;
+    program.emit("exit", 0);
+    program.emit("close", 0);
+  };
+  if (name === "xcrun") {
+    fs.writeSync(options.stdio[2], "Typed ${code}\n");
+  } else {
+    program.pid = 1;
+    program.exitCode = program.signalCode = null;
+    program.stdout = new PassThrough();
+    program.stderr = new PassThrough();
+    program.stdin = new PassThrough();
+    program.stdin.on("end", program.kill);
+    program.stdin.on("data", line => {
+      const { id, params, method } = JSON.parse(line);
+      if (id === undefined) return;
+      const result = {};
+      if (method !== "initialize") {
+        const results = [{ file: params.arguments.files[0], success: true }];
+        result.content = [{ text: JSON.stringify({ success: true, results }) }];
+        program.stderr.write("Typed ${code}\n");
+      }
+      if (!broken) program.stdout.write(JSON.stringify({ id, result }) + "\n");
+    });
+  }
+  if (broken) queueMicrotask(program.kill);
+  return program;
+};
+os.loadavg = () => [0,0,0];
+syncBuiltinESMExports();
+const proof = process.argv[5];
+const run = async (index, halfway) => {
+  fault = index;
+  partial = halfway;
+  calls = [];
+  process.exitCode = 0;
+  process.argv[5] = proof + "/" + index + "-" + halfway;
+  const output = [];
+  const collect = line => { output.push(String(line)); return true; };
+  const { write } = process.stdout;
+  const stderr = process.stderr.write;
+  process.stdout.write = process.stderr.write = collect;
+  try {
+    await import("./run-phone-journeys.ts?" + index + "-" + halfway);
+  } finally {
+    process.stdout.write = write;
+    process.stderr.write = stderr;
+  }
+  const printed = output.join("");
+  const why = JSON.stringify({ index, halfway, call: calls[index-1], printed });
+  assert.equal(active, 0, why);
+  assert.equal(process.exitCode, 1, why);
+  assert.ok(calls.length >= index, why);
+  assert.doesNotMatch(printed, /Unbounded or unhidden|${code}/, why);
+  for (const file of ["${first}", "${second}"]) {
+    const start = printed.indexOf("=== " + file);
+    const report = printed.indexOf("::error::" + file);
+    assert.ok(start >= 0 && report > start, why);
+    const next = printed.indexOf("=== ", start + 4);
+    const after = printed.slice(start, next < 0 ? undefined : next);
+    assert.doesNotMatch(after.split("::error::")[0], /couldn't close cleanly|Couldn't save the proof/, why);
+  }
+  assert.ok(printed.includes("Code [code] didn't work."), why);
+  return calls;
+};
+const baseline = await run(0, false);
+assert.ok(baseline.includes("writeFileSync answer.json"));
+assert.ok(baseline.includes("readFileSync texts"));
+assert.ok(baseline.includes("maestro"));
+assert.ok(baseline.some(line => line.startsWith(process.argv[2] === "iphone" ? "xcrun" : "unzip")));
+for (let i = 1; i <= baseline.length; i++) {
+  for (const halfway of [false, true]) {
+    const replay = await run(i, halfway);
+    assert.equal(replay[i-1], baseline[i-1]);
+  }
+}
+process.exitCode = 0;
+console.log(process.argv[2], baseline.length, "calls, two failures each");
+`;
+
 interface Broken {
-  /** How the first journey ends, after its taps. The second always passes. */
+  readonly sweep?: "iphone" | "android";
+  /** How the first journey ends, after its taps. The second passes outside the sweep. */
   readonly ending?: string;
   /** What `adb devices` does. Everything else that is asked of the phone works. */
   readonly list?: string;
@@ -131,15 +269,29 @@ async function runWith(broken: Broken) {
     writeFileSync(join(programs, "package.json"), '{"type":"commonjs"}');
 
     const proof = join(at, "proof");
+    const { sweep } = broken;
+    if (sweep) {
+      writeFileSync(join(journeys, "sweep.mjs"), sweepRunner);
+      mkdirSync(join(at, "EXConstants.bundle"));
+      writeFileSync(join(at, "EXConstants.bundle/app.config"), "{}");
+      writeFileSync(join(journeys, second), journey(failing));
+    }
     const { status, stdout, stderr } = spawnSync(
       process.execPath,
-      [join(journeys, "run-phone-journeys.ts"), "android", "none", "none.apk", proof],
+      [
+        join(journeys, sweep ? "sweep.mjs" : "run-phone-journeys.ts"),
+        sweep ?? "android",
+        "none",
+        at,
+        proof,
+      ],
       {
         env: {
           ...process.env,
           PATH: `${programs}${delimiter}${process.env.PATH ?? ""}`,
           TMPDIR: at,
           EVENTS: events,
+          HOME: at,
         },
         encoding: "utf8",
         timeout: 60_000,
@@ -148,6 +300,12 @@ async function runWith(broken: Broken) {
     const opened = new Set(happened().flatMap((event) => /\d+$/.exec(event) ?? []));
     // No run may leave a Maestro open on the phone. Checked here, so it holds for every test.
     assert.deepEqual([...opened].filter(wasLeftOpen), [], stdout + stderr);
+    for (const file of globSync("**/*", { cwd: proof, withFileTypes: true })) {
+      if (file.isFile()) {
+        assert.ok(!file.name.includes(code));
+        assert.ok(!readFileSync(join(file.parentPath, file.name)).includes(code), file.name);
+      }
+    }
     return {
       status,
       stdout,
@@ -254,4 +412,26 @@ await test("a run that breaks between two journeys is red, and still stops Maest
   assert.equal(status, 1, stderr);
   assert.match(stderr, /It won't stop\./);
   assert.deepEqual(inOrder(events), ["maestro opens 1", "a journey tapped"]);
+});
+
+await test("every read, save and command can break without hiding the journey failure or leaking a code", async (t) => {
+  for (const kind of ["android", "iphone"] as const) {
+    const { status, printed } = await runWith({ ending: failing, sweep: kind });
+    assert.equal(status, 0, printed);
+    assert.match(printed, /calls, two failures each/);
+    t.diagnostic(printed.trim());
+  }
+});
+
+await test("a bad codes file leaves the journey failure visible but withholds its words and proof", async () => {
+  const result = await runWith({
+    ending: `(await import("node:fs")).writeFileSync(world.textsFile, "bad ${code}");
+      throw new Error("Private detail ${code}");`,
+  });
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(`${first} failed on android`), result.stderr);
+  assert.match(result.stderr, /codes.*withheld/i);
+  assert.doesNotMatch(result.printed, /Private detail|482913/);
+  assert.ok(result.stdout.includes(`passed: ${second}`));
+  assert.equal(result.saved.length, 1);
 });
