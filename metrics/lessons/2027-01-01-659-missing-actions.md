@@ -1,0 +1,1 @@
+- 2027-01-01 | what: five new actions could not be sent from the app | why: their module was absent from the sender registry | root cause: the shared schemas were checked before the app's complete registry test ran | role: builder

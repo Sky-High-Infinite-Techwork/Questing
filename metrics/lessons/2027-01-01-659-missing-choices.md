@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the database and shared choices disagreed about move phases | why: the database enum had no shared list | root cause: the first migration check did not include the existing enum parity test | role: builder
