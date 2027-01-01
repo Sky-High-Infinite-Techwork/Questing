@@ -31,6 +31,8 @@ interface Existing {
   draft: Draft;
   /** Null for a post that never went up, so everything in it can change. */
   posted: { hasOffers: boolean } | null;
+  /** What they already changed in it, on the screen before this one. */
+  changes?: Partial<Draft> | undefined;
 }
 
 interface Entry extends FormLinks {
@@ -116,6 +118,7 @@ function OpenForm({ store, existing, incoming, ...props }: OpenProps & Entry) {
       store={store}
       isNew={!existing}
       posted={existing?.posted ?? null}
+      changes={existing?.changes}
       {...props}
     />
   );
@@ -135,7 +138,12 @@ function OpenIncoming({
   initial,
   ...props
 }: OpenProps & { incoming: Incoming; initial: Answers }) {
-  const [choice, setChoice] = useState<Answers>();
+  // The unfinished one can be this very post, opened before. Then there is nothing to ask.
+  const isSame =
+    initial.restored &&
+    incoming.draft.extraWorkId !== null &&
+    initial.draft.extraWorkId === incoming.draft.extraWorkId;
+  const [choice, setChoice] = useState(isSame ? initial : undefined);
   const [result, setResult] = useState<KeepResult>();
   const busy = useRef(false);
   const [saving, setSaving] = useState(false);

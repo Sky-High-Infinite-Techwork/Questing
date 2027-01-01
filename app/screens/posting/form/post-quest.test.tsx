@@ -18,6 +18,7 @@ import { ThemeProvider } from "../../../theme/theme";
 import { ToastProvider } from "../../../ui/toast";
 import { words } from "../../../ui/words";
 import { newDraft, newPostDraft } from "./draft";
+import type { ExtraJob } from "./extra-job-facts";
 import { EditQuest } from "./edit-quest";
 import { lockWords } from "./locks";
 import { PostQuest } from "./post-quest";
@@ -168,10 +169,11 @@ const around = (children: ReactNode) => (
     </SafeAreaProvider>
   </ThemeProvider>
 );
-const screenFor = (outboxId?: number) =>
+const screenFor = (outboxId?: number, extraWork?: ExtraJob) =>
   around(
     <PostQuest
       outboxId={outboxId}
+      extraWork={extraWork}
       account={null}
       onClose={onClose}
       onPosted={onPosted}
@@ -209,6 +211,40 @@ test("a post goes to the outbox, the draft goes, and the next screen opens after
     stands({ at: "sent" });
   });
   expect(onPosted).toHaveBeenCalledWith({ outboxId: 7, quest, names: [] });
+});
+
+describe("extra work a worker said no to", () => {
+  const extra: ExtraJob = {
+    extraWorkId: "55555555-5555-4555-8555-555555555555",
+    description: "Stack the kindling by the firewood",
+    addedPayCents: 2000,
+    kind: "paid",
+    jobType: "Firewood",
+    place: quest.place,
+  };
+
+  test("is posted as its own quest, and the post it came from is read again", async () => {
+    enqueue.mockResolvedValue({ ok: true, id: 7 });
+    await render(screenFor(undefined, extra));
+    await screen.findByDisplayValue(extra.description);
+    await toReview();
+    await tap("Post quest");
+    expect(enqueue).toHaveBeenCalledWith(
+      "postQuest",
+      expect.objectContaining({ fromExtraWorkId: extra.extraWorkId }),
+      expect.objectContaining({ refreshes: ["listMyPosts", "loadMyPost"] }),
+    );
+  });
+
+  test("opened again, the one they had started is still there, with no question", async () => {
+    await newPostDraft(store).save({
+      ...draftOf(quest),
+      extraWorkId: extra.extraWorkId,
+      title: "Changed by hand",
+    });
+    await render(screenFor(undefined, extra));
+    expect(await screen.findByDisplayValue("Changed by hand")).toBeVisible();
+  });
 });
 
 test("with no signal it is safe on the phone, and the next screen opens at once", async () => {

@@ -9,6 +9,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { Reads } from "../data/open-reads";
 import { ReadsContext } from "../data/use-read";
 import type { Outbox } from "../outbox/outbox";
+import { SendContext } from "../outbox/use-action";
 import { OutboxProvider } from "../outbox/use-outbox";
 import { ThemeProvider } from "../theme/theme";
 import { ToastProvider } from "../ui/toast";
@@ -113,6 +114,28 @@ const refused = {
 
 const saved = { status: "ready", data: { posts: [post], nextCursor: null }, update: null };
 const opening = { status: "opening" };
+/** Booked, and the worker said no to the extra work. */
+const booked = {
+  status: "ready",
+  update: null,
+  data: {
+    questId,
+    status: "booked",
+    quest,
+    picked: [],
+    waitingOffers: 0,
+    hired: { workerId: questId, firstName: "Maya" },
+    hiredPay: { cents: 8000, unit: "job" },
+    extraWork: [
+      {
+        extraWorkId: "55555555-5555-4555-8555-555555555555",
+        description: "Stack the kindling",
+        addedPayCents: 2000,
+        status: "denied",
+      },
+    ],
+  },
+};
 const standingAs = (standing: string) => ({
   status: "ready",
   data: { standing },
@@ -122,6 +145,7 @@ let account = standingAs("fine");
 const reads = {
   look: (name: string, input: string) => {
     if (name === "loadMyAccount") return account;
+    if (name === "loadMyPost") return booked;
     return input.includes("active") ? saved : opening;
   },
   watch: () => () => undefined,
@@ -152,7 +176,9 @@ beforeEach(async () => {
           <ReadsContext value={reads}>
             <OutboxProvider outbox={outbox}>
               <StoreContext value={store}>
-                <Shell />
+                <SendContext value={jest.fn()}>
+                  <Shell />
+                </SendContext>
               </StoreContext>
             </OutboxProvider>
           </ReadsContext>
@@ -197,6 +223,19 @@ test.each([
   await openPosted();
   await press("button", button);
   expect(top()).toEqual({ name, params });
+});
+
+test("Post as a new quest opens the form with the extra work", async () => {
+  await openPosted();
+  await press("button", /^Open Mend a fence/);
+  expect(screen.getByRole("header", { name: "Your post" })).toBeVisible();
+  await press("button", "Post as a new quest");
+  expect(top().name).toBe("PostQuest");
+  expect(screen.getByDisplayValue("Stack the kindling")).toBeVisible();
+  await press("button", "Close");
+  expect(top().name).toBe("YourPost");
+  await press("button", "Back");
+  expect(screen.getByRole("tab", { name: "Posted" })).toBeSelected();
 });
 
 test("a paused person sees why instead of the form, also with no signal", async () => {

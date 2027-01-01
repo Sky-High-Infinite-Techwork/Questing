@@ -62,3 +62,13 @@ export function clockMinutes(time: Date) {
   const field = (name: string) => Number(parts.find((part) => part.type === name)?.value);
   return field("hour") * 60 + field("minute");
 }
+
+export const startPassedWords = "That start time has passed. Pick a new one.";
+
+type Start = Pick<Parameters<typeof jobInstants>[0], "day" | "start" | "end">;
+
+/** A quest that is up keeps its time, even once it has passed. Only a new time is checked. */
+export function hasStartPassed(draft: Start, kept: Start | null) {
+  if (kept && draft.day === kept.day && draft.start === kept.start) return false;
+  return Date.parse(jobInstants(draft).startsAt) <= Date.now();
+}

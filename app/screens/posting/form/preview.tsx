@@ -5,6 +5,7 @@ import { Text } from "../../../theme/text";
 import { useTheme } from "../../../theme/theme";
 import { optionsToSend } from "../options/options";
 import type { Draft } from "./draft";
+import { proofWords } from "./proof-words";
 import { repeatLabels } from "./reach";
 import { dateLabel, timeLabel } from "./when-place";
 
@@ -22,9 +23,7 @@ function labels(draft: Answers, jobType: JobType, business: boolean) {
   const first = hiringMode === "first_come";
   return [
     draft.repeats && repeatLabels[draft.repeats],
-    proof.photos && "Before + after photos",
-    proof.video && "Video walkthrough",
-    proof.note && "Written note",
+    ...proofWords(proof),
     first ? "First come, first served" : "Workers apply · you pick",
     first &&
       (draft.allowClaims

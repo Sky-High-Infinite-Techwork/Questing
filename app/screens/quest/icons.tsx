@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import Svg, { Defs, G, Mask, Path } from "react-native-svg";
 
 const shapes = {
-  back: ({ color }) => <Line d="M14.5 18l-6-6 6-6" color={color} width={2.6} />,
   camera: ({ color }) => (
     <CutOut id="quest-camera" d="M12 9.2a3.9 3.9 0 1 0 0 7.8 3.9 3.9 0 0 0 0-7.8z" width={1.9}>
       <Path
@@ -23,17 +22,6 @@ const shapes = {
       d="M12 21.2c-.4 0-.7-.1-1-.3C5.6 17.2 2 13.6 2 9.3 2 6 4.5 3.6 7.5 3.6c1.8 0 3.4.9 4.5 2.3 1.1-1.4 2.7-2.3 4.5-2.3C19.5 3.6 22 6 22 9.3c0 4.3-3.6 7.9-9 11.6-.3.2-.6.3-1 .3z"
       fill={color}
     />
-  ),
-  lock: ({ color }) => (
-    <>
-      <Line d="M7.8 11V7.6a4.2 4.2 0 0 1 8.4 0V11" color={color} width={2.4} opacity={0.42} />
-      <CutOut id="quest-lock" d="M12 14.4v2.6" width={2.6}>
-        <Path
-          d="M7.5 10h9a3 3 0 0 1 3 3v5.5a3 3 0 0 1-3 3h-9a3 3 0 0 1-3-3v-5.5a3 3 0 0 1 3-3z"
-          fill={color}
-        />
-      </CutOut>
-    </>
   ),
   pin: ({ color }) => (
     <>

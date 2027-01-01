@@ -13,6 +13,7 @@ import type { Place } from "./place-lookup";
 import { PlaceSheet } from "./place-sheet";
 
 type Fields = Pick<Draft, "day" | "start" | "end" | "place">;
+type Times = Pick<Draft, "day" | "start" | "end">;
 interface Props {
   accountId: string;
   draft: Fields;
@@ -100,19 +101,23 @@ export function WhenPlace(props: Props) {
   return <FieldsForAccount key={props.accountId} {...props} />;
 }
 
-function FieldsForAccount({ draft: { day, start, end, place }, saved, online, onChange }: Props) {
+/** The day and the hours. Also on the sheet that edits a quest that is up. */
+export function When({
+  draft: { day, start, end },
+  onChange,
+}: {
+  draft: Times;
+  onChange: (patch: Partial<Times>) => void;
+}) {
   const { colors } = useTheme();
-  const [sheet, setSheet] = useState<"calendar" | "place" | null>(null);
+  const [isPicking, setIsPicking] = useState(false);
   const now = useNow(false);
   const days = jobDays(now);
   // The last start of the day is half an hour before the last end.
   const isTodayOver = clockMinutes(now) >= last - step;
-  function close() {
-    setSheet(null);
-  }
   function pick(next: string) {
     onChange({ day: next });
-    close();
+    setIsPicking(false);
   }
   function chip(label: string, selected: boolean, press: () => void, disabled = false) {
     return (
@@ -139,7 +144,7 @@ function FieldsForAccount({ draft: { day, start, end, place }, saved, online, on
   }
   const custom = day !== days.today && day !== days.tomorrow;
   return (
-    <View style={{ gap: 12 }}>
+    <>
       <Text kind="heading">When</Text>
       <View style={styles.row}>
         {chip(
@@ -154,7 +159,7 @@ function FieldsForAccount({ draft: { day, start, end, place }, saved, online, on
           pick(jobDays(new Date()).tomorrow);
         })}
         {chip(custom ? dateLabel.format(new Date(day)) : "Pick a date", custom, () => {
-          setSheet("calendar");
+          setIsPicking(true);
         })}
       </View>
       <View style={styles.row}>
@@ -181,6 +186,28 @@ function FieldsForAccount({ draft: { day, start, end, place }, saved, online, on
       <Text kind="small" color="muted">
         {duration(end - start)} window
       </Text>
+      {isPicking ? (
+        <CalendarSheet
+          selected={day}
+          onClose={() => {
+            setIsPicking(false);
+          }}
+          onPick={pick}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function FieldsForAccount({ draft, saved, online, onChange }: Props) {
+  const { place } = draft;
+  const [isPicking, setIsPicking] = useState(false);
+  function close() {
+    setIsPicking(false);
+  }
+  return (
+    <View style={{ gap: 12 }}>
+      <When draft={draft} onChange={onChange} />
       <Text kind="heading">Place</Text>
       <View style={styles.row}>
         {place ? <Text kind="label">Your place · {place.town}</Text> : null}
@@ -189,15 +216,14 @@ function FieldsForAccount({ draft: { day, start, end, place }, saved, online, on
           size="small"
           label={place ? "Change" : "Add the address"}
           onPress={() => {
-            setSheet("place");
+            setIsPicking(true);
           }}
         />
       </View>
       <Text kind="small" color="muted">
         The one you book gets the address.
       </Text>
-      {sheet === "calendar" ? <CalendarSheet selected={day} onClose={close} onPick={pick} /> : null}
-      {sheet === "place" ? (
+      {isPicking ? (
         <PlaceSheet
           saved={saved}
           online={online}
