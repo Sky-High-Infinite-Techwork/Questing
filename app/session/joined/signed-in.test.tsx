@@ -18,7 +18,7 @@ import { useStore } from "../../store/use-kept";
 import { ThemeProvider } from "../../theme/theme";
 import { useToast } from "../../ui/toast";
 import { createSignIn, type Place } from "../sign-in";
-import { SignInContext } from "../use-sign-in";
+import { SignInContext, useSignIn } from "../use-sign-in";
 import { SignedIn } from "./signed-in";
 
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
@@ -60,7 +60,16 @@ let heldToken: string | null = null;
 let held: (() => void)[] = [];
 let oldAppToken: string | null = null;
 
-function answerFor(name: string, input: { phone?: string }, token: string): object | null {
+interface Input extends Record<string, unknown> {
+  phone?: string;
+  endKey?: string;
+}
+
+function answerFor(name: string, input: Input, token: string): object | null {
+  if (name === "signOut" && input.endKey) {
+    ended.add(input.endKey.replace("key of ", ""));
+    return { ok: true, data: {} };
+  }
   if (ended.has(token)) return refusal("not_signed_in");
   if (token !== "" && token === oldAppToken) return refusal("update_needed");
   if (name === "requestLogInCode") {
@@ -70,7 +79,10 @@ function answerFor(name: string, input: { phone?: string }, token: string): obje
     const person = input.phone?.endsWith(wren.phone) ? wren : robin;
     const sessionToken = `${person.firstName}-${String(signIns.size + 1)}`;
     signIns.set(sessionToken, person);
-    return { ok: true, data: { accountId: person.accountId, sessionToken } };
+    return {
+      ok: true,
+      data: { accountId: person.accountId, sessionToken, endKey: `key of ${sessionToken}` },
+    };
   }
   const person = signIns.get(token);
   if (name !== "loadMyAccount" || !person) return null;
@@ -89,7 +101,7 @@ const asFetch = (async (
     await new Promise<void>((resolve) => held.push(resolve));
   }
   const name = url.split("/actions/")[1];
-  const input = JSON.parse((options.body as string | undefined) ?? "{}") as { phone?: string };
+  const input = JSON.parse((options.body as string | undefined) ?? "{}") as Input;
   const answer = name === undefined ? null : answerFor(name, input, token);
   if (!answer) return server.fetch(url, options);
   server.asked.push({ name: name ?? "", input, requestId: "", token: `Bearer ${token}` });
@@ -110,6 +122,7 @@ function useEverything() {
     files,
     send,
     toast: useToast(),
+    signOut: useSignIn().signOut,
   };
 }
 
@@ -279,6 +292,45 @@ test("nothing late from the last person reaches the next one", async () => {
   expect(since).toHaveLength(held.length);
 });
 
+test("signing out with no signal wipes the phone, and ends only that sign-in later", async () => {
+  await openApp();
+  const first = await logIn(robin);
+  server.hasSignal = false;
+  await save(fence);
+  const { store, signOut } = have();
+  await act(signOut);
+  await settle();
+  expect(now).toBeNull();
+  expect(screen.getByRole("button", { name: "I already have an account" })).toBeVisible();
+  expect(store.folder.exists).toBe(false);
+  const kept = [...secureStore.items.values()].join();
+  expect(kept).toContain(`"toEnd":["key of ${first}"]`);
+  expect(kept.replace(`key of ${first}`, "")).not.toMatch(
+    new RegExp(`${first}|${robin.accountId}|${robin.firstName}`),
+  );
+
+  // The app starts again, and someone else logs in before the phone has told the server.
+  await screen.unmount();
+  await openApp();
+  expect(ended.size).toBe(0);
+  server.hasSignal = true;
+  const second = await logIn(wren);
+  await act(() => jest.advanceTimersByTimeAsync(10 * 60_000));
+  expect([...ended]).toEqual([first]);
+  expect(server.asked.filter(({ name }) => name === "signOut")).toEqual([
+    expect.objectContaining({ input: { endKey: `key of ${first}` }, token: "Bearer " }),
+  ]);
+  expect(have().store.accountId).toBe(wren.accountId);
+  expect(server.ran).toEqual([]);
+
+  // With a signal, it ends at once.
+  await act(have().signOut);
+  await settle();
+  expect([...ended]).toEqual([first, second]);
+  await logIn(robin);
+  expect(have().outbox.list()).toEqual([]);
+});
+
 test.each([
   ["older app", /^This is an older version/],
   ["shut", /can’t open what’s saved/],
@@ -314,7 +366,12 @@ test("another sign-in starts from nothing, even straight after the last one", as
   });
   const signInOf = (person: Person) => {
     const place = placeOf(person);
-    const signIn = createSignIn({ serverUrl: "https://questing.test", onKnown: jest.fn() });
+    const signIn = createSignIn({
+      serverUrl: "https://questing.test",
+      onKnown: jest.fn(),
+      wipe: people.wipe,
+      onSignedOut: jest.fn(),
+    });
     return { ...signIn, getPlace: () => place };
   };
   const signedIn = (person: Person) => (

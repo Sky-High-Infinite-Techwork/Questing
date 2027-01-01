@@ -38,6 +38,13 @@ test("gives back the sign-in and the account it was given", async () => {
   expect(await readSaved()).toEqual({ session, account });
 });
 
+test("someone who signs out leaves a note in place of their sign-in", async () => {
+  await writeSaved({ session, account });
+  await writeSaved({ leaving: session.accountId });
+  expect(await readSaved()).toEqual({ leaving: session.accountId });
+  expect([...mockItems.values()].join()).not.toContain(session.sessionToken);
+});
+
 test("the sign-in never moves to another phone", async () => {
   await writeSaved({ session, account });
   expect(SecureStore.setItemAsync).toHaveBeenCalledWith(expect.any(String), expect.any(String), {

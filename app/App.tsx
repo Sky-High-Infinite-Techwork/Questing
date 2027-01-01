@@ -1,10 +1,12 @@
 // The root of the phone app.
 import Constants from "expo-constants";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { BuildInfoProvider } from "./build-info/build-info";
+import { onGoodMoment } from "./outbox/good-moments";
 import { countUnsent } from "./outbox/things";
+import { createOldEnding } from "./session/end-old";
 import { SignedIn } from "./session/joined/signed-in";
 import { createSignIn } from "./session/sign-in";
 import { SignInContext } from "./session/use-sign-in";
@@ -26,9 +28,19 @@ interface Props {
 
 export default function App({ phonePeople, home = <Shell /> }: Props) {
   const [people] = useState(() => phonePeople ?? createPeopleStore(countUnsent));
+  const [{ tryNow: endOld }] = useState(() => createOldEnding(serverUrl));
   const [signIn] = useState(() =>
-    createSignIn({ serverUrl, onKnown: (accountId) => void people.tidy(accountId) }),
+    createSignIn({
+      serverUrl,
+      onKnown: (accountId) => void people.tidy(accountId),
+      wipe: people.wipe,
+      onSignedOut: endOld,
+    }),
   );
+  useEffect(() => {
+    endOld();
+    return onGoodMoment(endOld);
+  }, [endOld]);
   return (
     <ThemeProvider>
       <BuildInfoProvider>

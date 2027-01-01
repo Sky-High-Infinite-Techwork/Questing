@@ -1,11 +1,15 @@
-import { type Account, type Saved } from "./phone-store";
+import { keepEndKey, readKeysToEnd } from "../store/end-keys";
+import { secureStore } from "../store/fake-secure-store";
+import type { Account, writeSaved } from "./phone-store";
 import { createSignIn, type SignIn } from "./sign-in";
 
-const mockPhone = { saved: null as Saved | null, isFull: false, isShut: false };
+type Kept = Parameters<typeof writeSaved>[0];
+jest.mock("expo-secure-store", () => jest.requireActual<object>("../store/fake-secure-store"));
+const mockPhone = { saved: null as Kept, isFull: false, isShut: false };
 jest.mock("./phone-store", () => ({
   readSaved: () =>
     mockPhone.isShut ? Promise.reject(new Error("Shut")) : Promise.resolve(mockPhone.saved),
-  writeSaved: (saved: Saved | null) => {
+  writeSaved: (saved: Kept) => {
     if (mockPhone.isFull) return Promise.reject(new Error("Full"));
     mockPhone.saved = saved;
     return Promise.resolve();
@@ -27,8 +31,11 @@ const ended = { ok: false, code: "not_signed_in", message: "Please sign in and t
 const tooOld = { ok: false, code: "update_needed", message: "Update the app." };
 
 const known = jest.fn();
+const wipe = jest.fn((_accountId: string) => Promise.resolve());
+const onSignedOut = jest.fn();
 /** Like the app starting again: only what the phone kept is still there. */
-const newSignIn = () => createSignIn({ serverUrl: "https://questing.test", onKnown: known });
+const newSignIn = () =>
+  createSignIn({ serverUrl: "https://questing.test", onKnown: known, wipe, onSignedOut });
 
 /** Holds every request until the test answers it. */
 function holdServer() {
@@ -61,11 +68,15 @@ const settle = () =>
 
 beforeEach(() => {
   Object.assign(mockPhone, { saved: null, isFull: false, isShut: false });
+  secureStore.items.clear();
+  secureStore.isShut = false;
 });
 
 afterEach(() => {
   jest.restoreAllMocks();
   known.mockClear();
+  wipe.mockClear();
+  onSignedOut.mockClear();
 });
 
 test("a late answer for one person never signs out or shows up for the next", async () => {
@@ -252,4 +263,96 @@ test("a load the app is too old for never looks like one that failed", async () 
   await opened;
   expect(signIn.getPlace()).toEqual({ at: "update needed", isSignedIn: true });
   expect(mockPhone.saved).toEqual({ session: rowan, account: null });
+});
+
+describe("signing out", () => {
+  const account = accountOf(rowan, "Rowan");
+  const open = async () => {
+    mockPhone.saved = { session: rowan, account };
+    await keepEndKey("rowan-key");
+    const signIn = newSignIn();
+    await signIn.open();
+    return signIn;
+  };
+
+  test("a tap twice signs out once, and the key waits for the server", async () => {
+    const signIn = await open();
+    expect(await Promise.all([signIn.signOut(), signIn.signOut()])).toEqual([true, true]);
+    await settle();
+    expect(signIn.getPlace()).toEqual({ at: "welcome", hasEnded: false });
+    expect(mockPhone.saved).toBeNull();
+    expect(wipe.mock.calls).toEqual([[rowan.accountId]]);
+    expect(await readKeysToEnd()).toEqual(["rowan-key"]);
+    expect(onSignedOut).toHaveBeenCalledTimes(1);
+  });
+
+  test("when the phone can't note it, they stay signed in and nothing is deleted", async () => {
+    const signIn = await open();
+    mockPhone.isFull = true;
+    expect(await signIn.signOut()).toBe(false);
+    expect(signIn.getPlace()).toMatchObject({ at: "home", session: rowan });
+    expect(wipe).not.toHaveBeenCalled();
+    expect(await readKeysToEnd()).toEqual([]);
+    mockPhone.isFull = false;
+    expect(await signIn.signOut()).toBe(true);
+  });
+
+  test("the next start finishes what stopped half way, and nobody gets in before", async () => {
+    const signIn = await open();
+    wipe.mockRejectedValueOnce(new Error("Still here"));
+    await signIn.signOut();
+    await settle();
+    expect(signIn.getPlace()).toEqual({ at: "stuck", why: "not closed" });
+    expect(mockPhone.saved).toEqual({ leaving: rowan.accountId });
+    expect(onSignedOut).not.toHaveBeenCalled();
+
+    wipe.mockClear();
+    known.mockClear();
+    const restarted = newSignIn();
+    await restarted.open();
+    expect(restarted.getPlace()).toEqual({ at: "welcome", hasEnded: false });
+    expect(wipe.mock.calls).toEqual([[rowan.accountId]]);
+    expect(known.mock.calls).toEqual([[null]]);
+    expect(mockPhone.saved).toBeNull();
+  });
+
+  test("the server ending the sign-in meanwhile still deletes everything", async () => {
+    for (const isFull of [false, true]) {
+      const signIn = await open();
+      const session = openSession(signIn);
+      mockPhone.isFull = isFull;
+      const signedOut = signIn.signOut();
+      signIn.end(session);
+      expect(await signedOut).toBe(true);
+      await settle();
+      mockPhone.isFull = false;
+      if (isFull) await signIn.tryAgain();
+      expect(signIn.getPlace()).toEqual({ at: "welcome", hasEnded: false });
+      expect(mockPhone.saved).toBeNull();
+    }
+    expect(wipe).toHaveBeenCalledWith(rowan.accountId);
+  });
+
+  test("a fresh account that comes meanwhile doesn't undo it", async () => {
+    const signIn = await open();
+    wipe.mockRejectedValueOnce(new Error("Still here"));
+    const signedOut = signIn.signOut();
+    signIn.keepAccount(account);
+    await signedOut;
+    await settle();
+    expect(mockPhone.saved).toEqual({ leaving: rowan.accountId });
+  });
+});
+
+test("a new sign-in keeps its end key apart, and nobody gets in without one kept", async () => {
+  const signIn = newSignIn();
+  await keepEndKey("old-key");
+  secureStore.isShut = true;
+  await signIn.start({ ...wren, endKey: "wren-key" }, "Wren");
+  expect(signIn.getPlace()).toEqual({ at: "stuck", why: "not saved" });
+  secureStore.isShut = false;
+  await signIn.tryAgain();
+  expect(mockPhone.saved).toEqual({ session: wren, account: null });
+  // The sign-in before was never signed out, so the server hears that it is over.
+  expect(await readKeysToEnd()).toEqual(["old-key"]);
 });
