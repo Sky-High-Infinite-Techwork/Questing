@@ -1,14 +1,16 @@
 // Register these pages in the caller's stack, keyed by page, so Back preserves the previous screen.
+import type { accountStanding } from "@questing/shared/standing";
 import Constants from "expo-constants";
 import type { ReactElement, ReactNode } from "react";
 import { Pressable, type RefreshControlProps, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { z } from "zod";
 
 import { Text } from "../../theme/text";
 import { useTheme } from "../../theme/theme";
 import { Button } from "../../ui/button";
 import { Empty, LoadProblem } from "../../ui/states";
-import { Email, type EmailFixture } from "./account/email";
+import { Contact, type ContactFixture } from "./account/contact";
 import { Help, SupportLink } from "./help/help";
 import { Permissions } from "./permissions/permissions";
 import { SignedInPhones, type PhoneList } from "./signed-in-phones";
@@ -17,6 +19,7 @@ const legal = ["Terms of Service", "Privacy Policy", "Community guidelines"] as 
 export type SettingsPage =
   | "Settings"
   | "Email"
+  | "Phone"
   | "Notifications"
   | "Help and support"
   | "Phone permissions"
@@ -37,7 +40,8 @@ interface Props {
   offline?: boolean;
   account?: string;
   phoneList?: PhoneList;
-  email?: EmailFixture;
+  email?: ContactFixture;
+  phone?: ContactFixture & { account: string; standing: z.infer<typeof accountStanding> };
 }
 const area = "Lincoln County, Wyoming";
 const version = Constants.expoConfig?.version;
@@ -54,8 +58,10 @@ export function Settings({
   account,
   phoneList,
   email,
+  phone,
 }: Props) {
   const { colors, card } = useTheme();
+  const showPhone = account?.trim() && phone?.account === account && phone.standing === "fine";
   function links(...names: SettingsPage[]) {
     return (
       <View style={[card, { paddingHorizontal: 16 }]}>
@@ -109,7 +115,7 @@ export function Settings({
       case "Notifications":
         return (
           <>
-            {page === "Settings" && links("Email")}
+            {page === "Settings" && (showPhone ? links("Phone", "Email") : links("Email"))}
             {unavailable}
             {page === "Settings" && (
               <Text kind="heading" accessibilityRole="header">
@@ -181,11 +187,20 @@ export function Settings({
       {body}
     </Page>
   );
-  return page === "Email" ? (
-    <Email key={account} account={account} fixture={email} offline={offline} frame={frame} />
-  ) : (
-    frame(content())
-  );
+  if (page === "Phone" && !showPhone) return frame(<Empty title="Couldn’t load your settings." />);
+  if (page === "Phone" || page === "Email") {
+    return (
+      <Contact
+        key={`${page}:${account ?? ""}`}
+        page={page}
+        account={account}
+        fixture={page === "Phone" ? phone : email}
+        offline={offline}
+        frame={frame}
+      />
+    );
+  }
+  return frame(content());
 }
 
 function Page({
@@ -201,7 +216,7 @@ function Page({
   const { top, bottom } = useSafeAreaInsets();
   return (
     <ScrollView
-      testID={page === "Email" ? page : undefined}
+      testID={page === "Email" || page === "Phone" ? page : undefined}
       refreshControl={refreshControl}
       style={{ backgroundColor: colors.background }}
       keyboardShouldPersistTaps="handled"
