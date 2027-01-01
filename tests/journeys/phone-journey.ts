@@ -47,6 +47,14 @@ export interface PhoneTools {
    * to the time once a minute, even with Reduce Motion on, and that can change one pair at most.
    */
   readonly watchForMovement: (name: string) => Promise<[boolean, boolean]>;
+  readonly screenshot: Phone["screenshot"];
+  readonly film: Phone["film"];
+  readonly twoFingers: () => void;
+  readonly frameReport: Phone["frameReport"];
+  /** What the screen reader could say of what is on the screen now, in the phone's own order. */
+  readonly wordsOnScreen: () => Promise<string[]>;
+  /** Where this journey's pictures and reports go. */
+  readonly proof: string;
   /** Saves a picture of the screen in light and in dark. */
   readonly pictures: (name: string) => Promise<void>;
 }
@@ -99,13 +107,15 @@ function wordsIn(part: unknown): string[] {
   });
 }
 
+function wordsOf(screen: string): string[] {
+  const { elements } = JSON.parse(screen) as { elements?: unknown };
+  if (elements === undefined) throw new Error("It has no part that lists the screen.");
+  return [...new Set(wordsIn(elements))];
+}
+
 function wordsOnScreen(folder: string): string[] {
   try {
-    const { elements } = JSON.parse(readFileSync(join(folder, "screen.json"), "utf8")) as {
-      elements?: unknown;
-    };
-    if (elements === undefined) throw new Error("It has no part that lists the screen.");
-    return [...new Set(wordsIn(elements))];
+    return wordsOf(readFileSync(join(folder, "screen.json"), "utf8"));
   } catch {
     return ["Maestro's copy of the screen can't be read."];
   }
@@ -235,6 +245,18 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
     addContacts: phone.addContacts,
     savedByApp: phone.savedByApp,
     setReduceMotion: phone.setReduceMotion,
+    screenshot: phone.screenshot,
+    film: phone.film,
+    twoFingers: () => {
+      phone.twoFingers(proof);
+    },
+    frameReport: phone.frameReport,
+    wordsOnScreen: async () => {
+      const screen = await maestro.look();
+      if (screen === undefined) throw new Error("Maestro couldn't look at the screen.");
+      return wordsOf(screen);
+    },
+    proof,
     watchForMovement: async (name) => {
       const files = [1, 2, 3].map((number) => join(proof, `${name}-${String(number)}.png`));
       for (const file of files) {
