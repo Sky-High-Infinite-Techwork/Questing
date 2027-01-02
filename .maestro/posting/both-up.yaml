@@ -1,0 +1,10 @@
+# From Home to the Posted side, where the quests FIRST and SECOND are both up.
+appId: ${APP_ID}
+---
+- runFlow: to-posted.yaml
+- scrollUntilVisible:
+    element: "Open ${FIRST}.*"
+- scrollUntilVisible:
+    element: "Open ${SECOND}.*"
+- assertVisible: "Live · no offers yet"
+- assertNotVisible: ".*Expired.*"

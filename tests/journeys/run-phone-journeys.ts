@@ -93,6 +93,7 @@ const runJourney = async (file: string): Promise<void> => {
     console.info(`The server's first work took ${String(firstWork)} ms.`);
     phone.setNetwork(true);
     phone.setReduceMotion(true);
+    phone.setLargeText(false);
     phone.installFresh();
     // Not before, or the last words of the app from the journey before would reach this one's server.
     await relay.open();

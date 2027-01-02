@@ -1,0 +1,17 @@
+# From Home to the post called TITLE, which ended by itself. Its row says so in LINE, and its page says WHY.
+appId: ${APP_ID}
+---
+- runFlow: to-posted.yaml
+- scrollUntilVisible:
+    element: "Open ${TITLE}. ${LINE}"
+    timeout: 40000
+- tapOn: "Open ${TITLE}. ${LINE}"
+- extendedWaitUntil:
+    visible: "Your post"
+    timeout: 20000
+- scrollUntilVisible:
+    element: "This quest expired"
+- scrollUntilVisible:
+    element: ${WHY}
+- scrollUntilVisible:
+    element: "Post it again"

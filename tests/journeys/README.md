@@ -84,6 +84,7 @@ appId: ${APP_ID}
 | `relay.buildAnswers` | Each good answer the server gave the app about its commit. Use it to prove the app really reached the server |
 | `standAt({ latitude, longitude })` | Puts the phone at that spot and lets the app read it without asking. Call it before `openApp()`, and again after `installFresh()` |
 | `setReduceMotion(isOn)` | For the next time the app opens. Every journey starts with it on |
+| `setLargeText(isOn)` | Makes every word on the phone about a third larger. Call it while the app is closed. Every journey starts with the normal size |
 | `await watchForMovement(name)` | Takes three pictures and says if the screen moved between them. It leaves out the phone's own clock and signal at the top |
 | `await pictures(name)` | Saves the screen in light and in dark |
 
