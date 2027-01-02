@@ -650,6 +650,39 @@ for (const [what, taps, reason, limits] of [
   });
 }
 
+for (const [what, ending, reason, limits] of [
+  ["stops by itself", "process.exit(0);", /stopped by itself/, undefined],
+  ["refuses", `return { refused: "No" };`, /Maestro refused/, undefined],
+  ["takes too long", "await new Promise(() => undefined);", /took longer than 3 seconds/, quick],
+] as const)
+  await test(`a Maestro that ${what} after a tap says where that tap went, unless nothing may be printed`, async () => {
+    const fails = (canPublish: boolean) =>
+      printedBy(() =>
+        tapsWith(
+          `const time = "2026-12-30 01:08:36.510000+0000  localhost maestro-driver-iosUITests-Runner[1]: ";
+          ${phoneLogs(`time + "(Foundation) Tapping 107.0, 406.0\\n" + (time + "a later line\\n").repeat(100)`)}
+          ${ending}`,
+          {
+            kind: "iphone",
+            ...(limits && { limits: limits() }),
+            journey: async (tools, maestro) => {
+              if (!canPublish) maestro.withholdOutput();
+              await tools.taps("smoke/tabs.yaml");
+            },
+          },
+        ),
+      );
+    const printed = await fails(true);
+    assert.match(
+      printed,
+      /where the taps went\n01:08:36\.510 a tap at 107\.0, 406\.0: NO APP GOT IT/,
+    );
+    assert.match(printed, reason);
+    const withheld = await fails(false);
+    assert.doesNotMatch(withheld, /where the taps went/);
+    assert.match(withheld, reason);
+  });
+
 /** Asks the relay, so each try is counted, then fails with `words` until try `good`. */
 const failsUntil = (good: number, words: string) => `
   globalThis.tries = (globalThis.tries ?? 0) + 1;

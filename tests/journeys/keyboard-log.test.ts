@@ -141,6 +141,25 @@ await test("other apps, other lines and the same box again say nothing", () => {
   ]);
 });
 
+await test("a time rounds over to the next second, minute, hour and day, and a letter can go in over midnight", () => {
+  const clockOf = (time: string) => keyboardStory(line(time, app, focus("(nil)", phoneBox)))[0];
+  for (const [time, clock] of [
+    ["01:08:30.999400", "01:08:30.999"],
+    ["01:08:30.999600", "01:08:31.000"],
+    ["01:08:59.999600", "01:09:00.000"],
+    ["01:59:59.999600", "02:00:00.000"],
+    ["23:59:59.999999", "00:00:00.000"],
+  ] as const)
+    assert.equal(clockOf(time), `${clock} a box got focus`);
+  for (const [came, went] of [
+    ["23:59:59.900000", "00:00:00.150000"],
+    ["00:00:00.000000", "00:00:00.250000"],
+  ] as const)
+    assert.deepEqual(keyboardStory([line(came, app, adds), line(went, app, inserts)].join("\n")), [
+      `${went.slice(0, 12)} a letter went in after 0.250 s`,
+    ]);
+});
+
 type Step = string | Readonly<Record<string, unknown>>;
 
 const taps = join(import.meta.dirname, "../../.maestro");

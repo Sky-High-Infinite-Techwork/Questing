@@ -112,22 +112,26 @@ function wordsOnScreen(folder: string): string[] {
   }
 }
 
+function print(title: string, lines: string[]): void {
+  console.error(`--- ${title}\n${lines.length > 0 ? lines.join("\n") : "nothing"}`);
+}
+
+/** Only the simulated iPhone's log says what its keyboard did and where the taps went. */
+function printPhoneStory(folder: string): void {
+  const log = phoneLog(folder);
+  if (log === undefined) return;
+  print("what the keyboard did", keyboardStory(log));
+  print("where the taps went", touchStory(log));
+}
+
 /** Says what the screen showed and what the app asked for, so a failed run can be understood from its log. */
 function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): void {
-  const print = (title: string, lines: string[]) => {
-    console.error(`--- ${title}\n${lines.length > 0 ? lines.join("\n") : "nothing"}`);
-  };
   print("on the screen", wordsOnScreen(folder));
   print(
     "what the app asked during these taps",
     asked.map(({ method, path, cameAt, ended }) => `${method} ${path} at ${cameAt}, ${ended}`),
   );
-  // Only the simulated iPhone's log says what its keyboard did and where the taps went.
-  const log = phoneLog(folder);
-  if (log !== undefined) {
-    print("what the keyboard did", keyboardStory(log));
-    print("where the taps went", touchStory(log));
-  }
+  printPhoneStory(folder);
   // A picture shows what the words can't, like a step that is there but can't be seen.
   const picture = globSync("**/*.png", { cwd: folder }).sort().at(-1);
   if (picture === undefined) return;
@@ -193,7 +197,10 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
         // Maestro can't start, stopped by itself or took too long.
         try {
           await finish(false);
-          if (maestro.canPublish) printLogs(out);
+          if (maestro.canPublish) {
+            printLogs(out);
+            printPhoneStory(out);
+          }
         } catch {
           console.error("Maestro's logs couldn't be saved or read.");
         }

@@ -74,6 +74,48 @@ await test("a touch the app got late is shown with its delay, also over midnight
   );
 });
 
+/** Every order of every choice of these. */
+const orders = <T>(things: readonly T[]): T[][] => [
+  [],
+  ...things.flatMap((thing, index) =>
+    orders(things.filter((_, other) => other !== index)).map((rest) => [thing, ...rest]),
+  ),
+];
+
+await test("only what an app does after it gets a touch counts as acting on it, in every order", () => {
+  const time = (index: number) => `01:45:25.${String(index * 10).padStart(3, "0")}000`;
+  const things = ["got", "acted", "done", "next tap", "got next", "acted again"] as const;
+  let tried = 0;
+  for (const from of [app, picker])
+    for (const order of orders(things)) {
+      // The app can't get the next tap before there is one.
+      const at = (thing: (typeof things)[number]) => order.indexOf(thing);
+      if (at("got next") !== -1 && (at("next tap") === -1 || at("got next") < at("next tap")))
+        continue;
+      // A touch that comes after the next tap is counted for that one.
+      if (at("next tap") !== -1 && at("got") > at("next tap")) continue;
+      tried += 1;
+      const lines = order.map((thing, index) => {
+        const when = time(index + 1);
+        if (thing === "done") return done(when);
+        if (thing === "next tap") return tap(when, "3.0, 4.0");
+        return thing.startsWith("got") ? got(when, from) : acted(when, from);
+      });
+      const [first = ""] = story(tap(time(0), "1.0, 2.0"), ...lines);
+      const isForIt = (thing: "acted" | "acted again") =>
+        at(thing) > at("got") && (at("got next") === -1 || at(thing) < at("got next"));
+      const name = from.replace(/\[.*/, "");
+      const wanted =
+        at("got") === -1
+          ? "NO APP GOT IT"
+          : `${name} got it after 0.0${String(at("got") + 1)}0 s and ${
+              isForIt("acted") || isForIt("acted again") ? "acted on it" : "DIDN'T ACT ON IT"
+            }`;
+      assert.ok(first.includes(`: ${wanted}`), `${order.join(", ")} gave ${first}`);
+    }
+  assert.ok(tried > 1000, String(tried));
+});
+
 await test("two apps that both got a tap are both named", () => {
   assert.deepEqual(
     story(

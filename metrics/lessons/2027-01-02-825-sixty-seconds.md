@@ -1,0 +1,1 @@
+- 2027-01-02 | what: a time just before a full minute printed as 60 seconds (#825) | why: only the seconds were rounded, not the whole time | root cause: a time was put together by hand where the standard library does it right, and no test tried the edge of a minute, hour or day | role: builder
