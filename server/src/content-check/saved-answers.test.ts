@@ -231,7 +231,7 @@ await checkTest("the hourly limit holds the item, and an outage uses none of it"
 });
 
 /** Someone who has made all but `left` of their calls in this hour. */
-const useAllBut = async (left: number, { db, poster, setup }: World) => {
+const leaveRoomFor = async (left: number, { db, poster, setup }: World) => {
   await db.moderationCall.deleteMany();
   const call = { accountId: poster.id, calledAt: setup.clock(), answered: true };
   await db.moderationCall.createMany({ data: Array(mostChecksAnHour - left).fill(call) });
@@ -243,7 +243,7 @@ await checkTest("checks sent at once never pass the hourly limit", async (world)
   const { moderation, addPhoto, check } = world;
   for (const left of [0, 1, 2, 3, 5]) {
     for (const what of ["words", "photos", "both"]) {
-      await useAllBut(left, world);
+      await leaveRoomFor(left, world);
       moderation.asked.length = 0;
       const sent = [];
       for (let each = 0; each < 12; each += 1) {
@@ -267,7 +267,7 @@ await checkTest("checks sent at once never pass the hourly limit", async (world)
 
 await checkTest("photos sent together go out all or not at all, also at once", async (world) => {
   const { moderation, addPhoto, check } = world;
-  await useAllBut(5, world);
+  await leaveRoomFor(5, world);
   const sent = [];
   for (let each = 0; each < 4; each += 1) sent.push([await addPhoto(), await addPhoto()]);
   const codes = (
@@ -289,7 +289,7 @@ await checkTest(
   "a call that fails gives its place back, and one under way keeps it",
   async (world) => {
     const { services, offline, addPhoto, check } = world;
-    await useAllBut(1, world);
+    await leaveRoomFor(1, world);
     offline.add("moderation");
     const { id } = await addPhoto();
     for (const [words, photos] of [
@@ -329,7 +329,7 @@ await checkTest("a place that no call used is given back", async (world) => {
   await letUp(world);
   const [same, fresh] = [await addPhoto({ content: refusedOne.content }), await addPhoto()];
 
-  await useAllBut(3, world);
+  await leaveRoomFor(3, world);
   assert.equal(codeOf(await check([], [broken.id])), "file_missing");
   assert.equal(await countCalls(world, true), mostChecksAnHour - 3);
   // Room is asked for both, and only the new one is sent.
