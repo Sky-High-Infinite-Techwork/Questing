@@ -9,7 +9,7 @@ const focusChange = /_teardownExistingDelegate:(\(nil\)|<[^>]+>) forSetDelegate:
 /** The app opens again within one file of taps, so this goes by its name in the log, not its number. */
 const appName = "QuestingTest";
 
-interface Entry {
+export interface Entry {
   /** In seconds since midnight. */
   readonly at: number;
   readonly clock: string;
@@ -17,14 +17,16 @@ interface Entry {
   readonly words: string;
 }
 
-function entriesIn(log: string): Entry[] {
+/** To the nearest thousandth. The whole time is rounded, so 59.9999 seconds goes on to the next minute. */
+const clockAt = (at: number) => new Date(Math.round(at * 1000)).toISOString().slice(11, 23);
+
+export function entriesIn(log: string): Entry[] {
   const entries: { at: number; clock: string; from: string; words: string }[] = [];
   for (const line of log.split("\n")) {
     const [start, hours, minutes, seconds, from] = lineStart.exec(line) ?? [];
     if (start !== undefined && from !== undefined) {
       const at = Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
-      const clock = `${String(hours)}:${String(minutes)}:${Number(seconds).toFixed(3).padStart(6, "0")}`;
-      entries.push({ at, clock, from, words: line });
+      entries.push({ at, clock: clockAt(at), from, words: line });
       continue;
     }
     const last = entries.at(-1);
@@ -67,8 +69,16 @@ function momentsIn(log: string): Moment[] {
   for (const entry of entriesIn(log)) {
     const { at, clock, from, words } = entry;
     if (from === appName && words.endsWith("Keyboard adds a string")) letterCame = at;
-    else if (from === appName && words.endsWith("Keyboard inserts text") && letterCame) {
-      moments.push({ at, clock, what: `a letter went in after ${(at - letterCame).toFixed(3)} s` });
+    else if (
+      from === appName &&
+      words.endsWith("Keyboard inserts text") &&
+      letterCame !== undefined
+    ) {
+      moments.push({
+        at,
+        clock,
+        what: `a letter went in after ${secondsBetween(letterCame, at).toFixed(3)} s`,
+      });
       letterCame = undefined;
     } else {
       const what = whatHappened(entry);
@@ -84,7 +94,7 @@ export const keyboardStory = (log: string): string[] =>
 
 const day = 24 * 3600;
 /** From one time to a later one, also over midnight. */
-const secondsBetween = (from: number, to: number) => (to - from + day) % day;
+export const secondsBetween = (from: number, to: number) => (to - from + day) % day;
 
 /**
  * Whether iOS itself closed the keyboard each time the taps found a box left, because it had lost its link to an

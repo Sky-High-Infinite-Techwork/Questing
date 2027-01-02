@@ -1,0 +1,1 @@
+- 2027-01-02 | what: the tap report called an ignored tap "acted on" when the app had acted on something else just before it (#825) | why: it asked whether the app acted at any time after the tap, not after the app got the touch | root cause: two things that happened were joined without checking their order, and the tests only had them in the right order | role: builder

@@ -1,0 +1,1 @@
+- 2027-01-02 | what: the tap report counted what an app did for a later touch as the answer to a tap it had ignored (#825) | why: it looked for the action until the next tap, or the end of the log | root cause: the check had a start but no right end | role: builder | again: 2027-01-02-825-earlier-action-counted

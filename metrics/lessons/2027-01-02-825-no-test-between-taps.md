@@ -1,0 +1,1 @@
+- 2027-01-02 | what: no test had a touch between two taps, so the swipe fault passed 1,038 tried orders (#825) | why: the list of things that can happen was made from what the code knew about, not from a real log | root cause: the cases came from the code, and a real full run was not read before asking for a review | role: builder

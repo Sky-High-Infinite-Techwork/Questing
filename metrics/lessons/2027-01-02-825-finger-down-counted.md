@@ -1,0 +1,1 @@
+- 2027-01-02 | what: the tap report said "acted on it" for the very tap it was made to explain (#825) | why: the contact list acted on the finger coming down, and did nothing when it left | root cause: it was tried on good taps and made-up lines, and not on the saved log of the failure itself | role: builder

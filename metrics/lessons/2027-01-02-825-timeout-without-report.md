@@ -1,0 +1,1 @@
+- 2027-01-02 | what: a phone run that stopped or took too long didn't say where its taps went (#825) | why: the new report was added to one of the two ways a run can fail | root cause: the builder didn't list every way taps can fail before adding what a failure prints | role: builder
