@@ -1,6 +1,7 @@
 // The whole way in, from the first open to Home, against a small stand-in for the server.
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import Constants from "expo-constants";
+import { Directory, File, Paths } from "expo-file-system";
 import { AccessibilityInfo } from "react-native";
 
 import App from "../App";
@@ -163,6 +164,17 @@ test("a new person signs up, answers onboarding, and lands on Home", async () =>
   const sent = new Map(server.got.map((action) => [action.name, action.token]));
   expect(sent.get("signUp")).toBeNull();
   expect(sent.get("finishOnboarding")).toBe(token);
+});
+
+test("a contact photo left behind when the app stopped is gone after the next start", async () => {
+  const photos = new Directory(Paths.cache, "Contacts");
+  const first = await openApp();
+  photos.create();
+  await new File(photos, "fake-imageData.png").write(new Uint8Array([1]));
+  await first.unmount();
+  expect(photos.exists).toBe(true);
+  await openApp();
+  expect(photos.exists).toBe(false);
 });
 
 test("next time the app opens on Home, even with no signal", async () => {

@@ -339,6 +339,152 @@ test.each([
   expect(screen.getByDisplayValue("(307) 555-0142")).toBeVisible();
 });
 
+const woman = "\u{1f469}";
+test.each([
+  ["a simple emoji", woman],
+  ["a skin tone", `${woman}\u{1f3fd}`],
+  ["a family", `${woman}\u200d${woman}\u200d\u{1f467}`],
+  ["a heart with its color", "\u2764\ufe0f"],
+  ["a flag", "\u{1f1fa}\u{1f1f8}"],
+  ["a flag made of tags", "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e007f}"],
+])("a long picked name keeps or drops %s, and never half of it", async (_, emoji) => {
+  await openContact();
+  for (let kept = 0; kept <= emoji.length; kept += 1) {
+    // The limit of 100 falls after this much of the last emoji.
+    const start = `${"a".repeat(100 - kept - emoji.length)}${emoji}`;
+    mockPickContact.mockResolvedValueOnce({
+      firstName: `${start}${emoji}b`,
+      phoneNumbers: [{ label: "mobile", number: "3075550142" }],
+    });
+    await tap(picker);
+    const name = kept === emoji.length ? start + emoji : start;
+    expect(screen.getByLabelText("Name")).toHaveProp("value", name);
+  }
+});
+
+// A Malayalam name that ends in a joiner. No picture follows it, so it is whole.
+const arun = "\u0d05\u0d30\u0d41\u0d23\u0d4d\u200d";
+const flag = "\u{1f1fa}\u{1f1f8}";
+test.each<[string, Record<string, string>, string]>([
+  ["a short first name", { firstName: arun }, arun],
+  ["a short last name", { lastName: arun }, arun],
+  ["a short nickname", { nickname: arun }, arun],
+  ["a short company", { company: arun }, arun],
+  ["exactly 100", { firstName: "a".repeat(94) + arun }, "a".repeat(94) + arun],
+  ["exactly 100, ending in a flag", { firstName: "a".repeat(96) + flag }, "a".repeat(96) + flag],
+  ["101, cut after a plain letter", { firstName: "a".repeat(101) }, "a".repeat(100)],
+  [
+    "a cut right after a whole letter",
+    { firstName: `${"a".repeat(94)}${arun}b` },
+    "a".repeat(94) + arun,
+  ],
+  [
+    "one letter with too many marks",
+    { firstName: "e" + "\u0301".repeat(150) },
+    "e" + "\u0301".repeat(99),
+  ],
+  [
+    "one joined picture, with the limit inside a pair",
+    { firstName: `${woman}\u200d`.repeat(40) + woman },
+    `${woman}\u200d`.repeat(33),
+  ],
+  [
+    "one joined picture, with the limit between pairs",
+    { firstName: `\u2764\u200d${`${woman}\u200d`.repeat(40)}${woman}` },
+    `\u2764\u200d${`${woman}\u200d`.repeat(32)}${woman}`.slice(0, 100),
+  ],
+])("a picked name loses nothing it didn't have to: %s", async (_, names, shown) => {
+  await openContact();
+  mockPickContact.mockResolvedValueOnce({
+    ...names,
+    phoneNumbers: [{ label: "mobile", number: "3075550142" }],
+  });
+  await tap(picker);
+  expect(screen.getByLabelText("Name")).toHaveProp("value", shown);
+});
+
+// Letters and pictures made of several pieces. Node's own Unicode splitter says where each one ends.
+const PIECES = {
+  "plain letter": "a",
+  // Starts with a vowel on purpose. Unicode glues a joiner to a consonant after it, but the letter
+  // before it is already whole, so there the app keeps more than the splitter would.
+  "Malayalam name ending in a joiner": "\u0d05\u0d30\u0d41\u0d23\u0d4d\u200d",
+  "letter and accent": "e\u0301",
+  "Thai letter and vowel": "\u0e01\u0e33",
+  "Lao letter and vowel": "\u0e81\u0eb3",
+  "Japanese half-width letters and marks": "\uff76\uff9e\uff8a\uff9f",
+  "Korean letter in three pieces": "\u1112\u1161\u11ab",
+  "ready-made Korean letter": "\ud55c",
+  "Korean vowel on its own": "\u1160",
+  "Korean last consonant on its own": "\u11a8",
+  "Burmese vowel that stands alone": "\u102b",
+  picture: "\u{1f642}",
+  "heart with its style mark": "\u2764\ufe0f",
+  "skin tone": "\u{1f469}\u{1f3fd}",
+  family: "\u{1f469}\u{1f3fd}\u200d\u{1f469}\u200d\u{1f467}",
+  "heart joined to a picture": "\u2764\ufe0f\u200d\u{1f525}",
+  flag: "\u{1f1fa}\u{1f1f8}",
+  "flag made of tags": "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+  keycap: "1\ufe0f\u20e3",
+};
+
+/** The most whole characters that fit in 100. */
+function wholeCharacters(name: string) {
+  let kept = "";
+  for (const { segment } of new Intl.Segmenter("en").segment(name)) {
+    if (kept.length + segment.length > 100) break;
+    kept += segment;
+  }
+  return kept;
+}
+
+test.each(Object.entries(PIECES))(
+  "a long picked name keeps every whole character that fits: %s, then anything",
+  async (_, first) => {
+    await openContact();
+    for (const [next, second] of Object.entries(PIECES)) {
+      // The limit lands after every part of the first one, and just inside the second.
+      for (let fits = 1; fits <= first.length + 1; fits += 1) {
+        const firstName = `${"a".repeat(100 - fits)}${first}${second}aaa`;
+        mockPickContact.mockResolvedValueOnce({
+          firstName,
+          phoneNumbers: [{ label: "mobile", number: "3075550142" }],
+        });
+        await tap(picker);
+        const shown = screen.getByLabelText("Name").props.value as string;
+        expect({ next, fits, shown }).toEqual({ next, fits, shown: wholeCharacters(firstName) });
+      }
+    }
+  },
+);
+
+test("two presses in the same instant open the picker once", async () => {
+  await openContact();
+  let answer: (person: unknown) => void = () => undefined;
+  mockPickContact.mockClear();
+  mockPickContact
+    .mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    .mockRejectedValueOnce(new Error("The picker is already open"));
+  const button = screen.getByRole("button", { name: picker });
+  // fireEvent draws the screen after each press. A real finger can be faster than that.
+  const press = button.props.onClick as (event: object) => void;
+  await act(() => {
+    press({ stopPropagation: () => undefined });
+    press({ stopPropagation: () => undefined });
+  });
+  expect(mockPickContact).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/Couldn’t open that contact/)).toBeNull();
+  await act(() => {
+    answer({ ...person, phoneNumbers: [{ label: "mobile", number: "3075550142" }] });
+  });
+  expect(screen.getByDisplayValue("Alex Example")).toBeVisible();
+
+  // It opens again once the first one closed.
+  mockPickContact.mockReset().mockResolvedValueOnce(null);
+  await tap(picker);
+  expect(mockPickContact).toHaveBeenCalledTimes(1);
+});
+
 test("cancelling or declining leaves both fields alone and typing still works", async () => {
   await openContact();
   await type("Name", "Lee");

@@ -51,6 +51,16 @@ export async function whenAnswering(
 /** Nobody has this number, so asking for its code sends nothing and saves nothing. */
 const nobody = "+13075550199";
 
+/** Whether these words are the server's own refusal of a number nobody has. */
+function saysNobody(words: string): boolean {
+  try {
+    const said = JSON.parse(words) as { ok?: unknown; code?: unknown } | null;
+    return said?.ok === false && said.code === "unknown_number";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Has the server load its actions and open its database, which it otherwise does on the first request.
  * That is about four times the work of a later one. On a Mac as busy as a phone that just started, it once
@@ -66,7 +76,7 @@ export async function doFirstWork(serverUrl: string): Promise<number> {
   });
   const words = await answer.text();
   // Any other answer means it stopped before the database, or sent a real person a code.
-  if (!words.includes('"unknown_number"')) {
+  if (answer.status !== 422 || !saysNobody(words)) {
     throw new Error(`The server isn't ready. It answered ${String(answer.status)}: ${words}`);
   }
   return Date.now() - began;

@@ -40,13 +40,20 @@ async function makeWorld({ db, poster, worker }: Fixture) {
   const clock = () => new Date(now);
   const { services, offline, texts } = fakeServices();
   const { sms } = services;
+  const findPerson = createFindPerson(db, clock);
+  /** What happens once the server has let someone in, right before their action runs. */
+  const onceIn = { run: () => Promise.resolve<unknown>(undefined) };
   const setup = {
     actions: {
       ...createAccountActions({ db, sms, clock, numberKey }),
       ...createOnboardingActions(db),
       ...createNumberActions({ db, sms, clock, numberKey }),
     },
-    findPerson: createFindPerson(db, clock),
+    findPerson: async (token: string) => {
+      const person = await findPerson(token);
+      await onceIn.run();
+      return person;
+    },
     db,
     clock,
   };
@@ -80,6 +87,7 @@ async function makeWorld({ db, poster, worker }: Fixture) {
   });
   return {
     db,
+    onceIn,
     send,
     outcome,
     signIn,
@@ -226,6 +234,14 @@ await numberTest("a paused person can change their number, a closed one can't", 
   const again = { phone: "+13075550111" };
   assert.equal(await w.outcome("requestNumberCode", again), "account_closed");
   assert.equal(await w.outcome("changeNumber", { ...again, code: "123456" }), "account_closed");
+});
+
+await numberTest("an account that closes right before its turn keeps its number", async (w) => {
+  const code = await w.askForCode();
+  w.onceIn.run = () => w.standing.close({ accountId: w.patId, ...w.why });
+  assert.equal(await w.outcome("changeNumber", { phone, code }), "account_closed");
+  assert.equal(await w.patsPhone(), oldPhone);
+  assert.equal(await w.db.numberChange.count(), 0);
 });
 
 await numberTest("the place on the waitlist moves to the new number", async (w) => {

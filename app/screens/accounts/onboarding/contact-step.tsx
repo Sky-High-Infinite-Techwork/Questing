@@ -1,7 +1,6 @@
 // Who to alert if a person ever presses SOS. It can wait.
 import { usPhone } from "@questing/shared/fields";
 import { requireNativeModule } from "expo";
-import { Directory, Paths } from "expo-file-system";
 import { useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, type TextInputInstance, View } from "react-native";
 import Svg, { Circle, Path } from "react-native-svg";
@@ -12,6 +11,8 @@ import { ChoicePill } from "../../../ui/choice-pill";
 import { phoneDigits, showPhone } from "../signup/phone";
 import { NEW_STEPS, type Notice, StepFrame } from "../signup/step-frame";
 import { Field } from "../signup/text-field";
+import { cutName, LONGEST_NAME } from "./cut-name";
+import { deletePickedPhoto } from "./picked-photo";
 
 export interface Contact {
   name: string;
@@ -29,9 +30,6 @@ interface Props {
 }
 
 const RELATIONSHIPS = ["Parent", "Partner", "Friend", "Sibling"];
-
-/** What the contract takes. */
-const LONGEST_NAME = 100;
 
 function missingFrom({ name, phone, relationship }: Contact): string | null {
   if (!name.trim() || phone.length < 10) return "Add a name and phone number, or skip for now";
@@ -56,23 +54,10 @@ interface Picker {
   presentContactPickerAsync(): Promise<Picked | null>;
 }
 
-/**
- * The picker saves the person's photo in the app's cache, and nothing else ever takes it away. Never
- * throws, because the name and number still count. What is left goes after the next pick.
- */
-function deletePickedPhoto() {
-  try {
-    const folder = new Directory(Paths.cache, "Contacts");
-    if (folder.exists) folder.delete();
-  } catch {
-    // There is nothing for the person to do about it.
-  }
-}
-
 function pickedName(person: Picked) {
   const parts = [person.firstName, person.middleName, person.lastName, person.nameSuffix];
   const whole = parts.flatMap((part) => part?.trim() || []).join(" ");
-  return (whole || person.nickname?.trim() || person.company?.trim() || "").slice(0, LONGEST_NAME);
+  return cutName(whole || person.nickname?.trim() || person.company?.trim() || "");
 }
 
 // Validate the entire number. phoneDigits truncates pasted input and can turn
@@ -93,6 +78,8 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
   const phone = useRef<TextInputInstance>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [picking, setPicking] = useState(false);
+  // Two presses can land before `picking` turns the button off.
+  const isPicking = useRef(false);
   const missing = missingFrom(contact);
 
   function change(next: Partial<Contact>) {
@@ -101,6 +88,8 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
   }
 
   async function pickContact() {
+    if (isPicking.current) return;
+    isPicking.current = true;
     setPicking(true);
     try {
       // Expo 58's legacy iOS picker returns the chosen person directly.
@@ -125,6 +114,7 @@ export function ContactStep({ contact, onChange, onBack, onNext, onSkip }: Props
       });
     } finally {
       deletePickedPhoto();
+      isPicking.current = false;
       setPicking(false);
     }
   }
