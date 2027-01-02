@@ -4,6 +4,7 @@ import { z } from "zod";
 import { defineAction } from "../action.ts";
 import {
   audience as audienceKind,
+  endedBecause,
   extraWorkStatus,
   hiringMode,
   materialsPlan,
@@ -174,6 +175,8 @@ export const postCard = z.object({
   hiredFirstName: firstName.nullable(),
   /** What was agreed at the hire. Null before it, and on a help request. */
   hiredPay: pay.nullable(),
+  /** Set when nobody was booked and it ended by itself. An older server leaves it out. */
+  endedBecause: endedBecause.nullish(),
 });
 export type PostCard = z.output<typeof postCard>;
 
@@ -212,6 +215,13 @@ export const loadMyPost = defineAction({
         status: extraWorkStatus,
       }),
     ),
+    /** Set when nobody was booked and it ended by itself. An older server leaves it out. */
+    endedBecause: endedBecause.nullish(),
+    /**
+     * The money held for a paid quest that ended. It is on its way back, or nothing is held.
+     * Null on a help request and before the end. An older server leaves it out.
+     */
+    cardBack: z.enum(["on_its_way", "done"]).nullish(),
   }),
   failures: [],
 });
