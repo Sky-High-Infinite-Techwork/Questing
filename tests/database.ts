@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+import type { JobType } from "@questing/shared/job-types";
 import { connectDatabase } from "../server/prisma/client.ts";
 
 const migrations = new URL("../server/prisma/migrations/", import.meta.url);
@@ -30,7 +31,7 @@ export async function seed(db: ReturnType<typeof connectDatabase>) {
   const worker = await person("Sam", "+13075550102");
   const common = {
     posterId: poster.id,
-    jobType: "yard-work",
+    jobType: "Yard cleanup" satisfies JobType,
     startsAt: new Date("2027-01-04T19:00:00Z"),
     endsAt: new Date("2027-01-04T21:00:00Z"),
     place: "1 Test Street",

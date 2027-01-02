@@ -1,0 +1,1 @@
+- 2027-01-01 | what: on both phones the quick edit of a made-up quest showed no pay to change | why: its kind of work was "yard-work", which the app doesn't know, so it could not open the quest for changes | root cause: test data went straight into the database as free text, past the server's own check, so the type check now holds it to the real kinds of work | role: builder

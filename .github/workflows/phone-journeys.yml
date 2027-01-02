@@ -94,7 +94,7 @@ jobs:
     if: needs.changes.outputs.phones == 'true'
     runs-on: macos-26
     # A slow Mac can take twice as long as a fast one, for the app's build, the phone's start and the taps.
-    timeout-minutes: 75
+    timeout-minutes: 95
     permissions:
       contents: read
       # To find the native parts an earlier run kept.
@@ -312,7 +312,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.phones == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # Every section adds journeys to this one run. With posting's four it takes about 50 minutes.
+    timeout-minutes: 65
     env:
       PHONE_MODEL: pixel
       PHONE_SYSTEM: system-images;android-36;google_apis;x86_64

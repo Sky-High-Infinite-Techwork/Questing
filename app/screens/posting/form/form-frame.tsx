@@ -1,4 +1,5 @@
 // The frame around the form: the way out, which of the three steps this is, and room to type.
+import { useIsFocused } from "@react-navigation/native";
 import { type ReactNode, type RefObject, useEffect, useEffectEvent } from "react";
 import {
   AccessibilityInfo,
@@ -49,17 +50,20 @@ export function FormFrame({
   const { top, bottom } = useSafeAreaInsets();
   const leave = onBack ?? onClose;
 
-  // Android's own back button does the same as the one on the screen.
+  // Android's own back button does the same as the one on the screen. The form stays open under the ID
+  // check, and there the button belongs to the page on top.
+  const isInSight = useIsFocused();
   const pressBack = useEffectEvent(() => {
     if (!isStuck) leave?.();
     return isStuck || leave !== undefined;
   });
   useEffect(() => {
+    if (!isInSight) return;
     const press = BackHandler.addEventListener("hardwareBackPress", () => pressBack());
     return () => {
       press.remove();
     };
-  }, []);
+  }, [isInSight]);
 
   return (
     <KeyboardAvoidingView

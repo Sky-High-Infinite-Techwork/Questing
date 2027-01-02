@@ -2,6 +2,8 @@
 // A section adds its own rows in tests/journeys/<section>/seed.ts, and this finds them.
 import { globSync } from "node:fs";
 
+import type { JobType } from "@questing/shared/job-types";
+
 import type { connectDatabase } from "../../../server/prisma/client.ts";
 
 export type Database = ReturnType<typeof connectDatabase>;
@@ -60,7 +62,7 @@ async function seedPeopleAndQuests(db: Database): Promise<void> {
   });
   const common = {
     posterId: people.pat.id,
-    jobType: "yard-work",
+    jobType: "Yard cleanup" satisfies JobType,
     // Far ahead, so both stay open.
     startsAt: new Date("2035-06-04T15:00:00Z"),
     endsAt: new Date("2035-06-04T17:00:00Z"),
