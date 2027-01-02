@@ -1,0 +1,1 @@
+- 2027-01-01 | what: phone command errors bypassed code hiding | why: stderr went straight to the console | root cause: only the normal return value went through redaction | role: builder

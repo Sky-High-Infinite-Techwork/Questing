@@ -1,0 +1,1 @@
+- 2027-01-01 | what: unsupported lockfile layouts were reported as read failures | why: reading and validating the lockfile shared a generic error | root cause: the check did not keep the file-read and layout failures distinct | role: builder

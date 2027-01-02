@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a job from review went to review without lessons | why: the earlier review had become a separate job | root cause: the builder checked the issue type instead of its source | role: builder | again: 2026-12-31-716-one-lesson-for-two-findings

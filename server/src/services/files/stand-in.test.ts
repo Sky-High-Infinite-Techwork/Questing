@@ -53,12 +53,12 @@ await standInTest("a file goes in once and comes back the same", async (world) =
   const link = await linkFor("one");
   assert.match(link.url, /^http:\/\/localhost:4310\/files\/one\?/);
   assert.equal(await store.read("one"), null);
-  assert.equal((await visit(await store.linkToOpen("one", inAnHour))).status, 404);
+  assert.equal((await visit(await store.linkToOpen("one", inAnHour, "other"))).status, 404);
 
   assert.equal(await put(link), 200);
   assert.equal(await put(link, Uint8Array.from([9])), 412);
   assert.deepEqual(await store.read("one"), photo);
-  const opened = await visit(await store.linkToOpen("one", inAnHour));
+  const opened = await visit(await store.linkToOpen("one", inAnHour, "other"));
   assert.equal(opened.status, 200);
   assert.equal(opened.headers.get("content-type"), "image/jpeg");
   assert.equal(opened.headers.get("cache-control"), "private, no-store");
@@ -92,13 +92,13 @@ await standInTest(
       changed((copy) => {
         copy.searchParams.delete("proof");
       }),
-      { ...link, url: await store.linkToOpen("one", inAnHour) },
+      { ...link, url: await store.linkToOpen("one", inAnHour, "other") },
     ]) {
       assert.equal(await put(wrong), 403, wrong.url);
     }
     assert.equal(await put(link), 200);
     assert.equal((await visit(link.url)).status, 403, "a link to send can't open");
-    const open = await store.linkToOpen("one", inAnHour);
+    const open = await store.linkToOpen("one", inAnHour, "other");
     pass(hour);
     assert.equal((await visit(open)).status, 403);
     assert.equal(await put(other), 403);

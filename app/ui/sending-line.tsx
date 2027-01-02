@@ -14,9 +14,14 @@ export type Sending =
   | { at: "waiting"; own?: string | undefined }
   | { at: "sending" }
   /** Something before it on the same quest has not gone. A tap goes to that thing. */
-  | { at: "behind"; first: { name: string } | "refused"; onOpenFirst: () => void }
+  | { at: "behind"; first: { name: string } | "refused" | "unchecked"; onOpenFirst: () => void }
   /** It was sent, and no answer came. */
   | { at: "unsure" }
+  /**
+   * Our check on words and photos can't answer now, or it waits for the person's yes to that check.
+   * Nothing is wrong with the thing itself.
+   */
+  | { at: "unchecked" | "needs yes"; onChange?: () => void; onRemove: () => void }
   /** The network or the server slipped. Nothing is wrong with the thing itself. */
   | { at: "failed"; onRetry: () => void; onRemove: () => void }
   /** The server said no. The reason is a whole sentence. */
@@ -96,11 +101,11 @@ function describe(sending: Sending): Look {
       return {
         icon: "clock",
         color: "accentText",
-        said:
-          sending.first === "refused"
-            ? "Fix the one before this first."
-            : `Waiting for ${sending.first.name} to send first.`,
+        said: behindWords(sending.first),
       };
+    case "unchecked":
+    case "needs yes":
+      return { icon: "clock", color: "accentText", said: notSignedOff };
     case "unsure":
       return { icon: "clock", color: "ink", said: words.mayHaveSent };
     case "failed":
@@ -116,11 +121,27 @@ function describe(sending: Sending): Look {
   }
 }
 
+// SIGN-OFF S17: the words for one that waits to be checked, for one that needs the person's yes
+// first, and for one behind either of those.
+const notSignedOff = "Waiting for sign-off";
+
+function behindWords(first: Extract<Sending, { at: "behind" }>["first"]): string {
+  if (first === "unchecked") return notSignedOff;
+  if (first === "refused") return "Fix the one before this first.";
+  return `Waiting for ${first.name} to send first.`;
+}
+
 function choices(sending: Sending): { label: string; onPress: () => void }[] {
   switch (sending.at) {
     case "failed":
       return [
         { label: "Try again", onPress: sending.onRetry },
+        { label: "Remove", onPress: sending.onRemove },
+      ];
+    case "unchecked":
+    case "needs yes":
+      return [
+        ...(sending.onChange ? [{ label: "Change", onPress: sending.onChange }] : []),
         { label: "Remove", onPress: sending.onRemove },
       ];
     case "refused":

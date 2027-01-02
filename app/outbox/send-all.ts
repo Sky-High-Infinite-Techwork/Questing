@@ -27,7 +27,9 @@ export function sendAll(outbox: Outbox): Promise<void> {
 /** False when what is left needs the person first, or went through. */
 export function canSendMore(outbox: Outbox): boolean {
   return outbox.list().some(({ state }) => {
-    if (state.at === "held") return !state.first.isRefused;
-    return !["refused", "asking", "sent"].includes(state.at);
+    if (state.at === "held") {
+      return !state.first.isRefused && state.first.unchecked !== "needs yes";
+    }
+    return !["refused", "asking", "needs yes", "sent"].includes(state.at);
   });
 }

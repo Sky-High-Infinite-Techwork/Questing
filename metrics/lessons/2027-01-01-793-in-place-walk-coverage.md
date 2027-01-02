@@ -1,0 +1,1 @@
+- 2027-01-01 | what: tests missed a nested log and a link during in-place masking | why: nested entries and links were exercised only when saving proof | root cause: the same walk serves two callers with different behavior, and the tests did not check the diagnostic path directly | role: builder

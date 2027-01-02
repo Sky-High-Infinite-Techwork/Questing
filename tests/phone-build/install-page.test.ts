@@ -37,14 +37,15 @@ function refuseTaken(name: string) {
   assert.ok(![...onPage.values()].some((file) => file.name === name), `${name} is taken`);
 }
 const page: Page = {
-  files: () => Promise.resolve([...onPage].map(([id, { name }]) => ({ id, name }))),
+  files: () =>
+    Promise.resolve([...onPage].map(([id, { name, holds }]) => ({ id, name, digest: holds }))),
   upload: async (file, name) => {
     await Promise.resolve();
     step(`upload ${name}`);
     refuseTaken(name);
     const id = nextId++;
     onPage.set(id, { name, holds: file });
-    return { id, name };
+    return { id, name, digest: file };
   },
   rename: async ({ id }: PageFile, name) => {
     await Promise.resolve();
@@ -119,4 +120,146 @@ await test("files with other names are left alone", async () => {
 await test("a page with no commit gives none", () => {
   assert.equal(publishedCommit("Commit: abc"), undefined);
   assert.equal(publishedCommit(""), undefined);
+});
+
+const snapshot = () => ({ files: structuredClone(onPage), words, nextId });
+function restore(saved: ReturnType<typeof snapshot>) {
+  onPage = structuredClone(saved.files);
+  words = saved.words;
+  nextId = saved.nextId;
+}
+
+/** Lose one request or its reply. Save the remote state at each boundary for crash tests. */
+function recordingPage(stop?: number, after = false) {
+  const calls: string[] = [];
+  const states: ReturnType<typeof snapshot>[] = [];
+  async function call<T>(name: string, work: () => Promise<T>): Promise<T> {
+    const index = calls.push(name);
+    if (index === stop && !after) throw new Error("lost request");
+    const result = await work();
+    states.push(snapshot());
+    if (index === stop) throw new Error("lost reply");
+    return result;
+  }
+  const remote: Page = {
+    files: () => call("list", page.files),
+    upload: (file, name) => call(`upload ${name}`, () => page.upload(file, name)),
+    remove: (file) => call(`remove ${file.name}`, () => page.remove(file)),
+    rename: (file, name) => call(`rename to ${name}`, () => page.rename(file, name)),
+    setWords: (text) => call("words", () => page.setWords(text)),
+  };
+  return { remote, calls, states };
+}
+
+await test("a lost delete reply cannot leave the link empty", async () => {
+  await put(101);
+  await assert.rejects(
+    publish(
+      {
+        ...page,
+        remove: async (file) => {
+          await page.remove(file);
+          throw new Error("500 after delete");
+        },
+      },
+      build(201),
+      "new",
+    ),
+    /500 after delete/,
+  );
+  assert.ok(newest() === "build-101" || newest() === "build-201", `link holds ${String(newest())}`);
+  await put(201);
+  assert.equal(newest(), "build-201");
+});
+
+await test("each lost request or reply leaves a whole app, and every interrupted state recovers", async () => {
+  await page.upload("notes", "notes.txt");
+  for (const number of [101, 201, 301, 401, 501]) await put(number);
+  await page.upload("earlier", "questing-test-previous.apk");
+  await page.upload("partial", "questing-test-uploading.apk");
+  await page.upload("stale", "questing-test-build-601-601aaaa.apk");
+  const start = snapshot();
+  const normal = recordingPage();
+  const run = (remote: Page) => publish(remote, build(601), "new");
+  await run(normal.remote);
+  const expected = [
+    "notes.txt",
+    newestName,
+    ...[201, 301, 401, 501, 601].map(
+      (number) => `questing-test-build-${String(number)}-${build(number).commit.slice(0, 7)}.apk`,
+    ),
+  ].sort();
+  assert.deepEqual(names(), expected);
+  async function restart() {
+    await run(page);
+    assert.equal(newest(), "build-601");
+    assert.equal(words, "new");
+    assert.deepEqual(names(), expected);
+    assert.equal(onPage.get(1)?.holds, "notes");
+  }
+  for (const [index, operation] of normal.calls.entries()) {
+    for (const after of [false, true]) {
+      restore(start);
+      const fault = recordingPage(index + 1, after);
+      await assert.rejects(run(fault.remote), /lost request|lost reply/);
+      const where = `${after ? "after" : "before"} ${operation}`;
+      assert.ok(newest() === "build-501" || newest() === "build-601", where);
+      assert.equal(fault.calls[index + 1], "list", where);
+      await restart();
+    }
+  }
+  for (const saved of normal.states) {
+    restore(saved);
+    await restart();
+  }
+});
+
+await test("a second outage during rollback leaves the old file recoverable on restart", async () => {
+  await put(101);
+  const down: Page = {
+    ...page,
+    rename: async (file, name) => {
+      if (name === newestName) throw new Error("offline");
+      await page.rename(file, name);
+    },
+  };
+  await assert.rejects(publish(down, build(201), "new"), /restore/);
+  assert.equal(newest(), undefined);
+  await assert.rejects(put(101), /already up/);
+  assert.equal(newest(), "build-101");
+  await put(201);
+  assert.equal(newest(), "build-201");
+  assert.equal(names().length, 3);
+});
+
+await test("an interrupted repeat keeps the numbered copy that blocks a downgrade", async () => {
+  await put(201);
+  const interrupted: Page = {
+    ...page,
+    remove: async (file) => {
+      await page.remove(file);
+      throw new Error("lost reply");
+    },
+    setWords: () => Promise.reject(new Error("stopped")),
+  };
+  await assert.rejects(publish(interrupted, build(201), "again"), /stopped/);
+
+  await assert.rejects(put(101), /already up/);
+  assert.equal(newest(), "build-201");
+});
+
+await test("a lost rollback reply is resolved by reading the restored name", async () => {
+  await put(101);
+  const remote: Page = {
+    ...page,
+    rename: async (file, name) => {
+      if (file.name === "questing-test-uploading.apk") throw new Error("promotion failed");
+      await page.rename(file, name);
+      if (name === newestName) throw new Error("restore reply lost");
+    },
+  };
+  await assert.rejects(publish(remote, build(201), "new"), /promotion failed/);
+  assert.equal(newest(), "build-101");
+  await put(201);
+  assert.equal(newest(), "build-201");
 });

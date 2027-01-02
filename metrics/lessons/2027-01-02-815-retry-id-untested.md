@@ -1,0 +1,1 @@
+- 2027-01-02 | what: no test failed when Try again on a waiting thing took a new request id, which could send it twice | why: every test of a second try let the clock do it, and none tapped Try again | root cause: the tests followed the automatic path, not each way a person can start the same thing | role: builder

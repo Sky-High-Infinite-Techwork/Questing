@@ -1,7 +1,8 @@
 // Keeps sign-in codes out of what a run prints and saves. The runs of this repo are public.
 import {
   cpSync,
-  globSync,
+  mkdirSync,
+  readdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
@@ -20,15 +21,32 @@ export function hideCodes(words: string, codes: readonly string[]): string {
  * after what was typed. It can't see a code inside a picture.
  */
 export function hideCodesIn(folder: string, codes: readonly string[]): void {
-  for (const entry of globSync("**/*", { cwd: folder, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const file = join(entry.parentPath, hideCodes(entry.name, codes));
-    if (!file.endsWith(entry.name)) renameSync(join(entry.parentPath, entry.name), file);
-    if (file.endsWith(".png")) continue;
+  redact(folder, codes, folder);
+}
+
+// While taps run, hide in place for diagnostics. At publication, write only inspected bytes to
+// a separate tree. A second walk of the live logs could pick up new files or late writes.
+function redact(folder: string, codes: readonly string[], output: string): void {
+  const inPlace = folder === output;
+  // Unlike a glob, each read must succeed, including in an otherwise empty subfolder.
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    const source = join(folder, entry.name);
+    const target = join(output, hideCodes(entry.name, codes));
+    if (entry.isDirectory()) {
+      if (!inPlace) mkdirSync(target);
+      redact(source, codes, inPlace ? source : target);
+      continue;
+    }
+    if (!entry.isFile()) throw new Error("Unexpected entry in phone proof.");
+    if (inPlace && target !== source) renameSync(source, target);
+    if (target.endsWith(".png")) {
+      if (!inPlace) writeFileSync(target, readFileSync(source));
+      continue;
+    }
     // This way of reading keeps every byte, whatever the file is.
-    const words = readFileSync(file, "latin1");
+    const words = readFileSync(inPlace ? target : source, "latin1");
     const hidden = hideCodes(words, codes);
-    if (hidden !== words) writeFileSync(file, hidden, "latin1");
+    if (!inPlace || hidden !== words) writeFileSync(target, hidden, "latin1");
   }
 }
 
@@ -48,8 +66,13 @@ export function hiddenProof(proof: string): HiddenProof {
   return {
     folder,
     save: (codes) => {
-      hideCodesIn(folder, codes);
-      cpSync(folder, proof, { recursive: true });
+      const snapshot = mkdtempSync(join(tmpdir(), "proof-clean-"));
+      try {
+        redact(folder, codes, snapshot);
+        cpSync(snapshot, proof, { recursive: true });
+      } finally {
+        rmSync(snapshot, { recursive: true });
+      }
       rmSync(folder, { recursive: true });
     },
   };

@@ -39,6 +39,11 @@ One code review result for the exact head SHA of the PR, from a seat other than 
    On a later round, if a must-fix was already there on a head you reviewed before, still fail it, and write "missed earlier" next to it.
    If a finding is new or repeats, note it so the fixer can add a lesson file. [LESSONS.md](../../../LESSONS.md) says how.
 8. Post the result with role critic. On any PR into main, add `--final`, or a pass is not posted and does not count.
+   If your company did not help build the PR, include **Decisions (trial)** once in this existing Critic reply. Add the section to the findings Markdown passed with `--file`. If the OpenRouter runner is writing the reply, use its existing result summary instead.
+   - List each new decision, what was chosen, what was rejected, and what breaks if the choice is wrong. Write `none` if the PR makes no new decisions.
+   - Compare the choices with Questing-Ops `01-goals/DECISIONS.md` and flag conflicts. If the file is unavailable to you, record that comparison as unverified. Keep private decision text out of public replies and outside models.
+   - Check whether important decisions about claims, safety alerts, or money have a property test. Report a missing test as a trial finding.
+   These trial findings are nonblocking. Keep the normal verdict and required checks, and include this section in the same reply.
 
 ## Example of good work
 

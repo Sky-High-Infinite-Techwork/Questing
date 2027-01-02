@@ -14,7 +14,13 @@ import {
 } from "../fields.ts";
 import { accountStanding } from "../standing.ts";
 
-const newPerson = z.object({ firstName: words(50), lastName: words(50), phone: usPhone });
+const newPerson = z.object({
+  firstName: words(50),
+  lastName: words(50),
+  phone: usPhone,
+  /** True after "This is my real name". A name we can't use then goes on, and an admin looks at it. */
+  nameIsReal: z.boolean().optional(),
+});
 /** Like "iPhone 12", for the list of signed-in phones. One we can't use never stops a sign-in. */
 const phoneModel = words(60).optional().catch(undefined);
 const signedIn = z.object({
@@ -32,7 +38,7 @@ const signedIn = z.object({
 export const requestSignUpCode = defineAction({
   input: newPerson,
   output: texted.codeSent,
-  failures: ["number_taken", "text_not_sent"],
+  failures: ["number_taken", "text_not_sent", "name_not_allowed"],
 });
 
 export const signUp = defineAction({
@@ -41,6 +47,7 @@ export const signUp = defineAction({
   failures: [
     "wrong_code",
     "code_expired",
+    "name_not_allowed",
     /**
      * An admin closed the account that had this number, and it was deleted since. Only answered
      * after the right code, so nobody can ask about someone else's number.
@@ -122,7 +129,16 @@ export const loadMyAccount = defineAction({
 export const startIdCheck = defineAction({
   input: z.object({}),
   output: z.object({ checkUrl: z.url({ protocol: /^https$/ }) }),
-  failures: ["already_verified", "still_checking", "under_18", "provider_unavailable"],
+  failures: [
+    "already_verified",
+    "still_checking",
+    "under_18",
+    "provider_unavailable",
+    /** An admin is still looking at a name the person said is real. */
+    "name_being_checked",
+    /** The name has to change first. */
+    "name_not_allowed",
+  ],
 });
 
 /**

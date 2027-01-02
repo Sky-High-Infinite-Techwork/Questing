@@ -141,8 +141,8 @@ export async function startOutboxServer(databaseUrl: string) {
           run: async ({ questId, proof }, { accountId }, { tx, arrivedAt }) => {
             const file = { id: "fileId" in proof ? proof.fileId : "", ownerId: accountId, questId };
             const contentTypes = photoType.options;
-            if (!(await takeFile(tx, { ...file, contentTypes, now: arrivedAt })))
-              return fileMissing;
+            const taking = { ...file, contentTypes, check: "not_checked", now: arrivedAt } as const;
+            if (!(await takeFile(tx, taking))) return fileMissing;
             server.ran.push({ by: nameOf(accountId), questId: "a photo" });
             return { ok: true, data: { proofId: randomUUID() } };
           },

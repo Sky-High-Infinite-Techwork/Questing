@@ -1,0 +1,1 @@
+- 2027-01-02 | what: two things about one chat, tool or quest could go in the wrong order when the id or name was written differently | why: the order rule compared the saved text, while the server reads small and big letters in an id, and spaces around a name, as the same | root cause: the rule was tested only with keys written one way | role: builder

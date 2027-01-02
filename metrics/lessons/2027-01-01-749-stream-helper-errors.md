@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the recorder leaked a code from a read error | why: a helper printed raw exceptions | root cause: background diagnostics were missing from the fault tests | role: builder

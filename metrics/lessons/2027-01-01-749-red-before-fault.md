@@ -1,0 +1,1 @@
+- 2027-01-01 | what: an exit status test passed without marking a failed save red | why: both test journeys already failed | root cause: the test had no otherwise successful run to isolate the fault | role: builder

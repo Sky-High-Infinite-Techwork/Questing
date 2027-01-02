@@ -1,0 +1,1 @@
+- 2027-01-01 | what: tests missed a parent path segment and one order of a case collision | why: fixtures covered only selected path spellings and insertion orders | root cause: the check lacked fixtures for normalization and either arrival order | role: builder

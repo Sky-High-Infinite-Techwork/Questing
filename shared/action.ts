@@ -15,6 +15,16 @@ export type CommonFailure =
   | "update_needed"
   /** An earlier try with this request id has not finished. Send the same one again. */
   | "still_running"
+  /**
+   * The check on words and photos can't answer right now, so nothing was sent or saved. Send the same
+   * one again. Only this item waits, and it isn't an error.
+   */
+  | "not_checked_yet"
+  /**
+   * The person hasn't said yes to the outside check, so nothing was sent or saved. Send the same one
+   * again once they have.
+   */
+  | "check_not_agreed"
   /** The person took this request back, so it never runs. */
   | "taken_back";
 
