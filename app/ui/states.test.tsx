@@ -68,6 +68,7 @@ const tap = {
   onRetry: jest.fn(),
   onRemove: jest.fn(),
   onFix: jest.fn(),
+  onChange: jest.fn(),
   onSend: jest.fn(),
   onOpenFirst: jest.fn(),
 };
@@ -90,6 +91,20 @@ const sendings: [string, Sending, [string, jest.Mock][]][] = [
     "Fix the one before this first.",
     { at: "behind", first: "refused", onOpenFirst: tap.onOpenFirst },
     [["Fix the one before this first.", tap.onOpenFirst]],
+  ],
+  [
+    "Waiting for sign-off",
+    { at: "unchecked", ...tap },
+    [
+      ["Change", tap.onChange],
+      ["Remove", tap.onRemove],
+    ],
+  ],
+  ["Waiting for sign-off", { at: "needs yes", onRemove: tap.onRemove }, [["Remove", tap.onRemove]]],
+  [
+    "Waiting for sign-off",
+    { at: "behind", first: "unchecked", onOpenFirst: tap.onOpenFirst },
+    [["Waiting for sign-off", tap.onOpenFirst]],
   ],
   [
     "That didn’t send. It’s still on this phone. Try again.",

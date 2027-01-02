@@ -64,6 +64,7 @@ const save = (questId: string, name: string) =>
   act(() => outbox.enqueue("saveQuest", { questId }, { questId, words: { name }, refreshes: [] }));
 
 const onOpenFirst = jest.fn();
+const onFix = jest.fn();
 
 function Things({ questId }: { questId: string }) {
   const waiting = useWaiting({ questId });
@@ -71,7 +72,7 @@ function Things({ questId }: { questId: string }) {
     <>
       <Text>{`${String(waiting.length)} waiting`}</Text>
       {waiting.map((one) => (
-        <WaitingLine key={one.id} waiting={one} onOpenFirst={onOpenFirst} />
+        <WaitingLine key={one.id} waiting={one} onFix={onFix} onOpenFirst={onOpenFirst} />
       ))}
     </>
   );
@@ -139,6 +140,25 @@ test("a button that couldn't do its job says why", async () => {
   expect(await screen.findByText("This already went through.")).toBeOnTheScreen();
 });
 
+test("one that waits for the check can be changed or removed, with a signal", async () => {
+  server.stops.set("saveQuest", "not_checked_yet");
+  await save(fence, "your save");
+  await open();
+  expect(await screen.findByText("Waiting for sign-off")).toBeOnTheScreen();
+  await fireEvent.press(screen.getByText("Change"));
+  expect(onFix).toHaveBeenCalledTimes(1);
+
+  await save(fence, "your second save");
+  await fireEvent.press(screen.getByRole("button", { name: "Waiting for sign-off" }));
+  expect(onOpenFirst).toHaveBeenLastCalledWith(1);
+
+  server.hasSignal = false;
+  await fireEvent.press(screen.getByText("Remove"));
+  const problem = "Not changed. Try again when you have a signal.";
+  expect(await screen.findByText(problem)).toBeOnTheScreen();
+  expect(screen.getByText("2 waiting")).toBeOnTheScreen();
+});
+
 async function openAction() {
   const send = createSend({
     serverUrl: server.address,
@@ -156,8 +176,10 @@ test("trying again after no answer is the same request, and it runs once", async
   server.losesAnswers = true;
   expect(await run(fence)).toMatchObject([{ ok: false, code: "no_signal" }]);
   server.losesAnswers = false;
-  server.says(refusal("still_running"));
-  expect(await run(fence)).toMatchObject([{ code: "still_running" }]);
+  for (const code of ["still_running", "not_checked_yet", "check_not_agreed"]) {
+    server.says(refusal(code));
+    expect(await run(fence)).toMatchObject([{ code }]);
+  }
   expect(await run(fence)).toMatchObject([{ ok: true }]);
   expect(server.ran).toHaveLength(1);
   expect(new Set(server.asked.map(({ requestId }) => requestId)).size).toBe(1);

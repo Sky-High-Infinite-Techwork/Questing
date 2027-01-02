@@ -30,7 +30,10 @@ export function WaitingLine({ waiting, onFix, onOpenFirst }: Props) {
   const showToast = useToast();
 
   const tell = async (result: ReturnType<Outbox["remove"] | Outbox["retry"]>) => {
-    const problem = problems[await result];
+    const answer = await result;
+    const isUnchecked = ["unchecked", "needs yes"].includes(waiting.state.at);
+    const problem =
+      isUnchecked && answer === "no signal" ? words.notChangedNoSignal : problems[answer];
     if (problem) showToast(problem, "heads up");
   };
   const buttons = {
@@ -51,11 +54,14 @@ export function WaitingLine({ waiting, onFix, onOpenFirst }: Props) {
       case "held":
         return {
           at: "behind",
-          first: state.first.isRefused ? "refused" : { name: state.first.name },
+          first: firstOf(state.first),
           onOpenFirst: () => {
             onOpenFirst(state.first.id);
           },
         };
+      case "unchecked":
+      case "needs yes":
+        return { at: state.at, ...(onFix && { onChange: onFix }), onRemove: buttons.onRemove };
       case "failed":
         return { at: "failed", ...buttons };
       case "refused":
@@ -71,4 +77,11 @@ export function WaitingLine({ waiting, onFix, onOpenFirst }: Props) {
         return state;
     }
   }
+}
+
+type Held = Extract<Waiting["state"], { at: "held" }>;
+
+function firstOf({ isRefused, unchecked, name }: Held["first"]) {
+  if (isRefused) return "refused";
+  return unchecked ? "unchecked" : { name };
 }
