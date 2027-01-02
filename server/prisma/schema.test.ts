@@ -553,6 +553,101 @@ test("only a closed account keeps a mark of its number, and it stays after a del
   assert.ok(await db.standing.findUnique({ where: { numberMark } }));
 });
 
+async function checkCase() {
+  const [accountId, admin] = [await addPerson(), await addPerson()];
+  const answered = { answeredAt: noon, rulesVersion: 1 };
+  const fine = { answer: "fine", ...answered } as const;
+  const no = { answer: "no", reason: "sexual", ...answered } as const;
+  const file = () =>
+    db.storedFile.create({
+      data: {
+        ownerId: accountId,
+        storageKey: randomUUID(),
+        contentType: "image/jpeg",
+        sizeBytes: 1,
+      },
+    });
+  const add = (data: Partial<Prisma.ContentCheckUncheckedCreateInput>) =>
+    db.contentCheck.create({ data: { accountId, place: "post", ...data } });
+  return { accountId, admin, fine, no, file, add };
+}
+
+const typed = [{ field: "title", text: "Words" }];
+
+test("a check's answer is whole, and only a no must say why", async () => {
+  const { fine, no, add } = await checkCase();
+  await add({ words: typed });
+  await add(fine);
+  await add({ ...no, words: typed });
+  // A call for help breaks no rule, so it has no reason.
+  await add({ ...no, answer: "not_sure", reason: null, callForHelp: true, words: typed });
+  for (const missing of ["answer", "answeredAt", "rulesVersion"]) {
+    await assert.rejects(add({ ...fine, [missing]: null }), /ContentCheck_answer_is_whole/);
+  }
+  await assert.rejects(add({ ...no, reason: null }), /ContentCheck_no_has_a_reason/);
+  const doubt = /ContentCheck_reason_needs_a_doubt/;
+  await assert.rejects(add({ ...fine, reason: "sexual" }), doubt);
+  await assert.rejects(add({ reason: "sexual" }), doubt);
+});
+
+test("fine words are never kept, and a check is about words or one photo", async () => {
+  const { fine, no, file, add } = await checkCase();
+  await assert.rejects(add({ ...fine, words: typed }), /ContentCheck_fine_keeps_no_words/);
+  const { id: fileId } = await file();
+  await assert.rejects(add({ ...no, words: typed, fileId }), /ContentCheck_words_or_photo/);
+});
+
+test("a photo has one answer, and can't be deleted while it has one", async () => {
+  const { no, fine, file, add } = await checkCase();
+  const { id } = await file();
+  await add({ ...no, fileId: id });
+  await assert.rejects(add({ ...fine, fileId: id }), { code: "P2002" });
+  await assert.rejects(db.storedFile.delete({ where: { id } }), { code: "P2003" });
+  await db.contentCheck.delete({ where: { fileId: id } });
+  await db.storedFile.delete({ where: { id } });
+});
+
+test("another look is asked about a no or an unsure answer, and decided or held by someone else", async () => {
+  const { accountId, admin, fine, no, add } = await checkCase();
+  const ask = { askedAt: two, askedLine: "It's a garden knife." };
+  const look = { lookedAt: two, lookedById: admin, letUp: true };
+  const hold = { heldAt: two, heldById: admin };
+  await add({ ...no, ...ask, ...look });
+  await add({ ...no, askedAt: two, ...hold });
+  // An unsure photo stays back, so the person can ask about that too.
+  await add({ ...no, answer: "not_sure", ...ask });
+  const doubt = /ContentCheck_asked_about_a_doubt/;
+  await assert.rejects(add({ ...fine, askedAt: two }), doubt);
+  await assert.rejects(add({ askedAt: two }), doubt);
+  await assert.rejects(add({ ...no, ...ask, askedAt: null }), /ContentCheck_line_was_asked/);
+  for (const missing of Object.keys(look)) {
+    await assert.rejects(add({ ...no, ...look, [missing]: null }), /ContentCheck_look_is_whole/);
+  }
+  for (const missing of Object.keys(hold)) {
+    await assert.rejects(add({ ...no, ...hold, [missing]: null }), /ContentCheck_hold_is_whole/);
+  }
+  const own = /ContentCheck_nobody_decides_their_own/;
+  await assert.rejects(add({ ...no, ...look, lookedById: accountId }), own);
+  await assert.rejects(add({ ...no, ...hold, heldById: accountId }), own);
+});
+
+test("who opened a photo on the list goes when its answer goes", async () => {
+  const { admin, no, file, add } = await checkCase();
+  const { id: checkId } = await add({ ...no, fileId: (await file()).id });
+  await db.contentOpening.create({ data: { checkId, adminId: admin } });
+  await db.contentCheck.delete({ where: { id: checkId } });
+  assert.equal(await db.contentOpening.count({ where: { checkId } }), 0);
+});
+
+test("a yes to the check names a version, and a no names none", async () => {
+  const accountId = await addPerson();
+  const answer = (version: number | null) =>
+    db.checkAgreement.create({ data: { accountId, version } });
+  await answer(1);
+  await answer(null);
+  await assert.rejects(answer(0), /CheckAgreement_version_counts_from_1/);
+});
+
 test("deleting a profile keeps the job record", async () => {
   const quest = await addQuest();
   await db.profile.delete({ where: { accountId: quest.posterId } });

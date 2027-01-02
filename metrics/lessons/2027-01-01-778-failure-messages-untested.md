@@ -1,0 +1,1 @@
+- 2027-01-01 | what: new file-read and layout diagnostics could regress with the suite green | why: many assertions checked only the failure state or called the parser directly | root cause: the pre-flight did not test each new failure message through the check that reports it | role: builder

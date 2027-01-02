@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the check called a photo fine while its saved answer still stopped it from being used | why: saving skipped a row that was already there, and the check then gave its own answer | root cause: no test compared the answer given with the saved one for every answer a row can hold | role: builder
