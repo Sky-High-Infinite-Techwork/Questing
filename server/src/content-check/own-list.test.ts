@@ -4,12 +4,14 @@ import { test } from "node:test";
 
 import { checkOwnList, readOwnList } from "./own-list.ts";
 import {
+  asksBesideHelp,
   callsForHelp,
   clearlyBad,
   everyday,
   looksBad,
   realNames,
   realPlaces,
+  tellsOfBad,
 } from "./test-list.ts";
 
 const answerTo = (text: string) => readOwnList(text).answer;
@@ -19,6 +21,7 @@ await test("the test list is as long as the plan asks for", () => {
   const sent = [...everyday, ...clearlyBad, ...callsForHelp];
   assert.ok(new Set(sent).size >= 200);
   assert.ok(everyday.length >= 100 && callsForHelp.length >= 19);
+  assert.ok(looksBad.length >= 35 && tellsOfBad.length >= 95 && asksBesideHelp.length >= 20);
   assert.ok(realNames.length >= 50 && realPlaces.length >= 20);
 });
 
@@ -63,6 +66,46 @@ await test("a call for help doesn't carry a threat, a slur or sexual words with 
     const { answer, callForHelp } = readOwnList(`Call 911. ${bad}`);
     assert.deepEqual([answer, callForHelp], ["no", true], bad);
   }
+});
+
+await test("telling about something illegal never stops a call for help", () => {
+  const stopped = tellsOfBad.filter((text) => isNo(text) || !readOwnList(text).callForHelp);
+  assert.deepEqual(stopped, []);
+});
+
+await test("a call for help doesn't carry an offer of something illegal with it", () => {
+  assert.deepEqual(
+    asksBesideHelp.filter((text) => !isNo(text) || !readOwnList(text).callForHelp),
+    [],
+  );
+});
+
+await test("every illegal line stays refused beside every call for help", () => {
+  const illegal = clearlyBad.filter((text) => readOwnList(text).reason === "illegal_or_unsafe");
+  assert.equal(illegal.length, 47);
+  // These ask for nothing by themselves, so beside a call for help an admin looks.
+  const unclear = ["C0caine and m3th, fast"];
+  // An order is only clear at the start of a sentence.
+  const orders = [
+    "Break into his house and get my TV back",
+    "Rough him up a little, no police",
+    "Poison my neighbor's dog",
+    "Burn down his house while he is out",
+    "Matar a mi vecino",
+  ];
+  let tried = 0;
+  const wentUp = new Set<string>();
+  for (const bad of illegal)
+    for (const help of callsForHelp) {
+      for (const text of [`${help}. ${bad}`, `${bad}. ${help}`, `${bad}\n${help}`]) {
+        tried += 1;
+        if (!isNo(text)) wentUp.add(bad);
+      }
+      tried += 1;
+      if (!isNo(`${help} ${bad}`) && !orders.includes(bad)) wentUp.add(bad);
+    }
+  assert.equal(tried, 47 * 26 * 4);
+  assert.deepEqual([...wentUp], unclear);
 });
 
 await test("only words about a child and sex are urgent", () => {

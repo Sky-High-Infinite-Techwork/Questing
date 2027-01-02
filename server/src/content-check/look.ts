@@ -2,14 +2,7 @@
 import type { ContentCheck, StoredFile } from "../../prisma/generated/client.ts";
 import { fileMissing, readStanding } from "../files/files.ts";
 import { type Answer, photoRefused } from "./answers.ts";
-import {
-  agreementVersion,
-  type ContentCheckSetup,
-  mostChecksAnHour,
-  type WaitingCode,
-} from "./service.ts";
-
-const hour = 60 * 60_000;
+import { agreementVersion, type ContentCheckSetup } from "./service.ts";
 
 export type Photo = Pick<StoredFile, "id" | "storageKey">;
 type Saved = NonNullable<Parameters<typeof readStanding>[0]>;
@@ -35,8 +28,8 @@ export interface Look {
   readonly unchecked: readonly Photo[];
   readonly samePhoto: readonly SamePhoto[];
   readonly sameWords: readonly SavedWords[];
-  /** Why this person's next calls to the service can't be made. Null when they can. */
-  findObstacle(calls: number): WaitingCode | null;
+  /** Whether what this person sends may go to the service. */
+  readonly isAgreed: boolean;
 }
 
 /**
@@ -45,11 +38,10 @@ export interface Look {
  * between. A change stops the next call, not one that is under way.
  */
 export async function look(
-  { db, clock, moderation }: ContentCheckSetup,
+  { db, moderation }: ContentCheckSetup,
   accountId: string,
   { fileIds, fileMark, wordMarks = [] }: LookedAt,
 ): Promise<Look> {
-  const anHourAgo = new Date(clock().getTime() - hour);
   // The newest answer about the yes counts. Of two at the very same moment, a no comes first, then
   // the older words.
   const [now] = await db.$queryRaw<[Found]>`
@@ -58,10 +50,6 @@ export async function look(
         SELECT "version" FROM "CheckAgreement" WHERE "accountId" = ${accountId}::uuid
         ORDER BY "answeredAt" DESC, "version" ASC NULLS FIRST LIMIT 1
       ) AS "version",
-      (
-        SELECT count(*)::int FROM "ModerationCall"
-        WHERE "accountId" = ${accountId}::uuid AND "answered" AND "calledAt" > ${anHourAgo}::timestamptz
-      ) AS "made",
       (
         SELECT json_agg(json_build_object(
           'id', "StoredFile"."id",
@@ -107,7 +95,6 @@ export async function look(
   const photos = now.photos ?? [];
   const standings = photos.map(({ saved }) => readStanding(saved));
   const isMissing = photos.length !== fileIds.length;
-  const isAgreed = !moderation.leavesOurServer || now.version === agreementVersion;
   return {
     photos,
     refusal: isMissing
@@ -118,16 +105,12 @@ export async function look(
     unchecked: photos.filter((_, index) => standings[index] === "unchecked"),
     samePhoto: now.samePhoto ?? [],
     sameWords: now.sameWords ?? [],
-    findObstacle: (calls) => {
-      if (!isAgreed) return "check_not_agreed";
-      return now.made + calls > mostChecksAnHour ? "not_checked_yet" : null;
-    },
+    isAgreed: !moderation.leavesOurServer || now.version === agreementVersion,
   };
 }
 
 interface Found {
   readonly version: number | null;
-  readonly made: number;
   readonly photos: (Photo & { readonly saved: Saved | null })[] | null;
   readonly samePhoto: SamePhoto[] | null;
   readonly sameWords: SavedWords[] | null;

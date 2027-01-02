@@ -1,9 +1,10 @@
-// Every call to the outside service goes through here: how long it may take, and a note of it for the
-// hourly limit and for noticing an outage. Whether it may be made is in look.ts.
+// Every call to the outside service goes through here: how long it may take, and whether an answer
+// came, for noticing an outage. Whether it may be made is in look.ts and hourly-limit.ts.
 import type { CommonFailure } from "@questing/shared/action";
 
 import type { FileSetup } from "../files/files.ts";
 import type { Services } from "../services/slots.ts";
+import type { Place } from "./hourly-limit.ts";
 import { rulesVersion, type Verdict } from "./rules.ts";
 
 /**
@@ -11,9 +12,6 @@ import { rulesVersion, type Verdict } from "./rules.ts";
  * and everyone is asked again.
  */
 export const agreementVersion = 1;
-
-/** Only real answers count, so an outage uses none of them. */
-export const mostChecksAnHour = 120;
 
 /**
  * For the words and every photo together. The app waits 20 seconds for an answer, and saving may take
@@ -72,29 +70,28 @@ export function startDeadline({ waitMs = longestWaitMs }: ContentCheckSetup): De
  * with no wait in between.
  */
 export async function askService(
-  { db, clock }: ContentCheckSetup,
+  { db }: ContentCheckSetup,
   {
-    accountId,
+    place,
     what,
     deadline,
   }: {
-    readonly accountId: string;
+    readonly place: Place;
     readonly what: "words" | "photo";
     readonly deadline: Deadline;
   },
   ask: () => Promise<Verdict>,
 ): Promise<Verdict> {
   deadline.mustBeOpen();
-  const calledAt = clock();
+  place.isUsed = true;
   const from = performance.now();
-  let answered = false;
   try {
     const verdict = await deadline.within(ask());
-    answered = true;
     logAnswer(what, verdict, `in ${String(Math.round(performance.now() - from))} ms`);
     return verdict;
-  } finally {
-    await db.moderationCall.create({ data: { accountId, calledAt, answered } });
+  } catch (error) {
+    await db.moderationCall.updateMany({ where: { id: place.id }, data: { answered: false } });
+    throw error;
   }
 }
 

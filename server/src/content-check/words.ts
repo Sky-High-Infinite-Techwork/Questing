@@ -1,7 +1,8 @@
 // The check on everything a person typed in one go.
 import { inTransaction } from "../actions/repeat/request.ts";
 import { type Answer, fine, type From, refused, waiting } from "./answers.ts";
-import type { Look } from "./look.ts";
+import { withPlaces } from "./hourly-limit.ts";
+import { type Look, look } from "./look.ts";
 import { markWords } from "./marks.ts";
 import { readOwnList } from "./own-list.ts";
 import { judgeWords, rulesVersion, staysBack, type Verdict } from "./rules.ts";
@@ -36,9 +37,8 @@ export function markBoxes(
 }
 
 /**
- * Throws when it can't be sure. `now` was looked up with the marks of these boxes just before, and
- * there is no wait between that and the call to the service. `isUrgent` is for the photos that came
- * with the words.
+ * Throws when it can't be sure. `now` was looked up with the marks of these boxes just before.
+ * `isUrgent` is for the photos that came with the words.
  */
 export async function checkWords(
   setup: ContentCheckSetup,
@@ -61,7 +61,7 @@ export async function checkWords(
     ({ wordMarks }) =>
       new Set(wordMarks).size === marks.size && wordMarks.every((mark) => marks.has(mark)),
   );
-  // A refused row is deleted on its day, so a saved no never outlives its 30 days.
+  // A no counts for as long as its row is there.
   const saved = same.find(
     ({ answer, letUp, heldAt }) => answer === "no" || letUp === false || heldAt,
   );
@@ -75,11 +75,22 @@ export async function checkWords(
   if (list.answer === "no") {
     logAnswer("words", list, "by our own list");
   } else {
-    const obstacle = now.findObstacle(1);
-    if (obstacle) return calm(waiting(obstacle));
-    const service = await askService(setup, { accountId, what: "words", deadline }, async () =>
-      judgeWords(await setup.moderation.scoreWords(text), list.callForHelp),
+    if (!now.isAgreed) return calm(waiting("check_not_agreed"));
+    const service = await withPlaces(
+      setup,
+      { accountId, count: 1, deadline },
+      async (takePlace) => {
+        const place = await takePlace();
+        if (!place) return "not_checked_yet";
+        // They may have taken their yes back while the place was taken.
+        const { isAgreed } = await look(setup, accountId, { fileIds: [] });
+        if (!isAgreed) return "check_not_agreed";
+        return askService(setup, { place, what: "words", deadline }, async () =>
+          judgeWords(await setup.moderation.scoreWords(text), list.callForHelp),
+        );
+      },
     );
+    if (typeof service === "string") return calm(waiting(service));
     // The service's fine doesn't undo what the list wasn't sure of.
     verdict = service.answer === "fine" ? list : service;
   }

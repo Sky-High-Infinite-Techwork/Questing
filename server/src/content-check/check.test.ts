@@ -684,7 +684,8 @@ for (const { which, rows } of [
       const firsts = [...new Set(inSaves.map(({ save }) => save))].map(
         (save) => inSaves.filter((each) => each.save === save)[1]?.name,
       );
-      assert.deepEqual(firsts, Array(rows.length).fill("$executeRaw"));
+      // Two more of them take a place under the hourly limit: for the words, and for the photos.
+      assert.deepEqual(firsts, Array(rows.length + 2).fill("$executeRaw"));
       assert.equal(unchanged, "fine");
       assert.ok(most >= 16, `only ${String(most)} stops`);
       const changes = ["taken back", "late"];

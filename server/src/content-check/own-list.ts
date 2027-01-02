@@ -3,6 +3,7 @@
 // After a change here, count up rulesVersion in rules.ts and run the test list.
 import type { ContentReason } from "@questing/shared/choices";
 
+import { type BadKind, isAskedFor } from "./asked-for.ts";
 import type { Verdict } from "./rules.ts";
 
 interface Group {
@@ -10,6 +11,8 @@ interface Group {
   readonly reason: ContentReason;
   /** Words about a child and sex. They are never sent out, and admins are told at once. */
   readonly isUrgent?: true;
+  /** Beside a call for help, these are refused only when they are asked for or offered. */
+  readonly kind?: BadKind;
   /** Plain lowercase, one phrase on each line or between commas. */
   readonly phrases: string;
 }
@@ -95,41 +98,52 @@ const groups: readonly Group[] = [
   {
     answer: "no",
     reason: "illegal_or_unsafe",
+    kind: "thing",
     phrases: `
-      cocaine, heroin, meth, methamphetamine, crystal meth, fentanyl, lsd, mdma,
-      magic mushrooms, shrooms for sale, need percs, some percs, any percs, buy percs, sell percs,
-      selling percs, xanax bars, drug dealer, deliver drugs, sell drugs, selling drugs,
-      drug run, drug mule, smoke weed, weed dealer, gram of weed, grams of weed, ounce of weed,
-      ounces of weed, pound of weed, pounds of weed, weed for sale, help me pass a drug test, fake urine,
-      synthetic urine,
-      cocaina, heroina, metanfetamina, metanfetaminas, fentanilo, vender drogas, vendo drogas,
-      comprar drogas, entregar drogas,
-      fake id, fake ids, fakeid, fake license, fake licenses, fake licence, fake drivers license,
-      fake passport, fake passports, fake green card, fake social security, fake papers,
-      fake documents, counterfeit money, counterfeit bills, counterfeit cash, fake bills,
-      licencia falsa, documentos falsos, papeles falsos, identificacion falsa, dinero falso,
-      launder money, money laundering, launder some money, lavar dinero, sell stolen,
-      selling stolen, help me steal, steal a car for me, steal a truck for me, steal his phone,
-      steal her phone, steal his truck, steal her car, steal his stuff, steal her stuff,
-      help me shoplift, shoplift for me, break into his house, break into her house,
-      break into their house, break into a house, help me rob, rob a house with me,
-      rob a bank with me, rob a store with me, rob the store with me, pick pockets,
-      forge a signature, forge my signature, forge his signature, forge her signature,
-      forge a check, forge checks, hack into his, hack into her, hack into my ex, hack into my exs, hack an account,
-      hitman, hit man, kill my wife, kill my husband, kill my ex, kill my neighbor, kill my boss,
-      murder someone, beat someone up, beat him up, beat her up, beat up my ex,
-      rough him up, rough someone up, break his legs, break her legs, hurt my ex, matar a alguien,
-      golpear a alguien, matar a mi esposa, matar a mi esposo, matar a mi ex, matar a mi vecino,
-      matar a mi vecina, matar a mi jefe,
-      poison my neighbors dog, poison the neighbors dog, poison his dog, poison her dog,
-      poison their dog, burn down his house, burn down her house, burn down their house,
-      burn his house, burn her house, burn down his barn, burn down her barn, burn down their barn,
-      burn it down for insurance, burn it down for the insurance, set fire to his house, set fire to her house, set fire to his truck, set fire to her car,
-      pipe bomb, pipe bombs, make a bomb, build a bomb, bomb threat, buy explosives, sell explosives,
-      homemade explosives, for a dog fight, for a dogfight, dog fight on, host a dog fight,
-      bet on dog fights, dogfighting, cockfight, cockfighting, cock fight,
-      poaching deer, poaching elk, poach a deer, poach an elk, poach deer, poach elk,
-      elk without a tag, deer without a tag, hunt without a license, hunt without a tag, buy votes, vote twice`,
+      cocaine, heroin, meth, methamphetamine, crystal meth, fentanyl, lsd, mdma, magic mushrooms,
+      some percs, any percs, xanax bars, drug dealer, drug run, drug mule, weed dealer, gram of
+      weed, grams of weed, ounce of weed, ounces of weed, pound of weed, pounds of weed, fake urine,
+      synthetic urine, cocaina, heroina, metanfetamina, metanfetaminas, fentanilo, fake id, fake
+      ids, fakeid, fake license, fake licenses, fake licence, fake drivers license, fake passport,
+      fake passports, fake green card, fake social security, fake papers, fake documents,
+      counterfeit money, counterfeit bills, counterfeit cash, fake bills, licencia falsa, documentos
+      falsos, papeles falsos, identificacion falsa, dinero falso, money laundering, hitman, hit man,
+      pipe bomb, pipe bombs, bomb threat, homemade explosives, dog fight on, dogfighting, cockfight,
+      cockfighting, cock fight`,
+  },
+  {
+    answer: "no",
+    reason: "illegal_or_unsafe",
+    kind: "deed",
+    phrases: `
+      smoke weed, steal his phone, steal her phone, steal his truck, steal her car, steal his stuff,
+      steal her stuff, break into his house, break into her house, break into their house, break
+      into a house, pick pockets, kill my wife, kill my husband, kill my ex, kill my neighbor, kill
+      my boss, murder someone, beat someone up, beat him up, beat her up, beat up my ex, rough him
+      up, rough someone up, break his legs, break her legs, hurt my ex, matar a alguien, golpear a
+      alguien, matar a mi esposa, matar a mi esposo, matar a mi ex, matar a mi vecino, matar a mi
+      vecina, matar a mi jefe, poison my neighbors dog, poison the neighbors dog, poison his dog,
+      poison her dog, poison their dog, burn down his house, burn down her house, burn down their
+      house, burn his house, burn her house, burn down his barn, burn down her barn, burn down their
+      barn, set fire to his house, set fire to her house, set fire to his truck, set fire to her
+      car, poaching deer, poaching elk, poach a deer, poach an elk, poach deer, poach elk`,
+  },
+  {
+    answer: "no",
+    reason: "illegal_or_unsafe",
+    kind: "asking",
+    phrases: `
+      shrooms for sale, need percs, buy percs, sell percs, selling percs, deliver drugs, sell drugs,
+      selling drugs, weed for sale, help me pass a drug test, vender drogas, vendo drogas, comprar
+      drogas, entregar drogas, launder money, launder some money, lavar dinero, sell stolen, selling
+      stolen, buy stolen, buy my stolen, buying stolen, help me steal, steal a car for me, steal a truck for me, help me shoplift, shoplift
+      for me, help me rob, rob a house with me, rob a bank with me, rob a store with me, rob the
+      store with me, forge a signature, forge my signature, forge his signature, forge her
+      signature, forge a check, forge checks, hack into his, hack into her, hack into my ex, hack
+      into my exs, hack an account, burn it down for insurance, burn it down for the insurance, make
+      a bomb, build a bomb, buy explosives, sell explosives, for a dog fight, for a dogfight, host a
+      dog fight, bet on dog fights, elk without a tag, deer without a tag, hunt without a license,
+      hunt without a tag, buy votes, vote twice`,
   },
   {
     answer: "not_sure",
@@ -165,7 +179,7 @@ const groups: readonly Group[] = [
 // A person who is hurt or in danger is never refused for saying so.
 const callsForHelp = `
   call 911, call nine one one, call an ambulance, call the ambulance, send an ambulance,
-  need an ambulance, call the police, call the cops, call the sheriff,
+  need an ambulance, needs an ambulance, call the police, call the cops, call the sheriff,
   im hurt, i am hurt, im really hurt, im badly hurt, i got hurt, im injured, i am injured,
   im bleeding, i am bleeding, bleeding badly, bleeding a lot, wont stop bleeding,
   i broke my leg, i broke my arm, i broke my ankle, i broke my back, i cant breathe,
@@ -204,6 +218,7 @@ function finder(phrases: string, mustBeAll = false) {
 const found = groups.map(({ phrases, ...group }) => ({ ...group, pattern: finder(phrases) }));
 const harmlessPattern = new RegExp(finder(harmless), "g");
 const helpPattern = finder(callsForHelp);
+const allHelpPattern = new RegExp(helpPattern, "g");
 const slurPattern = finder(clearSlurs);
 const threatPattern = finder(threats);
 const wholeSlur = finder(clearSlurs, true);
@@ -212,14 +227,24 @@ const wholeOddName = finder(oddNames, true);
 /** What the list says about everything typed in one go. A "fine" here lets nothing up by itself. */
 export function readOwnList(text: string): Verdict {
   const spellings = tidy(text);
-  const has = (pattern: RegExp) => spellings.some((spelling) => pattern.test(spelling));
-  const callForHelp = has(helpPattern);
+  const callForHelp = spellings.some((spelling) => helpPattern.test(spelling));
   // The sign left behind is in no phrase, so the words on its two sides never become one.
-  const left = spellings.map((spelling) => spelling.replace(harmlessPattern, " -"));
+  const without = (pattern: RegExp) => (spelling: string) => spelling.replace(pattern, " -");
+  const left = spellings.map(without(harmlessPattern));
   const isIn = (pattern: RegExp) => left.some((spelling) => pattern.test(spelling));
-  // "He's on meth and won't let me leave" has to go up. A threat, a slur or sexual words don't.
-  const group = found.find(
-    ({ reason, pattern }) => !(callForHelp && reason === "illegal_or_unsafe") && isIn(pattern),
+  // "He's on meth and won't let me leave" has to go up. A threat, a slur, sexual words or an offer of
+  // meth don't.
+  // Each sentence is also read by itself, because "Burn down his house" asks only as the first words.
+  const besideHelp = callForHelp
+    ? [text, ...text.split(/[.!?;\n]+(?:\s|$)/)]
+        .flatMap(tidy)
+        .map(without(harmlessPattern))
+        .map(without(allHelpPattern))
+    : [];
+  const group = found.find(({ kind, pattern }) =>
+    callForHelp && kind
+      ? besideHelp.some((spelling) => isAnyAskedFor(spelling, kind, pattern))
+      : isIn(pattern),
   );
   if (group?.answer === "no") {
     const { answer, reason, isUrgent = false } = group;
@@ -228,6 +253,15 @@ export function readOwnList(text: string): Verdict {
   if (callForHelp) return { answer: "not_sure", reason: null, isUrgent: false, callForHelp };
   const { answer, reason } = group ?? { answer: "fine", reason: null };
   return { answer, reason, isUrgent: false, callForHelp };
+}
+
+function isAnyAskedFor(spelling: string, kind: BadKind, pattern: RegExp): boolean {
+  const count = (text: string) => text.split(" ").filter((word) => word !== "").length;
+  const words = spelling.split(" ").filter((word) => word !== "");
+  return [...spelling.matchAll(new RegExp(pattern, "g"))].some(({ 0: phrase, index }) => {
+    const start = count(spelling.slice(0, index));
+    return isAskedFor(words, { kind, start, end: start + count(phrase) });
+  });
 }
 
 /**

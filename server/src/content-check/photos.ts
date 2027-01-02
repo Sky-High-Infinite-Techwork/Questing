@@ -5,6 +5,7 @@ import type { Prisma } from "../../prisma/generated/client.ts";
 import { inTransaction } from "../actions/repeat/request.ts";
 import { fileMissing, readStanding } from "../files/files.ts";
 import { type Answer, fine, type From, waiting } from "./answers.ts";
+import { type Place, withPlaces } from "./hourly-limit.ts";
 import { type Look, look, type Photo } from "./look.ts";
 import { markPhoto } from "./marks.ts";
 import { judgePhoto, rulesVersion } from "./rules.ts";
@@ -23,10 +24,12 @@ export async function checkPhotos(
   deadline: Deadline,
 ): Promise<Answer<"photo_not_allowed" | "file_missing">> {
   // All of them must fit in the hour before the first one goes out.
-  const calls = { next: photos.length };
-  // Each photo has the deadline to itself, so a silent one can't hide what another one said.
-  const checks = await Promise.allSettled(
-    photos.map((photo) => deadline.within(checkOne(setup, from, photo, calls, deadline))),
+  const places = { accountId: from.accountId, count: photos.length, deadline };
+  const checks = await withPlaces(setup, places, (takePlace) =>
+    // Each photo has the deadline to itself, so a silent one can't hide what another one said.
+    Promise.allSettled(
+      photos.map((photo) => deadline.within(checkOne(setup, from, photo, takePlace, deadline))),
+    ),
   );
   const answers = checks.flatMap((each) => (each.status === "fulfilled" ? [each.value] : []));
   // One clear no is an answer, even when another photo got none.
@@ -47,37 +50,49 @@ async function checkOne(
   setup: ContentCheckSetup,
   from: From,
   { id, storageKey }: Photo,
-  calls: { next: number },
+  takePlace: () => Promise<Place | null>,
   deadline: Deadline,
 ): Promise<Answer<"photo_not_allowed" | "file_missing">> {
   const { accountId } = from;
   const content = await readPhoto(setup, storageKey);
   const fileMark = markPhoto(content);
+  const lookUp = async () =>
+    readKnown(await look(setup, accountId, { fileIds: [id], fileMark }), setup.clock());
+  const save = async (found: Found) => {
+    // Saved at once, so a later try doesn't send it again.
+    await savePhoto(setup, { ...from, fileId: id, fileMark }, found, deadline);
+    const after = await look(setup, accountId, { fileIds: [id] });
+    if (after.refusal) return after.refusal;
+    if (after.unchecked.length === 0) return fine;
+    throw new Error("The answer on a photo wasn't saved");
+  };
+
+  const before = await lookUp();
+  if (before) return "found" in before ? save(before.found) : before;
+  const place = await takePlace();
+  if (!place) return waiting("not_checked_yet");
   const copy = await shrink(content);
+  if (!copy) return { answer: "refused", failure: fileMissing };
 
-  const before = await look(setup, accountId, { fileIds: [id], fileMark });
-  if (before.refusal) return before.refusal;
-  if (before.unchecked.length === 0) return fine;
-  let found = answerOfSame(before, setup.clock());
-  if (!found) {
-    if (!copy) return { answer: "refused", failure: fileMissing };
-    const obstacle = before.findObstacle(calls.next);
-    if (obstacle) return waiting(obstacle);
-    calls.next = 1;
-    const { answer, reason } = await askService(
-      setup,
-      { accountId, what: "photo", deadline },
-      async () => judgePhoto(await setup.moderation.scorePhoto(copy)),
-    );
-    found = { answer, reason, rulesVersion, answeredAt: setup.clock() };
-  }
-  // Saved at once, so a later try doesn't send it again.
-  await savePhoto(setup, { ...from, fileId: id, fileMark }, found, deadline);
+  // Anything may have changed since the first look, so it is asked again right before the call.
+  const known = await lookUp();
+  if (known) return "found" in known ? save(known.found) : known;
+  const { answer, reason } = await askService(setup, { place, what: "photo", deadline }, async () =>
+    judgePhoto(await setup.moderation.scorePhoto(copy)),
+  );
+  return save({ answer, reason, rulesVersion, answeredAt: setup.clock() });
+}
 
-  const after = await look(setup, accountId, { fileIds: [id] });
-  if (after.refusal) return after.refusal;
-  if (after.unchecked.length === 0) return fine;
-  throw new Error("The answer on a photo wasn't saved");
+/** What is known without asking the service. Null when only the service can tell, and it may be asked. */
+function readKnown(
+  now: Look,
+  today: Date,
+): Answer<"photo_not_allowed" | "file_missing"> | { readonly found: Found } | null {
+  if (now.refusal) return now.refusal;
+  if (now.unchecked.length === 0) return fine;
+  const found = answerOfSame(now, today);
+  if (found) return { found };
+  return now.isAgreed ? null : waiting("check_not_agreed");
 }
 
 type Found = Pick<

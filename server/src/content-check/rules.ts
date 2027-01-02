@@ -5,7 +5,7 @@ import type { ContentAnswer, ContentReason } from "@questing/shared/choices";
 import type { PhotoKind, Scores, WordKind } from "../services/slots.ts";
 
 /** Saved with each answer. Count it up with every change to these rules or to own-list.ts. */
-export const rulesVersion = 2;
+export const rulesVersion = 3;
 
 /**
  * What happens when the answer is "not sure". Skyy's choice: words go up, and photos stay back. To let
@@ -76,7 +76,9 @@ function judge(
   });
   const maybe = scored.filter(({ score, notSure }) => score >= notSure);
   const callForHelp = heardHelp || maybe.some(({ reason }) => reason === null);
-  // "I'm bleeding" is not violence. A threat, a slur or sexual words with it are still refused.
+  // "I'm bleeding" is not violence, and "she took too much heroin" can score as illegal. So both go up,
+  // and an admin looks. A threat, a slur or sexual words with it are still refused, and our own list
+  // has already refused a clear offer.
   const no = scored.find(
     ({ score, no, reason }) => score >= no && !(callForHelp && reason === "illegal_or_unsafe"),
   );

@@ -4,7 +4,9 @@ import { test } from "node:test";
 
 import sharp from "sharp";
 
-import { type ContentCheckSetup, mostChecksAnHour, startDeadline } from "./service.ts";
+import { mostChecksAnHour } from "./hourly-limit.ts";
+import { type ContentCheckSetup, startDeadline } from "./service.ts";
+import { asksBesideHelp } from "./test-list.ts";
 import { makeCheckTest, makePicture, numberOf, type World } from "../../../tests/content-check.ts";
 
 const hour = 60 * 60_000;
@@ -227,6 +229,226 @@ await checkTest("the hourly limit holds the item, and an outage uses none of it"
   pass(hour + 1);
   assert.deepEqual(await check([title], [two.id]), fine);
 });
+
+/** Someone who has made all but `left` of their calls in this hour. */
+const useAllBut = async (left: number, { db, poster, setup }: World) => {
+  await db.moderationCall.deleteMany();
+  const call = { accountId: poster.id, calledAt: setup.clock(), answered: true };
+  await db.moderationCall.createMany({ data: Array(mostChecksAnHour - left).fill(call) });
+};
+const countCalls = ({ db }: World, answered: boolean) =>
+  db.moderationCall.count({ where: { answered } });
+
+await checkTest("checks sent at once never pass the hourly limit", async (world) => {
+  const { moderation, addPhoto, check } = world;
+  for (const left of [0, 1, 2, 3, 5]) {
+    for (const what of ["words", "photos", "both"]) {
+      await useAllBut(left, world);
+      moderation.asked.length = 0;
+      const sent = [];
+      for (let each = 0; each < 12; each += 1) {
+        const isWords = what === "words" || (what === "both" && each % 2 === 0);
+        sent.push({
+          words: isWords ? [{ ...title, text: `Mow lawn ${String(each)}` }] : [],
+          photos: isWords ? [] : [(await addPhoto()).id],
+        });
+      }
+      const codes = (await Promise.all(sent.map(({ words, photos }) => check(words, photos)))).map(
+        codeOf,
+      );
+      const about = `${what}, ${String(left)} left`;
+      assert.equal(moderation.asked.length, left, about);
+      assert.equal(codes.filter((code) => code === "fine").length, left, about);
+      assert.equal(codes.filter((code) => code === "not_checked_yet").length, 12 - left, about);
+      assert.equal(await countCalls(world, true), mostChecksAnHour, about);
+    }
+  }
+});
+
+await checkTest("photos sent together go out all or not at all, also at once", async (world) => {
+  const { moderation, addPhoto, check } = world;
+  await useAllBut(5, world);
+  const sent = [];
+  for (let each = 0; each < 4; each += 1) sent.push([await addPhoto(), await addPhoto()]);
+  const codes = (
+    await Promise.all(
+      sent.map((photos) =>
+        check(
+          [],
+          photos.map(({ id }) => id),
+        ),
+      ),
+    )
+  ).map(codeOf);
+  assert.deepEqual(codes.sort(), ["fine", "fine", "not_checked_yet", "not_checked_yet"]);
+  assert.equal(moderation.asked.length, 4);
+  assert.equal(await countCalls(world, true), mostChecksAnHour - 1);
+});
+
+await checkTest(
+  "a call that fails gives its place back, and one under way keeps it",
+  async (world) => {
+    const { services, offline, addPhoto, check } = world;
+    await useAllBut(1, world);
+    offline.add("moderation");
+    const { id } = await addPhoto();
+    for (const [words, photos] of [
+      [[title], []],
+      [[], [id]],
+    ] as const)
+      assert.equal(codeOf(await check(words, photos)), "not_checked_yet");
+    assert.deepEqual([await countCalls(world, true), await countCalls(world, false)], [119, 2]);
+    offline.clear();
+
+    const started = Promise.withResolvers<undefined>();
+    const answered = Promise.withResolvers<undefined>();
+    const slow = {
+      ...services.moderation,
+      scoreWords: async (text: string) => {
+        started.resolve(undefined);
+        await answered.promise;
+        return services.moderation.scoreWords(text);
+      },
+    };
+    const first = check([title], [], { moderation: slow });
+    await started.promise;
+    assert.equal(codeOf(await check([notes])), "not_checked_yet");
+    answered.resolve(undefined);
+    assert.deepEqual(await first, fine);
+    assert.equal(await countCalls(world, true), mostChecksAnHour);
+  },
+);
+
+await checkTest("a place that no call used is given back", async (world) => {
+  const { moderation, addPhoto, check } = world;
+  const broken = await addPhoto({ content: new TextEncoder().encode("not a photo") });
+  const refusedOne = await addPhoto();
+  moderation.photo = { sexual: 1 };
+  await check([], [refusedOne.id]);
+  moderation.photo = {};
+  await letUp(world);
+  const [same, fresh] = [await addPhoto({ content: refusedOne.content }), await addPhoto()];
+
+  await useAllBut(3, world);
+  assert.equal(codeOf(await check([], [broken.id])), "file_missing");
+  assert.equal(await countCalls(world, true), mostChecksAnHour - 3);
+  // Room is asked for both, and only the new one is sent.
+  assert.deepEqual(await check([], [same.id, fresh.id]), fine);
+  assert.equal(await countCalls(world, true), mostChecksAnHour - 2);
+  assert.equal(await countCalls(world, false), 0);
+});
+
+await checkTest(
+  "an offer beside a call for help is refused, in a post and in chat",
+  async (world) => {
+    const { moderation, offline, check } = world;
+    for (const place of ["post", "message"] as const) {
+      offline.clear();
+      for (const text of asksBesideHelp) {
+        assert.equal(
+          codeOf(await check([{ field: "text", text }], [], { place })),
+          "words_not_allowed",
+          text,
+        );
+      }
+      assert.deepEqual(moderation.asked, []);
+      const text = "He's on meth and won't let me leave";
+      assert.deepEqual(await check([{ field: "text", text }], [], { place }), fine);
+      moderation.asked.length = 0;
+    }
+    // The same in chat when the check can't run at all.
+    const without = { place: "message", wordKey: undefined } as const;
+    for (const text of [...asksBesideHelp, "Call 911. I will kill you"]) {
+      assert.equal(codeOf(await check([{ field: "text", text }], [], without)), "not_checked_yet");
+    }
+    assert.deepEqual(await check([{ field: "text", text: "I'm hurt" }], [], without), fine);
+  },
+);
+
+await checkTest("a call for help that the service finds violent goes up", async (world) => {
+  const { db, moderation, check } = world;
+  const sent = [{ field: "message", text: "I'm bleeding a lot" }];
+  for (const kind of ["violence", "illegal"]) {
+    await db.contentCheck.deleteMany();
+    moderation.words = { [kind]: 1 };
+    assert.deepEqual(await check(sent, [], { place: "message" }), fine);
+    const { answer, callForHelp } = await db.contentCheck.findFirstOrThrow();
+    assert.deepEqual([answer, callForHelp], ["not_sure", true], kind);
+  }
+});
+
+await checkTest("a photo beside a call for help still needs its own answer", async (world) => {
+  const { offline, addPhoto, check } = world;
+  const photo = await addPhoto();
+  offline.add("moderation");
+  const hurt = [{ field: "message", text: "I'm hurt" }];
+  assert.equal(codeOf(await check(hurt, [photo.id], { place: "message" })), "not_checked_yet");
+});
+
+await checkTest("an admin's no, and a hold, count for the same words", async (world) => {
+  const { db, worker, moderation, check } = world;
+  const at = new Date();
+  const marks = {
+    "a no": { letUp: false, lookedAt: at, lookedById: worker.id },
+    "a hold": { heldAt: at, heldById: worker.id },
+    "a hold after a yes": {
+      ...{ letUp: true, lookedAt: at, lookedById: worker.id },
+      ...{ heldAt: at, heldById: worker.id },
+    },
+  };
+  for (const [name, mark] of Object.entries(marks)) {
+    await db.contentCheck.deleteMany();
+    moderation.words = { violence: 0.5 };
+    assert.deepEqual(await check([title]), fine, name);
+    await db.contentCheck.updateMany({ data: mark });
+    moderation.words = {};
+    moderation.asked.length = 0;
+    assert.equal(codeOf(await check([title])), "words_not_allowed", name);
+    assert.deepEqual(moderation.asked, [], name);
+  }
+});
+
+await checkTest("a no to one box is no answer about that box with others", async (world) => {
+  const { moderation, check } = world;
+  moderation.words = { hate: 1 };
+  assert.equal(codeOf(await check([title])), "words_not_allowed");
+  moderation.words = {};
+  assert.deepEqual(await check([title, notes]), fine);
+  assert.equal(moderation.asked.length, 2);
+});
+
+await checkTest("an admin's yes to a photo is for its copies too", async (world) => {
+  const { moderation, addPhoto, check, take } = world;
+  const photo = await addPhoto();
+  moderation.photo = { sexual: 1 };
+  await check([], [photo.id]);
+  await letUp(world);
+  const copy = await addPhoto({ content: photo.content });
+  assert.deepEqual(await check([], [copy.id]), fine);
+  assert.equal(await take(copy.id, "must_have_passed"), true);
+  assert.equal(moderation.asked.length, 1);
+});
+
+for (const mark of ["urgent", "held"]) {
+  await checkTest(
+    `anyone's copy of a photo that is ${mark} is stopped, not asked`,
+    async (world) => {
+      const { db, moderation, worker, addPhoto, check } = world;
+      const photo = await addPhoto();
+      await check([], [photo.id]);
+      // It wins from an earlier yes of an admin.
+      await letUp(world);
+      const held = { heldAt: new Date(), heldById: worker.id };
+      await db.contentCheck.updateMany({ data: mark === "urgent" ? { urgent: true } : held });
+      moderation.asked.length = 0;
+      for (const ownerId of [worker.id, photo.ownerId]) {
+        const copy = await addPhoto({ ownerId, content: photo.content });
+        assert.equal(codeOf(await check([], [copy.id], { as: ownerId })), "photo_not_allowed");
+      }
+      assert.deepEqual(moderation.asked, []);
+    },
+  );
+}
 
 await checkTest(
   "without its secret key nothing typed can be checked, so it waits",
