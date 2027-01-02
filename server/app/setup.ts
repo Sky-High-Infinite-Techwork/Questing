@@ -10,6 +10,7 @@ import { createIdActions } from "../src/accounts/id/actions.ts";
 import { createOnboardingActions } from "../src/accounts/onboarding.ts";
 import { createStandingActions } from "../src/accounts/standing/actions.ts";
 import type { EndOpenPosts } from "../src/accounts/standing/change-standing.ts";
+import { refuseWhenPaused } from "../src/accounts/standing/refuse-when-paused.ts";
 import type { RegisteredActions } from "../src/actions/handlers.ts";
 import { repeatActions } from "../src/actions/repeat/take-back.ts";
 import { fileActions, type FileSetup } from "../src/files/files.ts";
@@ -73,7 +74,7 @@ export const actions: RegisteredActions = {
   ...createOnboardingActions(db),
   ...createStandingActions(db),
   ...createIdActions({ db, identity, clock }),
-  ...createPostingActions({ db, clock, flags }),
+  ...createPostingActions({ db, clock, flags, refuseWhenPaused }),
   // Each section that has files adds its rule for who may open them.
   ...fileActions({ ...files, openRules: [] }),
 };

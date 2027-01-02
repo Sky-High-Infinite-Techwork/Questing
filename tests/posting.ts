@@ -9,6 +9,11 @@ import { jobTypes } from "@questing/shared/job-types";
 
 import { withTestDatabase } from "./database.ts";
 import { withRaceDatabase } from "./race-database.ts";
+import {
+  createStandingChanges,
+  type EndOpenPosts,
+} from "../server/src/accounts/standing/change-standing.ts";
+import { refuseWhenPaused } from "../server/src/accounts/standing/refuse-when-paused.ts";
 import { answerAction } from "../server/src/actions/answer.ts";
 import { createPostingActions } from "../server/src/posting/actions.ts";
 import type { Flags } from "../server/src/posting/checks.ts";
@@ -76,7 +81,7 @@ async function makeWorld({ db, poster, worker }: Fixture, flags: Flags = { video
     db.profile.update({ where: { accountId }, data: { idVerifiedAt: new Date(now) } });
   await verify(pat);
   const clock = () => new Date(now);
-  const actions = createPostingActions({ db, clock, flags });
+  const actions = createPostingActions({ db, clock, flags, refuseWhenPaused });
   const newRequest = () => ({
     [actionHeaders.requestId]: randomUUID(),
     [actionHeaders.happenedAt]: clock().toISOString(),
@@ -193,4 +198,28 @@ export async function hire(world: World, questId: string, status: "booked" | "do
     where: { id: questId },
     data: { status, hiredWorkerId: world.sam },
   });
+}
+
+const reasons = { reason: "scamming", why: "Two people told us the same thing." } as const;
+
+/** Pauses, closes and opens Pat's account, as an admin does. */
+export async function makeAdmin(
+  { db, pat }: World,
+  endOpenPosts: EndOpenPosts = () => Promise.resolve(),
+) {
+  const { id: adminId } = await db.account.create({ data: { isAdmin: true } });
+  const who = { accountId: pat, adminId };
+  const clock = () => new Date("2027-01-04T19:00:00.000Z");
+  const changes = createStandingChanges({ db, clock, numberKey: "a made-up key", endOpenPosts });
+  return {
+    pause: async () => {
+      assert.equal(await changes.pause({ ...who, ...reasons }), "done");
+    },
+    close: async () => {
+      assert.equal(await changes.close({ ...who, ...reasons }), "done");
+    },
+    open: async () => {
+      assert.equal(await changes.open(who), "done");
+    },
+  };
 }
