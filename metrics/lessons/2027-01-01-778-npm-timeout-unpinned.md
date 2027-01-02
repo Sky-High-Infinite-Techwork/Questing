@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the npm timeout could change with every test still green | why: the timeout exception was tested without checking the subprocess arguments | root cause: the test did not pin the limit at the subprocess boundary | role: builder

@@ -35,7 +35,7 @@ await serverJourney("a file arrives whole or not at all", async ({ serverUrl, da
 
     assert.equal(await put(photo), 200);
     assert.equal(await put(photo), 412);
-    const opened = await fetch(await store.linkToOpen("photo", endsAt));
+    const opened = await fetch(await store.linkToOpen("photo", endsAt, "other"));
     assert.equal(opened.headers.get("content-type"), "image/jpeg");
     assert.ok(Buffer.from(await opened.arrayBuffer()).equals(photo));
     assert.equal((await fetch(url)).status, 403);

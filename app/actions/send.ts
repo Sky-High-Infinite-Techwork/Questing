@@ -50,6 +50,8 @@ const commonFailures: Record<CommonFailure, true> = {
   server_error: true,
   update_needed: true,
   still_running: true,
+  not_checked_yet: true,
+  check_not_agreed: true,
   taken_back: true,
 };
 

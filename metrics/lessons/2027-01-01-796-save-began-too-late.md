@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a photo's answer could be saved after the person had been told the check ran out of time | why: the time was checked before the save and not during it | root cause: the save and its time limit were two steps, so the limit could pass between them | role: builder

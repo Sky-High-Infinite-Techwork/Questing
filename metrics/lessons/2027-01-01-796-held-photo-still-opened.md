@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a photo held for a legal report still opened for its owner and could be used and sent out again | why: the hold was added to the data and the deletes and not to the places that open, use and send a photo | root cause: a new state was added with no list of every place that has to obey it | role: builder

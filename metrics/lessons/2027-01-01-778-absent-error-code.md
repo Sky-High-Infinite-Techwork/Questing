@@ -1,0 +1,1 @@
+- 2027-01-01 | what: an npm error printed a placeholder code | why: the log formatted the code even when it was absent | root cause: the output was tested with populated codes only | role: builder

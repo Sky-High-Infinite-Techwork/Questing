@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a yes and a no saved at the same moment could count as a yes | why: the newest answer was picked by its time alone | root cause: nothing said which row wins a tie | role: builder

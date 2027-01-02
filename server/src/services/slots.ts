@@ -59,6 +59,19 @@ export interface Services {
      */
     now(town: ServiceTown): Promise<Weather>;
   };
+  /**
+   * Scores words or a photo from 0 to 1 for each kind of problem. Our own rules decide what a score
+   * means. Any error counts as no answer, so what was sent waits. It may never answer, so give it a
+   * time limit.
+   */
+  moderation: {
+    /** True when what it gets goes to another company, which needs the person's yes first. */
+    readonly leavesOurServer: boolean;
+    /** Gets only the words, never who wrote them or where they were typed. */
+    scoreWords(text: string): Promise<Scores<WordKind>>;
+    /** Gets only the picture. */
+    scorePhoto(photo: Uint8Array): Promise<Scores<PhotoKind>>;
+  };
   identity: {
     /**
      * Gives a page where the person can send their photos. Their newest check is opened again while
@@ -86,14 +99,37 @@ export interface Services {
      * it. A second file under the same key is refused.
      */
     linkToSend(key: string, contentType: string, endsAt: Date): Promise<FileLink>;
-    /** Gives a private link that opens the file to anyone who has it, until it ends. */
-    linkToOpen(key: string, endsAt: Date): Promise<string>;
+    /**
+     * Gives a private link that opens the file to anyone who has it, until it ends or the file is
+     * shut for the one it was made for. So every opening asks isShut first. A link that goes straight
+     * to an outside store can't do that, so a live store's link must come to our server first.
+     */
+    linkToOpen(key: string, endsAt: Date, madeFor: FileOpener): Promise<string>;
     /** The whole file, or null when it isn't there. */
     read(key: string): Promise<Uint8Array | null>;
     /** Deleting one that isn't there does nothing. */
     delete(key: string): Promise<void>;
   };
 }
+
+/** What words can have wrong with them. "illegal" is things like drugs or a weapon for sale. */
+export type WordKind =
+  | "harassment"
+  | "threat"
+  | "hate"
+  | "sexual"
+  | "sexual_minors"
+  | "self_harm"
+  | "violence"
+  | "illegal";
+
+/** What the service can see in a photo. */
+export type PhotoKind = "sexual" | "violence" | "self_harm";
+
+export type Scores<Kind extends string> = Readonly<Record<Kind, number>>;
+
+/** The person who sent the file, or anyone else who may see it. */
+export type FileOpener = "owner" | "other";
 
 interface FileLink {
   readonly url: string;

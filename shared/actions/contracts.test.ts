@@ -15,6 +15,8 @@ const common = [
   "server_error",
   "update_needed",
   "still_running",
+  "not_checked_yet",
+  "check_not_agreed",
   "taken_back",
 ];
 
