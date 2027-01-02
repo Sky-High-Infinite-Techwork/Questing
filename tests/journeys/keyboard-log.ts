@@ -9,7 +9,7 @@ const focusChange = /_teardownExistingDelegate:(\(nil\)|<[^>]+>) forSetDelegate:
 /** The app opens again within one file of taps, so this goes by its name in the log, not its number. */
 const appName = "QuestingTest";
 
-interface Entry {
+export interface Entry {
   /** In seconds since midnight. */
   readonly at: number;
   readonly clock: string;
