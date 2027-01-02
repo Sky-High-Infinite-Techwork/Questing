@@ -9,6 +9,8 @@ export const words = {
   queued: "No signal. This is saved and will send when you’re back online.",
   /** An action failed at once, and nothing was saved to send later. */
   actionFailed: "That didn’t go through. Try again.",
+  /** For one that waits for the check on words and photos. The server has to let go of it first. */
+  notChangedNoSignal: "Not changed. Try again when you have a signal.",
   /** On a button that can't work without a signal, before the tap. */
   needsSignal: "No signal. Connect to do this.",
   waiting: "Waiting to send.",

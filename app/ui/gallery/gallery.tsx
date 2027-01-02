@@ -67,6 +67,9 @@ function Parts() {
           sending={{ at: "behind", first: { name: "your video" }, onOpenFirst: nothing }}
         />
         <SendingLine sending={{ at: "behind", first: "refused", onOpenFirst: nothing }} />
+        <SendingLine sending={{ at: "unchecked", onChange: nothing, onRemove: nothing }} />
+        <SendingLine sending={{ at: "needs yes", onChange: nothing, onRemove: nothing }} />
+        <SendingLine sending={{ at: "behind", first: "unchecked", onOpenFirst: nothing }} />
         <SendingLine sending={{ at: "unsure" }} />
         <SendingLine sending={{ at: "failed", onRetry: nothing, onRemove: nothing }} />
         <SendingLine

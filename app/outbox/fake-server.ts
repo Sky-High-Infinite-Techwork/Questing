@@ -45,6 +45,8 @@ export function createFakeServer() {
     /** Actions wait here until `letGo`. */
     holds: false,
     checks: 0,
+    /** An action with this name, or this in its input, always gets this answer. Nothing runs. */
+    stops: new Map<string, string>(),
     /** The next actions get these answers instead, and nothing runs. */
     says: (...answer: Answer[]) => void next.push(...answer),
     letGo: () => {
@@ -70,7 +72,11 @@ export function createFakeServer() {
       };
       server.asked.push(asked);
       if (server.holds) await new Promise<void>((resolve) => held.push(resolve));
-      const answer = next.shift() ?? run(asked);
+      const stopped = [asked.name, ...Object.values(asked.input)].find((one) =>
+        server.stops.has(String(one)),
+      );
+      const code = server.stops.get(String(stopped));
+      const answer = next.shift() ?? (code ? refusal(code) : run(asked));
       if (server.losesAnswers) throw new TypeError("Network request failed");
       return Response.json(answer);
     },
@@ -130,7 +136,15 @@ export function createFakeServer() {
     const data = {
       offerId: asked.input.questId,
       proofId: asked.input.questId,
+      reportId: asked.requestId,
+      disputeId: null,
+      evidenceId: asked.requestId,
+      materialsId: asked.requestId,
+      accountId: asked.requestId,
+      questId: asked.requestId,
+      status: asked.name === "confirmAndPay" ? "paid" : "done",
       arrivesAt: new Date().toISOString(),
+      sentAt: new Date().toISOString(),
       ...asked.input,
     };
     const answer = { ok: true, data };

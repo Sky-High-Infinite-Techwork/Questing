@@ -43,6 +43,7 @@ function createOutbox({ hasSignal = true } = {}) {
     change: jest.fn(),
     remove: jest.fn(),
     retry: jest.fn(),
+    saidYes: jest.fn(),
     close: jest.fn(),
   };
   return { outbox, set };

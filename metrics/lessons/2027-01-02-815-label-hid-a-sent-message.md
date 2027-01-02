@@ -1,0 +1,1 @@
+- 2027-01-02 | what: signing out could say that a message hasn’t sent while it was arriving | why: the count read the label on screen, and the new "waiting for the check" label covers a try that is under way or never got an answer | root cause: one value did two jobs, and nothing saved that an earlier try was still open | role: builder
