@@ -69,7 +69,14 @@ export async function publish(page: Page, build: Build, words: string): Promise<
     await replace(page, build, words);
   } catch (error) {
     // A failed request may have taken effect. Preserve the failure even if the link is safe.
-    await recover(page);
+    try {
+      await recover(page);
+    } catch (recoveryError) {
+      throw new AggregateError(
+        [error, recoveryError],
+        "Could not publish the download or restore the previous download.",
+      );
+    }
     throw error;
   }
 }
@@ -87,7 +94,10 @@ async function replace(page: Page, build: Build, words: string): Promise<void> {
     if (file.name === uploadingName || file.name === previousName) await page.remove(file);
   }
   const next = await page.upload(build.file, uploadingName);
-  // A repeat must not delete the numbered copy that prevents a downgrade if it stops.
+  // A publish-only retry reuses the built APK and its build attempt from phone-build.yml.
+  // Rebuilding gets a new number (run × 100 + attempt), with attempts below 100.
+  // Reuse the matching numbered copy so an interrupted retry still blocks downgrades.
+  // An out-of-workflow repeat with different bytes can still leave a gap in that protection.
   let archive = before.find((file) => file.name === keptName(build));
   if (!archive || !next.digest || archive.digest !== next.digest) {
     if (archive) await page.remove(archive);

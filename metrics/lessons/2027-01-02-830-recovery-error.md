@@ -1,0 +1,1 @@
+- 2027-01-02 | what: the recovery error hid the original publish error | why: the recovery call threw before the original error could be rethrown | root cause: the double-failure path did not preserve both errors | role: builder

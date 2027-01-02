@@ -1,0 +1,1 @@
+- 2027-01-02 | what: removing publisher safeguards left the test suite green | why: lost requests were exercised but successful replies with inconsistent state were missing | root cause: the tests did not prove that each safeguard could reject its own failure | role: builder
