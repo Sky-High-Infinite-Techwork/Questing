@@ -134,11 +134,34 @@ function tipsOn(frame: Frame): Tip[] {
 export const tipDistances = (frame: Frame): number[] =>
   tipsOn(frame).map(({ distance }) => distance ?? 99);
 
-/** The same on a map that moves, where a dot near the edge may still wait for its pin. */
-export const movingTipDistances = (frame: Frame): number[] =>
-  tipsOn(frame).flatMap(({ distance, isInside }) =>
-    distance === undefined && !isInside ? [] : [distance ?? 99],
-  );
+export interface MovingTips {
+  readonly distances: readonly number[];
+  /** Dots that show well inside the screen's edges. */
+  readonly dots: number;
+  readonly bare: number;
+  /** Dots well inside the map whose pins may still be on their way. */
+  readonly waiting: number;
+}
+
+/**
+ * The same on a map that moves, where a dot near the edge may still wait for its pin. `dotsBefore` is how many
+ * dots the last picture with every pin had. A slow phone that zooms out can go from 11 dots to 75 in one picture,
+ * and the map loads the pins of the new part after that. So a dot well inside may wait too, but only when half
+ * again as many dots show as before, and no more wait than came in. Any other pin that is gone counts as 99.
+ */
+export function movingTips(frame: Frame, dotsBefore = Infinity): MovingTips {
+  const tips = tipsOn(frame);
+  const bare = tips.filter(({ distance }) => distance === undefined);
+  const mayWait = tips.length >= dotsBefore * 1.5 && bare.length <= tips.length - dotsBefore;
+  return {
+    distances: tips.flatMap(({ distance, isInside }) =>
+      distance === undefined && (mayWait || !isInside) ? [] : [distance ?? 99],
+    ),
+    dots: tips.length,
+    bare: bare.length,
+    waiting: mayWait ? bare.filter(({ isInside }) => isInside).length : 0,
+  };
+}
 
 /** The dots' radius, in points. */
 export const DOT = 6;
@@ -304,6 +327,8 @@ export interface FilmReport {
   readonly tips: number;
   /** Tips that are not on their dot. */
   readonly tipsOff: number;
+  /** Pictures with a part that just came in, well inside the map, still without its pins. */
+  readonly waiting: number;
   readonly farthest: number;
   /** Half of the tips, and 99 of 100, were at least this close. */
   readonly halfWithin: number;
@@ -315,7 +340,8 @@ export interface FilmReport {
 /** Looks at the part of a film in which the bar at the top says the map is moving. */
 export async function readFilm(file: string, points: number): Promise<FilmReport> {
   let last: Frame | undefined;
-  let [firstAt, lastAt, newAt, pictures, longestStop] = [-1, 0, 0, 0, 0];
+  let [firstAt, lastAt, newAt, pictures, longestStop, waiting] = [-1, 0, 0, 0, 0, 0];
+  let dotsBefore: number | undefined;
   const distances: number[] = [];
   const bad: string[] = [];
   await readFrames(file, points, (frame, seconds) => {
@@ -328,12 +354,14 @@ export async function readFilm(file: string, points: number): Promise<FilmReport
     newAt = seconds;
     lastAt = seconds;
     last = frame;
-    const found = movingTipDistances(frame);
-    distances.push(...found);
-    const off = found.filter((distance) => distance > DOT).length;
+    const tips = movingTips(frame, dotsBefore);
+    if (tips.bare === 0) dotsBefore = tips.dots;
+    if (tips.waiting > 0) waiting += 1;
+    distances.push(...tips.distances);
+    const off = tips.distances.filter((distance) => distance > DOT).length;
     if (off === 0) return;
     const dots = patches(frame, "dot").length;
-    bad.push(`${seconds.toFixed(3)} s: ${[dots, found.length, off].join(" ")}`);
+    bad.push(`${seconds.toFixed(3)} s: ${[dots, tips.distances.length, off].join(" ")}`);
   });
   const sorted = distances.sort((one, other) => one - other);
   const at = (share: number) => sorted[Math.floor((sorted.length - 1) * share)] ?? 0;
@@ -343,6 +371,7 @@ export async function readFilm(file: string, points: number): Promise<FilmReport
     longestStop: Math.round(longestStop * 1000),
     tips: sorted.length,
     tipsOff: sorted.filter((distance) => distance > DOT).length,
+    waiting,
     farthest: at(1),
     halfWithin: at(0.5),
     mostWithin: at(0.99),

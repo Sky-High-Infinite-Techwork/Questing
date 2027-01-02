@@ -34,6 +34,4 @@ jobs:
         run: gh run download ${{ matrix.run }} --repo ${{ github.repository }} --name ${{ matrix.kept }} --dir "$RUNNER_TEMP/films"
       - name: Look
         run: |
-          file=tests/journeys/map-and-search/recording.ts
-          sed -i -E 's/^(async )?function (colorAt|differs|readFrames|tipsOn)\b/export \1function \2/; s/isInside: fromEdge > COMING_IN,/isInside: fromEdge > COMING_IN, x, y, fromEdge,/' "$file"
-          node .github/film-look.ts "$RUNNER_TEMP/films"
+          node .github/film-look.ts "$RUNNER_TEMP/films" ${{ matrix.run }}
