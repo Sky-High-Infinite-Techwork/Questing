@@ -72,6 +72,7 @@ test("every other tap needs all of its fields, and its ids are real ones", () =>
   const inputs = [
     [endAlert, { attemptId: randomUUID(), kind: "silent_panic", how: "safe", ageSeconds: 0 }],
     [startTripShare, startInput],
+    [startTripShare, { ...startInput, questId: null }],
     [checkIn, { ...tap, tripShareId, checkInId: randomUUID() }],
     [stopTripShare, { tripShareId, ageSeconds: 0 }],
     [sendTripPlace, { tripShareId, boxNumber: 1, box: "AAAA" }],
@@ -154,9 +155,9 @@ const shownIn = (kind: string) => (answer: object) => {
   return loadSafety.output.safeParse({ ...nothing, alerts: [shown] }).success;
 };
 const answeredBy =
-  ({ output }: { output: z.ZodType }) =>
+  ({ output }: { output: z.ZodType }, kind?: string) =>
   (answer: object) =>
-    output.safeParse(answer).success;
+    output.safeParse({ ...answer, kind }).success;
 
 const places = [
   {
@@ -170,8 +171,13 @@ const places = [
     isTrue: (answer: SomeAnswer) => ofAccident(answer) && (isOpen(answer) || hasEnded(answer)),
   },
   {
-    where: "the answer to an ending",
-    accepts: answeredBy(endAlert),
+    where: "the end of a panic",
+    accepts: answeredBy(endAlert, "silent_panic"),
+    isTrue: (answer: SomeAnswer) => ofPanic(answer) && hasEnded(answer),
+  },
+  {
+    where: "the end of an accident",
+    accepts: answeredBy(endAlert, "workplace_accident"),
     isTrue: (answer: SomeAnswer) => ofAccident(answer) && hasEnded(answer),
   },
   {
@@ -201,12 +207,19 @@ test("a repeat that comes after the ending still says what became of everything"
   const over = { ...alert, followUp: "sent", endedAs: "safe" };
   assert.deepEqual(sendSilentPanic.output.parse(over), over);
   const told = { ...over, otherTold: "Pat" };
-  for (const { output } of [reportAccident, endAlert]) assert.deepEqual(output.parse(told), told);
+  assert.deepEqual(reportAccident.output.parse(told), told);
+  const end = { ...told, kind: "workplace_accident" };
+  assert.deepEqual(endAlert.output.parse(end), end);
 });
 
 test("no answer leaves a field out, or says that a text was delivered", () => {
-  const over = { ...alert, endedAs: "canceled" };
-  for (const { output } of [sendSilentPanic, reportAccident, endAlert]) {
+  const ended = { ...alert, endedAs: "canceled" };
+  const answers = [
+    [sendSilentPanic.output, ended],
+    [reportAccident.output, ended],
+    [endAlert.output, { ...ended, kind: "silent_panic" }],
+  ] as const;
+  for (const [output, over] of answers) {
     needsEveryField(output, over);
     assert.equal(output.safeParse({ ...over, contact: "delivered" }).success, false);
     assert.equal(output.safeParse({ ...over, followUp: "delivered" }).success, false);

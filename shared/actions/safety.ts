@@ -111,8 +111,13 @@ export const endAlert = defineAction({
     how: z.enum(["canceled", "safe"]),
     ageSeconds: tap.ageSeconds,
   }),
-  /** The server keeps otherTold null for a panic here too. Only the request says which kind it is. */
-  output: accident.extend(ended).refine(someoneHears.check, someoneHears.problem),
+  /** It says which kind ended, so the end of a panic can't name another person either. */
+  output: z
+    .discriminatedUnion("kind", [
+      panic.extend({ ...ended, kind: z.literal("silent_panic") }),
+      accident.extend({ ...ended, kind: z.literal("workplace_accident") }),
+    ])
+    .refine(someoneHears.check, someoneHears.problem),
   failures: [],
 });
 
