@@ -60,6 +60,11 @@ const shapes = {
       />
     </>
   ),
+  info: ({ color }) => (
+    <CutOut id="ui-info" d="M12 11.4v5M12 7.5h.01" width={2.6}>
+      <Path d="M2.2 12a9.8 9.8 0 1 0 19.6 0a9.8 9.8 0 1 0 -19.6 0z" fill={color} />
+    </CutOut>
+  ),
   warning: ({ color }) => (
     <CutOut id="ui-warning" d="M12 8.6v4.6M12 17h.01" width={2.6}>
       <Path

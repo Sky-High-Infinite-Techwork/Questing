@@ -8,31 +8,47 @@ import { Icon, type IconName } from "../../../ui/icon";
 
 interface CardProps {
   title: string;
-  color: "accentText" | "help" | "danger";
+  color: "accentText" | "good" | "help" | "danger";
   icon: IconName;
-  lines?: readonly string[];
+  /** One can have its own icon. */
+  lines?: readonly (string | { words: string; icon: IconName })[];
   /** Under the lines, such as what happens next. */
   about?: string | undefined;
+  /** Draws its edge in the color too, for news. */
+  hasOutline?: boolean;
   children?: ReactNode;
 }
 
-export function Card({ title, color, icon, lines = [], about, children }: CardProps) {
+export function Card(props: CardProps) {
+  const { title, color, icon, lines = [], about, hasOutline = false, children } = props;
   const { colors } = useTheme();
   return (
-    <View style={[styles.card, { backgroundColor: colors.surfaceSoft, borderColor: colors.line }]}>
+    <View
+      style={[
+        styles.card,
+        {
+          backgroundColor: colors.surfaceSoft,
+          borderColor: hasOutline ? colors[color] : colors.line,
+        },
+        hasOutline && styles.outline,
+      ]}
+    >
       <Text kind="label" weight="heavy" color={color} accessibilityRole="header">
         {title}
       </Text>
-      {lines.map((line) => (
-        <View key={line} style={styles.line}>
-          <View style={styles.icon}>
-            <Icon name={icon} color={colors[color]} size={15} />
+      {lines.map((line) => {
+        const shown = typeof line === "string" ? { words: line, icon } : line;
+        return (
+          <View key={shown.words} style={styles.line}>
+            <View style={styles.icon}>
+              <Icon name={shown.icon} color={colors[color]} size={15} />
+            </View>
+            <Text weight="semibold" style={styles.words}>
+              {shown.words}
+            </Text>
           </View>
-          <Text weight="semibold" style={styles.words}>
-            {line}
-          </Text>
-        </View>
-      ))}
+        );
+      })}
       {about !== undefined && (
         <Text kind="small" color="muted">
           {about}
@@ -81,6 +97,7 @@ export function EditRow({ title, about, onPress }: RowProps) {
 
 const styles = StyleSheet.create({
   card: { borderWidth: 1, borderRadius: 18, padding: 16, gap: 8 },
+  outline: { borderWidth: 1.5 },
   line: { flexDirection: "row", gap: 8 },
   icon: { paddingTop: 3 },
   words: { flex: 1 },

@@ -22,7 +22,7 @@ export const places = {
   NoShow: empty,
   /** live-work and disputes: the proof, the fix they asked for, or the problem they reported. */
   AfterWork: empty,
-  /** live-work L5: who canceled and what happens to the money. */
+  /** live-work L5, when a person canceled it: who canceled and what happens to the money. */
   Canceled: empty,
   /** live-work L5: the Cancel button and its words, under everything else. */
   Cancel: empty,

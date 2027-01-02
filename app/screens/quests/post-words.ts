@@ -48,6 +48,14 @@ export function standingOf(post: PostCard, now: Date): Standing {
   }
 }
 
+/** Null when it didn't run out of time. A post that came down with an account says "Canceled". */
+export function expiredWords({ endedBecause }: PostCard): string | null {
+  // SIGN-OFF S6: "booked" took the place of "hired" in both.
+  if (endedBecause === "expired") return "Expired. Nobody was booked in 30 days.";
+  if (endedBecause === "job_passed") return "Expired. The day passed and nobody was booked.";
+  return null;
+}
+
 function openStanding(post: PostCard, now: Date): Standing {
   if (Date.parse(post.endsAt) <= now.getTime()) {
     return { words: "The time passed", color: "help", isPast: true };

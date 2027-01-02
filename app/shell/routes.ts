@@ -21,9 +21,9 @@ export type Routes = {
   Quest: { questId: string };
   /**
    * With an id, it opens that post, which is still in this phone's outbox. With extra work someone
-   * said no to, it starts a post for that.
+   * said no to, it starts a post for that. With a quest to post again, it starts with its answers.
    */
-  PostQuest: { outboxId: number } | { extraWork: ExtraJob } | undefined;
+  PostQuest: { outboxId: number } | { extraWork: ExtraJob } | { againId: string } | undefined;
   /** The form puts this in its own place, so Back never returns to a form that was sent. */
   QuestPosted: { outboxId: number; quest: QuestDetails; names: readonly string[] };
   /** The poster's own post. `pickTime` opens it on its day and time. */

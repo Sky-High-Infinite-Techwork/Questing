@@ -22,6 +22,8 @@ export interface PostedLinks {
   onOpenPost: (questId: string) => void;
   /** Opens the post on its day and time, because that day has passed. */
   onPickTime: (questId: string) => void;
+  /** Starts a new post from one that ended with nobody booked. */
+  onPostAgain: (questId: string) => void;
   /** Opens a post that is still on this phone in the form. Its id is the outbox's. */
   onChangeWaiting: (id: number) => void;
   onVerifyId: () => void;
@@ -32,7 +34,8 @@ interface Props extends PostedLinks {
   now: Date;
 }
 
-export function PostedSide({ posted, now, onPostQuest, onOpenPost, onPickTime, ...links }: Props) {
+export function PostedSide({ posted, now, ...links }: Props) {
+  const { onPostQuest, onOpenPost, onPickTime, onPostAgain } = links;
   const { active, finished } = posted;
   const waiting = useWaiting({ action: "postQuest" });
   const lists = [active, finished];
@@ -83,7 +86,9 @@ export function PostedSide({ posted, now, onPostQuest, onOpenPost, onPickTime, .
             Done
           </Text>
           <Pages page={finished.data} show="finished">
-            {(posts) => <DonePosts posts={posts} now={now} onOpen={onOpenPost} />}
+            {(posts) => (
+              <DonePosts posts={posts} now={now} onOpen={onOpenPost} onPostAgain={onPostAgain} />
+            )}
           </Pages>
         </>
       )}
