@@ -824,7 +824,9 @@ test("paid first come previews the active claim rule without counters", async ()
   expect(screen.getByText("$60 per job")).toBeVisible();
   expect(screen.getByText("First in line within 30 min")).toBeVisible();
   expect(screen.queryByText(/counter/i)).toBeNull();
-  expect(screen.getByText(/Workers pay a fee/)).toBeVisible();
+  expect(
+    screen.getByText(/^Workers pay a flat 10% fee .*Stripe.*about 7% for Questing/),
+  ).toBeVisible();
 });
 
 test("paid apply respects disabled offers and proof on review and Back", async () => {
