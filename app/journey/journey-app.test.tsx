@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react-native";
 import type { ReactElement, ReactNode } from "react";
-import { AccessibilityInfo } from "react-native";
+import { AccessibilityInfo, Text } from "react-native";
 
 import type { Reads } from "../data/open-reads";
 import { ReadsContext } from "../data/use-read";
@@ -22,6 +22,11 @@ jest.mock("./outbox-check", () => ({
   lookAtStandIn: () => mockIsStandInShown,
   people: null,
 }));
+jest.mock("./map-proof", () => ({
+  keptMapSetup: () => null,
+  askForMap: () => Promise.resolve(mockIsMapAsked),
+  MapProof: () => mockMap(),
+}));
 jest.mock("./store-check", () => ({ storeIsFree: Promise.resolve() }));
 // Home's own valley, without the sign-in and the server around it.
 jest.mock("../App", () => ({
@@ -30,6 +35,11 @@ jest.mock("../App", () => ({
 }));
 
 let mockIsStandInShown = false;
+let mockIsMapAsked = false;
+
+function mockMap() {
+  return <Text>The map alone</Text>;
+}
 
 function mockHome(home: ReactNode) {
   return <ThemeProvider>{home}</ThemeProvider>;
@@ -45,6 +55,7 @@ function mockValley() {
 
 afterEach(() => {
   mockIsStandInShown = false;
+  mockIsMapAsked = false;
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -105,4 +116,10 @@ test("once the run asks, the signed-in person's saved account stands in for Home
     </ReadsContext>,
   );
   expect(await screen.findByText("Sam in Afton")).toBeOnTheScreen();
+});
+
+test("once the run asks, the map alone shows", async () => {
+  mockIsMapAsked = true;
+  await render(<JourneyApp />);
+  expect(await screen.findByText("The map alone")).toBeOnTheScreen();
 });
