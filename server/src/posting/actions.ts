@@ -6,22 +6,28 @@ import { registerActions, type RegisteredActions } from "../actions/handlers.ts"
 import type { Flags } from "./checks.ts";
 import { editQuest } from "./edit.ts";
 import { addExtraWork } from "./extra-work.ts";
-import { postQuest } from "./post.ts";
+import { postQuest, type RefuseWhenPaused } from "./post.ts";
 import { listMyPosts, loadMyPost, loadQuest } from "./reads.ts";
 
 interface Setup {
   readonly db: PrismaClient;
   readonly clock: () => Date;
   readonly flags: Flags;
+  readonly refuseWhenPaused: RefuseWhenPaused;
 }
 
-export function createPostingActions({ db, clock, flags }: Setup): RegisteredActions {
+export function createPostingActions({
+  db,
+  clock,
+  flags,
+  refuseWhenPaused,
+}: Setup): RegisteredActions {
   return registerActions(contracts, {
     postQuest: {
       who: "signed_in",
       kind: "write",
       run: (input, { accountId }, { tx, arrivedAt }) =>
-        postQuest(tx, input, accountId, arrivedAt, flags),
+        postQuest(tx, input, accountId, arrivedAt, { flags, refuseWhenPaused }),
     },
     editQuest: {
       who: "signed_in",

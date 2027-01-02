@@ -21,8 +21,12 @@ export function maySee(personId: string, now: Date): Prisma.Sql {
   const hasOffered = Prisma.sql`EXISTS (
     SELECT 1 FROM "Offer" o
     WHERE o."questId" = q."id" AND o."workerId" = ${me} AND o."status" = 'waiting')`;
+  // Gone once the account is deleted or closed. A paused person's posts stay up.
   const posterIsHere = Prisma.sql`EXISTS (
-    SELECT 1 FROM "Account" a WHERE a."id" = q."posterId" AND a."deletedAt" IS NULL)`;
+    SELECT 1 FROM "Account" a WHERE a."id" = q."posterId" AND a."deletedAt" IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM "Standing" s
+        WHERE s."accountId" = a."id" AND s."closedAt" IS NOT NULL AND s."endedAt" IS NULL))`;
   const isFavorite = Prisma.sql`EXISTS (
     SELECT 1 FROM "Favorite" f WHERE f."accountId" = q."posterId" AND f."personId" = ${me})`;
   const isRegular = Prisma.sql`EXISTS (
@@ -40,9 +44,9 @@ export function maySee(personId: string, now: Date): Prisma.Sql {
   return Prisma.sql`(
     q."posterId" = ${me}
     OR q."hiredWorkerId" = ${me}
-    OR (NOT ${isBlocked} AND (
+    OR (NOT ${isBlocked} AND ${posterIsHere} AND (
       (q."status" IN ('open', 'private') AND ${hasOffered})
-      OR (q."status" = 'open' AND q."endsAt" > ${time} AND ${posterIsHere} AND ${isPublicForThem})
+      OR (q."status" = 'open' AND q."endsAt" > ${time} AND ${isPublicForThem})
     )))`;
 }
 
