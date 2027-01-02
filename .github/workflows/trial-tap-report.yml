@@ -17,26 +17,45 @@ jobs:
           node-version: 24
       - run: |
           cat > tests/journeys/trial.ts <<'T'
-          import { globSync, readFileSync } from "node:fs";
+          import { globSync, readFileSync, statSync } from "node:fs";
           import { entriesIn } from "./keyboard-log.ts";
+          const files = globSync(process.argv[2] + "/**/*", { withFileTypes: false }).filter((f) => statSync(f).isFile());
+          const logs = files.filter((f) => f.endsWith(".log") && statSync(f).size > 200000);
+          console.log("files", files.length, "logs", logs.length, files.filter((f) => !f.endsWith(".png")).slice(0, 12).map((f) => f.slice(process.argv[2].length)).join(" "));
+          for (const file of logs) {
+            const all = entriesIn(readFileSync(file, "utf8"));
+            const taps = all.flatMap((e, i) => (e.from === "maestro-driver-iosUITests-Runner" && / Tapping \d+(\.\d+)?, \d+(\.\d+)?$/.test(e.words) ? [i] : []));
+            taps.forEach((i, n) => {
+              const t = all[i].at;
+              const part = all.slice(i, taps[n + 1]).filter((e) => e.at - t < 2);
+              const first = part.find((e) => e.from !== "SpringBoard" && /Sending UIEvent type: 0; subtype: 0; to window: /.test(e.words));
+              if (!first) return console.log("TAP", n, "nobody");
+              const own = part.filter((e) => e.from === first.from);
+              const ends = own.filter((e) => /Sending UIEvent type: 0; subtype: 0; to window: /.test(e.words)).map((e) => e.at - first.at);
+              const between = own.filter((e) => /Evaluating dispatch of UIEvent/.test(e.words) && e.at > first.at && e.at - first.at < (ends[1] ?? 0)).length;
+              const acts = own.filter((e) => /send gesture actions$/.test(e.words)).map((e) => (e.at - first.at).toFixed(3)).slice(0, 5);
+              const look = own.find((e) => /Searching for 1 identifier/.test(e.words));
+              console.log("TAP", n, all[i].words.match(/Tapping (.*)$/)[1], first.from, "down", (first.at - t).toFixed(3), "touches", ends.map((x) => x.toFixed(3)).slice(0, 4).join(","), "between", between, "acts", acts.join(","), "looked", look ? (look.at - first.at).toFixed(3) : "no");
+            });
+          }
           const [file] = globSync(process.argv[2] + "/**/*accounts-emergency-contact.yaml/device-simulator.log");
-          const all = entriesIn(readFileSync(file, "utf8"));
-          const hit = all.findIndex((e) => / Tapping 107\.0, 406\.0$/.test(e.words));
-          const t = all[hit].at;
-          const names = new Set(["ContactsViewService", "QuestingTest", "SpringBoard"]);
-          let shown = 0;
-          for (const e of all.slice(hit)) {
-            if (e.at - t > 2.5) break;
-            if (!names.has(e.from)) continue;
-            if (e.from === "SpringBoard" && !/UIEvent|gesture|scene|ContactsView/i.test(e.words)) continue;
-            const words = e.words.replace(/^.*?\[\d+\]: /, "").replace(/0x[0-9a-f]+/gi, "X").replace(/\d{3,}/g, "N").slice(0, 230);
-            console.log((e.at - t).toFixed(3), e.from.slice(0, 4), words);
-            if ((shown += 1) > 260) break;
+          if (file) {
+            const all = entriesIn(readFileSync(file, "utf8"));
+            const t = all.find((e) => / Tapping 107\.0, 406\.0$/.test(e.words)).at;
+            for (const e of all) {
+              if (e.at < t - 2.5 || e.at > t + 0.3 || e.from !== "ContactsViewService") continue;
+              const words = e.words.replace(/^.*?\[\d+\]: /, "").replace(/0x[0-9a-f]+/gi, "X").replace(/\d{3,}/g, "N").slice(0, 170);
+              console.log("LIST", (e.at - t).toFixed(3), words);
+            }
           }
           T
           for run in 53208818157 53248086080; do
             gh run download "$run" --name phone-journeys-iphone --dir "$RUNNER_TEMP/$run"
             echo "#### $run"; node tests/journeys/trial.ts "$RUNNER_TEMP/$run"
           done
+          gh run download 53215085811 --name phone-journeys-iphone --dir "$RUNNER_TEMP/a"
+          gh run download 53228284031 --name phone-journeys-iphone-busy --dir "$RUNNER_TEMP/b"
+          gh run download 53228284031 --name phone-journeys-iphone-calm --dir "$RUNNER_TEMP/c"
+          for d in a b c; do echo "#### $d"; node tests/journeys/trial.ts "$RUNNER_TEMP/$d"; done
         env:
           GH_TOKEN: ${{ github.token }}
