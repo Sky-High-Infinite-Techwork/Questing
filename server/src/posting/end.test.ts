@@ -265,8 +265,10 @@ await postingTest("the poster sees why a post ended, and others see it is gone",
       [help, "expired"],
     ].sort(),
   );
-  const seen = await world.outcome("loadQuest", { questId: paid }, world.sam);
-  assert.notEqual(seen, "ok");
+  // Only its poster may read the reason, because "account_closed" says something about a person.
+  for (const read of ["loadQuest", "loadMyPost"] as const) {
+    assert.notEqual(await world.outcome(read, { questId: paid }, world.sam), "ok");
+  }
 });
 
 await postingTest(
