@@ -14,6 +14,7 @@ import { appId, isListed, type Phone } from "./phones.ts";
 import { differsBelow, type Pixels, readPng } from "./pixels.ts";
 import type { Relay } from "./relay.ts";
 import { codesIn } from "./texts.ts";
+import { touchStory } from "./touch-log.ts";
 import type { World } from "./world.ts";
 
 const flows = fileURLToPath(new URL("../../.maestro/", import.meta.url));
@@ -21,8 +22,6 @@ const flows = fileURLToPath(new URL("../../.maestro/", import.meta.url));
 export interface PhoneTools {
   readonly world: World;
   readonly relay: Relay;
-  /** Trial only. */
-  readonly proof: string;
   /** The commit written inside the built app file. */
   readonly commitInApp: string | undefined;
   readonly openApp: () => void;
@@ -123,9 +122,12 @@ function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): 
     "what the app asked during these taps",
     asked.map(({ method, path, cameAt, ended }) => `${method} ${path} at ${cameAt}, ${ended}`),
   );
-  // Only the simulated iPhone's log says what its keyboard did.
+  // Only the simulated iPhone's log says what its keyboard did and where the taps went.
   const log = phoneLog(folder);
-  if (log !== undefined) print("what the keyboard did", keyboardStory(log));
+  if (log !== undefined) {
+    print("what the keyboard did", keyboardStory(log));
+    print("where the taps went", touchStory(log));
+  }
   // A picture shows what the words can't, like a step that is there but can't be seen.
   const picture = globSync("**/*.png", { cwd: folder }).sort().at(-1);
   if (picture === undefined) return;
@@ -254,7 +256,6 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
   return {
     world,
     relay,
-    proof,
     commitInApp: phone.commitInApp(),
     taps,
     openApp: phone.openApp,

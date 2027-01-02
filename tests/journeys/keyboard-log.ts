@@ -17,7 +17,7 @@ interface Entry {
   readonly words: string;
 }
 
-function entriesIn(log: string): Entry[] {
+export function entriesIn(log: string): Entry[] {
   const entries: { at: number; clock: string; from: string; words: string }[] = [];
   for (const line of log.split("\n")) {
     const [start, hours, minutes, seconds, from] = lineStart.exec(line) ?? [];
@@ -84,7 +84,7 @@ export const keyboardStory = (log: string): string[] =>
 
 const day = 24 * 3600;
 /** From one time to a later one, also over midnight. */
-const secondsBetween = (from: number, to: number) => (to - from + day) % day;
+export const secondsBetween = (from: number, to: number) => (to - from + day) % day;
 
 /**
  * Whether iOS itself closed the keyboard each time the taps found a box left, because it had lost its link to an

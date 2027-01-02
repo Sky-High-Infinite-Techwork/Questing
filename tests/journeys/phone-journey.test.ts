@@ -416,6 +416,24 @@ await test("taps that fail on the iPhone say what its keyboard did", async () =>
   assert.match(printed, /what the keyboard did\n01:08:36\.510 iOS TOOK THE KEYBOARD AWAY/);
 });
 
+await test("taps that fail on the iPhone say where they went, and Android says nothing of it", async () => {
+  const fails = (kind: "iphone" | "android") =>
+    printedBy(() =>
+      tapsWith(
+        `const time = "2026-12-30 01:08:36.510000+0000  localhost maestro-driver-iosUITests-Runner[1]: ";
+        const quiet = Array(100).fill(time + "a later line\\n");
+        ${kind === "iphone" ? phoneLogs(`time + "(Foundation) Tapping 107.0, 406.0\\n" + quiet.join("")`) : ""}
+        return "Not there";`,
+        { kind },
+      ),
+    );
+  assert.match(
+    await fails("iphone"),
+    /where the taps went\n01:08:36\.510 a tap at 107\.0, 406\.0: NO APP GOT IT/,
+  );
+  assert.doesNotMatch(await fails("android"), /where the taps went/);
+});
+
 await test("the iPhone's log is saved for each file of taps, without the code, and then stopped", async () => {
   const code = "482913";
   const saved: string[] = [];

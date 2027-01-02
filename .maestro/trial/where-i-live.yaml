@@ -1,7 +1,0 @@
-# Trial only. The code, and then the first question.
-appId: ${APP_ID}
----
-- runFlow:
-    file: ../accounts/type-code.yaml
-    env:
-      THEN: 'Where do you live\?'

@@ -93,18 +93,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.phones == 'true'
     runs-on: macos-26
-    strategy:
-      fail-fast: false
-      matrix:
-        load: [calm, busy]
     # A slow Mac can take twice as long as a fast one, for the app's build, the phone's start and the taps.
-    timeout-minutes: 200
+    timeout-minutes: 75
     permissions:
       contents: read
       # To find the native parts an earlier run kept.
       actions: read
     env:
-      TRIAL_LOAD: ${{ matrix.load }}
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       PHONE_MODEL: iPhone 17
       PHONE_SYSTEM: com.apple.CoreSimulator.SimRuntime.iOS-26-5
@@ -193,7 +188,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
       - name: Build the server, and check it on its own
-        run: npm run build
+        run: npm run test:full
       - name: Save the CocoaPods downloads
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -306,7 +301,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: phone-journeys-iphone-${{ matrix.load }}
+          name: phone-journeys-iphone
           path: |
             ${{ runner.temp }}/proof
             ${{ runner.temp }}/xcodebuild.log
@@ -315,7 +310,7 @@ jobs:
   android:
     name: phone-journeys-android
     needs: changes
-    if: false
+    if: needs.changes.outputs.phones == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
