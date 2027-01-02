@@ -5,19 +5,19 @@ import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
-  globSync,
+  readdirSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 
 import { relayPort } from "./relay.ts";
-import { freePort } from "./wait.ts";
 
 const code = "482913";
 const first = "made-up/1-first.phone.ts";
@@ -90,9 +90,11 @@ function fail() { throw new Error("Synthetic fault ${code}"); }
 for (const name of ["readFileSync", "writeFileSync", "appendFileSync", "openSync", "truncateSync", "cpSync", "rmSync", "mkdirSync", "mkdtempSync", "renameSync", "globSync", "readdirSync"]) {
   const real = fs[name];
   fs[name] = (file, ...args) => {
-    if (name === "readdirSync" && !args[0]?.recursive) return real(file, ...args);
+    // Glob also calls readdirSync internally, including during discovery before the first journey.
+    if (name === "readdirSync" && !String(file).startsWith(os.tmpdir() + "/proof-")) return real(file, ...args);
+    if (laterFailure === "later-start-logs" && name === "globSync" && file === "**/*.log") fail();
     if (name === "globSync" && file === "*/*.phone.ts") return real(file, ...args);
-    if (name === "mkdtempSync" && !file.endsWith("maestro-")) return real(file, ...args);
+    if (name === "mkdtempSync" && !file.endsWith("maestro-") && !file.endsWith("proof-clean-")) return real(file, ...args);
     if (typeof file !== "string" || file.endsWith(".ts") || file === process.env.EVENTS ||
         (file.endsWith("/texts") && name === "writeFileSync") ||
         (name === "openSync" && !(file.endsWith("device-simulator.log") && args[0] === "w"))) return real(file, ...args);
@@ -136,8 +138,8 @@ child.execFile = (name, args, options, callback) => {
 child.spawn = (name, args, options) => {
   const broken = breaks(name);
   const later = process.env.HISTORY && process.env.MODE.startsWith("later-");
-  if (later && name === "maestro" && process.env.MODE === "later-start") {
-    laterFailure = "later-start";
+  if (later && name === "maestro" && process.env.MODE.startsWith("later-start")) {
+    laterFailure = process.env.MODE;
     write(options.env.XDG_STATE_HOME + "/startup.log", "Starting " + process.env.HISTORY + "\n");
     fail();
   }
@@ -228,6 +230,11 @@ const run = async (index, halfway, mode = "fail", torn = false) => {
       for (const name of ["phone.log", "server.log", "relay.json"]) {
         assert.ok(fs.existsSync(process.argv[5] + "/made-up-2-second.phone.ts/" + name), why);
       }
+    } else if (calls[index - 1].startsWith("readdirSync ") && index > calls.indexOf("writeFileSync server.log")) {
+      assert.ok(printed.includes("Couldn't save the proof for ${first}."), why);
+      assert.ok(!fs.existsSync(process.argv[5] + "/made-up-1-first.phone.ts"), why);
+      assert.ok(fs.existsSync(process.argv[5] + "/made-up-2-second.phone.ts/server.log"), why);
+      assert.equal(calls.filter(name => name === "cpSync proof").length, 1, why);
     } else assert.match(printed, /Maestro couldn't close cleanly|Couldn't save the proof|Proof withheld|Maestro output withheld/, why);
     return calls;
   }
@@ -246,6 +253,9 @@ const run = async (index, halfway, mode = "fail", torn = false) => {
       assert.ok(printed.includes("Proof withheld"), why);
       assert.ok(later.includes("${second} failed on " + process.argv[2] + ". Error: codes unreadable"), why);
       assert.doesNotMatch(later, /--- the end of|--- on the screen|Still showing|Starting /, why);
+    } else if (mode === "later-start-logs") {
+      assert.match(later, /Maestro couldn't start or finish/, why);
+      assert.match(later, /Maestro's logs couldn't be saved or read\./, why);
     } else if (mode === "later-start") {
       assert.match(later, /Maestro couldn't start or finish/, why);
       assert.ok(later.includes("Starting [code]"), why);
@@ -285,6 +295,7 @@ await run(0, false, "SyntaxError");
 for (const mode of ["later-taps", "later-start", "later-stop"]) {
   for (const torn of [false, true]) await run(0, false, mode, torn);
 }
+await run(0, false, "later-start-logs");
 // When reporting failed taps also breaks, the taps are still the first error.
 const taps = await run(0, false, "taps");
 const reports = ["writeFileSync answer.json", "writeFileSync screen.json", "readFileSync answer.json"];
@@ -301,6 +312,15 @@ for (const name of ["writeFileSync server.log", "writeFileSync relay.json", "wri
 }
 // The last read precedes stopping the world. The read after spawning Maestro guards its stderr.
 const firstSave = passing.indexOf("writeFileSync server.log");
+// A passing journey must turn red on an incomplete proof scan, including inside the taps folder.
+const beforeCopy = passing.slice(firstSave, passing.indexOf("cpSync proof"));
+assert.ok(beforeCopy.includes("readdirSync proof"), beforeCopy);
+assert.ok(beforeCopy.some(name => name.startsWith("readdirSync 1-")), beforeCopy);
+for (const [i, call] of beforeCopy.entries()) {
+  if (call.startsWith("readdirSync ")) {
+    for (const halfway of [false, true]) await run(firstSave + i + 1, halfway, "pass");
+  }
+}
 const lost = await run(passing.lastIndexOf("readFileSync texts", firstSave) + 1, false, "pass");
 assert.equal(lost.filter(name => name === "maestro").length, 2, "restart after losing codes");
 await run(passing.lastIndexOf("readFileSync texts") + 1, false, "pass");
@@ -350,7 +370,7 @@ function wasLeftOpen(id: string): boolean {
 
 async function runWith(broken: Broken) {
   const { ending = "", list = "", log = "", clings = false, ps = "", stop = "" } = broken;
-  const at = mkdtempSync(join(tmpdir(), "run-"));
+  const at = await mkdtemp(join(tmpdir(), "run-"));
   const events = join(at, "events");
   const happened = () =>
     existsSync(events) ? readFileSync(events, "utf8").trim().split("\n") : [];
@@ -359,13 +379,19 @@ async function runWith(broken: Broken) {
     const programs = join(at, "programs");
     for (const folder of [join(journeys, "made-up"), programs])
       mkdirSync(folder, { recursive: true });
-    for (const file of globSync("*.ts", { cwd: import.meta.dirname, exclude: ["*.test.ts"] }))
+    for (const file of readdirSync(import.meta.dirname).filter(
+      (name) => name.endsWith(".ts") && !name.endsWith(".test.ts"),
+    ))
       cpSync(join(import.meta.dirname, file), join(journeys, file));
     writeFileSync(join(at, "package.json"), '{"type":"module"}');
-    // Each test file runs at the same time as others, so the relay can't use its own port here.
     const relay = readFileSync(join(journeys, "relay.ts"), "utf8");
-    const port = String(await freePort());
-    writeFileSync(join(journeys, "relay.ts"), relay.replace(String(relayPort), port));
+    // No phone connects to this fixture. Let each listen bind its own port without a reservation gap.
+    const isolated = relay.replace(
+      `export const relayPort = ${String(relayPort)};`,
+      "export const relayPort = 0;",
+    );
+    assert.notEqual(isolated, relay);
+    writeFileSync(join(journeys, "relay.ts"), isolated);
     if (clings) {
       // The run gives Maestro half a minute to close by itself. Here it never does.
       const opener = readFileSync(join(journeys, "maestro.ts"), "utf8");
@@ -443,11 +469,17 @@ async function runWith(broken: Broken) {
     const opened = new Set(happened().flatMap((event) => /\d+$/.exec(event) ?? []));
     // No run may leave a Maestro open on the phone. Checked here, so it holds for every test.
     assert.deepEqual([...opened].filter(wasLeftOpen), [], stdout + stderr);
-    for (const file of globSync("**/*", { cwd: proof, withFileTypes: true })) {
-      if (file.isFile()) {
-        assert.ok(!file.name.includes(code) && !file.name.includes("771204"));
-        const data = readFileSync(join(file.parentPath, file.name));
-        assert.ok(!data.includes(code) && !data.includes("771204"), file.name);
+    const saved: string[] = [];
+    const files = existsSync(proof)
+      ? readdirSync(proof, { recursive: true, encoding: "utf8" }).sort()
+      : [];
+    for (const file of files) {
+      assert.ok(!file.includes(code) && !file.includes("771204"));
+      const path = join(proof, file);
+      if (statSync(path).isFile()) {
+        const data = readFileSync(path);
+        assert.ok(!data.includes(code) && !data.includes("771204"), file);
+        if (file.endsWith("/server.log")) saved.push(data.toString("utf8"));
       }
     }
     return {
@@ -456,9 +488,7 @@ async function runWith(broken: Broken) {
       stderr,
       printed: stdout + stderr,
       events: happened(),
-      saved: globSync("**/server.log", { cwd: proof })
-        .sort()
-        .map((file) => readFileSync(join(proof, file), "utf8")),
+      saved,
     };
   } finally {
     rmSync(at, { recursive: true });
@@ -557,6 +587,16 @@ await test("a run that breaks between two journeys is red, and still stops Maest
   assert.match(stderr, /It won't stop\. \[code\]/);
   assert.ok(!stderr.includes(code));
   assert.deepEqual(inOrder(events), ["maestro opens 1", "a journey tapped"]);
+});
+
+await test("when reporting a shutdown failure also throws, neither error reaches the log", async () => {
+  const { status, printed } = await runWith({
+    stop: `writeFileSync(textsFile, "bad ${code}");
+      throw Error("Shutdown ${code}");`,
+  });
+  assert.equal(status, 1, printed);
+  assert.match(printed, /The run stopped\. Sign-in codes unreadable, details withheld\./);
+  assert.ok(!printed.includes(code));
 });
 
 await test("every read, save and command can break without hiding the journey failure or leaking a code", async (t) => {

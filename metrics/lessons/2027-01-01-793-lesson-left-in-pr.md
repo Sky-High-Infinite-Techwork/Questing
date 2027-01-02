@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the fix round went to review with the lesson only in the pull request body | why: the lesson was treated as outside the test fix | root cause: the preflight checked for a written explanation without checking that the finding had a file under metrics/lessons | role: builder | again: 2027-01-01-723-fix-without-its-record
