@@ -35,20 +35,35 @@ const textResult = z.enum([
 
 const alertKind = z.enum(["silent_panic", "workplace_accident"]);
 
-const alertAnswer = z.object({
+const accident = z.object({
   alertId: id,
   /** The text to the emergency contact. None when the person had no contact saved. */
   contact: z.enum([...textResult.options, "none"]),
   /** Who the text was for, which may not be the contact saved now. Forgotten after a while. */
   contactName: z.string().nullable(),
-  /** The other person on the job, if they were told. Always null for a silent panic. */
+  /** The other person on the job, if they were told. */
   otherTold: z.string().nullable(),
   /** The first text may still be tried, so ask again. */
   trying: z.boolean(),
+});
+
+/** A panic tells the contact or nobody, so it never has another person in it. */
+const panic = accident.extend({ contact: textResult, otherTold: z.null() });
+
+const open = { endedAs: z.null(), followUp: z.null() };
+
+const ended = {
+  endedAs: z.enum(["canceled", "safe", "expired"]),
   /** The text that says how the alert ended. Null when none is owed. */
   followUp: textResult.nullable(),
-  endedAs: z.enum(["canceled", "safe", "expired"]).nullable(),
-});
+};
+
+/** With no contact saved, an accident is only ever saved because the other person was told. */
+const someoneHears = {
+  check: (answer: { contact: string; otherTold: string | null; trying: boolean }) =>
+    answer.contact !== "none" || (answer.otherTold !== null && !answer.trying),
+  problem: "With no contact, the other person was told and no text is tried",
+};
 
 const newAlert = z.object({
   /** Made at the tap. Every try of the same tap sends the same one. */
@@ -62,7 +77,8 @@ const newAlert = z.object({
 /** Tells the emergency contact only. The other person on the job is never told. */
 export const sendSilentPanic = defineAction({
   input: newAlert,
-  output: alertAnswer,
+  /** A repeat can come after it ended, so this can be an ended one. */
+  output: z.discriminatedUnion("endedAs", [panic.extend(open), panic.extend(ended)]),
   failures: [
     ...tapFailures,
     "no_emergency_contact",
@@ -78,7 +94,9 @@ export const sendSilentPanic = defineAction({
  */
 export const reportAccident = defineAction({
   input: newAlert,
-  output: alertAnswer,
+  output: z
+    .discriminatedUnion("endedAs", [accident.extend(open), accident.extend(ended)])
+    .refine(someoneHears.check, someoneHears.problem),
   failures: [...tapFailures, "no_emergency_contact", "alert_not_sent"],
 });
 
@@ -93,7 +111,8 @@ export const endAlert = defineAction({
     how: z.enum(["canceled", "safe"]),
     ageSeconds: tap.ageSeconds,
   }),
-  output: alertAnswer,
+  /** The server keeps otherTold null for a panic here too. Only the request says which kind it is. */
+  output: accident.extend(ended).refine(someoneHears.check, someoneHears.problem),
   failures: [],
 });
 
@@ -129,6 +148,8 @@ const endedShare = z.object({
   ]),
 });
 
+const timeBetweenCheckIns = z.int().min(checkInMinutes.shortest).max(checkInMinutes.longest);
+
 /** The text that says trip share is turning on. The share is on once the text service takes it. */
 const firstText = { contact: textResult };
 
@@ -141,7 +162,7 @@ export const startTripShare = defineAction({
     attemptId: id,
     ...tap,
     questId: id.nullable(),
-    checkInMinutes: z.int().min(checkInMinutes.shortest).max(checkInMinutes.longest),
+    checkInMinutes: timeBetweenCheckIns,
     /** 32 random bytes as base64url. The phone makes it, so a lost answer never costs the link. */
     viewCode: z.string().regex(/^[\w-]{42}[AEIMQUYcgkosw048]$/),
   }),
@@ -165,8 +186,8 @@ export const checkIn = defineAction({
     checkInDueAt: moment,
     /** It reached the server after the missed check-in counted. */
     wasLate: z.boolean(),
-    /** Goes up by one with each new deadline. */
-    round: z.int().min(0),
+    /** Goes up by one with each new deadline. The first is 1. */
+    round: z.int().min(1),
   }),
   failures: [...tapFailures, "trip_ended", "check_in_missed"],
 });
@@ -217,19 +238,35 @@ const textsToNumber = z.discriminatedUnion("state", [
 const openTrip = {
   attemptId: id,
   questId: id.nullable(),
-  checkInMinutes: z.int(),
-  round: z.int().min(0),
-  missedAt: moment.nullable(),
+  checkInMinutes: timeBetweenCheckIns,
   linkOpenedAt: moment.nullable(),
   placeReceivedAt: moment.nullable(),
   /** About the number on the share, which may not be the contact saved now. */
   texts: textsToNumber,
-  newestText: z.object({
-    purpose: z.enum(["trip_on", "missed", "late_check_in"]),
-    round: z.int().min(0),
-    result: textResult,
-  }),
 };
+
+const tripText = z.object({
+  purpose: z.enum(["trip_on", "missed", "late_check_in"]),
+  round: z.int().min(0),
+  result: textResult,
+});
+
+/** It has no deadline yet, so none was missed and no text is about one. */
+const startingTrip = startingShare.extend({
+  ...openTrip,
+  round: z.literal(0),
+  missedAt: z.null(),
+  newestText: tripText.extend({ purpose: z.literal("trip_on") }),
+});
+
+const runningTrip = runningShare.extend({
+  ...openTrip,
+  round: z.int().min(1),
+  missedAt: moment.nullable(),
+  newestText: tripText,
+});
+
+const shownAlert = { attemptId: id, madeAt: moment };
 
 /** Everything the Safety screen shows about the person asking. */
 export const loadSafety = defineAction({
@@ -245,13 +282,18 @@ export const loadSafety = defineAction({
         isOnJob: z.boolean(),
       })
       .nullable(),
-    trip: z
-      .discriminatedUnion("state", [startingShare.extend(openTrip), runningShare.extend(openTrip)])
-      .nullable(),
+    trip: z.discriminatedUnion("state", [startingTrip, runningTrip]).nullable(),
     /** The job that trip share could start on now. */
     tripJob: z.object({ questId: id, title: z.string() }).nullable(),
     /** Every panic and accident that is still open. */
-    alerts: z.array(alertAnswer.extend({ attemptId: id, kind: alertKind, madeAt: moment })),
+    alerts: z.array(
+      z
+        .discriminatedUnion("kind", [
+          panic.extend({ ...shownAlert, ...open, kind: z.literal("silent_panic") }),
+          accident.extend({ ...shownAlert, ...open, kind: z.literal("workplace_accident") }),
+        ])
+        .refine(someoneHears.check, someoneHears.problem),
+    ),
     /** The first name of the person an accident report would tell now. */
     other: z.string().nullable(),
   }),

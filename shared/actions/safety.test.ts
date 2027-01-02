@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
 
+import type { z } from "zod";
+
 import {
   checkIn,
   endAlert,
@@ -47,10 +49,45 @@ const starting = {
 const running = { ...starting, state: "on", contact: "sent", checkInDueAt: noon };
 const ended = { ...starting, state: "ended", sendTo: null, endedAs: "stopped" };
 
-test("silent panic and an accident report work with no quest and no location", () => {
-  for (const { input } of [sendSilentPanic, reportAccident]) {
-    assert.equal(input.safeParse({ ...newTap, questId: null, at: null }).success, true);
+/** Each field that an input can't go without is taken away, one at a time. */
+function needsEveryField(schema: z.ZodType, whole: object) {
+  assert.deepEqual(schema.parse(whole), whole);
+  for (const field of Object.keys(whole)) {
+    assert.equal(schema.safeParse({ ...whole, [field]: undefined }).success, false, field);
   }
+}
+
+test("a panic and an accident work with or without a quest and a location", () => {
+  for (const { input } of [sendSilentPanic, reportAccident]) {
+    for (const questId of [randomUUID(), null]) {
+      for (const at of [{ latitude: 42.7, longitude: -110.9 }, null]) {
+        needsEveryField(input, { ...newTap, questId, at });
+      }
+    }
+  }
+});
+
+test("every other tap needs all of its fields, and its ids are real ones", () => {
+  const tripShareId = randomUUID();
+  const inputs = [
+    [endAlert, { attemptId: randomUUID(), kind: "silent_panic", how: "safe", ageSeconds: 0 }],
+    [startTripShare, startInput],
+    [checkIn, { ...tap, tripShareId, checkInId: randomUUID() }],
+    [stopTripShare, { tripShareId, ageSeconds: 0 }],
+    [sendTripPlace, { tripShareId, boxNumber: 1, box: "AAAA" }],
+  ] as const;
+  for (const [{ input }, whole] of inputs) {
+    needsEveryField(input, whole);
+    for (const field of Object.keys(whole).filter((name) => name.endsWith("Id"))) {
+      assert.equal(input.safeParse({ ...whole, [field]: "1" }).success, false, field);
+    }
+  }
+});
+
+test("a stop works however old its tap is, but never from the future", () => {
+  const accepts = (ageSeconds: number) =>
+    stopTripShare.input.safeParse({ tripShareId: randomUUID(), ageSeconds }).success;
+  assert.deepEqual([-1, 0, 30 * 24 * 60 * 60].map(accepts), [false, true, true]);
 });
 
 test("every tap that can reach someone says how old it is", () => {
@@ -78,20 +115,101 @@ test("an alert ends as canceled or safe, and nothing else", () => {
   assert.equal(endAlert.input.safeParse(trip).success, false);
 });
 
-test("a panic, an accident and an ending all say what became of each text", () => {
-  for (const { output } of [sendSilentPanic, reportAccident, endAlert]) {
-    const keeps = (change: object) => {
-      assert.deepEqual(output.parse({ ...alert, ...change }), { ...alert, ...change });
-    };
-    for (const contact of ["waiting", "sent", "unsure", "not_sent", "none"]) keeps({ contact });
-    for (const followUp of ["waiting", "sent", "unsure", "not_sent"]) keeps({ followUp });
-    for (const endedAs of ["canceled", "safe", "expired"]) keeps({ endedAs });
-    keeps({ contactName: null, otherTold: "Pat", trying: true });
-    // Nobody may be told that a text was delivered, because that is never known.
-    assert.equal(output.safeParse({ ...alert, contact: "delivered" }).success, false);
-    for (const field of Object.keys(alert)) {
-      assert.equal(output.safeParse({ ...alert, [field]: undefined }).success, false, field);
+interface SomeAnswer {
+  contact: string;
+  contactName: string | null;
+  otherTold: string | null;
+  trying: boolean;
+  followUp: string | null;
+  endedAs: string | null;
+}
+
+/** Every mix of who was told, what became of each text, and how it ended. */
+function everyAnswer(): SomeAnswer[] {
+  const results = ["waiting", "sent", "unsure", "not_sent"];
+  return [...results, "none"].flatMap((contact) =>
+    [null, "Ana"].flatMap((contactName) =>
+      [null, "Pat"].flatMap((otherTold) =>
+        [false, true].flatMap((trying) =>
+          [null, ...results].flatMap((followUp) =>
+            [null, "canceled", "safe", "expired"].map((endedAs) => ({
+              ...{ contact, contactName, otherTold, trying, followUp, endedAs },
+            })),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+const ofPanic = ({ contact, otherTold }: SomeAnswer) => contact !== "none" && otherTold === null;
+const ofAccident = ({ contact, otherTold, trying }: SomeAnswer) =>
+  contact !== "none" || (otherTold !== null && !trying);
+const isOpen = ({ endedAs, followUp }: SomeAnswer) => endedAs === null && followUp === null;
+const hasEnded = ({ endedAs }: SomeAnswer) => endedAs !== null;
+
+const shownIn = (kind: string) => (answer: object) => {
+  const shown = { ...answer, attemptId: randomUUID(), kind, madeAt: noon };
+  const nothing = { contact: null, trip: null, tripJob: null, other: null };
+  return loadSafety.output.safeParse({ ...nothing, alerts: [shown] }).success;
+};
+const answeredBy =
+  ({ output }: { output: z.ZodType }) =>
+  (answer: object) =>
+    output.safeParse(answer).success;
+
+const places = [
+  {
+    where: "a panic's answer",
+    accepts: answeredBy(sendSilentPanic),
+    isTrue: (answer: SomeAnswer) => ofPanic(answer) && (isOpen(answer) || hasEnded(answer)),
+  },
+  {
+    where: "an accident's answer",
+    accepts: answeredBy(reportAccident),
+    isTrue: (answer: SomeAnswer) => ofAccident(answer) && (isOpen(answer) || hasEnded(answer)),
+  },
+  {
+    where: "the answer to an ending",
+    accepts: answeredBy(endAlert),
+    isTrue: (answer: SomeAnswer) => ofAccident(answer) && hasEnded(answer),
+  },
+  {
+    where: "a panic on the Safety screen",
+    accepts: shownIn("silent_panic"),
+    isTrue: (answer: SomeAnswer) => ofPanic(answer) && isOpen(answer),
+  },
+  {
+    where: "an accident on the Safety screen",
+    accepts: shownIn("workplace_accident"),
+    isTrue: (answer: SomeAnswer) => ofAccident(answer) && isOpen(answer),
+  },
+];
+
+for (const { where, accepts, isTrue } of places) {
+  test(`${where} never contradicts itself`, () => {
+    const answers = everyAnswer();
+    assert.equal(answers.length, 800);
+    for (const answer of answers) {
+      const whole = { alertId: randomUUID(), ...answer };
+      assert.equal(accepts(whole), isTrue(answer), JSON.stringify(answer));
     }
+  });
+}
+
+test("a repeat that comes after the ending still says what became of everything", () => {
+  const over = { ...alert, followUp: "sent", endedAs: "safe" };
+  assert.deepEqual(sendSilentPanic.output.parse(over), over);
+  const told = { ...over, otherTold: "Pat" };
+  for (const { output } of [reportAccident, endAlert]) assert.deepEqual(output.parse(told), told);
+});
+
+test("no answer leaves a field out, or says that a text was delivered", () => {
+  const over = { ...alert, endedAs: "canceled" };
+  for (const { output } of [sendSilentPanic, reportAccident, endAlert]) {
+    needsEveryField(output, over);
+    assert.equal(output.safeParse({ ...over, contact: "delivered" }).success, false);
+    assert.equal(output.safeParse({ ...over, followUp: "delivered" }).success, false);
   }
 });
 
@@ -126,6 +244,18 @@ test("a view code is exactly 32 bytes, written one way", () => {
   assert.equal(accepts(`${zeros}\n`), false);
 });
 
+test("trip share says each way that it can't start, go on or take a place", () => {
+  const taps = ["too_old", "time_unclear"];
+  const cantStart = ["no_emergency_contact", "no_active_job", "already_sharing"];
+  assert.deepEqual(startTripShare.failures, [...taps, ...cantStart]);
+  assert.deepEqual(checkIn.failures, [...taps, "trip_ended", "check_in_missed"]);
+  assert.deepEqual(sendTripPlace.failures, ["trip_ended"]);
+});
+
+test("nothing can refuse a stop, an ending or a look at the Safety screen", () => {
+  for (const { failures } of [stopTripShare, endAlert, loadSafety]) assert.deepEqual(failures, []);
+});
+
 test("only an open share gives the number to send the link to", () => {
   const { output } = startTripShare;
   for (const answer of [starting, running, ended, { ...ended, contactName: null }]) {
@@ -156,6 +286,8 @@ test("a check-in answers with the next deadline, its round and whether it was la
   for (const field of Object.keys(answer)) {
     assert.equal(checkIn.output.safeParse({ ...answer, [field]: undefined }).success, false, field);
   }
+  // The first deadline is round 1, so a check-in is never about round 0.
+  assert.equal(checkIn.output.safeParse({ ...answer, round: 0 }).success, false);
 });
 
 test("a stop always answers that the share ended", () => {
@@ -171,6 +303,11 @@ test("a locked place is base64url and at most 400 letters", () => {
   assert.equal(accepts({}), true);
   for (const box of ["", "A".repeat(401), "42.7, -110.9"]) assert.equal(accepts({ box }), false);
   for (const boxNumber of [0, 1.5, 2 ** 31]) assert.equal(accepts({ boxNumber }), false);
+});
+
+test("a place that was taken answers with nothing in it", () => {
+  assert.deepEqual(sendTripPlace.output.parse({}), {});
+  assert.equal(sendTripPlace.output.safeParse(null).success, false);
 });
 
 test("the Safety screen loads with nothing set up, and with everything on", () => {
@@ -204,4 +341,38 @@ test("the Safety screen loads with nothing set up, and with everything on", () =
   }
   const shows = (trip: object) => output.safeParse({ ...everything, trip }).success;
   assert.equal(shows({ ...everything.trip, state: "ended" }), false);
+});
+
+const { contact: _, ...startingShare } = starting;
+const startingTrip = {
+  ...startingShare,
+  ...{ attemptId: randomUUID(), questId: null, checkInMinutes: 30, round: 0 },
+  ...{ missedAt: null, linkOpenedAt: null, placeReceivedAt: null },
+  texts: { state: "unknown" },
+  newestText: { purpose: "trip_on", round: 0, result: "waiting" },
+};
+const runningTrip = { ...startingTrip, state: "on", checkInDueAt: noon, round: 1 };
+const showsTrip = (trip: object) => {
+  const nothing = { contact: null, tripJob: null, alerts: [], other: null };
+  return loadSafety.output.safeParse({ ...nothing, trip }).success;
+};
+
+test("a share that is loaded again keeps the limits on its check-ins", () => {
+  for (const trip of [startingTrip, runningTrip]) {
+    const accepts = (checkInMinutes: number) => showsTrip({ ...trip, checkInMinutes });
+    const tried = [-2, 0, 4, 5, 15.5, 240, 241].map(accepts);
+    assert.deepEqual(tried, [false, false, false, true, false, true, false]);
+  }
+});
+
+test("only a share that is on has a round, a missed check-in and a text about one", () => {
+  const missed = { purpose: "missed", round: 1, result: "sent" };
+  const late = { ...missed, purpose: "late_check_in" };
+  const onlyWhenOn = [{ missedAt: noon }, { newestText: missed }, { newestText: late }];
+  for (const change of onlyWhenOn) {
+    assert.equal(showsTrip({ ...runningTrip, ...change }), true);
+    assert.equal(showsTrip({ ...startingTrip, ...change }), false);
+  }
+  assert.equal(showsTrip({ ...startingTrip, round: 1 }), false);
+  assert.equal(showsTrip({ ...runningTrip, round: 0 }), false);
 });

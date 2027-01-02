@@ -1,0 +1,1 @@
+- 2027-01-02 | what: three limits, one input and some refusals had no test, though the job asked for one each | why: the tests were compared with the riskiest rules, not with the whole list | root cause: nobody went down the list of exported values and named the test for each | role: builder
