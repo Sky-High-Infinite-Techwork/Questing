@@ -90,7 +90,18 @@ test("a new quest counts its head start from now", async () => {
   assert.deepEqual(headStartFrom, createdAt);
 });
 
-test("a quest from before the head start column counts from when it was posted", async () => {
+test("a new quest stays up for 30 days, and has no reason for ending", async () => {
+  const { id } = await addQuest();
+  const { createdAt, expiresAt, endedBecause } = await db.quest.findUniqueOrThrow({
+    where: { id },
+  });
+  // The app's clock sets one time and the database's the other, so they can be a moment apart.
+  const staysUpMs = expiresAt.getTime() - createdAt.getTime();
+  assert.ok(Math.abs(staysUpMs - 30 * 24 * 60 * 60_000) < 1000, `${String(staysUpMs)} ms`);
+  assert.equal(endedBecause, null);
+});
+
+test("a quest from before the head start and 30 day columns counts from when it was posted", async () => {
   const older = await PGlite.create();
   try {
     const names = migrationNames();
@@ -105,10 +116,13 @@ test("a quest from before the head start column counts from when it was posted",
         '2027-01-04T21:00Z', '1 Main St', 'Afton', 'WY', 42.7, -110.9, 'apply', '2026-12-01T15:00Z');
     `);
     for (const name of names.slice(adds)) await runMigration(older, name);
-    const { rows } = await older.query<{ headStartFrom: Date }>(
-      'SELECT "headStartFrom" FROM "Quest"',
-    );
-    assert.deepEqual(rows, [{ headStartFrom: new Date("2026-12-01T15:00:00Z") }]);
+    const { rows } = await older.query('SELECT "headStartFrom", "expiresAt" FROM "Quest"');
+    assert.deepEqual(rows, [
+      {
+        headStartFrom: new Date("2026-12-01T15:00:00Z"),
+        expiresAt: new Date("2026-12-31T15:00:00Z"),
+      },
+    ]);
   } finally {
     await older.close();
   }
