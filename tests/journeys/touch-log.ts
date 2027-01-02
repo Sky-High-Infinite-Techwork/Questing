@@ -45,6 +45,7 @@ function partsOf(tap: Entry, untilNextTap: readonly Entry[]) {
  * For each tap: when and where the test helper tapped, which app got the touch, how soon, and whether that app
  * acted on it. So a tap that never arrived, one that went to the wrong place and one the app did nothing with each
  * look different. A tap ends where the next touch starts, a swipe too. What an app does after that isn't counted.
+ * In the run of issue 805, the one tap that did nothing was 0.220 s long. The 165 others were 0.08 to 0.14 s.
  */
 export function touchStory(log: string): string[] {
   const entries = entriesIn(log);
@@ -58,12 +59,16 @@ export function touchStory(log: string): string[] {
     const touches = own.filter(({ from, words }) => isApp(from) && gotTouch.test(words));
     const ends = [...new Set(touches.map(({ from }) => from))].map((app) => {
       const first = own.findIndex((entry) => entry.from === app && touches.includes(entry));
-      const delay = secondsBetween(tap.at, own[first]?.at ?? tap.at).toFixed(3);
-      // Only what comes after the touch can be for it.
+      const last = own.findLastIndex((entry) => entry.from === app && touches.includes(entry));
+      const from = own[first]?.at ?? tap.at;
+      const got = `${app} got it after ${secondsBetween(tap.at, from).toFixed(3)} s`;
+      if (last === first) return `${got} and NEVER SAW IT END`;
+      const held = secondsBetween(from, own[last]?.at ?? from).toFixed(3);
+      // An app also acts on a finger that only comes down. A tap is done when the finger is gone.
       const acted = own
-        .slice(first)
-        .some(({ from, words }) => from === app && actedOnTouch.test(words));
-      return `${app} got it after ${delay} s and ${acted ? "acted on it" : "DIDN'T ACT ON IT"}`;
+        .slice(last)
+        .some(({ from: who, words }) => who === app && actedOnTouch.test(words));
+      return `${got}, for ${held} s, and ${acted ? "acted on it" : "DIDN'T ACT ON IT"}`;
     });
     const nobody = sawIt ? "NO APP GOT IT" : "NO APP GOT IT, and iOS didn't see it either";
     const isDone = untilNextTap.some(

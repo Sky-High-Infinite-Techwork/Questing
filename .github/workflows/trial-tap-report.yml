@@ -17,36 +17,24 @@ jobs:
           node-version: 24
       - run: |
           cat > tests/journeys/trial.ts <<'T'
-          import { globSync, readFileSync, statSync } from "node:fs";
+          import { globSync, readFileSync } from "node:fs";
           import { entriesIn } from "./keyboard-log.ts";
-          const files = globSync(process.argv[2] + "/**/*", { withFileTypes: false }).filter((f) => statSync(f).isFile());
-          const logs = files.filter((f) => f.endsWith(".log") && statSync(f).size > 200000);
-          console.log("files", files.length, "logs", logs.length, files.filter((f) => !f.endsWith(".png")).slice(0, 12).map((f) => f.slice(process.argv[2].length)).join(" "));
-          for (const file of logs) {
-            const all = entriesIn(readFileSync(file, "utf8"));
+          import { touchStory } from "./touch-log.ts";
+          const touch = /Sending UIEvent type: 0; subtype: 0; to window: /;
+          for (const file of globSync(process.argv[2] + "/**/device-simulator.log")) {
+            const log = readFileSync(file, "utf8");
+            for (const said of touchStory(log)) console.log("SAID", said);
+            const all = entriesIn(log);
             const taps = all.flatMap((e, i) => (e.from === "maestro-driver-iosUITests-Runner" && / Tapping \d+(\.\d+)?, \d+(\.\d+)?$/.test(e.words) ? [i] : []));
             taps.forEach((i, n) => {
-              const t = all[i].at;
-              const part = all.slice(i, taps[n + 1]).filter((e) => e.at - t < 2);
-              const first = part.find((e) => e.from !== "SpringBoard" && /Sending UIEvent type: 0; subtype: 0; to window: /.test(e.words));
-              if (!first) return console.log("TAP", n, "nobody");
-              const own = part.filter((e) => e.from === first.from);
-              const ends = own.filter((e) => /Sending UIEvent type: 0; subtype: 0; to window: /.test(e.words)).map((e) => e.at - first.at);
-              const between = own.filter((e) => /Evaluating dispatch of UIEvent/.test(e.words) && e.at > first.at && e.at - first.at < (ends[1] ?? 0)).length;
-              const acts = own.filter((e) => /send gesture actions$/.test(e.words)).map((e) => (e.at - first.at).toFixed(3)).slice(0, 5);
-              const look = own.find((e) => /Searching for 1 identifier/.test(e.words));
-              console.log("TAP", n, all[i].words.match(/Tapping (.*)$/)[1], first.from, "down", (first.at - t).toFixed(3), "touches", ends.map((x) => x.toFixed(3)).slice(0, 4).join(","), "between", between, "acts", acts.join(","), "looked", look ? (look.at - first.at).toFixed(3) : "no");
+              const part = all.slice(i, taps[n + 1]);
+              const over = part.findIndex((e) => e.from.startsWith("maestro") && / Tapping took /.test(e.words));
+              const t = part[over].at;
+              const before = part.slice(0, over);
+              const list = (sb) => before.filter((e) => (e.from === "SpringBoard") === sb && touch.test(e.words));
+              const gap = (x) => (x.length ? (t - x.at(-1).at).toFixed(3) : "none");
+              console.log("GAP", "ios", list(true).length, gap(list(true)), "app", list(false).length, gap(list(false)));
             });
-          }
-          const [file] = globSync(process.argv[2] + "/**/*accounts-emergency-contact.yaml/device-simulator.log");
-          if (file) {
-            const all = entriesIn(readFileSync(file, "utf8"));
-            const t = all.find((e) => / Tapping 107\.0, 406\.0$/.test(e.words)).at;
-            for (const e of all) {
-              if (e.at < t - 2.5 || e.at > t + 0.3 || e.from !== "ContactsViewService") continue;
-              const words = e.words.replace(/^.*?\[\d+\]: /, "").replace(/0x[0-9a-f]+/gi, "X").replace(/\d{3,}/g, "N").slice(0, 170);
-              console.log("LIST", (e.at - t).toFixed(3), words);
-            }
           }
           T
           for run in 53208818157 53248086080; do
