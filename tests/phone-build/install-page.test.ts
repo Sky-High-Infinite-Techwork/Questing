@@ -7,6 +7,7 @@ import {
   type Page,
   type PageFile,
   pageWords,
+  previousName,
   publish,
   publishedCommit,
 } from "./install-page.ts";
@@ -230,6 +231,100 @@ await test("a second outage during rollback leaves the old file recoverable on r
   await put(201);
   assert.equal(newest(), "build-201");
   assert.equal(names().length, 3);
+});
+
+await test("restart restores the parked download before a failed staged upload", async () => {
+  await put(101);
+  const [live] = (await page.files()).filter((file) => file.name === newestName);
+  assert.ok(live);
+  await page.rename(live, previousName);
+  await page.upload("abandoned", "questing-test-uploading.apk");
+
+  stopBefore = "upload questing-test-uploading.apk";
+  await assert.rejects(put(201), /GitHub stopped answering/);
+  assert.equal(newest(), "build-101");
+  assert.equal(publishedCommit(words), build(101).commit);
+});
+
+await test("an abandoned upload is never promoted when no parked download exists", async () => {
+  await page.upload("abandoned", "questing-test-uploading.apk");
+  const { remote, calls } = recordingPage();
+  stopBefore = "upload questing-test-uploading.apk";
+
+  await assert.rejects(publish(remote, build(201), "new"), /GitHub stopped answering/);
+  assert.ok(!calls.includes(`rename to ${newestName}`));
+  assert.deepEqual(names(), []);
+});
+
+for (const [problem, name, change] of [
+  ["a replaced live file", newestName, { id: 90 }],
+  ["a replaced numbered file", "questing-test-build-201-201aaaa.apk", { id: 91 }],
+  ["a missing staged name", "questing-test-uploading.apk", { name: "wrong.apk" }],
+  ["a different staged ID", "questing-test-uploading.apk", { id: 92 }],
+  ["a different staged digest", "questing-test-uploading.apk", { digest: "different" }],
+] as const) {
+  await test(`staged readback stops before the swap with ${problem}`, async () => {
+    await put(101);
+    const { remote, calls } = recordingPage();
+    let reads = 0;
+    const files = async () => {
+      const listed = await remote.files();
+      return ++reads === 2
+        ? listed.map((file) => (file.name === name ? { ...file, ...change } : file))
+        : listed;
+    };
+
+    await assert.rejects(
+      publish({ ...remote, files }, build(201), "new"),
+      /Could not confirm the staged upload/,
+    );
+    assert.ok(!calls.some((call) => call.startsWith("rename")));
+    assert.equal(newest(), "build-101");
+    assert.equal(publishedCommit(words), build(101).commit);
+  });
+}
+
+for (const [problem, change] of [
+  ["the wrong ID", { id: 90 }],
+  ["the wrong name", { name: "wrong.apk" }],
+  ["the wrong digest", { digest: "different" }],
+] as const) {
+  await test(`promoted readback keeps the previous download and words with ${problem}`, async () => {
+    await put(101);
+    const { remote, calls } = recordingPage();
+    let reads = 0;
+    const files = async () => {
+      const listed = await remote.files();
+      return ++reads === 3
+        ? listed.map((file) => (file.name === newestName ? { ...file, ...change } : file))
+        : listed;
+    };
+
+    await assert.rejects(
+      publish({ ...remote, files }, build(201), "new"),
+      /Could not confirm the new download/,
+    );
+    assert.ok(!calls.includes("words"));
+    assert.ok(!calls.includes(`remove ${previousName}`));
+    assert.ok(names().includes(previousName));
+    assert.equal(publishedCommit(words), build(101).commit);
+  });
+}
+
+await test("a recovery error keeps the original publishing error first", async () => {
+  const publishError = new Error("first list failed");
+  const recoveryError = new Error("recovery list also failed");
+  let reads = 0;
+  const remote: Page = {
+    ...page,
+    files: () => Promise.reject(++reads === 1 ? publishError : recoveryError),
+  };
+
+  await assert.rejects(publish(remote, build(201), "new"), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [publishError, recoveryError]);
+    return true;
+  });
 });
 
 await test("an interrupted repeat keeps the numbered copy that blocks a downgrade", async () => {
