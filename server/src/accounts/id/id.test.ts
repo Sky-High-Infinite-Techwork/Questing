@@ -250,3 +250,40 @@ await idTest(
     assert.notEqual(data?.accountId, world.patId);
   },
 );
+
+await idTest("a name an admin has to settle holds the ID check until then", async (world) => {
+  const { db, send, patId, idChecks } = world;
+  const { firstName, lastName } = await world.profile();
+  const look = await db.contentCheck.create({
+    data: {
+      accountId: patId,
+      place: "name",
+      words: [
+        { field: "firstName", text: firstName },
+        { field: "lastName", text: lastName },
+      ],
+      answer: "no",
+      reason: "harassing_or_hateful",
+      rulesVersion: 1,
+      answeredAt: start,
+    },
+  });
+  const settle = (letUp: boolean) =>
+    db.contentCheck.update({
+      where: { id: look.id },
+      data: { letUp, lookedAt: start, lookedById: world.samId },
+    });
+
+  assert.equal((await send("startIdCheck")).code, "name_being_checked");
+  await settle(false);
+  assert.equal((await send("startIdCheck")).code, "name_not_allowed");
+  assert.equal(idChecks.size, 0);
+
+  // Another name isn't held by the old one.
+  await db.profile.update({ where: { accountId: patId }, data: { lastName: "Hale" } });
+  assert.equal((await send("startIdCheck")).ok, true);
+  await db.profile.update({ where: { accountId: patId }, data: { lastName } });
+  assert.equal((await send("startIdCheck")).code, "name_not_allowed");
+  await settle(true);
+  assert.equal((await send("startIdCheck")).ok, true);
+});

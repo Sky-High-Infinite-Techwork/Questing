@@ -3,6 +3,7 @@ import * as contracts from "@questing/shared/actions/accounts";
 
 import type { PrismaClient } from "../../../prisma/generated/client.ts";
 import { registerActions, type RegisteredActions } from "../../actions/handlers.ts";
+import { holdName } from "../../content-check/names.ts";
 import type { IdCheckResult, Services } from "../../services/slots.ts";
 import { closeAccount } from "./close-account.ts";
 
@@ -93,6 +94,8 @@ export function createIdActions({ db, identity, clock }: Setup): RegisteredActio
         const profile = await findProfile(accountId);
         if (!profile) return signedOut;
         if (profile.idVerifiedAt) return alreadyVerified;
+        const held = await holdName(db, profile);
+        if (held) return held;
 
         const standing = await settle(profile);
         if (!standing) return providerUnavailable;

@@ -276,22 +276,25 @@ export function fileJobs({ db, store, clock }: FileSetup) {
       run: async () => {
         const before = new Date(clock().getTime() - keepUnusedMs);
         await inTransaction(db, async (tx) => {
-          // A photo that was refused, is urgent or is held stays, because an admin may still need it. Its own
-          // delete comes with the check on words and photos.
+          // A photo that waits, was refused, is urgent or is held stays, because an admin may still need it.
+          // Its own delete comes with the check on words and photos.
           const unused = await tx.$queryRaw<Pick<StoredFile, "id" | "storageKey">[]>`
             SELECT "id", "storageKey" FROM "StoredFile"
             WHERE "usedAt" IS NULL AND "createdAt" < ${before}::timestamptz
               AND NOT EXISTS (
                 SELECT 1 FROM "ContentCheck"
                 WHERE "fileId" = "StoredFile"."id"
-                  AND ("answer" IS DISTINCT FROM 'fine' OR "urgent" OR "heldAt" IS NOT NULL)
+                  AND (
+                    "answer" IS DISTINCT FROM 'fine' OR "letUp" IS FALSE OR "urgent"
+                    OR "heldAt" IS NOT NULL
+                  )
               )
             LIMIT 200
             FOR UPDATE SKIP LOCKED`;
           const ids = unused.map(({ id }) => id);
           // A photo can't go while its answer points to it, so the fine ones go first.
           await tx.contentCheck.deleteMany({
-            where: { fileId: { in: ids }, answer: "fine", urgent: false, heldAt: null },
+            where: { ...passed, fileId: { in: ids }, answer: "fine" },
           });
           await tx.storedFile.deleteMany({ where: { id: { in: ids } } });
           for (const { storageKey } of unused) await deleteSoon(tx, storageKey, clock());
