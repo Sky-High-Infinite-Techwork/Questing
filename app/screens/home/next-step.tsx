@@ -1,24 +1,17 @@
 // The one thing to do next, at the top of Home, and what stands in its place while it loads or when
 // it cannot.
-import { type ReactNode, useEffect } from "react";
-import {
-  Animated,
-  Pressable,
-  StyleSheet,
-  useAnimatedValue,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import type { ReactNode } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
 
-import { useReduceMotion } from "../../theme/motion";
+import type { Account } from "../../session/phone-store";
 import { Text } from "../../theme/text";
 import { useTheme } from "../../theme/theme";
+import { Bone, Skeleton } from "../../ui/skeleton";
 import { Icon, type IconName } from "./icons";
-import type { Account } from "./use-account";
 
 interface Props {
   account: Account;
-  /** True when what shows is what this phone saved last time. */
+  /** True with no signal, when what shows is really saved on this phone. */
   isSaved: boolean;
   onFindWork: () => void;
   onPostQuest: () => void;
@@ -124,53 +117,14 @@ function Row({ icon, iconColor, tile, end, children }: RowProps) {
   );
 }
 
-const SWEEP = 1400;
-
-/** Holds the card's place while it loads. A light sweeps over it, unless Reduce Motion is on. */
 export function NextStepLoading() {
-  const { colors } = useTheme();
-  const { width } = useWindowDimensions();
-  const reduceMotion = useReduceMotion();
-  const sweep = useAnimatedValue(0);
-
-  useEffect(() => {
-    if (reduceMotion) return;
-    const loop = Animated.loop(
-      Animated.timing(sweep, {
-        toValue: 1,
-        duration: SWEEP,
-        easing: (t) => t,
-        useNativeDriver: true,
-      }),
-    );
-    loop.start();
-    return () => {
-      loop.stop();
-      sweep.setValue(0);
-    };
-  }, [reduceMotion, sweep]);
-
+  const { card } = useTheme();
   return (
-    <View
-      accessible
-      accessibilityRole="progressbar"
-      accessibilityLabel="Loading your next step"
-      style={[styles.loading, { backgroundColor: colors.track }]}
-    >
-      <Animated.View
-        style={[
-          StyleSheet.absoluteFill,
-          {
-            backgroundImage: `linear-gradient(90deg, ${colors.surface}00, ${colors.surface}8C, ${colors.surface}00)`,
-            transform: [
-              {
-                translateX: sweep.interpolate({ inputRange: [0, 1], outputRange: [-width, width] }),
-              },
-            ],
-          },
-        ]}
-      />
-    </View>
+    <Skeleton label="Loading your next step">
+      <View style={card}>
+        <Bone height={78} radius={24} />
+      </View>
+    </Skeleton>
   );
 }
 
@@ -195,5 +149,4 @@ const styles = StyleSheet.create({
   links: { flexDirection: "row", flexWrap: "wrap", alignItems: "center" },
   // Tall enough to tap, without pushing the lines around it apart.
   link: { paddingVertical: 13, marginVertical: -13 },
-  loading: { height: 78, borderRadius: 24, overflow: "hidden" },
 });

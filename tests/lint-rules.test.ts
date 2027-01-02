@@ -11,7 +11,7 @@ const eslint = new ESLint({ cwd: root });
 
 /** Whether the lint stops this code in a screen. It needs the path of a file that exists. */
 async function stopsBox(code: string) {
-  const filePath = join(root, "app/screens/accounts/signup/text-field.tsx");
+  const filePath = join(root, "app/screens/accounts/signup/sign-up.tsx");
   const [result] = await eslint.lintText(code, { filePath });
   assert.ok(result);
   assert.ok(!result.messages.some((message) => message.fatal), "The code can't be read");

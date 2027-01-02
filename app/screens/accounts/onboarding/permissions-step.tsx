@@ -108,7 +108,7 @@ interface PermissionProps {
 }
 
 function Permission({ name, about, picture, answer, onAnswer }: PermissionProps) {
-  const { colors } = useTheme();
+  const { card, colors } = useTheme();
   const allowed = { fill: colors.accent, edge: colors.accent, words: "onAccent" } as const;
   const refused = { fill: colors.surfaceSoft, edge: colors.ink, words: "ink" } as const;
   const open = {
@@ -143,13 +143,7 @@ function Permission({ name, about, picture, answer, onAnswer }: PermissionProps)
   }
 
   return (
-    <View
-      style={[
-        styles.card,
-        { backgroundColor: colors.surface, boxShadow: colors.cardShadow },
-        colors.cardGradient !== undefined && { backgroundImage: colors.cardGradient },
-      ]}
-    >
+    <View style={[card, styles.card]}>
       <View style={styles.top}>
         <View style={[styles.picture, { backgroundColor: colors.accentSoft }]}>{picture}</View>
         <View style={styles.words}>
@@ -170,7 +164,7 @@ function Permission({ name, about, picture, answer, onAnswer }: PermissionProps)
 }
 
 const styles = StyleSheet.create({
-  card: { borderRadius: 24, padding: 16, gap: 12 },
+  card: { padding: 16, gap: 12 },
   top: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
   picture: {
     width: 40,

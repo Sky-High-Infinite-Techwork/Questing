@@ -51,12 +51,15 @@ const failure = (code: string) => ({ ok: false, code, message: `The server says 
 const server = {
   /** What the next load answers instead of the account. */
   trouble: null as "no signal" | "server_error" | "not_signed_in" | null,
+  /** The server wants a newer app, whatever it is asked. */
+  isNewer: false,
   town: null as string | null,
   /** Every action it got, with the token it came with. */
   got: [] as { name: string; token: string | null }[],
 };
 
 function answer(name: string, input: Record<string, unknown>): unknown {
+  if (server.isNewer) return failure("update_needed");
   switch (name) {
     case "requestSignUpCode":
     case "requestLogInCode":
@@ -87,7 +90,7 @@ beforeEach(() => {
   jest.useFakeTimers({ now: new Date(2027, 0, 14, 9, 30) });
   jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockResolvedValue(true);
   Object.assign(mockStore, { text: null, isShut: false, isFull: false });
-  Object.assign(server, { trouble: null, town: null, got: [] });
+  Object.assign(server, { trouble: null, isNewer: false, town: null, got: [] });
   jest.spyOn(globalThis, "fetch").mockImplementation((url, sent) => {
     const name = (url as string).split("/actions/")[1] ?? "";
     const bearer = (sent?.headers as Record<string, string>).Authorization;
@@ -222,6 +225,48 @@ test("a sign-in the server ended opens the welcome, says so, and is forgotten", 
   server.trouble = null;
   await logIn();
   expect(title("Good morning, Rowan")).toBeVisible();
+});
+
+const updateWords = /^Update Questing to keep going\./;
+
+test.each(["Get started", "I already have an account"])(
+  "an app too old for the server says to update, from %s",
+  async (way) => {
+    server.isNewer = true;
+    await openApp();
+    await tap(way);
+    if (way === "Get started") {
+      await type("First name", "Rowan");
+      await type("Last name", "Ellis");
+    }
+    await type("Mobile number", "3075550148");
+    await tap("Continue");
+    expect(screen.getByRole("header", { name: updateWords })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Call 911" })).toBeVisible();
+    expect(screen.queryByLabelText("Mobile number")).toBeNull();
+  },
+);
+
+test("an app too old to load the account says to update, and the newer one opens Home", async () => {
+  server.town = "Afton";
+  server.isNewer = true;
+  mockStore.text = JSON.stringify({ session: { accountId, sessionToken: token }, account: null });
+  const old = await openApp();
+  expect(screen.getByRole("header", { name: updateWords })).toBeVisible();
+  expect(screen.queryByText("We couldn’t load your account")).toBeNull();
+  await old.unmount();
+  server.isNewer = false;
+  await openApp();
+  expect(title("Good morning, Rowan")).toBeVisible();
+});
+
+test("an app too old to finish onboarding says to update, and keeps the sign-in", async () => {
+  await openApp();
+  await signUp();
+  server.isNewer = true;
+  await answerOnboarding();
+  expect(screen.getByRole("header", { name: updateWords })).toBeVisible();
+  expect(mockStore.text).toContain(token);
 });
 
 test("a phone that can't open its store says so, and never looks signed out", async () => {

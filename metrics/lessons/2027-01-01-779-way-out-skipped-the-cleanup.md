@@ -1,0 +1,1 @@
+- 2027-01-01 | what: Log in again could drop the note that a sign-out was half done, so that person's things stayed on the phone | why: that button only forgets who was signed in, and nobody had said that someone may be half way out | root cause: a new state was added to a saved record, and not every button that deletes the record was looked at | role: builder

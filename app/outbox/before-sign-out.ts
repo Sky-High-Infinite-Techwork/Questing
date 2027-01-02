@@ -2,7 +2,7 @@
 import type { Outbox } from "./outbox";
 import { sendAll } from "./send-all";
 
-interface LeftBehind {
+export interface LeftBehind {
   /** They never went through. */
   readonly unsent: number;
   /** They were sent, and no final answer came. */
@@ -12,6 +12,11 @@ interface LeftBehind {
 /** Takes 30 seconds at most. With anything left, ask before you sign out: see `leftBehindWords`. */
 export async function sendBeforeSignOut(outbox: Outbox): Promise<LeftBehind> {
   await sendAll(outbox);
+  return countLeft(outbox);
+}
+
+/** What signing out right now would delete. */
+export function countLeft(outbox: Outbox): LeftBehind {
   const left = outbox.list().filter(({ state }) => state.at !== "sent");
   const unsure = left.filter(({ mayHaveRun }) => mayHaveRun);
   return { unsent: left.length - unsure.length, unsure: unsure.length };

@@ -37,7 +37,7 @@ interface Props {
 }
 
 export function PromiseStep({ promised, onChange, onBack, onNext }: Props) {
-  const { colors } = useTheme();
+  const { card, colors } = useTheme();
   const [notice, setNotice] = useState<Notice | null>(null);
   const isReady = PROMISES.every(({ title }) => promised.includes(title));
   return (
@@ -58,13 +58,7 @@ export function PromiseStep({ promised, onChange, onBack, onNext }: Props) {
         },
       }}
     >
-      <View
-        style={[
-          styles.card,
-          { backgroundColor: colors.surface, boxShadow: colors.cardShadow },
-          colors.cardGradient !== undefined && { backgroundImage: colors.cardGradient },
-        ]}
-      >
+      <View style={[card, styles.card]}>
         {PROMISES.map(({ title, about }, place) => {
           const isChecked = promised.includes(title);
           return (
@@ -103,7 +97,7 @@ export function PromiseStep({ promised, onChange, onBack, onNext }: Props) {
 }
 
 const styles = StyleSheet.create({
-  card: { borderRadius: 24, paddingHorizontal: 16 },
+  card: { paddingHorizontal: 16 },
   promise: { flexDirection: "row", alignItems: "flex-start", gap: 12, paddingVertical: 14 },
   words: { flex: 1, gap: 2 },
 });

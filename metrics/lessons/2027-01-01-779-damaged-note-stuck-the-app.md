@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a damaged note of signing out would stop the app at each start, for good | why: any words in the note were taken as an account | root cause: one field of a saved record was read without the check that the others get | role: builder

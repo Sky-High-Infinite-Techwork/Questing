@@ -1,5 +1,5 @@
 // The app the simulated phone run opens, and never any other build. It is the usual app, always in early
-// January. No screen in the app uses saved answers yet, so when the run asks, one stands in for Home.
+// January. When the run asks, a plain screen stands in for Home, to check saved answers on a real phone.
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { useEffect, useState, useSyncExternalStore } from "react";

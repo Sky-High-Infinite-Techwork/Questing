@@ -2,7 +2,7 @@
 import { StyleSheet, View } from "react-native";
 
 import { useTheme } from "../../../theme/theme";
-import { Icon } from "../signup/icons";
+import { Icon } from "../../../ui/icon";
 
 export function CheckBox({ isChecked }: { isChecked: boolean }) {
   const { colors } = useTheme();

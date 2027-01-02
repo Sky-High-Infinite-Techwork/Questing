@@ -1,0 +1,1 @@
+- 2027-01-01 | what: four tests failed after a screen file was deleted, because they used it as their example | why: the tests of the whole repo were not run before the push, only the app's own | root cause: a deleted file was not searched for by name in the other folders | role: builder

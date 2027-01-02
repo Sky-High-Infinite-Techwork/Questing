@@ -14,6 +14,8 @@ interface Things {
   readonly files: Files;
   /** Sends as this person, and as nobody once their sign-in is over. */
   readonly send: Send;
+  /** How many things were deleted unsent while they were signed out too long. */
+  readonly neverSent: number;
 }
 
 type Joined =
@@ -24,7 +26,7 @@ type Joined =
   | { at: "cannot open"; times: number };
 
 interface JoinSetup {
-  readonly people: Pick<PeopleStore, "open" | "lock" | "wipe">;
+  readonly people: Pick<PeopleStore, "open" | "lock" | "wipe" | "toldThem">;
   readonly session: Session;
   /** Like https://api.example.com, with no slash at the end. */
   readonly serverUrl: string;
@@ -42,6 +44,8 @@ export interface Join {
   readonly open: () => Promise<void>;
   /** Deletes everything this person saved here, then opens a new store. It never rejects. */
   readonly startFresh: () => Promise<void>;
+  /** They have read how many things never sent, so it isn't said again. It never rejects. */
+  readonly toldNeverSent: () => Promise<void>;
   /** Call it once their screens are gone. Closes and locks everything, and deletes nothing. */
   readonly close: () => void;
 }
@@ -97,7 +101,10 @@ export function createJoin({
     return people.lock();
   }
 
-  async function openThings(store: Store, isOver: () => boolean): Promise<Things | null> {
+  async function openThings(
+    { store, neverSent }: { store: Store; neverSent: number },
+    isOver: () => boolean,
+  ): Promise<Things | null> {
     const onUpdateNeeded = () => {
       if (!isOver()) show({ at: "update needed" });
     };
@@ -127,7 +134,7 @@ export function createJoin({
       if (!answer.ok && answer.code === "update_needed") onUpdateNeeded();
       return answer;
     };
-    return { store, reads, outbox, files, send };
+    return { store, reads, outbox, files, send, neverSent };
   }
 
   async function open(): Promise<void> {
@@ -140,7 +147,7 @@ export function createJoin({
       return;
     }
     try {
-      const things = await openThings(opened.store, isOver);
+      const things = await openThings(opened, isOver);
       // The server may have said already that the app is too old.
       if (things && shown.at === "opening") show({ at: "open", things });
     } catch {
@@ -167,6 +174,8 @@ export function createJoin({
       }
       if (!isOver()) await open();
     },
+    // When the phone can't save it, they hear it once more next time. That is better than never.
+    toldNeverSent: () => people.toldThem(accountId).catch(() => undefined),
     close: () => {
       turn = {};
       void closeAll();
