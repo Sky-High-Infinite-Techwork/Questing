@@ -20,10 +20,19 @@ test("every check-in choice is allowed, and the usual one is a choice", () => {
   assert.ok(choices.includes(usual));
 });
 
-test("the phone asks, sends its place and allows a late check-in as often as the plan says", () => {
-  const { askAgainMs, sendPlaceEveryMs } = safetySending;
-  assert.deepEqual([askAgainMs, sendPlaceEveryMs], [2000, 60_000]);
-  assert.equal(safetyAccepting.lateCheckInMs, 2 * 60_000);
+test("every time and choice is the one in the safety plan", () => {
+  assert.deepEqual(checkInMinutes, { shortest: 5, longest: 240, choices: [15, 30, 60], usual: 30 });
+  assert.deepEqual(safetySending, {
+    keepTryingMs: 300_000,
+    giveUpOnOneTryMs: 20_000,
+    askAgainMs: 2000,
+    sendPlaceEveryMs: 60_000,
+  });
+  assert.deepEqual(safetyAccepting, {
+    tapLastsMs: 360_000,
+    clockDifferenceMs: 30_000,
+    lateCheckInMs: 120_000,
+  });
 });
 
 test("a phone that is still trying asks many times before it gives up", () => {

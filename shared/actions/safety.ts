@@ -58,12 +58,27 @@ const ended = {
   followUp: textResult.nullable(),
 };
 
-/** With no contact saved, an accident is only ever saved because the other person was told. */
-const someoneHears = {
-  check: (answer: { contact: string; otherTold: string | null; trying: boolean }) =>
-    answer.contact !== "none" || (answer.otherTold !== null && !answer.trying),
-  problem: "With no contact, the other person was told and no text is tried",
-};
+interface ToldAnswer {
+  contact: string;
+  contactName: string | null;
+  otherTold: string | null;
+  trying: boolean;
+  followUp: string | null;
+  endedAs: string | null;
+}
+
+/** What holds between the fields of every answer about a panic or an accident. */
+function addsUp(answer: ToldAnswer): boolean {
+  const { contact, contactName, otherTold, trying, followUp, endedAs } = answer;
+  // With no contact saved, an accident is only ever saved because the other person was told.
+  if (contact === "none") {
+    return otherTold !== null && contactName === null && !trying && followUp === null;
+  }
+  // A text that will never be tried is not sent, and nobody is told that an alert ran out.
+  return (contact !== "waiting" || trying) && (endedAs !== "expired" || followUp === null);
+}
+
+const doesNotAddUp = "These can't all be true of one alert";
 
 const newAlert = z.object({
   /** Made at the tap. Every try of the same tap sends the same one. */
@@ -78,7 +93,9 @@ const newAlert = z.object({
 export const sendSilentPanic = defineAction({
   input: newAlert,
   /** A repeat can come after it ended, so this can be an ended one. */
-  output: z.discriminatedUnion("endedAs", [panic.extend(open), panic.extend(ended)]),
+  output: z
+    .discriminatedUnion("endedAs", [panic.extend(open), panic.extend(ended)])
+    .refine(addsUp, doesNotAddUp),
   failures: [
     ...tapFailures,
     "no_emergency_contact",
@@ -96,7 +113,7 @@ export const reportAccident = defineAction({
   input: newAlert,
   output: z
     .discriminatedUnion("endedAs", [accident.extend(open), accident.extend(ended)])
-    .refine(someoneHears.check, someoneHears.problem),
+    .refine(addsUp, doesNotAddUp),
   failures: [...tapFailures, "no_emergency_contact", "alert_not_sent"],
 });
 
@@ -117,7 +134,7 @@ export const endAlert = defineAction({
       panic.extend({ ...ended, kind: z.literal("silent_panic") }),
       accident.extend({ ...ended, kind: z.literal("workplace_accident") }),
     ])
-    .refine(someoneHears.check, someoneHears.problem),
+    .refine(addsUp, doesNotAddUp),
   failures: [],
 });
 
@@ -191,8 +208,8 @@ export const checkIn = defineAction({
     checkInDueAt: moment,
     /** It reached the server after the missed check-in counted. */
     wasLate: z.boolean(),
-    /** Goes up by one with each new deadline. The first is 1. */
-    round: z.int().min(1),
+    /** The new deadline's. The one that the share came on with is 1, so a check-in is never that. */
+    round: z.int().min(2),
   }),
   failures: [...tapFailures, "trip_ended", "check_in_missed"],
 });
@@ -250,9 +267,17 @@ const openTrip = {
   texts: textsToNumber,
 };
 
-const tripText = z.object({
-  purpose: z.enum(["trip_on", "missed", "late_check_in"]),
-  round: z.int().min(0),
+/** The one that says it is on. It isn't about a check-in, so it has no round. */
+const onText = z.object({
+  purpose: z.literal("trip_on"),
+  round: z.literal(0),
+  result: textResult,
+});
+
+/** About the deadline of its round, which may be an older one than the share's own. */
+const checkInText = z.object({
+  purpose: z.enum(["missed", "late_check_in"]),
+  round: z.int().min(1),
   result: textResult,
 });
 
@@ -261,15 +286,24 @@ const startingTrip = startingShare.extend({
   ...openTrip,
   round: z.literal(0),
   missedAt: z.null(),
-  newestText: tripText.extend({ purpose: z.literal("trip_on") }),
+  newestText: onText,
 });
 
-const runningTrip = runningShare.extend({
-  ...openTrip,
-  round: z.int().min(1),
-  missedAt: moment.nullable(),
-  newestText: tripText,
-});
+const runningTrip = runningShare
+  .extend({
+    ...openTrip,
+    /** Goes up by one with each new deadline. The first is 1. */
+    round: z.int().min(1),
+    /** When the deadline of this round was missed. */
+    missedAt: moment.nullable(),
+    newestText: z.discriminatedUnion("purpose", [onText, checkInText]),
+  })
+  .refine(({ round, missedAt, newestText }) => {
+    // A miss and the text about it are saved together, and only a check-in ends a miss. That starts
+    // the next round, so a text about a late one is always about an older round.
+    if (missedAt === null) return newestText.round < round;
+    return newestText.purpose === "missed" && newestText.round === round;
+  }, "The newest text doesn't fit the round that the share is in");
 
 const shownAlert = { attemptId: id, madeAt: moment };
 
@@ -297,7 +331,7 @@ export const loadSafety = defineAction({
           panic.extend({ ...shownAlert, ...open, kind: z.literal("silent_panic") }),
           accident.extend({ ...shownAlert, ...open, kind: z.literal("workplace_accident") }),
         ])
-        .refine(someoneHears.check, someoneHears.problem),
+        .refine(addsUp, doesNotAddUp),
     ),
     /** The first name of the person an accident report would tell now. */
     other: z.string().nullable(),

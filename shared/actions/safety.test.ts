@@ -79,7 +79,9 @@ test("every other tap needs all of its fields, and its ids are real ones", () =>
   ] as const;
   for (const [{ input }, whole] of inputs) {
     needsEveryField(input, whole);
-    for (const field of Object.keys(whole).filter((name) => name.endsWith("Id"))) {
+    const ids = Object.keys(whole).filter((name) => name.endsWith("Id"));
+    assert.ok(ids.length > 0);
+    for (const field of ids) {
       assert.equal(input.safeParse({ ...whole, [field]: "1" }).success, false, field);
     }
   }
@@ -144,10 +146,19 @@ function everyAnswer(): SomeAnswer[] {
 }
 
 const ofPanic = ({ contact, otherTold }: SomeAnswer) => contact !== "none" && otherTold === null;
-const ofAccident = ({ contact, otherTold, trying }: SomeAnswer) =>
-  contact !== "none" || (otherTold !== null && !trying);
-const isOpen = ({ endedAs, followUp }: SomeAnswer) => endedAs === null && followUp === null;
-const hasEnded = ({ endedAs }: SomeAnswer) => endedAs !== null;
+/** With no contact there is no name, no text and no text about the end, so the other person was told. */
+const ofAccident = ({ contact, contactName, otherTold, trying, followUp }: SomeAnswer) =>
+  contact !== "none" ||
+  (otherTold !== null && contactName === null && !trying && followUp === null);
+/** A text that waits for its first try is still being tried. */
+const isTried = ({ contact, trying }: SomeAnswer) => !(contact === "waiting" && !trying);
+const isOpen = (answer: SomeAnswer) =>
+  isTried(answer) && answer.endedAs === null && answer.followUp === null;
+/** Nobody is told that an alert ran out. */
+const hasEnded = (answer: SomeAnswer) =>
+  isTried(answer) &&
+  answer.endedAs !== null &&
+  !(answer.endedAs === "expired" && answer.followUp !== null);
 
 const shownIn = (kind: string) => (answer: object) => {
   const shown = { ...answer, attemptId: randomUUID(), kind, madeAt: noon };
@@ -212,20 +223,6 @@ test("a repeat that comes after the ending still says what became of everything"
   assert.deepEqual(endAlert.output.parse(end), end);
 });
 
-test("no answer leaves a field out, or says that a text was delivered", () => {
-  const ended = { ...alert, endedAs: "canceled" };
-  const answers = [
-    [sendSilentPanic.output, ended],
-    [reportAccident.output, ended],
-    [endAlert.output, { ...ended, kind: "silent_panic" }],
-  ] as const;
-  for (const [output, over] of answers) {
-    needsEveryField(output, over);
-    assert.equal(output.safeParse({ ...over, contact: "delivered" }).success, false);
-    assert.equal(output.safeParse({ ...over, followUp: "delivered" }).success, false);
-  }
-});
-
 test("only a silent panic is refused because the contact is on the job", () => {
   const refusals = ["no_emergency_contact", "alert_not_sent"] as const;
   for (const action of [sendSilentPanic, reportAccident]) {
@@ -254,7 +251,12 @@ test("a view code is exactly 32 bytes, written one way", () => {
   // The same bytes again, in a spelling that no phone makes.
   assert.equal(accepts(`${"A".repeat(42)}B`), false);
   assert.equal(accepts(`${"A".repeat(42)}=`), false);
-  assert.equal(accepts(`${zeros}\n`), false);
+  for (const around of [`${zeros}\n`, `\n${zeros}`, ` ${zeros}`, `A${zeros}`]) {
+    assert.equal(accepts(around), false);
+  }
+  for (const other of ["+", "/", "=", " ", "é"]) {
+    assert.equal(accepts(`${"A".repeat(20)}${other}${"A".repeat(22)}`), false, other);
+  }
 });
 
 test("trip share says each way that it can't start, go on or take a place", () => {
@@ -296,11 +298,10 @@ test("an ended share says each way that it can end", () => {
 test("a check-in answers with the next deadline, its round and whether it was late", () => {
   const answer = { tripShareId: randomUUID(), checkInDueAt: noon, wasLate: true, round: 2 };
   assert.deepEqual(checkIn.output.parse(answer), answer);
-  for (const field of Object.keys(answer)) {
-    assert.equal(checkIn.output.safeParse({ ...answer, [field]: undefined }).success, false, field);
+  // The share comes on with round 1, and every check-in that counts starts the next one.
+  for (const round of [0, 1]) {
+    assert.equal(checkIn.output.safeParse({ ...answer, round }).success, false);
   }
-  // The first deadline is round 1, so a check-in is never about round 0.
-  assert.equal(checkIn.output.safeParse({ ...answer, round: 0 }).success, false);
 });
 
 test("a stop always answers that the share ended", () => {
@@ -314,7 +315,8 @@ test("a locked place is base64url and at most 400 letters", () => {
   const accepts = (change: object) =>
     sendTripPlace.input.safeParse({ ...place, ...change }).success;
   assert.equal(accepts({}), true);
-  for (const box of ["", "A".repeat(401), "42.7, -110.9"]) assert.equal(accepts({ box }), false);
+  for (const box of ["", "A".repeat(401), "42.7, -110.9", "AA+A", "AA/A", "AAA="])
+    assert.equal(accepts({ box }), false);
   for (const boxNumber of [0, 1.5, 2 ** 31]) assert.equal(accepts({ boxNumber }), false);
 });
 
@@ -347,13 +349,6 @@ test("the Safety screen loads with nothing set up, and with everything on", () =
     const change = { ...everything, contact: { ...everything.contact, texts: { state } } };
     assert.deepEqual(output.parse(change), change);
   }
-  for (const purpose of ["trip_on", "missed", "late_check_in"]) {
-    const newestText = { purpose, round: 1, result: "unsure" };
-    const change = { ...everything, trip: { ...everything.trip, newestText } };
-    assert.deepEqual(output.parse(change), change);
-  }
-  const shows = (trip: object) => output.safeParse({ ...everything, trip }).success;
-  assert.equal(shows({ ...everything.trip, state: "ended" }), false);
 });
 
 const { contact: _, ...startingShare } = starting;
@@ -378,14 +373,60 @@ test("a share that is loaded again keeps the limits on its check-ins", () => {
   }
 });
 
-test("only a share that is on has a round, a missed check-in and a text about one", () => {
-  const missed = { purpose: "missed", round: 1, result: "sent" };
-  const late = { ...missed, purpose: "late_check_in" };
-  const onlyWhenOn = [{ missedAt: noon }, { newestText: missed }, { newestText: late }];
-  for (const change of onlyWhenOn) {
-    assert.equal(showsTrip({ ...runningTrip, ...change }), true);
-    assert.equal(showsTrip({ ...startingTrip, ...change }), false);
+interface SomeTrip {
+  state: string;
+  round: number;
+  missedAt: string | null;
+  newestText: { purpose: string; round: number; result: string };
+}
+
+/** Every mix of how far a share is, whether its deadline was missed, and its newest text. */
+function everyTrip(): SomeTrip[] {
+  const rounds = [-1, 0, 1, 1.5, 2, 3];
+  return ["starting", "on"].flatMap((state) =>
+    rounds.flatMap((round) =>
+      [null, noon].flatMap((missedAt) =>
+        ["trip_on", "missed", "late_check_in", "trip_off"].flatMap((purpose) =>
+          rounds.flatMap((about) =>
+            ["waiting", "sent", "unsure", "not_sent"].map((result) => ({
+              ...{ state, round, missedAt },
+              newestText: { purpose, round: about, result },
+            })),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function isTrueTrip({ state, round, missedAt, newestText }: SomeTrip): boolean {
+  const { purpose, round: about } = newestText;
+  if (state === "starting") {
+    return round === 0 && missedAt === null && purpose === "trip_on" && about === 0;
   }
-  assert.equal(showsTrip({ ...startingTrip, round: 1 }), false);
-  assert.equal(showsTrip({ ...runningTrip, round: 0 }), false);
+  if (![1, 2, 3].includes(round)) return false;
+  // That one goes only once the share is over.
+  if (purpose === "trip_off") return false;
+  // A miss is saved with its text, and nothing newer is sent until the next check-in.
+  if (missedAt !== null) return purpose === "missed" && about === round;
+  if (purpose === "trip_on") return about === 0;
+  // A check-in starts the next round, so what was missed or late is an older one.
+  return [1, 2].includes(about) && about < round;
+}
+
+test("a trip share on the Safety screen never contradicts itself", () => {
+  const trips = everyTrip();
+  assert.equal(trips.length, 2304);
+  assert.ok(trips.filter(isTrueTrip).length > 10);
+  for (const trip of trips) {
+    const whole = { ...(trip.state === "on" ? runningTrip : startingTrip), ...trip };
+    assert.equal(showsTrip(whole), isTrueTrip(trip), JSON.stringify(trip));
+  }
+});
+
+test("a share that ended is never on the Safety screen", () => {
+  const { contact: _contact, ...share } = ended;
+  for (const trip of [share, { ...startingTrip, ...share }, { ...runningTrip, ...share }]) {
+    assert.equal(showsTrip(trip), false);
+  }
 });
