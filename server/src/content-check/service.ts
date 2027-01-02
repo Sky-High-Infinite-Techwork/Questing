@@ -4,7 +4,6 @@ import type { CommonFailure } from "@questing/shared/action";
 
 import type { FileSetup } from "../files/files.ts";
 import type { Services } from "../services/slots.ts";
-import type { Place } from "./hourly-limit.ts";
 import { rulesVersion, type Verdict } from "./rules.ts";
 
 /**
@@ -63,6 +62,12 @@ export function startDeadline({ waitMs = longestWaitMs }: ContentCheckSetup): De
       clearTimeout(timer);
     },
   };
+}
+
+/** Room for one call in the hour. It comes from hourly-limit.ts. */
+export interface Place {
+  readonly id: string;
+  isUsed: boolean;
 }
 
 /**

@@ -1,18 +1,12 @@
 // How many calls to the outside service one person may cause in an hour. A place is taken before the
 // call and not counted after it, so that requests sent together can't all pass on the same count.
 import { inTransaction } from "../actions/repeat/request.ts";
-import type { ContentCheckSetup, Deadline } from "./service.ts";
+import type { ContentCheckSetup, Deadline, Place } from "./service.ts";
 
 /** An outage uses none of them. */
 export const mostChecksAnHour = 120;
 
 const hour = 60 * 60_000;
-
-/** Room for one call. */
-export interface Place {
-  readonly id: string;
-  isUsed: boolean;
-}
 
 /**
  * Runs work that makes at most `count` calls. `takePlace` gives null when they don't all fit in the

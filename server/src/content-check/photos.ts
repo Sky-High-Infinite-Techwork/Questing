@@ -5,11 +5,11 @@ import type { Prisma } from "../../prisma/generated/client.ts";
 import { inTransaction } from "../actions/repeat/request.ts";
 import { fileMissing, readStanding } from "../files/files.ts";
 import { type Answer, fine, type From, waiting } from "./answers.ts";
-import { type Place, withPlaces } from "./hourly-limit.ts";
+import { withPlaces } from "./hourly-limit.ts";
 import { type Look, look, type Photo } from "./look.ts";
 import { markPhoto } from "./marks.ts";
 import { judgePhoto, rulesVersion } from "./rules.ts";
-import { askService, type ContentCheckSetup, type Deadline } from "./service.ts";
+import { askService, type ContentCheckSetup, type Deadline, type Place } from "./service.ts";
 
 /** The service sees a smaller copy. Finer details don't change its answer. */
 const longestSide = 1024;
