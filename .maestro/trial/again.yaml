@@ -1,7 +1,11 @@
-# Trial only. After a tap that did nothing.
+# Trial only. After a tap on a contact that did nothing. Only the contact list shows Kate Bell, so this can't
+# tap the Name box by mistake.
 appId: ${APP_ID}
 ---
+- assertVisible: "Kate Bell"
 - tapOn: "Maria Ellis"
 - extendedWaitUntil:
-    visible: "Emergency contact"
+    visible:
+      id: contact-phone
+      text: '\(307\) 555-0142'
     timeout: 20000

@@ -93,6 +93,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.phones == 'true'
     runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [calm, busy]
     # A slow Mac can take twice as long as a fast one, for the app's build, the phone's start and the taps.
     timeout-minutes: 200
     permissions:
@@ -100,6 +104,7 @@ jobs:
       # To find the native parts an earlier run kept.
       actions: read
     env:
+      TRIAL_LOAD: ${{ matrix.load }}
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       PHONE_MODEL: iPhone 17
       PHONE_SYSTEM: com.apple.CoreSimulator.SimRuntime.iOS-26-5
@@ -301,7 +306,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: phone-journeys-iphone
+          name: phone-journeys-iphone-${{ matrix.load }}
           path: |
             ${{ runner.temp }}/proof
             ${{ runner.temp }}/xcodebuild.log
