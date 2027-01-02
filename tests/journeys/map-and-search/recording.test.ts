@@ -10,14 +10,7 @@ import {
   pinWidth,
 } from "../../../app/screens/map/canvas/pin-shapes.ts";
 import { labels } from "./pins.ts";
-import {
-  countOf,
-  DOT,
-  movingTipDistances,
-  readPicture,
-  tipDistances,
-  wordsOn,
-} from "./recording.ts";
+import { countOf, DOT, movingTips, readPicture, tipDistances, wordsOn } from "./recording.ts";
 
 const size = { width: 360, height: 400 };
 /** Made like a picture from a phone with 3 pixels for each point. */
@@ -60,11 +53,32 @@ test("a dot with no pin near it counts as far off, and one half behind the edge 
 test("on a moving map, a dot near the edge may wait for its pin, and one well inside may not", async () => {
   const dot = (x: number, y: number) =>
     `<circle cx="${String(x)}" cy="${String(y)}" r="${String(DOT)}" fill="#e60000"/>`;
-  assert.deepEqual(movingTipDistances(await draw(dot(180, 340) + dot(60, 240))), []);
-  assert.deepEqual(movingTipDistances(await draw(dot(180, 240))), [99]);
+  assert.deepEqual(movingTips(await draw(dot(180, 340) + dot(60, 240))).distances, []);
+  assert.deepEqual(movingTips(await draw(dot(180, 240))).distances, [99]);
   // A pin that is there, in the wrong place, counts everywhere.
-  const [far = 0] = movingTipDistances(await draw(pinOnDot(60, 340, 9)));
+  const [far = 0] = movingTips(await draw(pinOnDot(60, 340, 9))).distances;
   assert.ok(Math.abs(far - 9) < 1.2, String(far));
+});
+
+test("on a moving map, a part that just came in may wait for its pins, and a pin that was there may not go", async () => {
+  const dot = (x: number, y: number) =>
+    `<circle cx="${String(x)}" cy="${String(y)}" r="${String(DOT)}" fill="#e60000"/>`;
+  const pins = pinOnDot(80, 160) + pinOnDot(180, 160) + pinOnDot(280, 160);
+  const cameIn = await draw(pins + dot(150, 240) + dot(210, 240));
+  const late = movingTips(cameIn, 3);
+  assert.deepEqual([late.distances.length, late.dots, late.bare, late.waiting], [3, 5, 2, 2]);
+  // The same picture when all 5 dots had their pins before, when only one could have come in, and at the start.
+  for (const dotsBefore of [5, 4, undefined]) {
+    const gone = movingTips(cameIn, dotsBefore);
+    assert.equal(gone.distances.filter((distance) => distance === 99).length, 2);
+    assert.equal(gone.waiting, 0);
+  }
+  // More came in, but more pins are missing than that, so some that were there have gone.
+  const most = movingTips(await draw(pinOnDot(80, 160) + dot(150, 240) + dot(210, 240)), 2);
+  assert.deepEqual([most.distances.length, most.waiting], [3, 0]);
+  // A pin in the wrong place never waits.
+  const wrong = movingTips(await draw(pins + pinOnDot(150, 260, 9) + dot(230, 260)), 3);
+  assert.ok(Math.max(...wrong.distances) > 8, JSON.stringify(wrong));
 });
 
 test("counts the pixels of one color, under the bar or in a box", async () => {

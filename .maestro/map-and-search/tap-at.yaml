@@ -1,0 +1,8 @@
+# One tap at a place on the open map. The last pin opened must then be this one.
+appId: ${APP_ID}
+---
+- tapOn:
+    point: "${X},${Y}"
+- extendedWaitUntil:
+    visible: ".*Opened ${NAME}[.]"
+    timeout: 10000

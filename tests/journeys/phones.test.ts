@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -85,4 +85,28 @@ test("two fingers use the phone's own touch screen, and lift again", () => {
   for (const [, place = -1] of [...withCode(0x35), ...withCode(0x36)])
     assert.ok(place >= 0 && place <= 32767, String(place));
   assert.throws(() => twoFingersOnAndroid("add device 1: /dev/input/event0\n"), /touch screen/);
+});
+
+test("writing by hand is off before two fingers touch, or a lesson covers the next box", () => {
+  const folder = mkdtempSync(join(tmpdir(), "phones-"));
+  const path = process.env.PATH ?? "";
+  const asked = join(folder, "asked");
+  const devices =
+    'add device 1: /dev/input/event2\n  name:     "virtio_input_multi_touch_1"\n    ABS_MT_POSITION_X     : value 0, min 0, max 32767, fuzz 0\n';
+  try {
+    writeFileSync(
+      join(folder, "adb"),
+      `#!${process.execPath}\nconst words = process.argv.slice(4).join(" ");\nrequire("node:fs").appendFileSync(${JSON.stringify(asked)}, words + "\\n");\nif (words.includes("getevent")) process.stdout.write(${JSON.stringify(devices)});`,
+    );
+    chmodSync(join(folder, "adb"), 0o755);
+    process.env.PATH = `${folder}${delimiter}${path}`;
+    phones.android("emulator-5554", "none").twoFingers(folder);
+    const lines = readFileSync(asked, "utf8").trim().split("\n");
+    const off = lines.indexOf("shell settings put secure stylus_handwriting_enabled 0");
+    const touch = lines.findIndex((line) => line.startsWith("shell su 0 sh"));
+    assert.ok(off !== -1 && off < touch, lines.join("\n"));
+  } finally {
+    process.env.PATH = path;
+    rmSync(folder, { recursive: true });
+  }
 });
