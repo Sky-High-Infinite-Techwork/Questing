@@ -1,0 +1,39 @@
+# TEMPORARY. Looks at the map films of three finished runs. Removed before the merge.
+name: Film look
+on:
+  push:
+    branches: [claude/project-thread-0o2y2f]
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{ run: 53230318932, kept: phone-journeys-android }, { run: 53222102916, kept: phone-journeys-android }, { run: 53189274756, kept: map-trial-android }]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22.23.5
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: sudo apt-get update -qq && sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq ffmpeg > /dev/null
+      - name: Get the films
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download ${{ matrix.run }} --repo ${{ github.repository }} --name ${{ matrix.kept }} --dir "$RUNNER_TEMP/films"
+      - name: Look
+        run: |
+          file=tests/journeys/map-and-search/recording.ts
+          sed -i -E 's/^(async )?function (colorAt|differs|readFrames|tipsOn)\b/export \1function \2/; s/isInside: fromEdge > COMING_IN,/isInside: fromEdge > COMING_IN, x, y, fromEdge,/' "$file"
+          node .github/film-look.ts "$RUNNER_TEMP/films"
