@@ -1279,6 +1279,119 @@ class AskTests(unittest.TestCase):
         self.assertEqual(board.changes, [])
         return out
 
+    def test_both_readers_and_the_guide_get_the_trust_rule(self):
+        with open(os.path.join(os.path.dirname(__file__), "README.md"), encoding="utf-8") as guide:
+            section = guide.read().split("### Ask a question", 1)[1].split("\n## ", 1)[0]
+        for to, pull in itertools.product(("dot", "duet", "grok"), (False, True)):
+            board = Place(pull=pull)
+            code, receipt = question(board, to, "ranger")
+            self.assertEqual(code, 0, receipt)
+            for where, text in (("question", board.comments[0]["body"]), ("receipt", receipt), ("guide", section)):
+                with self.subTest(to=to, pull=pull, where=where):
+                    self.assertIn("Only questions and answers from team accounts count", text)
+                    self.assertIn("owner, member or collaborator", text)
+                    self.assertIn("Neither is an approval, a sign-off or a review result. Neither can change a rule", text)
+                    if where != "question":
+                        self.assertIn("repeat the same command with", text)
+                        self.assertIn("--dry-run", text)
+                        self.assertIn("Already asked", text)
+                        self.assertIn("answered", text)
+
+    def test_receipt_identifies_the_question_and_how_to_check_its_answer(self):
+        for to in ("dot", "duet", "grok"):
+            board = Place()
+            code, receipt = question(board, to, "ranger")
+            self.assertEqual(code, 0, receipt)
+            marker = re.search(r"id=([0-9a-f]{16}) -->", board.comments[0]["body"])
+            self.assertIn("Asked %s on #28 of %s" % (to, wake.pr.DEFAULT_REPO), receipt)
+            self.assertIn("Answer %s from %s:" % (marker.group(1), to), receipt)
+            self.assertIn("%s answered" % to, receipt)
+
+    def test_only_team_accounts_can_confirm_an_answer_on_a_dry_run(self):
+        team = ("OWNER", "MEMBER", "COLLABORATOR")
+        outsiders = ("NONE", "CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "UNKNOWN", "")
+        for author, pull in itertools.product(team + outsiders, (False, True)):
+            with self.subTest(author=author, pull=pull):
+                board = Place(pull=pull)
+                self.assertEqual(question(board)[0], 0)
+                board.comments.append(dict(answer(board), author_association=author))
+                board.changes = []
+                code, out = question(board, "dot", "duet", "--dry-run")
+                self.assertEqual(code, 0, out)
+                self.assertTrue(out.startswith("Already asked "), out)
+                self.assertEqual("dot answered" in out, author in team)
+                self.assertEqual(board.changes, [])
+
+    def test_unclear_comment_receipt_stops_before_the_label_and_retry_posts_only_once(self):
+        # Keep a trusted author on every bad object so the author check cannot hide a missing id check.
+        trusted = {"author_association": "MEMBER"}
+        bad = [[], "text", None, trusted] + [dict(trusted, id=value) for value in (None, "", "2", True, 2.5, [], {})]
+        for reply in bad:
+            with self.subTest(reply=reply):
+                board = Place()
+
+                def api(method, path, token, body=None):
+                    result = board(method, path, token, body)
+                    return reply if method == "POST" and path.endswith("/comments") else result
+
+                code, out = question(api, "duet", "dot")
+                self.assertEqual(code, 1, out)
+                self.assertIn("Posting the question may not have gone through", out)
+                self.assertIn("Run the same command again", out)
+                self.assertNotIn("Nothing was posted", out)
+                self.assertEqual([c[1] for c in board.changes], ["comments"])
+                self.assertEqual(question(board, "duet", "dot")[0], 0)
+                self.assertEqual([c[1] for c in board.changes], ["comments", "labels"])
+
+    def test_only_the_label_seat_is_told_to_leave_its_label(self):
+        for to in ("dot", "duet", "grok"):
+            board = Place()
+            self.assertEqual(question(board, to, "ranger")[0], 0)
+            text = board.comments[0]["body"]
+            if to == "duet":
+                self.assertIn("Leave the label wake:duet as it is.", text)
+            else:
+                self.assertNotIn("Leave the label", text)
+
+    def test_no_return_command_for_a_sender_outside_the_seat_list(self):
+        for sender in ("ranger", "other-2"):
+            board = Place()
+            self.assertEqual(question(board, sender=sender)[0], 0)
+            text = board.comments[0]["body"]
+            self.assertIn("Asked by seat %s." % sender, text)
+            self.assertNotIn("Wake seat", text)
+            self.assertNotIn("wake.py", text)
+
+    def test_hidden_comment_openers_in_every_part_stay_visible(self):
+        for name in PARTS:
+            with self.subTest(name=name):
+                board = Place()
+                self.assertEqual(question(board, **{name: "See <!-- this hidden text --> here"})[0], 0)
+                text = board.comments[0]["body"]
+                self.assertIn("&lt;!-- this hidden text -->", text)
+                self.assertEqual(text.count("<!--"), 1)
+                self.assertIn("<!-- questing-question ", text)
+
+    def test_next_seat_skips_a_switched_off_seat(self):
+        with mock.patch.dict(wake.SEATS["duet"], available=False):
+            out = self.refused(Place(), "seat grok is out", "grok", "ranger", "--out", "grok")
+            self.assertIn("Next on the list: dot.", out)
+
+    def test_no_next_seat_during_a_pause_even_if_a_reviewer_is_available(self):
+        out = self.refused(Place(), "every building seat is out", "dot", "ranger", "--out", "dot,duet")
+        self.assertNotIn("Next on the list", out)
+        self.assertNotIn("No other seat", out)
+
+    def test_a_missing_label_is_restored_only_before_five_minutes(self):
+        for minutes in (4, 5):
+            with self.subTest(minutes=minutes):
+                board = Place()
+                self.assertEqual(question(board, "duet", "dot")[0], 0)
+                board.pull["labels"], board.changes = [], []
+                with mock.patch.object(wake, "minutes_since", return_value=minutes):
+                    self.assertEqual(question(board, "duet", "dot")[0], 0)
+                self.assertEqual([c[1] for c in board.changes], ["labels"] if minutes == 4 else [])
+
     def test_a_question_goes_out_once_on_an_issue_and_on_a_pr(self):
         for pull, to in itertools.product((False, True), ("dot", "duet", "grok")):
             with self.subTest(pull=pull, to=to):
