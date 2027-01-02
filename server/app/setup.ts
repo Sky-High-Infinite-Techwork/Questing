@@ -13,6 +13,7 @@ import type { EndOpenPosts } from "../src/accounts/standing/change-standing.ts";
 import { refuseWhenPaused } from "../src/accounts/standing/refuse-when-paused.ts";
 import type { RegisteredActions } from "../src/actions/handlers.ts";
 import { repeatActions } from "../src/actions/repeat/take-back.ts";
+import { contentCheckActions } from "../src/content-check/actions.ts";
 import { fileActions, type FileSetup } from "../src/files/files.ts";
 import { flagActions } from "../src/flags/load-flags.ts";
 import { readFlags } from "../src/flags/read-flags.ts";
@@ -20,6 +21,7 @@ import { createPostingActions } from "../src/posting/actions.ts";
 import { chooseEmail } from "../src/services/email/email.ts";
 import { limitTime } from "../src/services/email/time-limit.ts";
 import { standInFiles } from "../src/services/files/stand-in.ts";
+import { chooseModeration } from "../src/services/moderation/moderation.ts";
 import { chooseTexts } from "../src/services/sms/texts.ts";
 import { deliverToInbox } from "./test-inbox/inbox.ts";
 
@@ -50,6 +52,9 @@ const email = limitTime(chooseEmail(process.env));
 const noIdProvider = () => Promise.reject(new Error("There is no ID provider yet"));
 const identity = { openPage: noIdProvider, newestCheck: noIdProvider, forget: noIdProvider };
 
+/** For every section that saves words or photos other people see. They check them with checkContent. */
+const contentCheck = { ...files, moderation: chooseModeration(process.env) };
+
 /** Without it, no account can be closed. If it ever changes, closed numbers can sign up again. */
 export const numberKey = process.env.QUESTING_NUMBER_KEY;
 
@@ -75,6 +80,7 @@ export const actions: RegisteredActions = {
   ...createStandingActions(db),
   ...createIdActions({ db, identity, clock }),
   ...createPostingActions({ db, clock, flags, refuseWhenPaused }),
+  ...contentCheckActions(contentCheck),
   // Each section that has files adds its rule for who may open them.
   ...fileActions({ ...files, openRules: [] }),
 };

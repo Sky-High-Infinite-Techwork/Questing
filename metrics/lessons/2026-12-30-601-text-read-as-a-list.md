@@ -1,0 +1,1 @@
+- 2026-12-30 | what: the daily health check took text or an object as a list of folders, so a package nobody declared was skipped as ours | why: the loop checked each folder in it, not the list itself | root cause: each fix round checked single values and trusted the shape of the data around them | role: builder

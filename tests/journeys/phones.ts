@@ -92,7 +92,18 @@ export function failedLine(phone: Pick<Phone, "isOn">, kind: string, file: strin
 
 /** Runs one command. The first word is the program. */
 function run(...[program = "", ...words]: string[]): Buffer {
-  return execFileSync(program, words, { maxBuffer: 100_000_000, timeout: 180_000 });
+  // Node otherwise copies stderr straight into the public log, before we can hide codes.
+  try {
+    return execFileSync(program, words, {
+      stdio: "pipe",
+      maxBuffer: 100_000_000,
+      timeout: 180_000,
+      killSignal: "SIGKILL",
+    });
+  } catch (error) {
+    // Keep the message for redaction. Inspecting the original also prints the raw buffers in hex.
+    throw new Error(error instanceof Error ? error.message : `${program} failed.`);
+  }
 }
 
 function commitOf(config: string): string | undefined {

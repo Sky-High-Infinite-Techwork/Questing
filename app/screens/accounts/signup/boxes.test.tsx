@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AccessibilityInfo, StyleSheet, TextInput } from "react-native";
 
 import { themeColors } from "../../../theme/colors";
+import { Button } from "../../../ui/button";
 import { show } from "../../../ui/testing";
 import { type Contact, ContactStep } from "../onboarding/contact-step";
 import { type Details, DetailsStep } from "./details-step";
@@ -42,12 +43,21 @@ function ContactBoxes() {
   );
 }
 
-const name = { typed: "Ana María ", shown: "Ana María ", keyboard: undefined, example: undefined };
+const name = {
+  typed: "Ana María ",
+  shown: "Ana María ",
+  keyboard: undefined,
+  example: undefined,
+  autoCapitalize: "words",
+  maxLength: 50,
+};
 const number = {
   typed: "+1 307-555-0142",
   shown: "(307) 555-0142",
   keyboard: "tel",
   example: "(307) 555-0100",
+  autoCapitalize: undefined,
+  maxLength: undefined,
 };
 const boxes = [
   { label: "First name", screenOf: SignUpBoxes, ...name, fill: "given-name", next: "Last name" },
@@ -65,6 +75,7 @@ const boxes = [
     ...name,
     fill: "off",
     example: "Who should we alert?",
+    maxLength: 100,
     next: "Phone",
   },
   { label: "Phone", screenOf: ContactBoxes, ...number, fill: "off", next: null },
@@ -132,22 +143,103 @@ describe.each(boxes)("$label", ({ label, screenOf: Screen, ...expected }) => {
     expect(say).not.toHaveBeenCalled();
   });
 
+  test("the shared box has its own surface and uses larger text for typing", () => {
+    expect(edge(label)).toMatchObject({ backgroundColor: themeColors.light.surface });
+    expect(box(label)).toHaveStyle({ fontSize: 17 });
+  });
+
   test("pasted words are kept as pasted, and tidied when the person leaves", async () => {
     await fireEvent(box(label), "focus", {});
     await fireEvent.changeText(box(label), expected.typed);
     await fireEvent(box(label), "blur", {});
     expect(box(label)).toHaveDisplayValue(expected.shown);
+    expect(box(label)).toHaveProp("value", expected.shown);
   });
 
-  test("it asks the phone for the right keyboard and saved words", () => {
-    const { autoComplete, inputMode, placeholder, placeholderTextColor } = box(label)
-      .props as Record<string, unknown>;
+  test("it asks the phone for the right keyboard, saved words, and text rules", () => {
+    const {
+      autoCapitalize,
+      autoComplete,
+      inputMode,
+      maxLength,
+      placeholder,
+      placeholderTextColor,
+    } = box(label).props as Record<string, unknown>;
+    expect(autoCapitalize).toBe(expected.autoCapitalize);
     expect(autoComplete).toBe(expected.fill);
     expect(inputMode).toBe(expected.keyboard);
+    expect(maxLength).toBe(expected.maxLength);
     expect(placeholder).toBe(expected.example);
     // The design fades the example words, so they don't look typed.
     expect(placeholderTextColor).toBe(`${themeColors.light.muted}CC`);
   });
+});
+
+test.each(boxes.filter(({ keyboard }) => keyboard === "tel"))(
+  "$label leaves a local number paste to the phone until the person leaves the box",
+  async ({ label, screenOf: Screen }) => {
+    await show(<Screen />);
+    await fireEvent(box(label), "focus", {});
+    await fireEvent.changeText(box(label), "307.555.0142");
+    // The native box keeps the pasted text while it can still have keystrokes queued.
+    expect(box(label)).toHaveProp("defaultValue", "");
+    expect(box(label).props.value).toBeUndefined();
+    await fireEvent(box(label), "blur", {});
+    expect(box(label)).toHaveProp("value", "(307) 555-0142");
+  },
+);
+
+test("Mobile number shows +1 beside the input", async () => {
+  await show(<SignUpBoxes />);
+  const prefix = screen.getByText("+1");
+  expect(prefix).toBeVisible();
+  expect(prefix.parent).toBe(box("Mobile number").parent);
+});
+
+test("the shared button answers while dimmed, blocks repeat taps while busy, and answers afterward", async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const onPress = jest.fn();
+
+  function Action() {
+    const [busy, setBusy] = useState(false);
+    return (
+      <Button
+        label="Continue"
+        isReady={false}
+        isBusy={busy}
+        onPress={() => {
+          onPress();
+          setBusy(true);
+          void pending.then(() => {
+            setBusy(false);
+          });
+        }}
+      />
+    );
+  }
+
+  await show(<Action />);
+  const button = () => screen.getByRole("button", { name: "Continue" });
+  expect(button()).toHaveStyle({ backgroundColor: themeColors.light.disabled });
+  expect(button()).toBeEnabled();
+  await fireEvent.press(button());
+  expect(onPress).toHaveBeenCalledTimes(1);
+
+  await fireEvent.press(button());
+  await fireEvent.press(button());
+  expect(onPress).toHaveBeenCalledTimes(1);
+  expect(button()).toHaveProp("accessibilityState", { busy: true, disabled: true });
+
+  await act(async () => {
+    finish();
+    await pending;
+  });
+  expect(button()).toHaveProp("accessibilityState", { busy: false, disabled: false });
+  await fireEvent.press(button());
+  expect(onPress).toHaveBeenCalledTimes(2);
 });
 
 test.each([

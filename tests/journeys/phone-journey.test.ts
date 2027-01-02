@@ -463,6 +463,35 @@ const byIos = [
 ];
 const appFault = /was left before the taps left it.* fault in the app/;
 
+await test("withheld iPhone history stays out of first-start reports, recorder errors and keyboard warnings", async () => {
+  for (const broken of [false, true]) {
+    for (const withheld of [false, true]) {
+      const events: string[] = [];
+      const printed = await printedBy(() =>
+        tapsWith(boxLeft(byIos), {
+          kind: "iphone",
+          watchFirstStart: () => ({
+            stop: () => {
+              events.push("watched");
+              if (broken) return Promise.reject(new Error("recorder detail"));
+              return Promise.resolve("first-start detail");
+            },
+            addPhoneLog: () => Promise.resolve(),
+          }),
+          journey: async ({ taps }, maestro) => {
+            if (withheld) maestro.withholdOutput();
+            await taps("smoke/tabs.yaml");
+            events.push("finished");
+          },
+        }),
+      );
+      assert.deepEqual(events, ["watched", "finished"], printed);
+      assert.equal(printed.includes(broken ? "recorder detail" : "first-start detail"), !withheld);
+      assert.equal(printed.includes("::warning::iOS took the keyboard away"), !withheld);
+    }
+  }
+});
+
 await test("a box that loses its keyboard passes only when the phone's log says iOS took it", async () => {
   const printed = await printedBy(() => tapsWith(boxLeft(byIos), { kind: "iphone" }));
   assert.match(printed, /::warning::iOS took the keyboard away/);
