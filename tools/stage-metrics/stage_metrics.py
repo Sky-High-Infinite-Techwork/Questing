@@ -29,6 +29,8 @@ ISSUE_LINK = re.compile(r"(?:#|/(?:issues)/)(\d+)")
 RESULT_SHA_RE = re.compile(r"<!-- questing-result role=\S+ sha=([0-9a-f]{40}) ")
 LEASE_MARKER_RE = re.compile(r"<!-- questing-lease role=")
 CLAIM_RE = re.compile(r"\bClaim\s+\d{4}-\d{2}-\d{2}|Claimed by me", re.I)
+# How a question from `wake.py ask` and its answer start. They can talk about a claim or a check, and are neither.
+TALK_RE = re.compile(r"\[wake \S+\] question:|Answer [0-9a-f]{16} from \S+:", re.I)
 
 STAGE_HINTS = {
     "claim_wait_min": "Check orchestrator wakeups, ready-label hygiene, and blocked-by unblocking speed.",
@@ -217,8 +219,9 @@ TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 
 
 def trusted_only(comments):
-    """Keep comments from trusted accounts, like post_result.py does."""
-    return [c for c in comments if (c.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS]
+    """Keep comments from trusted accounts, like post_result.py does, without the seats' questions and answers."""
+    return [c for c in comments if (c.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS
+            and not TALK_RE.match(c.get("body") or "")]
 
 
 def all_comments(repo, num, token):

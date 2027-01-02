@@ -1,0 +1,1 @@
+- 2027-01-01 | what: eight question safeguards could disappear without a test failing | why: examples covered whole commands but missed individual conditions and messages | root cause: we did not remove each guard in isolation to prove the test caught it | role: builder | again: 2026-12-30-598-checks-hid-each-other

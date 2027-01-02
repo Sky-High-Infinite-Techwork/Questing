@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the command a question gives for replying left out the repo, so a reply to a private question could go to the public one | why: the text was written with the default repo in mind | root cause: no test ran the printed command back from a second repo | role: builder

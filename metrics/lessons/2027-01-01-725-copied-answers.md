@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a copied question or answer looked genuine to readers | why: the instructions showed the public code and omitted the account check | root cause: we checked trust in the tool and overlooked people reading the same comments | role: builder
