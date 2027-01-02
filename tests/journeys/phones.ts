@@ -317,6 +317,9 @@ export const phones = {
       twoFingers: (proof) => {
         const file = join(proof, "two-fingers.sh");
         writeFileSync(file, twoFingersOnAndroid(adb("shell", "getevent", "-pl").toString()));
+        // This screen says it is also for a pen, so after a real touch the keyboard covers the next box that is
+        // typed in with a lesson on writing by hand. Maestro's taps don't come from the screen.
+        adb("shell", "settings", "put", "secure", "stylus_handwriting_enabled", "0");
         adb("push", file, "/data/local/tmp/two-fingers.sh");
         adb("shell", "su", "0", "sh", "/data/local/tmp/two-fingers.sh");
       },

@@ -86,7 +86,7 @@ appId: ${APP_ID}
 | `screenshot(file)` | Saves one picture of the screen as it is |
 | `await film(file)` | Starts filming the screen. Call what it gives back to stop |
 | `await wordsOnScreen()` | Every word a screen reader can find on the screen, in its order |
-| `twoFingers()` | Spreads, turns and pushes with two fingers, which Maestro can't do |
+| `twoFingers()` | Spreads, turns and pushes with two fingers, which Maestro can't do. On Android it first turns off writing by hand, or the keyboard covers the next box with a lesson about it |
 | `frameReport()` | What Android says about how long its pictures took since the last time you asked. Empty on an iPhone |
 | `proof` | The folder this journey's pictures and films go in |
 
