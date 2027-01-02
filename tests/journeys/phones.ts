@@ -25,6 +25,8 @@ export interface Phone {
    * screen to stop moving, and Home's sky never does, so with it off every tap takes about 20 seconds.
    */
   readonly setReduceMotion: (isOn: boolean) => void;
+  /** Makes every word on the phone about a third larger, or normal again. Call it while the app is closed. */
+  readonly setLargeText: (isOn: boolean) => void;
   /** Puts the app on with nothing saved from before. */
   readonly installFresh: () => void;
   /** Opens the app the way a tap on its icon does. */
@@ -121,6 +123,9 @@ export const phones = {
         const setting = ["com.apple.Accessibility", "ReduceMotionEnabled", "-bool", String(isOn)];
         simctl("spawn", "defaults", "write", ...setting);
       },
+      setLargeText: (isOn) => {
+        simctl("ui", "content_size", isOn ? "extra-extra-extra-large" : "large");
+      },
       installFresh: () => {
         simctl("uninstall", appId);
         // An iPhone keeps an app's secure store when the app is taken off.
@@ -192,6 +197,9 @@ export const phones = {
           const name = kind === "animator" ? "animator_duration_scale" : `${kind}_animation_scale`;
           adb("shell", "settings", "put", "global", name, isOn ? "0" : "1");
         }
+      },
+      setLargeText: (isOn) => {
+        adb("shell", "settings", "put", "system", "font_scale", isOn ? "1.3" : "1.0");
       },
       installFresh: () => {
         const isInstalled = adb("shell", "pm", "list", "packages", appId).toString().trim() !== "";

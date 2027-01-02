@@ -1,0 +1,16 @@
+# From the page of a post that ended to the last step of a new one. Everything is filled in, for tomorrow.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Your post"
+- scrollUntilVisible:
+    element: "Post it again"
+- tapOn: "Post it again"
+- extendedWaitUntil:
+    visible: "Step 1 of 3, Details"
+    timeout: 20000
+- assertVisible:
+    id: quest-title
+    text: ${TITLE}
+- runFlow: continue.yaml

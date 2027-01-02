@@ -46,6 +46,8 @@ export interface PhoneTools {
   readonly savedByApp: () => string[] | undefined;
   /** Turns the phone's Reduce Motion on or off, for the next time the app opens. It starts on. */
   readonly setReduceMotion: (isOn: boolean) => void;
+  /** Makes every word on the phone about a third larger, or normal again. Call it while the app is closed. */
+  readonly setLargeText: (isOn: boolean) => void;
   /**
    * Takes three pictures, two seconds apart, and says which pairs differ. A screen that moves gives
    * [true, true]. The phone's own clock and signal at the top don't count. Home sets its sun and moon
@@ -266,6 +268,7 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
     standAt: phone.standAt,
     savedByApp: phone.savedByApp,
     setReduceMotion: phone.setReduceMotion,
+    setLargeText: phone.setLargeText,
     watchForMovement: async (name) => {
       const files = [1, 2, 3].map((number) => join(proof, `${name}-${String(number)}.png`));
       for (const file of files) {
