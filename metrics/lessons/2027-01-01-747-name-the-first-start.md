@@ -1,0 +1,1 @@
+- 2027-01-01 | what: the error for a runaway chain named only a shared helper, not the test that began the chain | why: each turn recorded its own place, and every test case was written on one line, so no case could tell the two apart | root cause: the test data was too simple to show a wrong place | role: builder

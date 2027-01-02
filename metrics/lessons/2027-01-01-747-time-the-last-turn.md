@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a chain whose last slow turn went past 2 seconds passed | why: the time was only looked at when another turn was scheduled, and the last one schedules none | root cause: a time limit was checked at the start of each step and never at the end | role: builder

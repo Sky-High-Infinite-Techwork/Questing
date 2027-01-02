@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a chain at its limit failed because of one more turn that was scheduled and then cancelled | why: the failure was recorded when the turn was scheduled, before it could be cancelled | root cause: the check judged what was planned, not what ran | role: builder

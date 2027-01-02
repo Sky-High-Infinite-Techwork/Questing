@@ -1,0 +1,1 @@
+- 2027-01-01 | what: an empty callback failed the 2 second limit because it waited behind someone else's slow work | why: its time was counted from when it was scheduled, by the clock, so waiting counted as work | root cause: a limit on one chain's work was measured with time that other work could use up | role: builder
