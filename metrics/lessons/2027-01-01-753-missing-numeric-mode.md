@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a phone field could lose numeric input mode and still pass the screen tests | why: a formatted value after blur did not prove that the field used the numeric input path | root cause: the cases did not check both the native keyboard request and the focused paste contract at each phone field | role: builder

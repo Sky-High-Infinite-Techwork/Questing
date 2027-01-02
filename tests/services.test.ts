@@ -354,3 +354,19 @@ await test("outages reject without effects and recovery allows a retry", async (
   await services.payments.payout(id, "worker");
   assert.equal(payouts.length, 1);
 });
+
+await test("a test can set what the check finds, take it offline, and see what it was asked", async () => {
+  const {
+    services: { moderation: slot },
+    moderation,
+    offline,
+  } = fakeServices();
+  moderation.words = { threat: 0.9 };
+  assert.equal((await slot.scoreWords("words")).threat, 0.9);
+  assert.equal((await slot.scorePhoto(new Uint8Array([1]))).sexual, 0);
+  assert.deepEqual(moderation.asked, ["words", new Uint8Array([1])]);
+  offline.add("moderation");
+  await assert.rejects(slot.scoreWords("words"), outage);
+  moderation.leavesOurServer = true;
+  assert.equal(slot.leavesOurServer, true);
+});

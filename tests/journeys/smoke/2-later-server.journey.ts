@@ -21,11 +21,15 @@ await serverJourney(
     assertWorked(await send("requestLogInCode", { phone }));
     const token = tokenIn(await send("logIn", { phone, code: newestCode(textsFile, phone) }));
 
-    const tomorrow = Date.now() + 24 * hour;
+    // The middle of tomorrow in Wyoming. This time tomorrow is refused when the test runs at night, because
+    // a job can only be between 5 AM and 11 PM.
+    const startsAt = new Date();
+    startsAt.setUTCDate(startsAt.getUTCDate() + 1);
+    startsAt.setUTCHours(18, 0, 0, 0);
     const quest = {
       ...paidJob,
-      startsAt: new Date(tomorrow).toISOString(),
-      endsAt: new Date(tomorrow + hour).toISOString(),
+      startsAt: startsAt.toISOString(),
+      endsAt: new Date(startsAt.getTime() + hour).toISOString(),
     };
     const post = (to: typeof send) =>
       to(

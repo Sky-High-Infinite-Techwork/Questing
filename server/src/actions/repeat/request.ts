@@ -31,6 +31,8 @@ const passing: ReadonlySet<string> = new Set<CommonFailure>([
   "server_error",
   "update_needed",
   "still_running",
+  "not_checked_yet",
+  "check_not_agreed",
 ]);
 
 export function isPassing(answer: Answer): boolean {

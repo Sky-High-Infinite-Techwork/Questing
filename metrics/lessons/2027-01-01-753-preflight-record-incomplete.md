@@ -1,0 +1,1 @@
+- 2027-01-01 | what: pre-flight proof omitted the completed acceptance list and bug hunt | why: the description recorded test commands and results without checking every required proof item | root cause: the final description was not compared with the pre-flight checklist in QUALITY.md | role: builder | again: 2027-01-01-723-fix-without-its-record

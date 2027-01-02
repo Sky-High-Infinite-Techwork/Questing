@@ -27,6 +27,7 @@ export const hireAgain = defineAction({
     "worker_unavailable",
     "job_not_done",
     "worker_gone",
+    "words_not_allowed",
   ],
 });
 

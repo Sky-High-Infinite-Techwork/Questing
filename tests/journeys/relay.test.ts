@@ -4,7 +4,7 @@ import { Agent, createServer, get, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 
-import { createRelay, type Relay, stopLosingPath } from "./relay.ts";
+import { createRelay, type Relay, stopLosingPath, storeReportPath } from "./relay.ts";
 import { checkServerAnswersApp } from "./same-commit.ts";
 import { freePort, waitUntil } from "./wait.ts";
 
@@ -143,6 +143,26 @@ await test("a closed relay refuses, and works again on the same port", async () 
     assert.equal(reached.length, 1);
     await relay.open();
     assert.equal((await fetch(url)).status, 201);
+  });
+});
+
+await test("the app's storage report hangs, also once the signal is back, and nothing else gets through", async () => {
+  await withRelay(async ({ relay, url, reached }) => {
+    relay.askForStandIn();
+    await relay.close();
+    await relay.hangStoreReport();
+    let isOver = false;
+    const report = fetch(`${url}${storeReportPath}kept`).finally(() => (isOver = true));
+    await waitUntil("the report", 10_000, () => relay.seen.length === 1);
+    await assert.rejects(fetch(url, { method: "POST", body: "pay" }));
+    await assert.rejects(fetch(`${url}/journey/outbox/1/0/nobody/nothing`));
+    await relay.open();
+    assert.equal((await fetch(url)).status, 201);
+    assert.equal(isOver, false);
+    assert.equal(relay.seen[0]?.ended, "no answer yet");
+    assert.deepEqual(reached, [""]);
+    await relay.close();
+    await assert.rejects(report);
   });
 });
 
