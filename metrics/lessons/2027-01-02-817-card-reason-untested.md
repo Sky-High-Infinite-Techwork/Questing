@@ -1,0 +1,1 @@
+- 2027-01-02 | what: a new answer on the cards of a list had no test, so taking it away left every test green | why: the test covered the same new answer only on the page that loads one post | root cause: a parse drops a field it doesn't know without failing, and the test asked only whether the answer was accepted, not whether the field was still there | role: builder

@@ -146,20 +146,64 @@ test("the list of posts asks for active or finished ones, from the first page or
   assert.equal(accepts({ show: "active", cursor: "" }), false);
 });
 
+const myPost = {
+  questId: randomUUID(),
+  status: "open",
+  quest: { ...paid, needsCheck: true },
+  picked: [],
+  waitingOffers: 0,
+  hired: null,
+  hiredPay: null,
+  extraWork: [],
+};
+
 test("a loaded post can be sent straight back as an edit", () => {
-  const questId = randomUUID();
-  const loaded = loadMyPost.output.parse({
-    questId,
-    status: "open",
-    quest: { ...paid, needsCheck: true },
-    picked: [],
-    waitingOffers: 0,
-    hired: null,
-    hiredPay: null,
-    extraWork: [],
-  });
+  const { questId } = myPost;
+  const loaded = loadMyPost.output.parse(myPost);
   const edit = editQuest.input.parse({ questId, quest: loaded.quest });
   assert.deepEqual(edit.quest, { ...paid, needsCheck: true });
+});
+
+const reasons = ["expired", "job_passed", "account_closed"];
+
+test("a loaded post keeps why it ended and where the held money is, or leaves both out", () => {
+  const load = (ended: object) => loadMyPost.output.safeParse({ ...myPost, ...ended });
+  const plain = loadMyPost.output.parse(myPost);
+  assert.equal("endedBecause" in plain || "cardBack" in plain, false);
+  const kept = [
+    { endedBecause: null, cardBack: null },
+    ...reasons.map((endedBecause) => ({ endedBecause, cardBack: "done" })),
+    { endedBecause: "expired", cardBack: "on_its_way" },
+  ];
+  for (const ended of kept) assert.deepEqual(load(ended).data, { ...plain, ...ended });
+  assert.equal(load({ endedBecause: "bored" }).success, false);
+  assert.equal(load({ cardBack: "lost" }).success, false);
+});
+
+test("a card in the list keeps why its post ended, or leaves it out", () => {
+  const card = {
+    questId: randomUUID(),
+    kind: "paid",
+    status: "canceled",
+    title: shared.title,
+    jobType: shared.jobType,
+    pay: { cents: 6000, unit: "job" },
+    startsAt: shared.startsAt,
+    endsAt: shared.endsAt,
+    town: "Afton",
+    hiringMode: "apply",
+    repeats: null,
+    audience: "everyone",
+    publicAt: null,
+    pickedFirstName: null,
+    waitingOffers: 0,
+    hiredFirstName: null,
+    hiredPay: null,
+  };
+  const list = (posts: object[]) => listMyPosts.output.safeParse({ posts, nextCursor: null });
+  const posts = [card, ...[null, ...reasons].map((endedBecause) => ({ ...card, endedBecause }))];
+  assert.deepEqual(list(posts).data?.posts, posts);
+  assert.equal(list([{ ...card, endedBecause: "bored" }]).success, false);
 });
 
 test("a quest hides its address and refuses an exact spot in place of the rough one", () => {

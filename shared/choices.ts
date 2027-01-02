@@ -34,6 +34,10 @@ export const questStatus = z.enum([
 ]);
 export type QuestStatus = z.infer<typeof questStatus>;
 
+/** Why a post with nobody booked ended by itself. */
+export const endedBecause = z.enum(["expired", "job_passed", "account_closed"]);
+export type EndedBecause = z.infer<typeof endedBecause>;
+
 export const payUnit = z.enum(["job", "hour"]);
 export type PayUnit = z.infer<typeof payUnit>;
 
