@@ -373,6 +373,12 @@ test("a share that is loaded again keeps the limits on its check-ins", () => {
   }
 });
 
+/** Every kind of safety text in the plan. Only the first three can be the newest on an open share. */
+const textPurposes = [
+  ...["trip_on", "missed", "late_check_in"],
+  ...["trip_off", "gave_up", "panic", "accident", "canceled", "safe"],
+];
+
 interface SomeTrip {
   state: string;
   round: number;
@@ -386,7 +392,7 @@ function everyTrip(): SomeTrip[] {
   return ["starting", "on"].flatMap((state) =>
     rounds.flatMap((round) =>
       [null, noon].flatMap((missedAt) =>
-        ["trip_on", "missed", "late_check_in", "trip_off"].flatMap((purpose) =>
+        textPurposes.flatMap((purpose) =>
           rounds.flatMap((about) =>
             ["waiting", "sent", "unsure", "not_sent"].map((result) => ({
               ...{ state, round, missedAt },
@@ -405,8 +411,7 @@ function isTrueTrip({ state, round, missedAt, newestText }: SomeTrip): boolean {
     return round === 0 && missedAt === null && purpose === "trip_on" && about === 0;
   }
   if (![1, 2, 3].includes(round)) return false;
-  // That one goes only once the share is over.
-  if (purpose === "trip_off") return false;
+  if (!["trip_on", "missed", "late_check_in"].includes(purpose)) return false;
   // A miss is saved with its text, and nothing newer is sent until the next check-in.
   if (missedAt !== null) return purpose === "missed" && about === round;
   if (purpose === "trip_on") return about === 0;
@@ -416,7 +421,7 @@ function isTrueTrip({ state, round, missedAt, newestText }: SomeTrip): boolean {
 
 test("a trip share on the Safety screen never contradicts itself", () => {
   const trips = everyTrip();
-  assert.equal(trips.length, 2304);
+  assert.equal(trips.length, 5184);
   assert.ok(trips.filter(isTrueTrip).length > 10);
   for (const trip of trips) {
     const whole = { ...(trip.state === "on" ? runningTrip : startingTrip), ...trip };

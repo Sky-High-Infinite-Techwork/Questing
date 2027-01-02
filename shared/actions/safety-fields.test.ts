@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
 
-import type { z } from "zod";
+import { z } from "zod";
 
 import {
   checkIn,
@@ -281,4 +281,66 @@ test("the Safety screen shows only the last two digits of a number", () => {
     loadSafety.output.safeParse({ ...screen, contact: { ...screen.contact, lastDigits } }).success;
   const tried = ["03", "3", "103", "+13075550103", "3x", "03\n"].map(accepts);
   assert.deepEqual(tried, [true, false, false, false, false, false]);
+});
+
+/** Each list of words in a schema, with the name of the field that it is for. */
+function wordLists(schema: unknown, name = ""): string[] {
+  if (typeof schema !== "object" || schema === null) return [];
+  const { enum: several, const: one } = schema as { enum?: unknown; const?: unknown };
+  const words = Array.isArray(several) ? several : typeof one === "string" ? [one] : [];
+  return [
+    ...(words.length > 0 ? [`${name}: ${words.join(" ")}`] : []),
+    ...Object.entries(schema).flatMap(([key, inside]) =>
+      wordLists(inside, /^(anyOf|oneOf|allOf|items|properties|\d+)$/.test(key) ? name : key),
+    ),
+  ];
+}
+
+/** Each list once, and sorted, so moving a field about changes nothing. */
+function listsIn(schema: z.ZodType): string[] {
+  return [...new Set(wordLists(z.toJSONSchema(schema, { unrepresentable: "any" })))].sort();
+}
+
+const became = "waiting sent unsure not_sent";
+const alertEnded = ["endedAs: canceled safe expired", `followUp: ${became}`];
+const bothKinds = ["kind: silent_panic", "kind: workplace_accident"];
+
+/** Every list of words in the contract, as the safety plan has it. */
+const allLists = [
+  { of: sendSilentPanic, input: [], output: [`contact: ${became}`, ...alertEnded] },
+  { of: reportAccident, input: [], output: [`contact: ${became} none`, ...alertEnded] },
+  {
+    of: endAlert,
+    input: ["how: canceled safe", "kind: silent_panic workplace_accident"],
+    output: [`contact: ${became}`, `contact: ${became} none`, ...alertEnded, ...bothKinds],
+  },
+  {
+    of: startTripShare,
+    input: [],
+    output: [
+      `contact: ${became}`,
+      "endedAs: stopped gave_up expired replaced job_ended handed_off",
+      ...["state: ended", "state: on", "state: starting"],
+    ],
+  },
+  { of: checkIn, input: [], output: [] },
+  { of: stopTripShare, input: [], output: [`contact: ${became}`, "state: ended"] },
+  { of: sendTripPlace, input: [], output: [] },
+  {
+    of: loadSafety,
+    input: [],
+    output: [
+      ...[`contact: ${became}`, `contact: ${became} none`, ...bothKinds],
+      ...["purpose: missed late_check_in", "purpose: trip_on", `result: ${became}`],
+      ...["state: failing", "state: no_known_problem", "state: on", "state: starting"],
+      ...["state: stopped", "state: unknown"],
+    ],
+  },
+];
+
+test("no list of words gains, loses or renames one", () => {
+  for (const { of, input, output } of allLists) {
+    assert.deepEqual(listsIn(of.input), input);
+    assert.deepEqual(listsIn(of.output), output);
+  }
 });

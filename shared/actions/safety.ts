@@ -300,7 +300,8 @@ const runningTrip = runningShare
   })
   .refine(({ round, missedAt, newestText }) => {
     // A miss and the text about it are saved together, and only a check-in ends a miss. That starts
-    // the next round, so a text about a late one is always about an older round.
+    // the next round, so a text about a late one is always about an older round. So the server must
+    // read the share and its texts together, under the share's lock.
     if (missedAt === null) return newestText.round < round;
     return newestText.purpose === "missed" && newestText.round === round;
   }, "The newest text doesn't fit the round that the share is in");
