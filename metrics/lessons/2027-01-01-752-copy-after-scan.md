@@ -1,0 +1,1 @@
+- 2027-01-01 | what: late writes reached public proof without masking | why: publication read the live tree a second time | root cause: the inspected files and the copied files could differ | role: builder | guarded: directory faults and a late rewrite and addition in hide-codes tests | again: 2027-01-01-749-incomplete-proof-scan
