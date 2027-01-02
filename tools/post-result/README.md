@@ -343,6 +343,17 @@ python3 tools/post-result/wake.py status --pr 28 --to dot
 
 Exit 0 means it has every role you asked for, is still working, or this tool asked it under 5 minutes ago. An ask written by hand shows only once the seat has a lease. Exit 1 means do not wait for it, also when the seat answered with only a comment. Nothing starts by itself then: another seat that may do the check has to take it, and the last line says which one is next. Add `--roles` if you asked for fewer than three.
 
+## Start Grok
+
+Every `[wake grok]` comment on a PR runs the "Start Grok" workflow, which hands the ask to Grok's routine through its web address. It sends the PR number, the full head, the seat, the round, the roles Grok can still take and a link to the ask, and never the comment's own words. It uses main's copy of `start_grok.py`, never a PR's.
+
+- It needs two Actions secrets: `GROK_WAKE_URL`, the routine's address, and `GROK_WAKE_KEY`, the key that goes with it. Until both are there, it sends nothing and stays green. The key only goes to the address every Grok Bot routine has: `https://api2.cursor.sh/automations/webhook/` and then the routine's id (`ADDRESS` in `start_grok.py`). With anything else in `GROK_WAKE_URL`, the run is red and sends nothing.
+- Only an ask in the exact words that `wake.py` writes for this PR counts. Any other comment sends nothing.
+- Just before it sends, it checks what `wake.py` checks, once more: the PR, its head, its checks, who built it, `seats.json` and pause-all. The ask must be unchanged, under 2 hours old and the newest one for the role. It leaves out a role that is taken or has no place left. When nothing is left to send, the run is green and says why. All of it is checked again after the rocket is on, right before the send.
+- One ask is sent at most once. The workflow puts a rocket on the ask first (its one write, which needs `pull-requests: write`), and an ask that already has its rocket is never sent again, not even when the run is started again by hand. Together with the limit of two asks for a head, that is what limits the spending.
+- When Grok's address clearly refuses (400, 401, 403, 404 or 429), the run is red, says that Grok was not started, and takes the rocket off, so the same run can be started again after the fix. Any other answer but 200 is unclear, a redirect too: the run is red, says that Grok may have started, and the rocket stays. Look for Grok's lease on the PR, and then ask again with `wake.py`.
+- A green run that says "took the ask" only means that the routine accepted it. The review has begun once its lease is on the PR: `wake.py status`. The 2 hours before the next seat may take it run from the ask, whatever this run says.
+
 ## Who takes it next
 
 `seats.json` is the one list of seats that reviews and fixes move along, in order. To add a seat or switch one off, change that file. A new seat also goes in `AI_SEATS` (see "Seat names"), or its results are refused. Each seat has these settings:
@@ -371,6 +382,7 @@ It only gives advice. The gate still decides which results count. The dispatcher
 ```
 python3 tools/post-result/test_post_result.py
 python3 tools/post-result/test_older_results.py
+python3 tools/post-result/test_start_grok.py
 python3 tools/post-result/test_wake.py
 python3 tools/post-result/test_seats.py
 python3 tools/post-result/test_gate_check.py
