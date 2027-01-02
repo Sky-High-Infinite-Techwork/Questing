@@ -1,0 +1,1 @@
+- 2027-01-02 | what: 70 small changes to the contract passed every test, and after the fix one list of words could still grow | why: the tests tried a few chosen wrong values, and one of those was refused for another reason | root cause: no test walked every field, limit and list of words against the plan, so each gap had to be spotted by eye | role: builder

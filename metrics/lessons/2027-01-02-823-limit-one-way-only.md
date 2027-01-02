@@ -1,0 +1,1 @@
+- 2027-01-02 | what: a time between check-ins that is refused on the way in was accepted when it was loaded again | why: the limit was written on the input only | root cause: the same value had two schemas instead of one shared one | role: builder

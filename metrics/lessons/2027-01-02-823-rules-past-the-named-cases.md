@@ -1,0 +1,1 @@
+- 2027-01-02 | what: a second check found more answers that contradict themselves | why: the first fix covered the mixes that the reviewer named, and the trip part had the same kind of rule with no mix test | root cause: a finding was read as a list of cases, not as a question to ask of every answer in the file | role: builder

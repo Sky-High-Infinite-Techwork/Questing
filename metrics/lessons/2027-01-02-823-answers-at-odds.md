@@ -1,0 +1,1 @@
+- 2027-01-02 | what: an alert answer could say two things at once that can never both be true, and a test even asked for that | why: one answer shape served every action and the list, and its rules were only in comments | root cause: each field was checked alone, and no test tried every mix of fields against the rules | role: builder
