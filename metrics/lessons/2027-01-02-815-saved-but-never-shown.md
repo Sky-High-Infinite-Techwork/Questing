@@ -1,0 +1,1 @@
+- 2027-01-02 | what: a thing with a broken order key was answered with “saved”, and then it was never listed or sent | why: the last fix made the reader drop such rows, and nobody asked what the writer still lets in | root cause: a rule was added for reading and not for saving | role: builder

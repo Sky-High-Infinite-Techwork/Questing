@@ -39,7 +39,7 @@ export interface PeopleStore {
   readonly toldThem: (accountId: string) => Promise<void>;
 }
 
-/** `countUnsent` says how many things in a database never reached the server. */
+/** `countUnsent` says how many things in a database nobody has seen go through. */
 export function createPeopleStore(
   countUnsent: (database: Pick<Database, "read">) => Promise<number>,
 ): PeopleStore {

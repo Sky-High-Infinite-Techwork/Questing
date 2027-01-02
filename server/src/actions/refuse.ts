@@ -1,5 +1,5 @@
 // The refusals any action can give, with their words.
-import type { Action, ActionResult, CommonFailure } from "@questing/shared/action";
+import type { CommonFailure } from "@questing/shared/action";
 
 const refusals: Record<CommonFailure, { status: number; message: string }> = {
   not_signed_in: { status: 401, message: "Please sign in and try again." },
@@ -18,11 +18,16 @@ const refusals: Record<CommonFailure, { status: number; message: string }> = {
     message: "Update Questing to keep going. Anything waiting to send is safe on this phone.",
   },
   still_running: { status: 409, message: "This is still going through. Give it a few seconds." },
+  // SIGN-OFF S17: the words for an item that waits for the check, and for the person's yes to it.
+  not_checked_yet: { status: 409, message: "Waiting for sign-off" },
+  check_not_agreed: { status: 403, message: "Waiting for sign-off" },
   taken_back: { status: 409, message: "You took this back, so it didn't go through." },
 };
 
-export function refuse(code: CommonFailure) {
-  return { ok: false, code, message: refusals[code].message } satisfies ActionResult<Action>;
+type Refused<Code extends CommonFailure> = { ok: false; code: Code; message: string };
+
+export function refuse<Code extends CommonFailure>(code: Code): Refused<Code> {
+  return { ok: false, code, message: refusals[code].message };
 }
 
 export function isCommon(code: string): code is CommonFailure {

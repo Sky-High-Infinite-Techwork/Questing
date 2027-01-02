@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a photo could go to the checking service after the person took their yes back or after they had their answer | why: the yes was read once at the start, and the time limit ended the wait and not the work | root cause: no test changed anything while a step was under way | role: builder

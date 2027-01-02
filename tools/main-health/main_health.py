@@ -23,6 +23,7 @@ import post_result as pr  # noqa: E402
 
 OK, RED, NOT_RUN = "ok", "red", "could not run"
 WORDS = {RED: "failed", NOT_RUN: "could not run"}
+BAD_LOCK_LAYOUT = "package-lock.json has an invalid or unsupported package layout."
 TITLE = "Main health"
 MARK = "<!-- questing-main-health -->"
 BOT = "github-actions[bot]"
@@ -85,6 +86,10 @@ NUMBER, PART = r"(0|[1-9][0-9]{0,14})", r"(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za
 VERSION = re.compile(r"{0}\.{0}\.{0}(-{1}(\.{1})*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?".format(NUMBER, PART))
 
 
+class LockLayoutError(ValueError):
+    """A lockfile rejection with a fixed public reason."""
+
+
 def read_json(text):
     """The JSON in this text. A field that is there twice is an error, because Python would quietly keep only the last."""
     def once(pairs):
@@ -117,7 +122,7 @@ def lock_packages(text):
     """The packages in the text of a package-lock.json, by folder. The first one, "", is the repo itself."""
     packages = read_json(text)["packages"]
     if not all(isinstance(item, dict) for item in packages.values()):
-        raise ValueError("not a list of packages")
+        raise LockLayoutError("not a list of packages")
     folders(packages[""].get("workspaces", []))  # No "" is a KeyError.
     return packages
 
@@ -144,12 +149,12 @@ def package_name(packages, path):
     item, said = packages[path], []
     if "link" in item:
         if item["link"] is not True:  # npm only ever writes true. It treats false, 0 or null as a package, not a link.
-            raise ValueError("not clear if it is a link")
+            raise LockLayoutError("not clear if it is a link")
         said, path = [item["name"]] if "name" in item else [], item["resolved"]
         item = packages[path]  # A link that leads nowhere is a KeyError.
     name = item["name"] if "name" in item else folder_name(path)
     if "link" in item or not real_name(name) or said not in ([], [name]):
-        raise ValueError("not a clear name")
+        raise LockLayoutError("not a clear name")
     return name
 
 
@@ -159,7 +164,7 @@ def check_npm_can_look_up(packages):
     for path in not_ours(packages):
         package_name(packages, path)
         if not whole_version(packages[path].get("version")):
-            raise ValueError("npm would skip it")
+            raise LockLayoutError("npm would skip a package without a whole version")
 
 
 def named_problems(answer, packages):
@@ -181,7 +186,9 @@ def audit_result(text, status, packages):
     try:
         answer = read_json(text)
         if "error" in answer:
-            return NOT_RUN, "npm audit answered with an error (%s)." % answer["error"].get("code")
+            code = answer["error"].get("code")
+            detail = " (%s)" % code if isinstance(code, str) and code.strip() else ""
+            return NOT_RUN, "npm audit answered with an error%s." % detail
         named, counts = named_problems(answer, packages)
         checked = count(answer["metadata"]["dependencies"]["total"])
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -209,10 +216,23 @@ def ask_npm(package, lock):
 
 def run_audit():
     try:
-        with open("package.json", encoding="utf-8") as package, open("package-lock.json", encoding="utf-8") as lock:
-            ours = package.read(), lock.read()
-        packages = lock_packages(ours[1])
+        with open("package.json", encoding="utf-8") as package:
+            package_text = package.read()
+    except (OSError, ValueError):
+        return NOT_RUN, "package.json could not be read."
+    try:
+        with open("package-lock.json", encoding="utf-8") as lock:
+            lock_text = lock.read()
+    except (OSError, ValueError):
+        return NOT_RUN, "package-lock.json could not be read."
+    try:
+        packages = lock_packages(lock_text)
         check_npm_can_look_up(packages)
+    except LockLayoutError as error:
+        return NOT_RUN, "package-lock.json: %s." % error
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return NOT_RUN, BAD_LOCK_LAYOUT
+    try:
         control = ask_npm(json.dumps(KNOWN_BAD), json.dumps(KNOWN_BAD_LOCK))
         state, line = audit_result(*control, KNOWN_BAD_LOCK["packages"])
         if state == NOT_RUN:
@@ -220,9 +240,9 @@ def run_audit():
         named = read_json(control[0])["vulnerabilities"]
         if {name: item["nodes"] for name, item in named.items()} != KNOWN_BAD_AT or named["minimist"]["severity"] != "critical":
             return NOT_RUN, "npm audit missed a known problem, so it cannot be trusted."
-        return audit_result(*ask_npm(*ours), packages)
+        return audit_result(*ask_npm(package_text, lock_text), packages)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired):
-        return NOT_RUN, "package-lock.json could not be read, or npm audit did not start or finish."
+        return NOT_RUN, "npm audit did not start or finish."
 
 
 def license_ok(text):
@@ -256,28 +276,32 @@ def not_ours(packages):
     identities = set()
     for folder in packages[""].get("workspaces", []):
         if not PLAIN_FOLDER.fullmatch(folder) or "node_modules" in folder.lower().split("/"):
-            raise ValueError("unsupported workspace path")
+            raise LockLayoutError("unsupported workspace path")
         item = packages[folder]
-        if "link" in item or "resolved" in item or "name" not in item:
-            raise ValueError("not a named local workspace")
+        if "link" in item or "resolved" in item:
+            raise LockLayoutError("not a local workspace")
         name = package_name(packages, folder)
+        link_path = "node_modules/" + name
+        # npm omits a name equal to the folder name. Require its matching link, which is validated below.
+        if "name" not in item and packages.get(link_path, {}).get("link") is not True:
+            raise LockLayoutError("no link for the workspace name")
         if name.lower() in identities:
-            raise ValueError("duplicate workspace name")
+            raise LockLayoutError("duplicate workspace name")
         identities.add(name.lower())
         ours.add(folder)
-        links["node_modules/" + name] = folder
+        links[link_path] = folder
 
     # npm normalizes paths. Even an unlisted key like "app/" can shadow a literal workspace.
     seen = set()
     for path, item in packages.items():
         if path and any(part in ("", ".", "..") for part in path.split("/")):
-            raise ValueError("noncanonical package path")
+            raise LockLayoutError("noncanonical package path")
         if "\\" in path or path.lower() in seen:
-            raise ValueError("ambiguous package path")
+            raise LockLayoutError("ambiguous package path")
         seen.add(path.lower())
         if "link" in item:
             if path not in links or item["resolved"] != links[path]:
-                raise ValueError("not a matching workspace link")
+                raise LockLayoutError("not a matching workspace link")
             package_name(packages, path)  # Also checks the link flag and any explicit name.
             ours.add(path)
     return [path for path in packages if path and path not in ours]
@@ -289,8 +313,10 @@ def license_result(text):
         packages = lock_packages(text)
         others = [(package_name(packages, path), packages[path])
                   for path in not_ours(packages)]
+    except LockLayoutError as error:
+        return NOT_RUN, "package-lock.json: %s." % error
     except (ValueError, KeyError, TypeError, AttributeError):
-        return NOT_RUN, "package-lock.json could not be read."
+        return NOT_RUN, BAD_LOCK_LAYOUT
     if not others:
         return NOT_RUN, "package-lock.json lists no packages."
     bad = sorted({"%s %s (%s)" % (name, item.get("version"), item.get("license") or "no license")
@@ -304,9 +330,10 @@ def license_result(text):
 def run_licenses():
     try:
         with open("package-lock.json", encoding="utf-8") as lock:
-            return license_result(lock.read())
+            text = lock.read()
     except (OSError, ValueError):
         return NOT_RUN, "package-lock.json could not be read."
+    return license_result(text)
 
 
 def clean(line):
@@ -317,11 +344,15 @@ def clean(line):
 def finish(result):
     """Print the line, hand the state to the workflow, and fail the step unless all is well."""
     state, line = result
-    print("%s: %s" % (state, clean(line)))
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
-        with open(output, "a", encoding="utf-8") as out:
-            out.write("state=%s\n" % state)
+        try:
+            with open(output, "a", encoding="utf-8") as out:
+                out.write("state=%s\n" % state)
+        except OSError:
+            print("could not run: GITHUB_OUTPUT could not be written.")
+            return 1
+    print("%s: %s" % (state, clean(line)))
     return 0 if state == OK else 1
 
 

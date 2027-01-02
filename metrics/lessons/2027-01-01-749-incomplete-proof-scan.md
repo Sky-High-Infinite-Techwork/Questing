@@ -1,0 +1,1 @@
+- 2027-01-01 | what: an unreadable directory could publish unfiltered proof | why: the file search silently skipped it | root cause: a partial listing looked like an empty folder | role: builder

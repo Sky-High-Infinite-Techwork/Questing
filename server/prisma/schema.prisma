@@ -96,6 +96,12 @@ model Account {
   safetyAlerts     SafetyAlert[]
   dataExports      DataExport[]
   actionRequests   ActionRequest[]
+  contentChecks    ContentCheck[]      @relation("contentChecked")
+  contentLooks     ContentCheck[]      @relation("contentLookedAt")
+  contentHolds     ContentCheck[]      @relation("contentHeld")
+  contentOpenings  ContentOpening[]
+  checkAgreements  CheckAgreement[]
+  moderationCalls  ModerationCall[]
 }
 
 /// Everything personal about an account. Deleting the account deletes this row.
@@ -285,6 +291,12 @@ enum QuestStatus {
   canceled
 }
 
+enum EndedBecause {
+  expired
+  job_passed
+  account_closed
+}
+
 enum PayUnit {
   job
   hour
@@ -346,6 +358,8 @@ model Quest {
   favoritesHeadStartHours Int?
   /// When the favorites' head start began: the post, or the last edit that changed who sees it first.
   headStartFrom           DateTime      @default(now()) @db.Timestamptz(3)
+  /// A post with nobody booked ends after this, or after endsAt if that is later.
+  expiresAt               DateTime      @default(dbgenerated("(now() + '30 days'::interval)")) @db.Timestamptz(3)
   regularResponseHours    Int?
   /// Set by Hire again, when the quest is aimed at one worker.
   directedToId            String?       @db.Uuid
@@ -368,6 +382,8 @@ model Quest {
   canceledAt              DateTime?     @db.Timestamptz(3)
   canceledById            String?       @db.Uuid
   canceledBy              Account?      @relation("canceledBy", fields: [canceledById], references: [id])
+  /// Set when it ended by itself. Empty when a person canceled it.
+  endedBecause            EndedBecause?
 
   tools         QuestTool[]
   savedBy       SavedQuest[]
@@ -391,6 +407,7 @@ model Quest {
 
   @@unique([posterId, postKey])
   @@index([status, latitude, longitude])
+  @@index([status, expiresAt])
   @@index([hiredWorkerId, status])
   @@index([repeatId, startsAt])
 }
@@ -526,6 +543,7 @@ model StoredFile {
   report            Report?
   evidence          DisputeEvidence?
   appeal            Dispute?
+  contentCheck      ContentCheck?
 
   @@index([ownerId])
   @@index([questId])
@@ -1133,4 +1151,123 @@ model Job {
 
   @@unique([kind, key])
   @@index([runAt])
+}
+
+// ---------- The check on words and photos ----------
+
+enum ContentPlace {
+  post
+  edit
+  extra_work
+  message
+  proof
+  fix
+  offer
+  profile
+  name
+  visit_note
+  dispute
+}
+
+enum ContentAnswer {
+  fine
+  no
+  not_sure
+}
+
+enum ContentReason {
+  illegal_or_unsafe
+  harassing_or_hateful
+  sexual
+  photo_not_allowed
+}
+
+/// What the check said about some words or one photo. Fine words are never kept. A no is kept for 30
+/// days, and a fine photo's answer as long as the photo.
+model ContentCheck {
+  id           String         @id @default(uuid()) @db.Uuid
+  accountId    String         @db.Uuid
+  account      Account        @relation("contentChecked", fields: [accountId], references: [id])
+  place        ContentPlace
+  /// The saved thing it is about, when there is one: a message, a visit's note, a piece of evidence.
+  aboutId      String?        @db.Uuid
+  /// A list of { field, text }. Cleared on its day, also when the rest of the row stays.
+  words        Json?
+  /// One answer for each photo. A photo can't be deleted while this points to it, so nothing kept
+  /// for an admin or the law can lose its photo by accident.
+  fileId       String?        @unique @db.Uuid
+  file         StoredFile?    @relation(fields: [fileId], references: [id], onDelete: Restrict)
+  /// Fingerprints made with a secret key, one for each box. They match the same words sent again,
+  /// and can't be turned back into words.
+  wordMarks    String[]
+  /// The photo's own fingerprint. It outlives the photo, so a held one is never sent out again.
+  fileMark     String?
+  createdAt    DateTime       @default(now()) @db.Timestamptz(3)
+  /// Null while it waits for an answer.
+  answer       ContentAnswer?
+  answeredAt   DateTime?      @db.Timestamptz(3)
+  rulesVersion Int?
+  /// Null for a call for help, which breaks no rule.
+  reason       ContentReason?
+  callForHelp  Boolean        @default(false)
+  urgent       Boolean        @default(false)
+  /// The person asked for another look, with or without a line. An unsure photo stays back too, so
+  /// they can ask about that as well as about a no.
+  askedAt      DateTime?      @db.Timestamptz(3)
+  askedLine    String?
+  /// An admin's answer. Letting it go up counts for this person, in any place they send it.
+  lookedAt     DateTime?      @db.Timestamptz(3)
+  lookedById   String?        @db.Uuid
+  lookedBy     Account?       @relation("contentLookedAt", fields: [lookedById], references: [id])
+  letUp        Boolean?
+  /// Held for a legal report. It stops every timed delete.
+  heldAt       DateTime?      @db.Timestamptz(3)
+  heldById     String?        @db.Uuid
+  heldBy       Account?       @relation("contentHeld", fields: [heldById], references: [id])
+
+  openings ContentOpening[]
+
+  @@index([accountId])
+  @@index([fileMark])
+  @@index([createdAt])
+}
+
+/// An admin opened a photo on the list. Kept as long as the answer it belongs to.
+model ContentOpening {
+  id       String       @id @default(uuid()) @db.Uuid
+  checkId  String       @db.Uuid
+  check    ContentCheck @relation(fields: [checkId], references: [id], onDelete: Cascade)
+  adminId  String       @db.Uuid
+  admin    Account      @relation(fields: [adminId], references: [id])
+  openedAt DateTime     @default(now()) @db.Timestamptz(3)
+
+  @@index([checkId])
+}
+
+/// One call to the service that checks words and photos, for the hourly limit and for noticing an
+/// outage. It never holds what was sent, and it is deleted after a few days.
+model ModerationCall {
+  id        String   @id @default(uuid()) @db.Uuid
+  accountId String   @db.Uuid
+  account   Account  @relation(fields: [accountId], references: [id])
+  calledAt  DateTime @default(now()) @db.Timestamptz(3)
+  /// False when no usable answer came back. Those don't count toward the person's limit.
+  answered  Boolean
+  /// About how much was sent. The service has a limit on this for everyone together.
+  tokens    Int      @default(0)
+
+  @@index([accountId, calledAt])
+  @@index([calledAt])
+}
+
+/// A person's answer about an outside service checking what they send. The newest one counts.
+model CheckAgreement {
+  id         String   @id @default(uuid()) @db.Uuid
+  accountId  String   @db.Uuid
+  account    Account  @relation(fields: [accountId], references: [id])
+  /// Which version of the words they said yes to. Null is a no, or a yes taken back.
+  version    Int?
+  answeredAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([accountId, answeredAt])
 }

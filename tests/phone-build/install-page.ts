@@ -4,6 +4,7 @@
 export interface PageFile {
   readonly id: number;
   readonly name: string;
+  readonly digest?: string;
 }
 
 export interface Page {
@@ -23,6 +24,7 @@ export interface Build {
 /** The file the link always points at. */
 export const newestName = "questing-test.apk";
 const uploadingName = "questing-test-uploading.apk";
+export const previousName = "questing-test-previous.apk";
 const keptBuilds = 5;
 
 const keptName = ({ buildNumber, commit }: Build) =>
@@ -43,12 +45,37 @@ function keptOn(files: readonly PageFile[]): { file: PageFile; buildNumber: numb
     .sort((a, b) => b.buildNumber - a.buildNumber);
 }
 
-/**
- * Puts a build behind the link. The whole file is up before the old one goes, so the link is only
- * without a file for a moment. Running it again after it stopped halfway finishes the job.
- */
+/** On restart or a lost reply, the live name wins. Never promote an abandoned upload. */
+async function recover(page: Page): Promise<readonly PageFile[]> {
+  const files = await page.files();
+  const previous = files.find((file) => file.name === previousName);
+  if (!previous || files.some((file) => file.name === newestName)) return files;
+  // Even a lost reply may mean the restore succeeded. Check the ID before any cleanup.
+  let failure: unknown;
+  try {
+    await page.rename(previous, newestName);
+  } catch (error) {
+    failure = error;
+  }
+  const actual = await page.files();
+  if (actual.some((file) => file.id === previous.id && file.name === newestName)) return actual;
+  throw new Error("Could not restore the previous download.", { cause: failure });
+}
+
+/** The workflow serializes publishers. GitHub has no atomic swap, so a crash between
+ * renames can leave the name empty until the next run restores the parked file. */
 export async function publish(page: Page, build: Build, words: string): Promise<void> {
-  const before = await page.files();
+  try {
+    await replace(page, build, words);
+  } catch (error) {
+    // A failed request may have taken effect. Preserve the failure even if the link is safe.
+    await recover(page);
+    throw error;
+  }
+}
+
+async function replace(page: Page, build: Build, words: string): Promise<void> {
+  const before = await recover(page);
   const newest = keptOn(before)[0]?.buildNumber ?? 0;
   // Android refuses an older build over a newer one, so an old run started again must not publish.
   if (newest > build.buildNumber) {
@@ -57,15 +84,41 @@ export async function publish(page: Page, build: Build, words: string): Promise<
     );
   }
   for (const file of before) {
-    if (file.name === uploadingName || file.name === keptName(build)) await page.remove(file);
+    if (file.name === uploadingName || file.name === previousName) await page.remove(file);
   }
-  await page.upload(build.file, keptName(build));
   const next = await page.upload(build.file, uploadingName);
+  // A repeat must not delete the numbered copy that prevents a downgrade if it stops.
+  let archive = before.find((file) => file.name === keptName(build));
+  if (!archive || !next.digest || archive.digest !== next.digest) {
+    if (archive) await page.remove(archive);
+    archive = await page.upload(build.file, keptName(build));
+    if (archive.digest !== next.digest) throw new Error("The app changed between uploads.");
+  }
   const old = before.find((file) => file.name === newestName);
-  if (old) await page.remove(old);
+  const staged = await page.files();
+  if (
+    staged.find((file) => file.name === newestName)?.id !== old?.id ||
+    staged.find((file) => file.name === keptName(build))?.id !== archive.id ||
+    !staged.some(
+      (file) => file.id === next.id && file.name === uploadingName && file.digest === next.digest,
+    )
+  ) {
+    throw new Error("Could not confirm the staged upload.");
+  }
+  if (old) await page.rename(old, previousName);
   await page.rename(next, newestName);
+  const after = await page.files();
+  if (
+    !after.some(
+      (file) => file.id === next.id && file.name === newestName && file.digest === next.digest,
+    )
+  ) {
+    throw new Error("Could not confirm the new download.");
+  }
   await page.setWords(words);
-  for (const { file } of keptOn(await page.files()).slice(keptBuilds)) await page.remove(file);
+  const previous = after.find((file) => file.id === old?.id && file.name === previousName);
+  if (previous) await page.remove(previous);
+  for (const { file } of keptOn(after).slice(keptBuilds)) await page.remove(file);
 }
 
 /** The commit of the build people can install now, from the page's own words. */

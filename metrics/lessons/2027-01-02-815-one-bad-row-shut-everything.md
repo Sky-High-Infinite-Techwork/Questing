@@ -1,0 +1,1 @@
+- 2027-01-02 | what: one saved thing that wasn’t an object could stop the whole session from opening | why: the new order rule looked inside every saved input, and the reader checked only that it was JSON | root cause: a new reader of old data, with no test that gave it a broken row | role: builder

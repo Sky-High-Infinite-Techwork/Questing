@@ -11,6 +11,8 @@ export const updateProfile = defineAction({
     .object({
       firstName: words(50),
       lastName: words(50),
+      /** True after "This is my real name". The old name then stays until an admin answers. */
+      nameIsReal: z.boolean(),
       headline: words(80).nullable(),
       bio: words(1000).nullable(),
       town: words(80),
@@ -28,7 +30,7 @@ export const updateProfile = defineAction({
     })
     .partial(),
   output: z.object({ accountId: id }),
-  failures: ["outside_area"],
+  failures: ["outside_area", "name_not_allowed"],
 });
 
 const tool = z.object({ name: words(60) });

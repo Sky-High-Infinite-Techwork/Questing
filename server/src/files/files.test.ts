@@ -12,6 +12,7 @@ import { photoWithLocation } from "../../../tests/photo-with-location.ts";
 import { fakeServices } from "../../../tests/services.ts";
 import { sendTap } from "../actions/repeat/send-tap.ts";
 import { runJobs } from "../jobs/run-jobs.ts";
+import { answerFileLink, standInFiles } from "../services/files/stand-in.ts";
 import {
   checkArrived,
   fileActions,
@@ -88,6 +89,7 @@ async function makeWorld({ db, poster, worker, paid }: Fixture, t: TestContext) 
           ownerId: file.ownerId,
           questId: null,
           contentTypes: photoType.options,
+          check: "not_checked",
           now,
           ...change,
         }),
@@ -197,6 +199,107 @@ await fileTest("a section's rule lets others open its files, and only those", as
   assert.equal(await open(worker.id, other.id), "not_found");
   assert.equal(await open(stranger.id, file.id), "not_found");
   assert.equal(await open(poster.id, other.id), "opened");
+});
+
+await fileTest(
+  "a held photo has no link for anyone, and an urgent one only its owner",
+  async (world) => {
+    const { db, poster, worker, stranger, arrive, openRules, send } = world;
+    openRules.push((_, accountId) => Promise.resolve(accountId === worker.id));
+    const at = new Date();
+    const answered = { rulesVersion: 1, answeredAt: at };
+    const reason = "photo_not_allowed" as const;
+    for (const answer of [
+      { answer: "fine" as const, ...answered },
+      { answer: "no" as const, reason, ...answered },
+      { answer: "not_sure" as const, reason, ...answered },
+      {},
+    ]) {
+      for (const { isHeld, urgent } of [
+        { isHeld: false, urgent: false },
+        { isHeld: false, urgent: true },
+        { isHeld: true, urgent: false },
+        { isHeld: true, urgent: true },
+      ]) {
+        const { id } = await arrive(poster.id);
+        const held = isHeld ? { heldAt: at, heldById: stranger.id } : {};
+        await db.contentCheck.create({
+          data: { accountId: poster.id, place: "post", fileId: id, urgent, ...answer, ...held },
+        });
+        const opens = async (as: string) =>
+          (await send(as, "openFile", { fileId: id })).code ?? "yes";
+        const about = JSON.stringify({ ...answer, isHeld, urgent });
+        assert.equal(await opens(poster.id), isHeld ? "not_found" : "yes", about);
+        assert.equal(await opens(worker.id), isHeld || urgent ? "not_found" : "yes", about);
+        assert.equal(await opens(stranger.id), "not_found", about);
+      }
+    }
+  },
+);
+
+await fileTest("a hold also shuts the links people already have", async (world) => {
+  const { db, poster, worker, stranger, arrive, openRules, send, setup } = world;
+  const { clock } = setup;
+  const store = standInFiles({ db, clock, publicUrl: "http://localhost:4310" });
+  openRules.push((_, accountId) => Promise.resolve(accountId === worker.id));
+  const visit = async (link: string, from = db) => {
+    const { pathname } = new URL(link);
+    const key = pathname.replace("/files/", "");
+    return (await answerFileLink(new Request(link), key, { db: from, clock })).status;
+  };
+  const at = new Date();
+  for (const { isHeld, urgent } of [
+    { isHeld: false, urgent: false },
+    { isHeld: false, urgent: true },
+    { isHeld: true, urgent: false },
+    { isHeld: true, urgent: true },
+  ]) {
+    for (const hasRow of [false, true]) {
+      for (const [as, isStopped] of [
+        [poster, isHeld],
+        [worker, isHeld || urgent],
+      ] as const) {
+        const about = JSON.stringify({ isHeld, urgent, hasRow, isOwner: as === poster });
+        const { id, storageKey, contentType } = await arrive(poster.id);
+        await store.linkToSend(storageKey, contentType, at);
+        await db.standInFile.update({
+          where: { key: storageKey },
+          data: { content: Uint8Array.from(cleanPhoto) },
+        });
+        const from = { accountId: poster.id, place: "post" as const, fileId: id };
+        if (hasRow) await db.contentCheck.create({ data: from });
+        const opened = await send(as.id, "openFile", { fileId: id }, store);
+        const link = (opened.data as { openUrl: string }).openUrl;
+        assert.equal(await visit(link), 200, about);
+
+        const mark = { urgent, ...(isHeld && { heldAt: at, heldById: stranger.id }) };
+        const change = () =>
+          db.contentCheck.upsert({
+            where: { fileId: id },
+            create: { ...from, ...mark },
+            update: mark,
+          });
+        // While the file is being read, and then for every visit after it.
+        const midway = db.$extends({
+          query: {
+            standInFile: {
+              findUnique: async ({ args, query }) => {
+                const file = await query(args);
+                if (args.select?.content) await change();
+                return file;
+              },
+            },
+          },
+        }) as unknown as typeof db;
+        const expected = isStopped ? 403 : 200;
+        assert.equal(await visit(link, midway), expected, `${about}, midway`);
+        assert.equal(await visit(link), expected, about);
+        const asOwner = new URL(link);
+        asOwner.searchParams.set("for", as === poster ? "other" : "owner");
+        assert.equal(await visit(asOwner.href), 403, "nobody can change who a link is for");
+      }
+    }
+  }
 });
 
 await fileTest("a file is used only where it fits, and can be used again", async (world) => {

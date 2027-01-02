@@ -197,6 +197,20 @@ test("a photo the server has lost goes once more, and then the person is told", 
   expect(proofsRan()).toHaveLength(1);
 });
 
+test("once the server says a photo is missing, nothing is unsure any more", async () => {
+  server.stops.set("addProof", "still_running");
+  await saveProof(await photo());
+  await pass(HOUR);
+  expect(outbox.list()).toMatchObject([{ mayHaveRun: true }]);
+  server.stops.set("addProof", "file_missing");
+  server.filesStandStill = true; // So it stays here while its photo goes again.
+  outbox.tryNow();
+  await settle();
+  expect(server.filesSent).toHaveLength(2);
+  expect(outbox.list()).toMatchObject([{ mayHaveRun: false }]);
+  expect(proofsRan()).toEqual([]);
+});
+
 test("one that passes its limit while its photo is on its way asks first", async () => {
   let arrive = () => {};
   const { fetch } = server;
