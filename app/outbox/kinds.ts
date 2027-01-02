@@ -1,9 +1,12 @@
 // Which actions may wait on the phone and send later. An action that isn't here needs a signal, and
 // a screen sends it with useAction. The whole app plan decides, so a section adds its own only when
 // its plan says so. Safety actions never go in here.
-import type { ActionInput } from "@questing/shared/action";
+import { z } from "zod";
 
-import type { ActionName, ContractOf } from "../actions/contracts";
+import type { ActionInput } from "@questing/shared/action";
+import { id } from "@questing/shared/fields";
+
+import { type ActionName, type ContractOf, contracts } from "../actions/contracts";
 
 interface Kind<Name extends ActionName> {
   /**
@@ -99,7 +102,26 @@ export function waitsForStopped(thing: InLine, earlier: InLine): boolean {
   if (!kind.waitsFor) return true;
   if (!kind.waitsFor.includes(earlier.action)) return false;
   if (kind.passesRefused && earlier.stage === "refused") return false;
-  const valueOf = ({ input }: InLine, key: string) =>
-    JSON.stringify((input as Record<string, unknown>)[key]);
   return (kind.same ?? []).every((key) => valueOf(thing, key) === valueOf(earlier, key));
 }
+
+/** Whether its input says what it is about. Without that, nobody can tell what has to wait for it. */
+export function hasItsKeys(action: QueuedAction, input: unknown): boolean {
+  const kind: AnyKind = kinds[action];
+  const isObject = z.looseObject({}).safeParse(input).success;
+  return isObject && (kind.same ?? []).every((key) => readKey(action, input, key).success);
+}
+
+/** What the server makes of a value, because it can be written in more than one way. */
+function valueOf({ action, input }: InLine, key: string): string {
+  const { data } = readKey(action, input, key);
+  return JSON.stringify(id.safeParse(data).success ? sameId(String(data)) : data);
+}
+
+function readKey(action: QueuedAction, input: unknown, key: string) {
+  const { shape }: { shape: Readonly<Record<string, z.ZodType>> } = contracts[action].input;
+  return (shape[key] ?? z.never()).safeParse((input as Readonly<Record<string, unknown>>)[key]);
+}
+
+/** The database reads an id in big and small letters as the same one. */
+export const sameId = (written: string) => written.toLowerCase();

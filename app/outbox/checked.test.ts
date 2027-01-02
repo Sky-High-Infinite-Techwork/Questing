@@ -8,11 +8,13 @@ import type { ContractOf } from "../actions/contracts";
 import { type Database, openDatabase } from "../store/database";
 import { newFolder } from "../store/fake-sqlite";
 import { steps } from "../store/tables";
-import { createFakeServer, type FakeServer } from "./fake-server";
-import { type QueuedAction, waitsForStopped } from "./kinds";
+import { leftBehindWords } from "../ui/words";
+import { sendBeforeSignOut } from "./before-sign-out";
+import { createFakeServer, type FakeServer, refusal } from "./fake-server";
+import { hasItsKeys, type QueuedAction, waitsForStopped } from "./kinds";
 import { openOutbox, type Outbox } from "./outbox";
 import { canSendMore } from "./send-all";
-import type { AboutAction } from "./things";
+import { type AboutAction, countUnsent } from "./things";
 
 jest.mock("expo-sqlite", () => jest.requireActual<object>("../store/fake-sqlite"));
 jest.mock("expo-file-system", () => jest.requireActual<object>("../store/fake-files"));
@@ -329,6 +331,22 @@ test.each([
   expect(outbox.list()).toEqual([]);
 });
 
+test.each([true, false])(
+  "trying a waiting one again by hand is the same request (ran before: %s)",
+  async (hasRun) => {
+    const id = await unanswered(hasRun);
+    const before = requestsOf("sendMessage");
+    const asks = server.asked.length;
+    server.stops.clear();
+    expect(await outbox.retry(id)).toBe("saved");
+    await settle();
+    expect(server.asked).toHaveLength(asks + 1);
+    expect(requestsOf("sendMessage")).toEqual(before);
+    expect(texts()).toEqual(["Hi"]);
+    expect(outbox.list()).toEqual([]);
+  },
+);
+
 test("with no signal a waiting one can't be changed or removed, and keeps its words", async () => {
   const id = await unanswered(false);
   server.hasSignal = false;
@@ -410,4 +428,212 @@ test("one that needs a yes can be tried by itself", async () => {
   expect(await outbox.retry(id)).toBe("saved");
   await settle();
   expect(texts()).toEqual(["Hi"]);
+});
+
+const visit = "55555555-5555-4555-8555-5555555555aa";
+const dated = { regularId: visit, date: "2027-01-04" };
+/** Every two that wait for each other only about the same thing, with what both are about. */
+const keyed: [QueuedAction, QueuedAction, Record<string, string>][] = [
+  ...(["addTool", "removeTool"] as const).flatMap((one) =>
+    (["addTool", "removeTool"] as const).map(
+      (other): [QueuedAction, QueuedAction, Record<string, string>] => [
+        one,
+        other,
+        { name: "Saw" },
+      ],
+    ),
+  ),
+  ...(["saveQuest", "unsaveQuest"] as const).flatMap((one) =>
+    (["saveQuest", "unsaveQuest"] as const).map(
+      (other): [QueuedAction, QueuedAction, Record<string, string>] => [
+        one,
+        other,
+        { questId: visit },
+      ],
+    ),
+  ),
+  ["answerVisit", "answerVisit", { visitId: visit }],
+  ["blockVisitDate", "blockVisitDate", dated],
+  ["sendMessage", "sendMessage", { chatId: visit }],
+  ["setFavorite", "setFavorite", { personId: visit }],
+  ["setShowcase", "setShowcase", { portfolioItemId: visit }],
+  ["applyToQuest", "applyToQuest", { questId: visit }],
+  ["decideDispute", "decideDispute", { disputeId: visit }],
+  ["offerToHelp", "offerToHelp", { questId: visit }],
+];
+
+const waits = (action: QueuedAction, input: object, earlier: QueuedAction, before: object) =>
+  waitsForStopped(
+    { action, input, stage: "new" },
+    { action: earlier, input: before, stage: "unchecked" },
+  );
+
+test.each(keyed)(
+  "%s waits for %s about the same thing, however it is written",
+  (one, other, about) => {
+    const written = [
+      about,
+      Object.fromEntries(
+        Object.entries(about).map(([key, value]) => [
+          key,
+          key === "name" ? ` ${value}\n` : value.toUpperCase(),
+        ]),
+      ),
+    ];
+    for (const now of written)
+      for (const before of written) expect(waits(one, now, other, before)).toBe(true);
+    for (const key of Object.keys(about)) {
+      const value = key === "name" ? "saw" : key === "date" ? "2027-01-05" : chat;
+      expect(waits(one, { ...about, [key]: value }, other, about)).toBe(false);
+    }
+  },
+);
+
+test("messages in one chat and things on one quest stay in order, however their ids are written", async () => {
+  const big = visit.toUpperCase();
+  server.stops.set("sendMessage", "check_not_agreed");
+  await message("first", visit);
+  await message("second", big);
+  await add("addProof", visit, { proof: "stopped" });
+  server.stops.set("stopped", "not_checked_yet");
+  await add("addProof", visit, { proof: "stopped" });
+  await add("markDone", big);
+  expect(ran()).toEqual(["addProof"]);
+  await restart();
+  server.stops.clear();
+  await outbox.saidYes();
+  await settle();
+  expect(texts().filter(Boolean)).toEqual(["first", "second"]);
+  expect(ran().slice(-1)).toEqual(["markDone"]);
+  expect(server.ran.find(({ input }) => input.text === "second")?.input.chatId).toBe(big);
+});
+
+const unreadable = [
+  ...["null", "7", '"words"', "[]", "true", "{"],
+  ...["{}", '{"chatId":null}', '{"chatId":7}', '{"chatId":{}}', '{"chatId":"that one"}'],
+];
+
+test.each(unreadable)(
+  "a saved message that is %s never goes, and the others go in order",
+  async (broken) => {
+    const sent = ["first", "second", "third"];
+    for (const text of sent) {
+      server.ran.length = 0;
+      server.stops.set("sendMessage", "check_not_agreed");
+      const ids = [await message("first"), await message("second"), await message("third")];
+      const id = ids[sent.indexOf(text)] ?? 0;
+      expect(states()).toEqual(["needs yes", "held", "held"]);
+      outbox.close();
+      await database.write(({ run }) =>
+        run("UPDATE outbox SET input = ? WHERE id = ?", broken, id),
+      );
+      await restart();
+      expect(outbox.list().map((one) => one.id)).toEqual(ids.filter((one) => one !== id));
+      const asks = server.asked.length;
+      server.stops.clear();
+      await outbox.saidYes();
+      await settle();
+      expect(texts()).toEqual(sent.filter((one) => one !== text));
+      expect(server.asked).toHaveLength(asks + 2);
+      await restart();
+      expect(outbox.list()).toEqual([]);
+      expect(await countUnsent(database)).toBe(1);
+      await database.write(({ run }) => run("DELETE FROM outbox"));
+      await restart();
+    }
+  },
+);
+
+test.each(keyed)("a %s that doesn't say what it is about counts as unreadable", (one, _, about) => {
+  expect(hasItsKeys(one, about)).toBe(true);
+  for (const key of Object.keys(about)) {
+    for (const wrong of [undefined, null, 7, {}, ""]) {
+      expect(hasItsKeys(one, { ...about, [key]: wrong })).toBe(false);
+    }
+  }
+});
+
+/** The answers that say nothing about an earlier try, and the ones that leave this try open. */
+const settled = ["not_checked_yet", "check_not_agreed", "too_many_tries"];
+const leftOpen = ["no answer", "still_running", "server_error"];
+const every = [...settled, ...leftOpen];
+
+test("whatever comes back in three tries, it is unsure exactly when one try got no final answer", async () => {
+  const lists = every.flatMap((one) =>
+    every.flatMap((two) => every.map((three) => [one, two, three])),
+  );
+  for (const answers of lists) {
+    server.hasSignal = true;
+    server.says(refusal(answers[0] === "no answer" ? "still_running" : String(answers[0])));
+    server.losesAnswers = answers[0] === "no answer";
+    const id = await message("Hi");
+    for (const [index, answer] of answers.entries()) {
+      if (index > 0) {
+        server.says(refusal(answer === "no answer" ? "still_running" : answer));
+        server.losesAnswers = answer === "no answer";
+        server.hasSignal = true;
+        if (states()[0] === "needs yes") await outbox.retry(id);
+        else outbox.tryNow();
+        await settle();
+      }
+      server.hasSignal = false;
+      const unsure = answers.slice(0, index + 1).some((one) => leftOpen.includes(one));
+      const expected = { answers, index, left: { unsent: unsure ? 0 : 1, unsure: unsure ? 1 : 0 } };
+      expect({ answers, index, unsure: outbox.list()[0]?.mayHaveRun }).toEqual({
+        answers,
+        index,
+        unsure,
+      });
+      await restart();
+      expect({ answers, index, left: await sendBeforeSignOut(outbox) }).toEqual(expected);
+    }
+    await database.write(({ run }) => run("DELETE FROM outbox"));
+    await restart();
+  }
+}, 120_000);
+
+test.each(["taken back", "changed", "refused"])("once it is %s, nothing is unsure", async (how) => {
+  const id = await unanswered(false, 2);
+  expect(outbox.list()[0]?.mayHaveRun).toBe(true);
+  if (how === "changed") await change(id, "Hello");
+  if (how === "refused") {
+    server.stops.set("sendMessage", "words_not_allowed");
+    outbox.tryNow();
+  }
+  if (how === "taken back") await pass(3 * HOUR);
+  await settle();
+  expect(outbox.list()[0]?.mayHaveRun).toBe(false);
+});
+
+test("one that is still going after 30 seconds may have gone through, and goes once", async () => {
+  server.stops.set("sendMessage", "not_checked_yet");
+  await message("Hi");
+  const onLeft = jest.fn();
+  void sendBeforeSignOut(outbox).then(onLeft);
+  await settle();
+  await pass(5 * SECOND);
+  server.stops.clear();
+  server.holds = true;
+  await pass(25 * SECOND);
+  expect(states()).toEqual(["unchecked"]);
+  expect(onLeft).toHaveBeenCalledWith({ unsent: 0, unsure: 1 });
+  expect(leftBehindWords({ unsent: 0, unsure: 1 })).toBe("1 thing may have gone through already.");
+  outbox.close();
+  expect(outbox.list()[0]?.mayHaveRun).toBe(true);
+  server.letGo();
+  await restart();
+  await pass(HOUR);
+  expect(texts()).toEqual(["Hi"]);
+  expect(outbox.list()).toEqual([]);
+});
+
+test("nobody sees one that just left as one that never did", async () => {
+  server.losesAnswers = true;
+  const seen: boolean[] = [];
+  outbox.subscribe(() => {
+    const [one] = outbox.list();
+    if (one && server.asked.length > 0) seen.push(one.mayHaveRun);
+  });
+  await message("Hi");
+  expect(new Set(seen)).toEqual(new Set([true]));
 });

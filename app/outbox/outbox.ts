@@ -150,10 +150,17 @@ export async function openOutbox({
     });
   }
 
-  async function reload(): Promise<void> {
+  async function reload(finished?: number): Promise<void> {
     // If this fails, the old list is still right enough: each step checks the row before it acts.
     things = await saved.readThings(store).catch(() => things);
+    // Only now, so nobody sees one that just left as one that never did.
+    if (finished !== undefined) onTheirWay.delete(finished);
     show();
+  }
+
+  /** What was just saved about one thing, without reading them all again. */
+  function note(id: number, news: Partial<Thing>): void {
+    things = things.map((one) => (one.id === id ? { ...one, ...news } : one));
   }
 
   function stop(): void {
@@ -199,8 +206,7 @@ export async function openOutbox({
   /** Nothing else touches this thing until the task is over. */
   function whileBusy<Result>(id: number, task: () => Promise<Result>): Promise<Result> {
     const working = task().finally(async () => {
-      onTheirWay.delete(id);
-      await reload();
+      await reload(id);
       busy.delete(id);
       go();
     });
@@ -227,6 +233,7 @@ export async function openOutbox({
     }
     // Saved first, so if the app dies on the way it knows this may have gone through.
     if (!(await saved.markSent(store, thing)) || isOver()) return;
+    note(thing.id, { stage: "sent", mayHaveRun: thing.mayHaveRun || thing.stage === "sent" });
     onTheirWay.add(thing.id);
     show();
     const { requestId, happenedAt } = thing;
@@ -236,7 +243,11 @@ export async function openOutbox({
     const answer = await send(thing.action, input, { requestId, happenedAt });
     if (isOver()) return;
     const isPutBack = !answer.ok && didNothing.has(answer.code);
-    if (isPutBack) await saved.putBack(store, thing);
+    if (isPutBack) {
+      await saved.putBack(store, thing);
+      note(thing.id, { stage: thing.stage, mayHaveRun: thing.mayHaveRun });
+      onTheirWay.delete(thing.id);
+    }
     noteAnswer(answer);
     if (isPutBack) return;
     if (answer.ok) {

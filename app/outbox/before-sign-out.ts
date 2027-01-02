@@ -3,9 +3,9 @@ import type { Outbox } from "./outbox";
 import { sendAll } from "./send-all";
 
 interface LeftBehind {
-  /** They never went through, as far as this phone knows. */
+  /** They never went through. */
   readonly unsent: number;
-  /** They were sent, and no answer came. */
+  /** They were sent, and no final answer came. */
   readonly unsure: number;
 }
 
@@ -13,6 +13,6 @@ interface LeftBehind {
 export async function sendBeforeSignOut(outbox: Outbox): Promise<LeftBehind> {
   await sendAll(outbox);
   const left = outbox.list().filter(({ state }) => state.at !== "sent");
-  const unsure = left.filter(({ state }) => ["sending", "unsure", "failed"].includes(state.at));
+  const unsure = left.filter(({ mayHaveRun }) => mayHaveRun);
   return { unsent: left.length - unsure.length, unsure: unsure.length };
 }

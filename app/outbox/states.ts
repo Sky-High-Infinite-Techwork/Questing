@@ -1,5 +1,5 @@
 // Works out where each waiting thing stands, from what is saved and what is on its way right now.
-import { type QueuedAction, waitsForStopped } from "./kinds";
+import { type QueuedAction, sameId, waitsForStopped } from "./kinds";
 import type { Thing, Words } from "./things";
 
 /** After this many slips by the server in a row, the person is told. It keeps trying. */
@@ -42,6 +42,11 @@ export interface Waiting {
   readonly questId: string | null;
   readonly words: Words;
   readonly since: Date;
+  /**
+   * It left the phone and no final answer came, so it may have gone through. Ask this and not
+   * `state`, which shows one thing at a time.
+   */
+  readonly mayHaveRun: boolean;
   readonly state: State;
 }
 
@@ -67,14 +72,15 @@ function findPlaces(things: readonly Thing[]): Place[] {
   const lines = new Map<string | null, Place[]>();
   for (const thing of things) {
     if (thing.stage === "done") continue;
-    const line = lines.get(thing.questId) ?? [];
-    const before = line.find((one) => !one.isStopped || waitsForStopped(thing, one.thing));
-    line.push({
+    const line = thing.questId && sameId(thing.questId);
+    const before = lines.get(line) ?? [];
+    const first = before.find((one) => !one.isStopped || waitsForStopped(thing, one.thing));
+    before.push({
       thing,
-      first: before ? (before.first ?? before.thing) : null,
-      isStopped: thing.stopped !== null || (before?.isStopped ?? false),
+      first: first ? (first.first ?? first.thing) : null,
+      isStopped: thing.stopped !== null || (first?.isStopped ?? false),
     });
-    lines.set(thing.questId, line);
+    lines.set(line, before);
   }
   return [...lines.values()].flat();
 }
@@ -120,6 +126,7 @@ export function describeThings(
     questId: thing.questId,
     words: thing.words,
     since: new Date(thing.happenedAt),
+    mayHaveRun: thing.stage === "sent" || thing.mayHaveRun || onTheirWay.has(thing.id),
     state: stateOf(thing),
   }));
 }

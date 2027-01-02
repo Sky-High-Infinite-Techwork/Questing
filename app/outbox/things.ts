@@ -7,7 +7,7 @@ import type { ActionInput } from "@questing/shared/action";
 
 import type { ActionName, ContractOf } from "../actions/contracts";
 import type { Store } from "../store/people-store";
-import { isQueuedAction, type OthersDepend, type QueuedAction } from "./kinds";
+import { hasItsKeys, isQueuedAction, type OthersDepend, type QueuedAction } from "./kinds";
 
 const HOUR = 60 * 60 * 1000;
 /** After this, anything still here asks first. The server remembers a request for 90 days. */
@@ -33,7 +33,7 @@ const rowSchema = z
   .object({
     id: z.number(),
     request_id: z.string(),
-    action: z.string().refine(isQueuedAction),
+    action: z.string().refine(isQueuedAction, { abort: true }),
     input: json,
     happened_at: z.string(),
     quest_id: z.string().nullable(),
@@ -57,7 +57,10 @@ const rowSchema = z
     reason: z.string(),
     errors: z.number(),
     sent_files_again: z.number(),
+    may_have_run: z.number(),
   })
+  // The order rule looks inside the input.
+  .refine((row) => hasItsKeys(row.action, row.input))
   .transform((row) => ({
     id: row.id,
     requestId: row.request_id,
@@ -75,6 +78,8 @@ const rowSchema = z
     errors: row.errors,
     /** The server said a photo never got there, so they were all sent once more. */
     sentFilesAgain: row.sent_files_again === 1,
+    /** An earlier try got no answer. Only a final answer, or taking it back, settles that. */
+    mayHaveRun: row.may_have_run === 1,
   }));
 
 export type Thing = Readonly<z.output<typeof rowSchema>>;
@@ -130,7 +135,7 @@ export async function readThings(database: Pick<Store, "read">): Promise<Thing[]
   return rows.flatMap((row) => rowSchema.safeParse(row).data ?? []);
 }
 
-/** How many never reached the server, as far as this phone knows. */
+/** How many this phone still keeps because no screen has shown that they went through. */
 export async function countUnsent(database: Pick<Store, "read">): Promise<number> {
   const [row] = await database.read("SELECT count(*) AS unsent FROM outbox WHERE stage != 'done'");
   return z.number().parse(row?.unsent);
@@ -164,9 +169,17 @@ function change(
   });
 }
 
-/** Call this before it leaves the phone. If the app dies on the way, it opens as sent. */
+/**
+ * Call this before it leaves the phone. If the app dies on the way, it opens as sent. One that is
+ * still sent from an earlier try never got an answer to that one.
+ */
 export const markSent = (database: Database, thing: Thing) =>
-  change(database, thing, "notAnswered", "UPDATE outbox SET stage = 'sent'");
+  change(
+    database,
+    thing,
+    "notAnswered",
+    `UPDATE outbox SET stage = 'sent', may_have_run = (may_have_run OR ${from.sent})`,
+  );
 
 /** The server said that this try did nothing, so it is as it was before. */
 export const putBack = (database: Database, thing: Thing) =>
@@ -200,7 +213,8 @@ export function sendFilesAgain(database: Database, thing: Thing): Promise<boolea
       await run("UPDATE files SET file_id = NULL WHERE id = ?", String(id));
     }
     await run(
-      `UPDATE outbox SET stage = 'new', stopped = NULL, errors = 0, sent_files_again = 1, request_id = ?, input = ?
+      `UPDATE outbox SET stage = 'new', stopped = NULL, errors = 0, sent_files_again = 1, may_have_run = 0,
+        request_id = ?, input = ?
       WHERE id = ? AND request_id = ? AND ${from.sent}`,
       randomUUID(),
       input,
@@ -240,7 +254,7 @@ export const markRefused = (database: Database, thing: Thing, reason: string, is
     database,
     thing,
     "notAnswered",
-    "UPDATE outbox SET stage = 'refused', errors = 0, reason = ?, stopped = ?",
+    "UPDATE outbox SET stage = 'refused', errors = 0, may_have_run = 0, reason = ?, stopped = ?",
     reason,
     isByCheck ? "refused" : null,
   );
@@ -257,12 +271,12 @@ export const markTakenBack = (database: Database, thing: Thing) =>
     database,
     thing,
     "tried",
-    "UPDATE outbox SET stage = 'new', errors = 0, request_id = ?",
+    "UPDATE outbox SET stage = 'new', errors = 0, may_have_run = 0, request_id = ?",
     randomUUID(),
   );
 
 const freshStart = `UPDATE outbox SET stage = 'new', stopped = NULL, errors = 0, reason = '', sent_files_again = 0,
-  ask_at = ? + limit_ms, request_id = ?`;
+  may_have_run = 0, ask_at = ? + limit_ms, request_id = ?`;
 
 const changeFrom =
   (stages: keyof typeof from) => (database: Database, thing: Thing, input: unknown) =>
