@@ -2,6 +2,7 @@
 import type { ServiceTown } from "@questing/shared/service-area";
 
 import { chooseEmail } from "../server/src/services/email/email.ts";
+import { chooseModeration } from "../server/src/services/moderation/moderation.ts";
 import { createMemoryLedger, type Ledger } from "../server/src/services/payments/ledger.ts";
 import {
   createTestPayments,
@@ -11,8 +12,10 @@ import { createTestTexts, type Text } from "../server/src/services/sms/texts.ts"
 import {
   type Email,
   type IdCheckResult,
+  type PhotoKind,
   type Services,
   type Weather,
+  type WordKind,
 } from "../server/src/services/slots.ts";
 import { chooseWeather } from "../server/src/services/weather/weather.ts";
 
@@ -42,6 +45,16 @@ export function fakeServices() {
   // Set a town's weather here. Every other town keeps the test server's weather.
   const townWeather = chooseWeather(testSite);
   const weather = new Map<ServiceTown, Weather>();
+  const testModeration = chooseModeration(testSite);
+  // Set a score here to have it find something wrong. Everything else scores 0.
+  const moderation = {
+    words: {} as Partial<Record<WordKind, number>>,
+    photo: {} as Partial<Record<PhotoKind, number>>,
+    /** Turn this on to stand for the real service, which needs the person's yes. */
+    leavesOurServer: testModeration.leavesOurServer,
+    /** Everything it was asked about, oldest first. */
+    asked: [] as (string | Uint8Array)[],
+  };
   const payouts: { id: string; worker: string; cents: number }[] = [];
   // What the store holds, by key. A test puts a file here to stand for a phone sending it.
   const stored = new Map<string, Uint8Array>();
@@ -93,6 +106,21 @@ export function fakeServices() {
     },
     weather: {
       now: (town) => call("weather", () => weather.get(town) ?? townWeather.now(town)),
+    },
+    moderation: {
+      get leavesOurServer() {
+        return moderation.leavesOurServer;
+      },
+      scoreWords: (text) =>
+        call("moderation", async () => {
+          moderation.asked.push(text);
+          return { ...(await testModeration.scoreWords(text)), ...moderation.words };
+        }),
+      scorePhoto: (photo) =>
+        call("moderation", async () => {
+          moderation.asked.push(photo);
+          return { ...(await testModeration.scorePhoto(photo)), ...moderation.photo };
+        }),
     },
     identity: {
       openPage: (person) =>
@@ -147,6 +175,7 @@ export function fakeServices() {
     notifications,
     emails,
     weather,
+    moderation,
     payouts,
     paymentControls,
   };

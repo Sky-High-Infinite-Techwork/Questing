@@ -4,13 +4,15 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import type { PrismaClient } from "../../../prisma/generated/client.ts";
 import type { JobKind } from "../../jobs/run-jobs.ts";
-import type { Services } from "../slots.ts";
+import { isShut, photoAnswer } from "../../files/files.ts";
+import type { FileOpener, Services } from "../slots.ts";
 
 const longestFile = 25 * 1024 * 1024;
 const hour = 60 * 60_000;
 const keepForMs = 7 * 24 * hour;
 
-type Method = "PUT" | "GET";
+/** What a link is for: sending the file, or opening it as one of these. */
+type Use = "PUT" | FileOpener;
 
 interface StandIn {
   readonly db: PrismaClient;
@@ -23,11 +25,12 @@ export function standInFiles({
   publicUrl,
   clock,
 }: StandIn & { readonly publicUrl: string }): Services["files"] {
-  function link(method: Method, key: string, linkSecret: Uint8Array, endsAt: Date): string {
+  function link(use: Use, key: string, linkSecret: Uint8Array, endsAt: Date): string {
     const url = new URL(`/files/${encodeURIComponent(key)}`, publicUrl);
     const ends = String(endsAt.getTime());
     url.searchParams.set("ends", ends);
-    url.searchParams.set("proof", sign(linkSecret, method, ends));
+    if (use !== "PUT") url.searchParams.set("for", use);
+    url.searchParams.set("proof", sign(linkSecret, use, ends));
     return url.href;
   }
 
@@ -40,12 +43,12 @@ export function standInFiles({
         headers: { "Content-Type": contentType, "If-None-Match": "*" },
       };
     },
-    linkToOpen: async (key, endsAt) => {
+    linkToOpen: async (key, endsAt, madeFor) => {
       const { linkSecret } = await db.standInFile.findUniqueOrThrow({
         where: { key },
         select: { linkSecret: true },
       });
-      return link("GET", key, linkSecret, endsAt);
+      return link(madeFor, key, linkSecret, endsAt);
     },
     read: async (key) => {
       const file = await db.standInFile.findUnique({ where: { key }, select: { content: true } });
@@ -63,14 +66,15 @@ export async function answerFileLink(
   key: string,
   { db, clock }: StandIn,
 ): Promise<Response> {
-  const method = request.method === "PUT" ? "PUT" : "GET";
   const file = await db.standInFile.findUnique({ where: { key }, omit: { content: true } });
   const { searchParams } = new URL(request.url);
   const ends = searchParams.get("ends") ?? "";
   const proof = searchParams.get("proof") ?? "";
-  if (!file || !isSame(proof, sign(file.linkSecret, method, ends))) return status(403);
+  const opener = searchParams.get("for") === "owner" ? "owner" : "other";
+  const use = request.method === "PUT" ? "PUT" : opener;
+  if (!file || !isSame(proof, sign(file.linkSecret, use, ends))) return status(403);
   if (Number(ends) <= clock().getTime()) return status(403);
-  return method === "PUT" ? take(request, file, db) : giveBack(file, db);
+  return use === "PUT" ? take(request, file, db) : giveBack(file, use, db);
 }
 
 async function take(
@@ -120,10 +124,18 @@ async function readFile(
 
 async function giveBack(
   { key, contentType }: { key: string; contentType: string },
+  opener: FileOpener,
   db: PrismaClient,
 ): Promise<Response> {
   const file = await db.standInFile.findUnique({ where: { key }, select: { content: true } });
   if (!file?.content) return status(404);
+  // Asked last, so a hold set while the file was being read counts too. A photo with a hold can't lose
+  // its row, so a file without one has nothing that shuts it.
+  const saved = await db.contentCheck.findFirst({
+    where: { file: { storageKey: key } },
+    select: photoAnswer,
+  });
+  if (isShut(saved, opener)) return status(403);
   return new Response(file.content, {
     headers: {
       "Content-Type": contentType,
@@ -147,8 +159,8 @@ export function standInJobs({ db, clock }: StandIn) {
 }
 
 /** Only this server knows a file's secret, so nobody else can make a link or change when it ends. */
-function sign(linkSecret: Uint8Array, method: Method, ends: string): string {
-  return createHmac("sha256", linkSecret).update(`${method} ${ends}`).digest("base64url");
+function sign(linkSecret: Uint8Array, use: Use, ends: string): string {
+  return createHmac("sha256", linkSecret).update(`${use} ${ends}`).digest("base64url");
 }
 
 function isSame(sent: string, right: string): boolean {

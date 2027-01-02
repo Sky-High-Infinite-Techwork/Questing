@@ -6,14 +6,19 @@ import type { ActionResult } from "@questing/shared/action";
 import * as contracts from "@questing/shared/actions/files";
 import { withoutHiddenDetails } from "@questing/shared/photo";
 
-import type { Prisma, PrismaClient, StoredFile } from "../../prisma/generated/client.ts";
+import type {
+  ContentCheck,
+  Prisma,
+  PrismaClient,
+  StoredFile,
+} from "../../prisma/generated/client.ts";
 import { describeSafely } from "../actions/describe-safely.ts";
 import { registerActions } from "../actions/handlers.ts";
 import { refuse } from "../actions/refuse.ts";
 import { inTransaction } from "../actions/repeat/request.ts";
 import type { JobKind } from "../jobs/run-jobs.ts";
 import { schedule } from "../jobs/schedule.ts";
-import type { Services } from "../services/slots.ts";
+import type { FileOpener, Services } from "../services/slots.ts";
 
 const hour = 60 * 60_000;
 const linkMs = hour;
@@ -76,11 +81,13 @@ export function fileActions({
       run: async ({ fileId }, { accountId }) => {
         const file = await db.storedFile.findUnique({
           where: { id: fileId, arrivedAt: { not: null } },
+          include: { contentCheck: { select: photoAnswer } },
         });
-        if (!file || !(await mayOpen(file, accountId, openRules))) return refuse("not_found");
+        const opener = file && (await findOpener(file, accountId, openRules));
+        if (!opener) return refuse("not_found");
         const expiresAt = new Date(clock().getTime() + linkMs);
         const openUrl = await askStore(store, (each) =>
-          each.linkToOpen(file.storageKey, expiresAt),
+          each.linkToOpen(file.storageKey, expiresAt, opener),
         );
         if (!openUrl) return cannotOpen;
         const contentType = contracts.photoType.parse(file.contentType);
@@ -115,14 +122,28 @@ async function isOnQuest(db: PrismaClient, questId: string, accountId: string): 
   return count === 1;
 }
 
-async function mayOpen(
-  file: StoredFile,
+/** Null when this person may not open it. */
+async function findOpener(
+  { contentCheck, ...file }: StoredFile & { readonly contentCheck: PhotoAnswer | null },
   accountId: string,
   openRules: readonly OpenRule[],
-): Promise<boolean> {
-  if (file.ownerId === accountId) return true;
-  for (const allows of openRules) if (await allows(file, accountId)) return true;
-  return false;
+): Promise<FileOpener | null> {
+  const opener = file.ownerId === accountId ? "owner" : "other";
+  if (isShut(contentCheck, opener)) return null;
+  if (opener === "owner") return opener;
+  for (const allows of openRules) if (await allows(file, accountId)) return opener;
+  return null;
+}
+
+/**
+ * Whether an admin's hold or an urgent mark shuts a photo. A held one is for admins only, so it is
+ * shut for its owner too. Ask it when a link is made, and again each time one is opened.
+ */
+export function isShut(
+  saved: Pick<ContentCheck, "urgent" | "heldAt"> | null,
+  opener: FileOpener,
+): boolean {
+  return saved !== null && (saved.heldAt !== null || (saved.urgent && opener !== "owner"));
 }
 
 /** Null when the store is missing or doesn't answer. */
@@ -172,27 +193,66 @@ function isCleanPhoto(content: Uint8Array): boolean {
   return withoutHiddenDetails(content)?.length === content.length;
 }
 
+/** What decides if a photo may be used. Read it with readStanding. */
+export const photoAnswer = { answer: true, letUp: true, urgent: true, heldAt: true } as const;
+type PhotoAnswer = Pick<ContentCheck, keyof typeof photoAnswer>;
+
+/**
+ * What the saved answer means. A hold or an urgent mark comes first, then an admin's answer, then the
+ * check's. An "unchecked" photo may still be checked. A "stopped" one is never sent out again.
+ */
+export function readStanding(
+  saved: (Omit<PhotoAnswer, "heldAt"> & { readonly heldAt: Date | string | null }) | null,
+): "unchecked" | "passed" | "stopped" {
+  if (saved?.urgent || saved?.heldAt) return "stopped";
+  if (saved && saved.letUp !== null) return saved.letUp ? "passed" : "stopped";
+  if (!saved?.answer) return "unchecked";
+  return saved.answer === "fine" ? "passed" : "stopped";
+}
+
+/** The same as a "passed" standing, for a query. A test compares the two over every saved answer. */
+const passed = {
+  urgent: false,
+  heldAt: null,
+  OR: [{ letUp: true }, { letUp: null, answer: "fine" }],
+} satisfies Prisma.ContentCheckWhereInput;
+
+/**
+ * What the section knows about the check on photos. "must_have_passed" refuses a photo that hasn't
+ * passed, so a section that forgets to ask can't show one. "checked_after" is for what is always
+ * accepted, such as evidence: show it only the way its answer allows. "not_checked" is for what only
+ * admins see, or what already passed somewhere else.
+ */
+type PhotoCheck = "must_have_passed" | "checked_after" | "not_checked";
+
 /**
  * The one way to use a file, in the transaction that saves what uses it. False when it isn't this
- * person's, isn't for this quest, isn't a kind the section takes, or hasn't passed checkArrived.
- * Using it again is fine, like when someone edits a post and keeps its photo.
+ * person's, isn't for this quest, isn't a kind the section takes, hasn't passed checkArrived, or
+ * hasn't passed the check on photos when it must. Using it again is fine, like when someone edits a post and keeps its photo.
  */
 export async function takeFile(
   tx: Prisma.TransactionClient,
   {
     now,
     contentTypes,
+    check,
     ...file
   }: {
     readonly id: string;
     readonly ownerId: string;
     readonly questId: string | null;
     readonly contentTypes: readonly string[];
+    readonly check: PhotoCheck;
     readonly now: Date;
   },
 ): Promise<boolean> {
   const { count } = await tx.storedFile.updateMany({
-    where: { ...file, contentType: { in: [...contentTypes] }, arrivedAt: { not: null } },
+    where: {
+      ...file,
+      contentType: { in: [...contentTypes] },
+      arrivedAt: { not: null },
+      ...(check === "must_have_passed" && { contentCheck: { is: passed } }),
+    },
     data: { usedAt: now },
   });
   return count === 1;
@@ -216,15 +276,24 @@ export function fileJobs({ db, store, clock }: FileSetup) {
       run: async () => {
         const before = new Date(clock().getTime() - keepUnusedMs);
         await inTransaction(db, async (tx) => {
-          const unused = await tx.$queryRaw<Pick<StoredFile, "storageKey">[]>`
-            DELETE FROM "StoredFile"
-            WHERE "id" IN (
-              SELECT "id" FROM "StoredFile"
-              WHERE "usedAt" IS NULL AND "createdAt" < ${before}::timestamptz
-              LIMIT 200
-              FOR UPDATE SKIP LOCKED
-            )
-            RETURNING "storageKey"`;
+          // A photo that was refused, is urgent or is held stays, because an admin may still need it. Its own
+          // delete comes with the check on words and photos.
+          const unused = await tx.$queryRaw<Pick<StoredFile, "id" | "storageKey">[]>`
+            SELECT "id", "storageKey" FROM "StoredFile"
+            WHERE "usedAt" IS NULL AND "createdAt" < ${before}::timestamptz
+              AND NOT EXISTS (
+                SELECT 1 FROM "ContentCheck"
+                WHERE "fileId" = "StoredFile"."id"
+                  AND ("answer" IS DISTINCT FROM 'fine' OR "urgent" OR "heldAt" IS NOT NULL)
+              )
+            LIMIT 200
+            FOR UPDATE SKIP LOCKED`;
+          const ids = unused.map(({ id }) => id);
+          // A photo can't go while its answer points to it, so the fine ones go first.
+          await tx.contentCheck.deleteMany({
+            where: { fileId: { in: ids }, answer: "fine", urgent: false, heldAt: null },
+          });
+          await tx.storedFile.deleteMany({ where: { id: { in: ids } } });
           for (const { storageKey } of unused) await deleteSoon(tx, storageKey, clock());
         });
       },

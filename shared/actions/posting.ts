@@ -117,6 +117,7 @@ export const postQuest = defineAction({
     "starts_in_past",
     "worker_unavailable",
     "extra_work_not_open",
+    "words_not_allowed",
   ],
 });
 
@@ -135,6 +136,7 @@ export const editQuest = defineAction({
     "outside_area",
     "starts_in_past",
     "worker_unavailable",
+    "words_not_allowed",
   ],
 });
 
@@ -142,7 +144,7 @@ export const editQuest = defineAction({
 export const addExtraWork = defineAction({
   input: z.object({ questId: id, description: words(1000), addedPayCents: cents }),
   output: z.object({ extraWorkId: id }),
-  failures: ["job_not_live", "extra_work_waiting"],
+  failures: ["job_not_live", "extra_work_waiting", "words_not_allowed"],
 });
 
 const pay = z.object({ cents, unit: payUnit });

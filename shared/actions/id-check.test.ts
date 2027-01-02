@@ -53,6 +53,9 @@ const openToAnyone = [
   "tellYourSide",
   // Your own profile, settings, files and maps.
   "addTool",
+  "agreeToCheck",
+  "askForAnotherLook",
+  "checkPhoto",
   "deleteArea",
   "downloadArea",
   "markNotificationsSeen",
@@ -111,7 +114,9 @@ const checkedEarlier = [
 
 const teamOnly = [
   "askForEvidence",
+  "decideContentLook",
   "decideDispute",
+  "readContentLooks",
   "readStateRule",
   "setProvider",
   "setStateRule",
