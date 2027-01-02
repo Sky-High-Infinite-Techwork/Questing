@@ -1,0 +1,1 @@
+- 2026-12-31 | what: neither builder guide led API users to the big or risky PR section | why: the template relied on web form prefill and the API sends only the supplied body | root cause: the check started at the template instead of following both guides to a completed API request | role: builder
