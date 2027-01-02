@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a run said nothing was stopped for lack of memory when the log couldn't be read | why: no match and no log gave the same answer | root cause: the check never looked at whether the read worked | role: builder

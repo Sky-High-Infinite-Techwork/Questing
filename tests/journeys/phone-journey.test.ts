@@ -110,7 +110,7 @@ async function tapsWith(
     runner?: string;
     kind?: keyof typeof phones;
     watchFirstStart?: NonNullable<Phone["watchFirstStart"]>;
-    isOn?: boolean;
+    isOn?: boolean | Error;
     /** A code that was texted before the taps. */
     code?: string;
     values?: Record<string, string>;
@@ -149,7 +149,10 @@ async function tapsWith(
       ...phones[kind]("none", "none"),
       watchFirstStart,
       commitInApp: () => undefined,
-      isOn: () => isOn,
+      isOn: () => {
+        if (isOn instanceof Error) throw isOn;
+        return isOn;
+      },
       screenshot: (file: string) => {
         writeFileSync(file, "a picture");
       },
@@ -459,6 +462,35 @@ const byIos = [
 ];
 const appFault = /was left before the taps left it.* fault in the app/;
 
+await test("withheld iPhone history stays out of first-start reports, recorder errors and keyboard warnings", async () => {
+  for (const broken of [false, true]) {
+    for (const withheld of [false, true]) {
+      const events: string[] = [];
+      const printed = await printedBy(() =>
+        tapsWith(boxLeft(byIos), {
+          kind: "iphone",
+          watchFirstStart: () => ({
+            stop: () => {
+              events.push("watched");
+              if (broken) return Promise.reject(new Error("recorder detail"));
+              return Promise.resolve("first-start detail");
+            },
+            addPhoneLog: () => Promise.resolve(),
+          }),
+          journey: async ({ taps }, maestro) => {
+            if (withheld) maestro.withholdOutput();
+            await taps("smoke/tabs.yaml");
+            events.push("finished");
+          },
+        }),
+      );
+      assert.deepEqual(events, ["watched", "finished"], printed);
+      assert.equal(printed.includes(broken ? "recorder detail" : "first-start detail"), !withheld);
+      assert.equal(printed.includes("::warning::iOS took the keyboard away"), !withheld);
+    }
+  }
+});
+
 await test("a box that loses its keyboard passes only when the phone's log says iOS took it", async () => {
   const printed = await printedBy(() => tapsWith(boxLeft(byIos), { kind: "iphone" }));
   assert.match(printed, /::warning::iOS took the keyboard away/);
@@ -611,6 +643,11 @@ await test("taps are tried once more when Maestro didn't find a phone that is on
   await assert.rejects(tapsWith(failsUntil(3, notFound)), /failed\. .*is not connected/);
   // A phone that stopped, and any failure after that, still end the journey at once.
   await assert.rejects(tapsWith(failsUntil(2, notFound), { isOn: false }), /failed/);
+  // Nor when the list of phones can't be read. The taps' own error is still the one that shows.
+  await assert.rejects(
+    tapsWith(failsUntil(2, notFound), { isOn: new Error("No list.") }),
+    /smoke\/tabs\.yaml failed\. .*is not connected/,
+  );
   await assert.rejects(tapsWith(failsUntil(2, `"Assertion is false"`)), /failed/);
   // Taps that had started never run twice, even when the phone got lost during them.
   await assert.rejects(tapsWith(failsUntil(2, `"Device with id none is not connected"`)), /failed/);

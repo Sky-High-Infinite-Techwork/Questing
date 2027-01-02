@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a fix round fixed the examples in the review and went back without a list of every place the same mistakes can be | why: the fix skill's step for that list was not done | root cause: the steps of the skill were not ticked off before the push | role: builder | again: 2027-01-01-723-fix-without-its-record

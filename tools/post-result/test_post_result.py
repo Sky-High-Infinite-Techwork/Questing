@@ -2807,9 +2807,25 @@ class OtherPullRequests(unittest.TestCase):
         names = ["app/x.ts", "app/caf\u00e9.ts", "app/a b.ts", "app/README.md", "app/n.mdx", "app/n.markdown", "server/x.ts",
                  "shared/x.ts", "package.json", "package-lock.json", "app/package.json", "app/app.config.ts", "app/journey/x.md",
                  "tests/journeys/README.md", "tests/x.ts", ".maestro/a.yaml", ".github/workflows/phone-journeys.yml",
-                 ".github/workflows/full-checks.yml", "README.md", "docs/x.txt", "docs/app/x.ts", "tools/package.json"]
+                 ".github/workflows/full-checks.yml", "README.md", "docs/x.txt", "docs/app/x.ts", "tools/package.json",
+                 "tsconfig.base.json", "app/tsconfig.base.json.x", "tsconfig.base.json.x", "docs/tsconfig.base.json"]
+        # Names that Git puts in quotes, or that hold a line break, a rule's own sign or a byte that isn't text.
+        names += ['app/a"b.ts', "app/a\\b.ts", "app/a\tb.ts", "app/a\nb.ts", "app/$(x).ts", "app/*.ts", "app/ x ", "app/\udcff.ts",
+                  'server/"', "shared/\\", '.maestro/a"b.yaml', 'tests/journeys/a\\b.md', 'app/a"b.md', "app/a\\b.mdx", "app/a\nb.md",
+                  "app/a.md\n", "app/a.md\nb.ts", "docs/x\napp/y.ts", "docs/x.md\n", 'docs/a"b.txt', '"app/x.ts', "package.json\n",
+                  "x\npackage.json", "app/package.json\n", "x\n.maestro/a.yaml", "-n", "docs/x\n::error::y"]
+        # Names one step away from a rule, so a dot that stands for any sign, or a missing end, shows.
+        names += ["app/xmd", "app/x.md.ts", "packagexjson", "package.json.x", "package-lockxjson", "package-lock.json.x", "package-lock.json\n",
+                  "tsconfigxbase.json", "tsconfig.basexjson", "tsconfig.base.json\n", "xgithub/workflows/phone-journeys.yml",
+                  ".github/workflows/phone-journeysxyml", ".github/workflows/phone-journeys.yml.x", ".github/workflows/phone-journeys.yml\n",
+                  "xmaestro/a.yaml", "app/appxconfig.ts", "app/app.configxts", "app/app.config.ts.x", "app/app.config.ts\n",
+                  "app/packagexjson", "app/package.json.x"]
+        # Names that end in the first half of a letter. Outside the C locale, bash's read takes the sign after one of these with it.
+        halves = ["\udcc2", "\udcdf", "r\udce9sum\udce9", "\udce2\udc82", "\udcf4", "\udcfd"]
+        names += ["zz" + half for half in halves]
         with tempfile.TemporaryDirectory() as repo:
-            env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GITHUB_OUTPUT=os.path.join(repo, ".git/out"))
+            env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GITHUB_OUTPUT=os.path.join(repo, ".git/out"),
+                       RUNNER_TEMP=os.path.join(repo, ".git"))
 
             def git(*args):
                 return subprocess.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args, cwd=repo, env=env,
@@ -2823,8 +2839,12 @@ class OtherPullRequests(unittest.TestCase):
 
             def write(name):
                 os.makedirs(os.path.dirname(os.path.join(repo, name)), exist_ok=True)
-                with open(os.path.join(repo, name), "w", encoding="utf-8") as f:
+                with open(os.path.join(repo, name), "w", encoding="utf-8", errors="surrogateescape") as f:
                     f.write("changed " + name)
+
+            def decide(base_commit, branch, base, **kw):
+                return subprocess.run(("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script), cwd=repo, capture_output=True,
+                                      text=True, env=dict(env, LC_ALL="C.UTF-8", BASE=base_commit, BASE_REF=base, HEAD_REF=branch), **kw)
 
             git("init", "-q")
             write("app/old.ts")
@@ -2832,18 +2852,29 @@ class OtherPullRequests(unittest.TestCase):
             git("commit", "-q", "-m", "x")
             start = git("rev-parse", "HEAD")
             cases = [([name], lambda name=name: write(name)) for name in names]
-            cases += [([], lambda: None), (["docs/new.ts", "app/old.ts"], lambda: write("docs/x") or git("mv", "app/old.ts", "docs/new.ts"))]
-            cases += [(["README.md", "docs/x.txt"], lambda: write("README.md") or write("docs/x.txt"))]
+            cases += [([], lambda: None), (["docs/new.ts", "app/old.ts", "docs/x"], lambda: write("docs/x") or git("mv", "app/old.ts", "docs/new.ts"))]
+            # The file that decides can stand anywhere in the list.
+            groups = [["README.md", "docs/x.txt"], ["README.md", "app/x.ts"], ["docs/a.txt", "docs/b.txt", "shared/x.ts"],
+                      ["README.md", "tests/journeys/a.md"], ["docs/a.txt", "tests/journeys/a.md", "tools/x.py"]]
+            groups += [["docs/" + half, "package.json"] for half in halves]
+            cases += [(files, lambda files=files: [write(name) for name in files]) for files in groups]
             for files, change in cases:
                 commit(change)
                 for branch, base in (("section/x", "main"), ("work", "main"), ("section/x", "section/y")):
                     with self.subTest(files, branch=branch, base=base):
-                        done = subprocess.run(("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script), cwd=repo, check=True,
-                                              capture_output=True, text=True, env=dict(env, BASE=start, BASE_REF=base, HEAD_REF=branch))
-                        said = done.stdout.strip().splitlines()[-1]
+                        lines = decide(start, branch, base, check=True).stdout.strip().splitlines()
+                        # One line a file, so a name can't start a line that GitHub would read as an order.
+                        self.assertEqual((lines[0], [line[:2] for line in lines[1:-1]]), ("Changed files:", ["- "] * len(files)))
+                        said = lines[-1]
                         needed = (pr.phones_needed(files, branch == "section/x") if base == "main"
                                   else any(re.search(pr.PHONE_RUN_FILE, f) for f in files))
                         self.assertEqual(said, "phones=%s" % str(needed).lower())
+            # A list that can't be read is never "no phones needed", and an older list is never used instead.
+            os.remove(env["GITHUB_OUTPUT"])
+            done = decide("0" * 40, "work", "main")
+            self.assertNotEqual(done.returncode, 0)
+            self.assertNotIn("phones=", done.stdout)
+            self.assertFalse(os.path.exists(env["GITHUB_OUTPUT"]))
 
     def test_nothing_else_in_the_workflow_decides_whether_a_phone_runs(self):
         with open(os.path.join(HERE, "../../.github/workflows/phone-journeys.yml"), encoding="utf-8") as f:

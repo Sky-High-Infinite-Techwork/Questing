@@ -11,13 +11,22 @@ appId: ${APP_ID}
     visible: "Let’s get you set up"
     timeout: 20000
 - tapOn: "First name"
-- inputText: ${FIRST_NAME}
+- runFlow:
+    file: ../type-name.yaml
+    env:
+      BOX: first-name
+      NAME: ${FIRST_NAME}
 - tapOn: "Last name"
-- inputText: ${LAST_NAME}
+- runFlow:
+    file: ../type-name.yaml
+    env:
+      BOX: last-name
+      NAME: ${LAST_NAME}
 - tapOn: "Mobile number"
 - runFlow:
     file: ../type-phone-number.yaml
     env:
+      BOX: mobile-number
       NUMBER: ${NOT_MADE_UP}
 - tapOn: "Continue"
 - extendedWaitUntil:
@@ -29,6 +38,7 @@ appId: ${APP_ID}
 - runFlow:
     file: ../type-phone-number.yaml
     env:
+      BOX: mobile-number
       NUMBER: ${PHONE}
 - tapOn: "Continue"
 - extendedWaitUntil:

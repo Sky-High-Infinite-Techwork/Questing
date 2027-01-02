@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a diagnostic could hang an otherwise finished run | why: the process list had no time limit | root cause: helper commands were outside the timeout checks | role: builder

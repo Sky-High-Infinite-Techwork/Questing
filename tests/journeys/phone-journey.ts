@@ -10,7 +10,7 @@ import { hideCodes, hideCodesIn } from "./hide-codes.ts";
 import { iosTookEveryBox, keyboardStory } from "./keyboard-log.ts";
 import { listenForLeftBoxes } from "./left-boxes.ts";
 import type { Maestro } from "./maestro.ts";
-import { appId, type Phone } from "./phones.ts";
+import { appId, isListed, type Phone } from "./phones.ts";
 import { differsBelow, type Pixels, readPng } from "./pixels.ts";
 import type { Relay } from "./relay.ts";
 import { codesIn } from "./texts.ts";
@@ -75,9 +75,9 @@ function printLogs(folder: string): void {
     try {
       const seen = readFileSync(firstStart, "utf8");
       console.error(`--- the phone during Maestro's first start\n${seen}`);
-    } catch (error) {
+    } catch {
       // Only a help for reading the log. The taps' own error matters more.
-      console.error(`The recording of the first start can't be read: ${String(error)}`);
+      console.error("The recording of the first start can't be read.");
     }
   }
   for (const file of globSync("**/{answer.json,*.log}", { cwd: folder })) {
@@ -138,7 +138,12 @@ function printWhatHappened(folder: string, asked: Relay["seen"], phone: Phone): 
 
 export function phoneTools({ maestro, phone, world, relay, proof }: Setup): PhoneTools {
   let count = 0;
-  maestro.hideCodesFrom(() => codesIn(world.textsFile));
+  maestro.hideCodesFrom(() => {
+    const codes = codesIn(world.textsFile);
+    if (codes.some((code) => typeof code !== "string" || !code.trim()))
+      throw new Error("Invalid sign-in code record.");
+    return codes;
+  });
   const taps: PhoneTools["taps"] = async (file, values = {}) => {
     count += 1;
     const out = join(proof, `${String(count)}-${file.replaceAll("/", "-")}`);
@@ -163,10 +168,12 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
         await stopLog?.();
         try {
           if (watching === undefined) return;
-          console.info(await watching.stop());
+          const report = await watching.stop();
+          if (maestro.canPublish) console.info(hide(report));
           if (!isGood) await watching.addPhoneLog();
         } catch (error) {
-          console.error(`The recording of the first start broke: ${String(error)}`);
+          if (maestro.canPublish)
+            console.error(hide(`The recording of the first start broke: ${String(error)}`));
         } finally {
           saveLogs();
         }
@@ -180,20 +187,32 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
         ending = await maestro.run(join(flows, file), given);
       } catch (cause) {
         // Maestro can't start, stopped by itself or took too long.
-        await finish(false);
-        printLogs(out);
+        try {
+          await finish(false);
+          if (maestro.canPublish) printLogs(out);
+        } catch {
+          console.error("Maestro's logs couldn't be saved or read.");
+        }
         throw new Error(`Maestro couldn't start or finish .maestro/${file}.`, { cause });
       } finally {
         stop();
       }
-      save("answer.json", ending.answer);
-      await finish(ending.isGood);
+      try {
+        try {
+          save("answer.json", ending.answer);
+        } finally {
+          await finish(ending.isGood);
+        }
+      } catch (cause) {
+        if (ending.isGood) throw cause;
+        throw new Error(`The taps in .maestro/${file} failed. ${hide(ending.reason)}`, { cause });
+      }
       return { ...ending, leftAt };
     };
     let ending = await start();
     // Only when no tap was tried, so starting again can't hide a tap that failed. Taps that found a box left
     // were tried, whatever Maestro says.
-    if (ending.neverStarted && ending.leftAt.length === 0 && phone.isOn()) {
+    if (ending.neverStarted && ending.leftAt.length === 0 && isListed(phone)) {
       console.error(
         "::warning::Maestro didn't find the phone, which is on. Starting it once more.",
       );
@@ -201,15 +220,20 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
       ending = await start();
     }
     const stopJourney = async (problem: string) => {
+      if (!maestro.canPublish) throw new Error(problem);
       try {
         // First, so it shows the screen as it was when the taps stopped.
         if (!wasGivenCode()) phone.screenshot(join(out, "screen.png"));
       } catch {
         console.error("The phone gave no picture of the screen.");
       }
-      save("screen.json", (await maestro.look().catch(() => undefined)) ?? "");
-      printLogs(out);
-      printWhatHappened(out, relay.seen.slice(askedBefore), phone);
+      try {
+        save("screen.json", (await maestro.look().catch(() => undefined)) ?? "");
+        printLogs(out);
+        printWhatHappened(out, relay.seen.slice(askedBefore), phone);
+      } catch (cause) {
+        throw new Error(problem, { cause });
+      }
       throw new Error(problem);
     };
     if (!ending.isGood)
@@ -220,9 +244,10 @@ export function phoneTools({ maestro, phone, world, relay, proof }: Setup): Phon
       await stopJourney(
         `A box in .maestro/${file} was left before the taps left it, and the phone's log doesn't say iOS did it. So look for a fault in the app.`,
       );
-    console.error(
-      `::warning::iOS took the keyboard away, because the app was busy for too long (issue 573). Every number was kept.\n${keyboardStory(log).join("\n")}`,
-    );
+    if (maestro.canPublish)
+      console.error(
+        `::warning::iOS took the keyboard away, because the app was busy for too long (issue 573). Every number was kept.\n${keyboardStory(log).join("\n")}`,
+      );
   };
   return {
     world,

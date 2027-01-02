@@ -313,3 +313,13 @@ test("an iPhone's screen reader hears each problem, even the same one twice", as
   await tap("Continue");
   expect(announce.mock.calls).toEqual([["Add your first name"], ["Add your first name"]]);
 });
+
+// The taps on the phones look at a box by its name here, so a name elsewhere on the screen never counts.
+test("each box has the name that the phone taps look for", async () => {
+  await openDetails();
+  expect(screen.getByTestId("first-name")).toBe(screen.getByLabelText("First name"));
+  expect(screen.getByTestId("last-name")).toBe(screen.getByLabelText("Last name"));
+  expect(screen.getByTestId("mobile-number")).toBe(screen.getByLabelText("Mobile number"));
+  await tap("Continue");
+  expect(screen.getByTestId("code")).toBe(screen.getByLabelText("6-digit code"));
+});

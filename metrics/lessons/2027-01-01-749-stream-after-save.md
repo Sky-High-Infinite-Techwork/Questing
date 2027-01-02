@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a log stream ran forever after a failed save | why: shutdown came after the write | root cause: the lifetime of a running child depended on saving its answer | role: builder

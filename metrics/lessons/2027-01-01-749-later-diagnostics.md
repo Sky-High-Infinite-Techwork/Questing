@@ -1,0 +1,1 @@
+- 2027-01-01 | what: tests missed later failure diagnostics after unreadable history | why: failed taps and unreadable codes ran in separate cases | root cause: the sweep never paired a lost code with each later reporting path | role: builder | again: 2027-01-01-749-shared-phone-history

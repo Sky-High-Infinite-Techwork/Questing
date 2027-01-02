@@ -1,0 +1,1 @@
+- 2027-01-01 | what: a test hung for minutes when the command it stands in for changed | why: the stand-in stopped, and the taps waited for it with no limit | root cause: a wait in a test had no end | role: builder

@@ -1,0 +1,1 @@
+- 2026-12-30 | what: a problem that npm named by a link's folder was accepted, though the link led to another package | why: one check read the link's folder name and not the package it leads to | root cause: each check worked out a package's name for itself; now one function gives the real name, follows links and refuses anything unclear | role: builder
