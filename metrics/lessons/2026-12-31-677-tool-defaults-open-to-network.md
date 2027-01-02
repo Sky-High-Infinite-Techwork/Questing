@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a test app meant for one computer could be opened by other devices on the same network, and could open in the everyday browser by itself | why: only the address the app talks to was checked, not who can reach the app or what the tool does on start | root cause: a tool's default settings were not read before it was called local only | role: builder

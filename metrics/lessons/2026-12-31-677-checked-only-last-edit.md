@@ -1,0 +1,1 @@
+- 2026-12-31 | what: the final commit lacked local soft and full results | why: the last edit was documentation but the whole change included a Python test | root cause: the builder chose checks from the last edit instead of the full diff on the final commit | role: builder | again: 2026-12-29 a pull request went to review with test totals

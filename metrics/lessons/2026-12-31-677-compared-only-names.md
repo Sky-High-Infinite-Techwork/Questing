@@ -1,0 +1,1 @@
+- 2026-12-31 | what: the setup test missed changes to files that already existed | why: it compared only names inside the source folder | root cause: the test left file contents and the targets of links out of its before and after comparison | role: builder

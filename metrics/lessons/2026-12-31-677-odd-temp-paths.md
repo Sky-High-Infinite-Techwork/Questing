@@ -1,0 +1,1 @@
+- 2026-12-31 | what: the browser look's setup broke when the temp folder was a relative path, or had a space in it: the clean-up missed the copy but said it was deleted, and the printed start line failed | why: every try used a plain full path such as /tmp | root cause: a path from the machine was used as given, not made full and quoted once at the start | role: builder

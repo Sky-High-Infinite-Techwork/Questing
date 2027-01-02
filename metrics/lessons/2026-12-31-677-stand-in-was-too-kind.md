@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a fix for relative temp folders passed every case with a stand-in npm, then the real install failed, because Prisma also reads TMPDIR | why: the stand-in always said yes | root cause: a stand-in must refuse what the real tool refuses, and one real run must follow it | role: builder

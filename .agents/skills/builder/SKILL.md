@@ -30,6 +30,180 @@ When you think the work is done, run this before you call the PR ready. Full ste
    If you changed a tool or a workflow, also try to break it the way a checker will. List everything it reads from outside: GitHub answers, files, settings and command output. For each one, try it missing, empty, the wrong type, with extra text, and changed between the read and the write. Then run it twice, and stop it halfway. Use made-up answers and a scratch folder for all of this, never the live service. When an action needs something the tool can't read, the action must stop. When the tool can do without it, it says it couldn't read it, or uses the fallback its code and tests already have. Either way, never report that a check passed when it couldn't be read. Add a test for each case that matters, and keep the tests that are there.
 4. Mark the PR ready only when all of it is clean. Record the proof in the PR: the full commit SHA, the commands and results, and what you found and fixed.
 
+## A quick look at a screen change
+
+When your change shows on a screen, look at it in a browser as part of step 3 of the pre-flight check. Tests read the words on a screen. They can miss words nobody can see.
+
+Any tool can follow these steps by hand. In Claude Code, `/run` helps drive them. `/verify` has not been tried on these steps yet, because the cloud session that wrote them didn't offer it (#678). Without either one, these steps by hand are enough. Say in the PR which one you used.
+
+This is a fast look, not a phone. The real iPhone and Android checks, the simulated phones and the independent review all stay. The app doesn't support a browser, so the browser parts go in a scratch copy, never in the repo.
+
+1. Make the copy. It needs about 2 GB. Run this whole block from anywhere in the repo. Use Bash and Python 3. The copy takes the current contents of tracked regular files only. Stage any new source files you need first. Links, files under linked folders, Git data, untracked files and nested projects stay out. It writes nothing until it knows the copy is outside any Git repo. If anything goes wrong, it stops and deletes the unfinished copy.
+
+```bash
+LOOK=$(mktemp -d) && LOOK=$(CDPATH= cd "$LOOK" && pwd -P) # The full path, so it holds in any folder.
+(
+set -eu
+if git -C "${LOOK:?}" rev-parse --git-dir > /dev/null 2>&1; then
+  rmdir "$LOOK"; echo "Stopped: $LOOK is inside a Git repo. Set TMPDIR to a folder outside it."; exit 1
+fi
+trap '[ $? = 0 ] || if rm -rf "${LOOK:?}"; then echo "Stopped. The unfinished copy is deleted."; else echo "Stopped. Delete what is left in $LOOK"; fi' EXIT
+export TMPDIR=$(dirname "$LOOK") # The tools below break on a temp folder that isn't a full path.
+repo=$(git rev-parse --show-toplevel)
+cd "$repo"
+git ls-files --stage -z > "$LOOK/all"
+mkdir "$LOOK/questing"
+python3 - "$LOOK" <<'PY'
+import os, shutil, stat, sys
+from pathlib import Path
+
+scratch = Path(sys.argv[1])
+# Open each component relative to its checked parent. Never follow a link, even for a read.
+def copy_file(path):
+    directory = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.parts[:-1]:
+            if not stat.S_ISDIR(os.stat(part, dir_fd=directory, follow_symlinks=False).st_mode):
+                return
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        if not stat.S_ISREG(os.stat(path.name, dir_fd=directory, follow_symlinks=False).st_mode):
+            return
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        return  # Deleted in the working tree.
+    finally:
+        os.close(directory)
+    with os.fdopen(fd, "rb") as source:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            raise SystemExit(f"Stopped: {path} changed during setup.")
+        target = scratch / "questing" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+        target.chmod(mode & 0o777)
+
+for entry in (scratch / "all").read_bytes().split(b"\0"):
+    if entry:
+        info, name = entry.split(b"\t", 1)
+        if info.split()[0] in (b"100644", b"100755"):
+            copy_file(Path(os.fsdecode(name)))
+PY
+cd "$LOOK/questing"
+test -f app/app.config.ts
+npm ci --no-audit --no-fund
+npm install --no-save --no-audit --no-fund -w app react-native-web@0.22 react-dom@19.3.0 @expo/metro-runtime@58
+# npm creates links of its own. Check the actual write paths again before generating anything.
+python3 - <<'PY'
+import stat
+from pathlib import Path
+
+if not stat.S_ISDIR(Path("app").lstat().st_mode):
+    raise SystemExit("Stopped: app must be a local directory.")
+config = Path("app/app.config.ts")
+texts = Path("texts.txt")
+for path in (config, texts, Path("app/web-store.js"), Path("app/metro.config.js"), Path("look.ts")):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        continue
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise SystemExit(f"Stopped: unsafe output at {path}.")
+config.write_text(config.read_text().replace('platforms: ["ios", "android"]', 'platforms: ["ios", "android", "web"]'))
+texts.touch(mode=0o600)
+texts.chmod(0o600)
+texts.write_bytes(b"")
+PY
+grep -q '"android", "web"' app/app.config.ts
+cat > app/web-store.js <<'EOF'
+export const AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY = 1;
+export const getItemAsync = async (key) => localStorage.getItem(key);
+export const setItemAsync = async (key, value) => localStorage.setItem(key, value);
+export const deleteItemAsync = async (key) => localStorage.removeItem(key);
+EOF
+cat > app/metro.config.js <<'EOF'
+const http = require("node:http");
+const config = require("expo/metro-config").getDefaultConfig(__dirname);
+config.resolver.assetExts.push("wasm");
+config.resolver.resolveRequest = (context, name, platform) =>
+  platform === "web" && name === "expo-secure-store"
+    ? { type: "sourceFile", filePath: `${__dirname}/web-store.js` }
+    : context.resolveRequest(context, name, platform);
+// The app and the server share one address, so the browser keeps its safety checks on.
+config.server.enhanceMiddleware = (expo) => (request, response, next) => {
+  if (!/^\/(actions|build|files)(\/|\?|$)/.test(request.url)) return expo(request, response, next);
+  const { url: path, method, headers } = request;
+  const onward = http.request({ host: "127.0.0.1", port: process.env.LOOK_PORT, path, method, headers }, (answer) => {
+    response.writeHead(answer.statusCode, answer.headers);
+    answer.pipe(response);
+  });
+  onward.on("error", () => response.destroy());
+  request.pipe(onward);
+};
+module.exports = config;
+EOF
+cat > look.ts <<'EOF'
+// A throwaway database, the real server on it, and the app in front. Ctrl+C stops all three.
+import { execSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { startPostgres } from "./tests/journeys/postgres.ts";
+import { freePort, waitUntil } from "./tests/journeys/wait.ts";
+const here = import.meta.dirname;
+const app = "http://localhost:8090";
+const mark = randomBytes(20).toString("hex");
+// Expo's usual cache is shared, and can hand back an app that was built for another server.
+const cache = `${here}/../cache-${mark}`;
+mkdirSync(cache);
+const port = String(await freePort());
+process.env.TMPDIR = resolve(here, "../.."); // The database goes beside the copy, where the setup checked.
+const postgres = await startPostgres();
+const started: number[] = [];
+process.on("exit", () => {
+  for (const pid of started) try { process.kill(-pid); } catch {} // It had already stopped.
+  postgres.stop();
+});
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(1));
+// Only these settings get through. Yours could name a real server or a real account.
+const { PATH, HOME, EXPO_PUBLIC_QUESTING_GALLERY = "" } = process.env;
+const env = {
+  PATH, HOME, TMPDIR: cache, EXPO_PUBLIC_QUESTING_GALLERY, LOOK_PORT: port, DATABASE_URL: postgres.url,
+  QUESTING_SITE: "test", QUESTING_APP: "test", QUESTING_SERVER_URL: app, QUESTING_COMMIT: mark,
+  QUESTING_TEXTS_FILE: `${here}/texts.txt`,
+  BROWSER: "none", // Expo would open your everyday browser.
+};
+const start = (folder: string, command: string) => {
+  const child = spawn(command, { cwd: `${here}/${folder}`, env, shell: true, detached: true, stdio: ["ignore", "inherit", "inherit"] });
+  if (child.pid) started.push(child.pid);
+  child.on("exit", () => process.exit(1));
+};
+execSync("npx prisma migrate deploy", { cwd: `${here}/server`, env, stdio: "inherit" });
+start("server", `npm run dev -- -H 127.0.0.1 -p ${port}`);
+start("app", "npx expo start --web --localhost --port 8090");
+// The mark is new each time, so only our own server, and an app built just now, can have it.
+const read = (path: string) => fetch(app + path).then((reply) => reply.text()).catch(() => "");
+await waitUntil("the app to reach its own server", 180_000, async () => (await read("/build")).includes(mark));
+const script = /<script src="([^"]+)"/.exec(await read("/"))?.[1]?.replaceAll("&amp;", "&");
+const built = script ? await read(script) : "";
+if (!built.includes(`\\"commit\\":\\"${mark}\\",\\"serverUrl\\":\\"${app}\\"`)) {
+  throw new Error("Stopped: the app in the browser isn't set to use the test server.");
+}
+console.log(`Ready. ${app} reaches only the test server in ${here}`);
+EOF
+printf 'Your copy is ready. In any other terminal, first run this line:\nLOOK=%q\n' "$LOOK"
+)
+```
+
+2. Start it in the background or its own terminal: `node "${LOOK:?}/questing/look.ts"`. Wait for the line that starts with "Ready." Type nothing into the app before that line. It means the app talks to the throwaway server, not to a real one. Only this computer can open the app, and no browser opens by itself. If it never comes, read the error, and check that nothing else uses port 8090.
+3. Open `http://localhost:8090` at 390 by 844 in Playwright's own Chromium, never your everyday browser. Before the first page, keep it on this computer: `await context.route((url) => url.hostname !== "localhost", (route) => route.abort())`.
+4. Walk the path your change is on, and look at the screenshots. Try the odd inputs too. Use only made-up details, like the number (307) 555-0123. The code lands in `texts.txt` in the copy. To see every shared part instead, put `EXPO_PUBLIC_QUESTING_GALLERY=1` in front of the start command.
+5. To try another edit, stop the program, make the change in the repo and repeat from step 1 with a fresh copy. After stopping each run, delete its printed folder by its full path. In the PR, say what you walked and what you saw.
+
+What a browser can't show: the camera, location, notifications, background sending, the phone's keyboard and encrypted storage, and how it feels. When you type, it also logs `currentlyFocusedInput is not a function` and a warning about controlled inputs. Those come from the browser, not from the phone app. Any other error is worth a look.
+
 ## Build habits
 
 - Before you retry a failed command, change something. After 2 identical failures, log it and try another way.

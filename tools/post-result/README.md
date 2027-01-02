@@ -374,4 +374,5 @@ python3 tools/post-result/test_older_results.py
 python3 tools/post-result/test_wake.py
 python3 tools/post-result/test_seats.py
 python3 tools/post-result/test_gate_check.py
+python3 tools/post-result/test_quick_look.py
 ```

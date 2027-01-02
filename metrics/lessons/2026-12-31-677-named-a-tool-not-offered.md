@@ -1,0 +1,1 @@
+- 2026-12-31 | what: a skill told builders to use a tool that its own trial could not run, because that tool is not offered in every session | why: the line came from the job's wording, not from what the trial showed | root cause: a skill step was written as if the trial had passed, with no way to go on when the tool is missing | role: builder
