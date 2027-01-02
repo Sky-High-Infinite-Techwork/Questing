@@ -19,12 +19,14 @@ const acted = (time: string, from: string) =>
   line(time, from, "(UIKitCore) Created Activity ID: 0x46d0a, Description: send gesture actions");
 const story = (...lines: string[]) => touchStory(lines.join("\n"));
 
-await test("each tap says where it went, which app got it and how soon (issue 805)", () => {
+await test("each tap says where it went, which app got it, how soon and for how long (issue 805)", () => {
   assert.deepEqual(
     story(
       tap("01:45:22.364176", "201.0, 269.0"),
       got("01:45:22.374403", app),
       acted("01:45:22.471930", app),
+      got("01:45:22.502403", app),
+      acted("01:45:22.502930", app),
       done("01:45:22.699885"),
       tap("01:45:25.102510", "107.0, 406.0"),
       got("01:45:25.110995", home),
@@ -34,8 +36,8 @@ await test("each tap says where it went, which app got it and how soon (issue 80
       done("01:45:25.439948"),
     ),
     [
-      "01:45:22.364 a tap at 201.0, 269.0: QuestingTest got it after 0.010 s and acted on it",
-      "01:45:25.103 a tap at 107.0, 406.0: ContactsViewService got it after 0.009 s and acted on it",
+      "01:45:22.364 a tap at 201.0, 269.0: QuestingTest got it after 0.010 s, for 0.128 s, and acted on it",
+      "01:45:25.103 a tap at 107.0, 406.0: ContactsViewService got it after 0.009 s, for 0.127 s, and acted on it",
     ],
   );
 });
@@ -55,9 +57,34 @@ await test("a tap that never arrived doesn't look like one the app ignored", () 
   ]);
   // What another app did is no proof for this one.
   assert.deepEqual(
-    story(start, got("01:45:25.111466", picker), acted("01:45:25.111920", app), end),
+    story(
+      start,
+      got("01:45:25.111466", picker),
+      got("01:45:25.211466", picker),
+      acted("01:45:25.211920", app),
+      end,
+    ),
     [
-      "01:45:25.103 a tap at 107.0, 406.0: ContactsViewService got it after 0.009 s and DIDN'T ACT ON IT",
+      "01:45:25.103 a tap at 107.0, 406.0: ContactsViewService got it after 0.009 s, for 0.100 s, and DIDN'T ACT ON IT",
+    ],
+  );
+});
+
+await test("the tap that did nothing in PR 802's run doesn't look like a good one", () => {
+  // The contact list acted on the finger coming down, twice, and not on its end.
+  assert.deepEqual(
+    story(
+      tap("23:03:01.065000", "107.0, 406.0"),
+      got("23:03:01.090000", home),
+      got("23:03:01.090000", picker),
+      acted("23:03:01.244000", picker),
+      acted("23:03:01.247000", picker),
+      got("23:03:01.302000", home),
+      got("23:03:01.310000", picker),
+      done("23:03:01.480000"),
+    ),
+    [
+      "23:03:01.065 a tap at 107.0, 406.0: ContactsViewService got it after 0.025 s, for 0.220 s, and DIDN'T ACT ON IT",
     ],
   );
 });
@@ -69,10 +96,11 @@ await test("a touch the app got late is shown with its delay, also over midnight
       got("23:59:59.910000", home),
       done("00:00:00.200000"),
       got("00:00:01.400000", picker),
+      got("00:00:01.490000", picker),
       acted("00:00:01.500000", picker),
     ),
     [
-      "23:59:59.900 a tap at 107.0, 406.0: ContactsViewService got it after 1.500 s and acted on it",
+      "23:59:59.900 a tap at 107.0, 406.0: ContactsViewService got it after 1.500 s, for 0.090 s, and acted on it",
     ],
   );
 });
@@ -87,7 +115,16 @@ const orders = <T>(things: readonly T[]): T[][] => [
 
 await test("only what comes after a tap and before the next touch is that tap's, in every order", () => {
   const time = (index: number) => `01:45:${String(25 + index)}.000000`;
-  const things = ["ios saw", "got", "acted", "done", "swipe", "next tap", "acted again"] as const;
+  const things = [
+    "ios saw",
+    "got",
+    "acted",
+    "end",
+    "done",
+    "swipe",
+    "next tap",
+    "acted again",
+  ] as const;
   let tried = 0;
   for (const [from, other] of [
     [app, picker],
@@ -103,6 +140,8 @@ await test("only what comes after a tap and before the next touch is that tap's,
       if (at("ios saw") < Infinity && at("ios saw") > Math.min(at("done"), at("next tap")))
         continue;
       if (Math.min(at("swipe"), at("next tap")) < at("done")) continue;
+      // A touch ends after it starts. The two times the app acted are alike, so one order of them is enough.
+      if (at("end") < at("got") || at("acted again") < at("acted")) continue;
       tried += 1;
       const lines = order.flatMap((thing, index) => {
         const when = time(index + 1);
@@ -116,22 +155,25 @@ await test("only what comes after a tap and before the next touch is that tap's,
             acted(when.replace(/0{6}$/, "100000"), other),
           ];
         if (thing === "next tap") return [tap(when, "3.0, 4.0")];
-        return [thing === "got" ? got(when, from) : acted(when, from)];
+        return [thing === "got" || thing === "end" ? got(when, from) : acted(when, from)];
       });
       const [first = ""] = story(tap(time(0), "1.0, 2.0"), ...lines);
       const wasSeen = at("ios saw") < Infinity;
       const end = Math.min(at("next tap"), wasSeen ? at("swipe") : at("done"));
-      const isForIt = (thing: "acted" | "acted again") => at(thing) > at("got") && at(thing) < end;
+      const isForIt = (thing: "acted" | "acted again") => at(thing) > at("end") && at(thing) < end;
+      const gotIt = `${from.replace(/\[.*/, "")} got it after ${String(at("got") + 1)}.000 s`;
       const wanted =
-        at("got") < end
-          ? `${from.replace(/\[.*/, "")} got it after ${String(at("got") + 1)}.000 s and ${
-              isForIt("acted") || isForIt("acted again") ? "acted on it" : "DIDN'T ACT ON IT"
-            }`
-          : `NO APP GOT IT${wasSeen ? "" : ", and iOS didn't see it either"}`;
+        at("got") >= end
+          ? `NO APP GOT IT${wasSeen ? "" : ", and iOS didn't see it either"}`
+          : at("end") >= end
+            ? `${gotIt} and NEVER SAW IT END`
+            : `${gotIt}, for ${String(at("end") - at("got"))}.000 s, and ${
+                isForIt("acted") || isForIt("acted again") ? "acted on it" : "DIDN'T ACT ON IT"
+              }`;
       const ending = at("done") < at("next tap") ? "" : ": the test helper never said it was done";
       assert.equal(first, `01:45:25.000 a tap at 1.0, 2.0: ${wanted}${ending}`, order.join(", "));
     }
-  assert.ok(tried > 3000, String(tried));
+  assert.ok(tried > 10_000, String(tried));
 });
 
 await test("a swipe after a tap isn't that tap (PR 802's run)", () => {
@@ -147,11 +189,13 @@ await test("a swipe after a tap isn't that tap (PR 802's run)", () => {
     tap("23:02:46.612000", "201.0, 269.0"),
     got("23:02:46.621000", app),
     got("23:02:46.628000", home),
-    acted("23:02:46.720000", app),
+    got("23:02:46.720000", app),
+    got("23:02:46.720000", home),
+    acted("23:02:46.721000", app),
     done("23:02:46.950000"),
   ];
   const wanted =
-    "23:02:46.612 a tap at 201.0, 269.0: QuestingTest got it after 0.009 s and acted on it";
+    "23:02:46.612 a tap at 201.0, 269.0: QuestingTest got it after 0.009 s, for 0.099 s, and acted on it";
   assert.deepEqual(story(...first, ...swipe), [wanted]);
   assert.equal(story(...first, ...swipe, tap("23:02:58.000000", "1.0, 2.0"))[0], wanted);
   // The app swiped in is the one that ignored the tap.
@@ -159,10 +203,12 @@ await test("a swipe after a tap isn't that tap (PR 802's run)", () => {
     tap("23:02:46.612000", "107.0, 406.0"),
     got("23:02:46.620000", home),
     got("23:02:46.621000", picker),
+    got("23:02:46.720000", home),
+    got("23:02:46.721000", picker),
     done("23:02:46.950000"),
   ];
   assert.deepEqual(story(...ignored, ...swipe), [
-    "23:02:46.612 a tap at 107.0, 406.0: ContactsViewService got it after 0.009 s and DIDN'T ACT ON IT",
+    "23:02:46.612 a tap at 107.0, 406.0: ContactsViewService got it after 0.009 s, for 0.100 s, and DIDN'T ACT ON IT",
   ]);
   // A tap the helper couldn't make is over too.
   const broken = [
@@ -180,17 +226,19 @@ await test("what an app does after the next tap isn't for the one it ignored", (
       tap("01:00:00.000000", "1.0, 2.0"),
       got("01:00:00.009000", home),
       got("01:00:00.010000", app),
+      got("01:00:00.110000", app),
       done("01:00:00.300000"),
       tap("01:00:02.000000", "3.0, 4.0"),
       got("01:00:02.009000", home),
       got("01:00:02.010000", picker),
+      got("01:00:02.099000", picker),
       acted("01:00:02.100000", picker),
       done("01:00:02.300000"),
       acted("01:00:05.000000", app),
     ),
     [
-      "01:00:00.000 a tap at 1.0, 2.0: QuestingTest got it after 0.010 s and DIDN'T ACT ON IT",
-      "01:00:02.000 a tap at 3.0, 4.0: ContactsViewService got it after 0.010 s and acted on it",
+      "01:00:00.000 a tap at 1.0, 2.0: QuestingTest got it after 0.010 s, for 0.100 s, and DIDN'T ACT ON IT",
+      "01:00:02.000 a tap at 3.0, 4.0: ContactsViewService got it after 0.010 s, for 0.089 s, and acted on it",
     ],
   );
 });
@@ -201,11 +249,13 @@ await test("two apps that both got a tap are both named", () => {
       tap("01:45:25.100000", "107, 406.5"),
       got("01:45:25.110000", app),
       got("01:45:25.111000", picker),
-      acted("01:45:25.112000", picker),
+      got("01:45:25.210000", app),
+      got("01:45:25.212000", picker),
+      acted("01:45:25.213000", picker),
       done("01:45:25.400000"),
     ),
     [
-      "01:45:25.100 a tap at 107, 406.5: QuestingTest got it after 0.010 s and DIDN'T ACT ON IT, ContactsViewService got it after 0.011 s and acted on it",
+      "01:45:25.100 a tap at 107, 406.5: QuestingTest got it after 0.010 s, for 0.100 s, and DIDN'T ACT ON IT, ContactsViewService got it after 0.011 s, for 0.101 s, and acted on it",
     ],
   );
 });
@@ -242,6 +292,6 @@ await test("words, codes and odd program names never come out", () => {
     done("01:45:25.439948"),
   );
   assert.deepEqual(printed, [
-    "01:45:25.103 a tap at 107.0, 406.0: ContactsViewService got it after 0.009 s and DIDN'T ACT ON IT",
+    "01:45:25.103 a tap at 107.0, 406.0: ContactsViewService got it after 0.009 s and NEVER SAW IT END",
   ]);
 });

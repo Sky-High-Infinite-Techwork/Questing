@@ -1,0 +1,1 @@
+- 2027-01-02 | what: the tap report named a later swipe as the touch of the tap before it, so a tap that never arrived looked fine (#825) | why: a tap ended only at the next tap, and the test helper does not write swipes down | root cause: the end of a tap was taken from one list of events that leaves some touches out, when iOS lists them all | role: builder
