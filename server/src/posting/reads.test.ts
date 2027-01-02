@@ -150,6 +150,7 @@ await postingTest(
       waitingOffers: 1,
       hiredFirstName: null,
       hiredPay: null,
+      endedBecause: null,
     });
   },
   picksPeople,

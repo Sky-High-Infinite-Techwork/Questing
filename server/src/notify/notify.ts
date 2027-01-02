@@ -7,7 +7,7 @@ import type { Services } from "../services/slots.ts";
 /** Anyone near the phone can read a push, so it never says what happened or to whom. */
 const pushText = "Something changed on one of your quests.";
 
-interface News extends Pick<Notification, "accountId" | "kind" | "eventKey"> {
+export interface News extends Pick<Notification, "accountId" | "kind" | "eventKey"> {
   readonly questId?: string;
   /** What the person reads in the app. */
   readonly line: string;

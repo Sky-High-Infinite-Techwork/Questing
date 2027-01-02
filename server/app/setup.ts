@@ -18,6 +18,7 @@ import { fileActions, type FileSetup } from "../src/files/files.ts";
 import { flagActions } from "../src/flags/load-flags.ts";
 import { readFlags } from "../src/flags/read-flags.ts";
 import { createPostingActions } from "../src/posting/actions.ts";
+import { createPostEndings } from "../src/posting/end.ts";
 import { chooseEmail } from "../src/services/email/email.ts";
 import { limitTime } from "../src/services/email/time-limit.ts";
 import { standInFiles } from "../src/services/files/stand-in.ts";
@@ -58,8 +59,17 @@ const contentCheck = { ...files, moderation: chooseModeration(process.env) };
 /** Without it, no account can be closed. If it ever changes, closed numbers can sign up again. */
 export const numberKey = process.env.QUESTING_NUMBER_KEY;
 
-/** Posting replaces this with its own. Until then there are no posts to take down. */
-export const endOpenPosts: EndOpenPosts = () => Promise.resolve();
+const notBuiltYet = () => Promise.resolve();
+
+/** Hiring and search each put their own step in place of the empty one. */
+const postEndings = createPostEndings({
+  db,
+  clock,
+  endHiring: notBuiltYet,
+  savedAfterChange: notBuiltYet,
+});
+export const postingJobs = postEndings.jobs;
+export const endOpenPosts: EndOpenPosts = postEndings.endOpenPosts;
 
 /** Tells a person that their number or email changed, and clears old ones away. */
 export const contactJobs = {

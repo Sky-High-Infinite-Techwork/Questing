@@ -99,8 +99,8 @@ export function Preview({
         <View style={[card, { padding: 16, gap: 8 }]}>
           <Text kind="label">You pay when you confirm the work is done</Text>
           <Text kind="small" color="muted">
-            Workers pay a fee from their pay: 10% on jobs under $1,000, 7% at $1,000 and up, and 5%
-            at $10,000 and up. Posting is free.
+            Workers pay a flat 10% fee from their pay. That is about 3% for Stripe, which moves the
+            money, and about 7% for Questing. Posting is free.
           </Text>
         </View>
       ) : (

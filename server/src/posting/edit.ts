@@ -6,7 +6,7 @@ import type { ActionResult, CheckedInput } from "@questing/shared/action";
 import type * as contracts from "@questing/shared/actions/posting";
 
 import { Prisma, type Quest } from "../../prisma/generated/client.ts";
-import { notify } from "../notify/notify.ts";
+import { notify, type News } from "../notify/notify.ts";
 import {
   allParts,
   findProblem,
@@ -79,30 +79,24 @@ export async function editQuest(
   });
   // They offered under the old title, so that is the name they know.
   const line = `${firstNameOf(saved.poster)} changed “${saved.title}”. Check the pay and time.`;
-  await tellOfferers(tx, saved, line);
+  // Each edit is its own news, so it gets its own id.
+  const eventKey = `quest_changed/${saved.id}/${randomUUID()}`;
+  await tellOfferers(tx, saved, { kind: "quest_changed", line, eventKey });
   return done;
 }
 
 /** Tells everyone whose offer is waiting, except where a block or a deleted account is in the way. */
-async function tellOfferers(
+export async function tellOfferers(
   tx: Prisma.TransactionClient,
   quest: Pick<Quest, "id" | "posterId">,
-  line: string,
+  news: Pick<News, "kind" | "line" | "eventKey">,
 ): Promise<void> {
   const offerers = await tx.$queryRaw<{ id: string }[]>`
     SELECT a."id" FROM "Offer" o JOIN "Account" a ON a."id" = o."workerId"
     WHERE o."questId" = ${quest.id}::uuid AND o."status" = 'waiting' AND a."deletedAt" IS NULL
       AND NOT ${areBlocked(Prisma.sql`${quest.posterId}::uuid`, Prisma.sql`a."id"`)}`;
-  // Each edit is its own news, so it gets its own id.
-  const eventKey = `quest_changed/${quest.id}/${randomUUID()}`;
   for (const { id } of offerers) {
-    await notify(tx, {
-      accountId: id,
-      questId: quest.id,
-      kind: "quest_changed",
-      line,
-      eventKey,
-    });
+    await notify(tx, { accountId: id, questId: quest.id, ...news });
   }
 }
 

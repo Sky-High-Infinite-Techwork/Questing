@@ -110,6 +110,7 @@ async function makeWorld({ db, poster, worker }: Fixture, flags: Flags = { video
     sam,
     send,
     newRequest,
+    clock,
     verify,
     pass: (time: number) => {
       now += time;

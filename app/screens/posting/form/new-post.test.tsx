@@ -138,28 +138,34 @@ test("the empty P12 slot sits between Details and Job type in step 1", async () 
 });
 
 test("offline edits survive closing and keep the rest of the draft until Start over", async () => {
-  const store = await open("pat");
-  const slot = newPostDraft(store);
-  await slot.save({
-    ...newDraft(new Date()),
-    title: "Fence",
-    jobPay: "",
-    extraWorkId: "11111111-1111-4111-8111-111111111111",
-  });
-  await enter(store);
-  await tap("Today");
-  await tap("Starts 30 minutes later");
-  await screen.unmount();
-  await enter(store);
-  expect(screen.getByRole("button", { name: "Today" })).toBeSelected();
-  expect(screen.getByText("9:30 AM")).toBeVisible();
-  expect(await slot.load()).toMatchObject({ title: "Fence", jobPay: "", start: 570 });
-  await tap("Start over");
-  expect(await slot.load()).toBeNull();
-  expect(screen.getByText("9:00 AM")).toBeVisible();
-  expect(screen.queryByText("Start over")).toBeNull();
-  await tap("Ends 30 minutes later");
-  expect(await slot.load()).toMatchObject({ title: "", extraWorkId: null, end: 750 });
+  // Noon in Wyoming. Late at night there is no time left today, and then Today is off.
+  jest.useFakeTimers({ now: new Date("2027-01-04T19:00Z") });
+  try {
+    const store = await open("pat");
+    const slot = newPostDraft(store);
+    await slot.save({
+      ...newDraft(new Date()),
+      title: "Fence",
+      jobPay: "",
+      extraWorkId: "11111111-1111-4111-8111-111111111111",
+    });
+    await enter(store);
+    await tap("Today");
+    await tap("Starts 30 minutes later");
+    await screen.unmount();
+    await enter(store);
+    expect(screen.getByRole("button", { name: "Today" })).toBeSelected();
+    expect(screen.getByText("9:30 AM")).toBeVisible();
+    expect(await slot.load()).toMatchObject({ title: "Fence", jobPay: "", start: 570 });
+    await tap("Start over");
+    expect(await slot.load()).toBeNull();
+    expect(screen.getByText("9:00 AM")).toBeVisible();
+    expect(screen.queryByText("Start over")).toBeNull();
+    await tap("Ends 30 minutes later");
+    expect(await slot.load()).toMatchObject({ title: "", extraWorkId: null, end: 750 });
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("three distinct places, newest first, survive reset and offline reuse only on this account", async () => {
@@ -824,7 +830,9 @@ test("paid first come previews the active claim rule without counters", async ()
   expect(screen.getByText("$60 per job")).toBeVisible();
   expect(screen.getByText("First in line within 30 min")).toBeVisible();
   expect(screen.queryByText(/counter/i)).toBeNull();
-  expect(screen.getByText(/Workers pay a fee/)).toBeVisible();
+  expect(
+    screen.getByText(/^Workers pay a flat 10% fee .*Stripe.*about 7% for Questing/),
+  ).toBeVisible();
 });
 
 test("paid apply respects disabled offers and proof on review and Back", async () => {

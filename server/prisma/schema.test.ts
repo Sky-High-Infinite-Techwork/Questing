@@ -6,6 +6,7 @@ import { after, before, test } from "node:test";
 
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+import { endedBecause } from "@questing/shared/choices";
 
 import { connectDatabase } from "./client.ts";
 import type { Prisma } from "./generated/client.ts";
@@ -99,6 +100,28 @@ test("a new quest stays up for 30 days, and has no reason for ending", async () 
   const staysUpMs = expiresAt.getTime() - createdAt.getTime();
   assert.ok(Math.abs(staysUpMs - 30 * 24 * 60 * 60_000) < 1000, `${String(staysUpMs)} ms`);
   assert.equal(endedBecause, null);
+});
+
+test("every quest has an end, found by an index, and the same reasons as the contract", async () => {
+  const { id } = await addQuest();
+  const noEnd = db.$executeRaw`UPDATE "Quest" SET "expiresAt" = NULL WHERE "id" = ${id}::uuid`;
+  await assert.rejects(noEnd, /not-null constraint/);
+  const indexes = await postgres.query(
+    `SELECT indexdef FROM pg_indexes WHERE indexname = 'Quest_status_expiresAt_idx'`,
+  );
+  assert.deepEqual(indexes.rows, [
+    {
+      indexdef:
+        'CREATE INDEX "Quest_status_expiresAt_idx" ON public."Quest" USING btree (status, "expiresAt")',
+    },
+  ]);
+  const reasons = await postgres.query(
+    `SELECT unnest(enum_range(NULL::"EndedBecause"))::text AS reason`,
+  );
+  assert.deepEqual(
+    reasons.rows,
+    endedBecause.options.map((reason) => ({ reason })),
+  );
 });
 
 test("a quest from before the head start and 30 day columns counts from when it was posted", async () => {

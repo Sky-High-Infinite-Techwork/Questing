@@ -121,6 +121,7 @@ export function toCard(quest: SavedQuest): PostCard {
     waitingOffers: quest._count.offers,
     hiredFirstName: quest.hiredWorker ? firstNameOf(quest.hiredWorker) : null,
     hiredPay: hiredPayOf(quest),
+    endedBecause: quest.endedBecause,
   };
 }
 

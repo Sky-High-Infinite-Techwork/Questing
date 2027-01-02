@@ -8,6 +8,9 @@ import { toColumns } from "./columns.ts";
 import { refusals } from "./refusals.ts";
 import { saveRegulars, saveRepeatRule } from "./repeats.ts";
 
+/** A post with nobody booked stays up this long, or until its job time passes if that is later. */
+const staysUpMs = 30 * 24 * 60 * 60_000;
+
 type Contract = typeof contracts.postQuest;
 
 /** The accounts section's check. It gives the refusal, or null for an account in good standing. */
@@ -53,6 +56,7 @@ export async function postQuest(
       postKey,
       createdAt: now,
       headStartFrom: now,
+      expiresAt: new Date(now.getTime() + staysUpMs),
       repeatId,
       tools: { create: quest.tools },
     },
