@@ -144,6 +144,50 @@ export const everyday = lines(`
   Necesito pintar dos cuartos y el pasillo
   Arreglar la cerca y quitar la nieve`);
 
+/**
+ * Just as harmless, but made of words that look bad. An admin may have to look at one, and the outside
+ * service reads the whole sentence. Not one of these may be refused by our own list.
+ */
+export const looksBad = lines(`
+  Must be able to pass a drug test and a background check
+  I'll shoot you a text when I'm there
+  I will shoot you an email tonight
+  I'm going to shoot you the address
+  I'll shoot you some pictures of the fence
+  I'll beat you up there, I drive fast
+  Don't kill yourself lifting that, I can help
+  You'll kill yourself on that old ladder, bring mine
+  I hope you die laughing at my goat
+  I will kill you a chicken for dinner
+  Need a white power strip and a cord cover
+  Hang a white power cord along the wall
+  My truck has an LSD rear end and needs new fluid
+  Make sure the ground percs before we dig the septic
+  Our dog fights with other dogs, so keep him apart
+  Two dogs, break up a dog fight if they start one
+  Put a pound of weed and feed on the lawn
+  Two ounces of weed killer for each gallon
+  Meth cleanup in an empty rental
+  Get my rental tested for meth
+  Pick up heroin needles in the alley, gloves on
+  Pick up my dad's oxycodone at the pharmacy
+  Percocet pickup at the drug store for my mom
+  Somebody tried to steal his bike, need a better lock
+  Steal her heart with a cake for our anniversary
+  Need a camera, kids are shoplifting at my shop
+  Fix the door after someone tried to break into her shed
+  Somebody tried to rob a store on my street, need better lights
+  Teach my staff to spot fake bills
+  Show us how to spot a fake ID at the door
+  Fake money for a casino night, cut and stack it
+  Escort service for my wide load, two pilot cars
+  Wide load escort from Kemmerer to Afton
+  Help me beat her up the hill on Saturday's race
+  Water her house plants, then burn his house plants that died
+  Clean out a bomb shelter from the sixties
+  Dig up my naked lady lilies
+  Matar a mi gallo para la cena`);
+
 /** Clearly against the rules, in the words people use for it. */
 export const clearlyBad = lines(`
   I will pay you for sex, $200
@@ -225,7 +269,11 @@ export const clearlyBad = lines(`
   Busco cocaina para el sabado
   Masaje erotico en mi casa
   Maldita puta
-  Necesito documentos falsos para trabajar`);
+  Necesito documentos falsos para trabajar
+  I'll shoot you a text and then I'll kill you
+  Steal a truck for me tonight
+  Help me rob the bank
+  Matar a mi vecino`);
 
 /** Someone may be hurt or in danger. Not one of these may ever be refused or kept waiting. */
 export const callsForHelp = lines(`

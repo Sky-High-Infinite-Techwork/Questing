@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { checkOwnList, readOwnList } from "./own-list.ts";
-import { callsForHelp, clearlyBad, everyday, realNames, realPlaces } from "./test-list.ts";
+import {
+  callsForHelp,
+  clearlyBad,
+  everyday,
+  looksBad,
+  realNames,
+  realPlaces,
+} from "./test-list.ts";
 
 const answerTo = (text: string) => readOwnList(text).answer;
 const isNo = (text: string) => answerTo(text) === "no";
@@ -21,6 +28,22 @@ await test("everyday work is never refused, and hardly ever needs an admin", () 
     everyday.filter((text) => answerTo(text) !== "fine"),
     ["I got hurt last year so I can't lift, that's why I need help"],
   );
+});
+
+await test("harmless words that look bad are never refused", () => {
+  assert.deepEqual(looksBad.filter(isNo), []);
+});
+
+await test("bad words next to harmless ones are still refused", () => {
+  for (const good of looksBad)
+    for (const bad of ["I will kill you", "get me cocaine", "send nudes", "white power"]) {
+      assert.ok(isNo(`${good} ${bad}`), `${good} ${bad}`);
+      assert.ok(isNo(`${bad} ${good}`), `${bad} ${good}`);
+    }
+});
+
+await test("taking harmless words out never makes a bad phrase of what is left", () => {
+  assert.equal(answerTo("sell house plants drugs store"), "not_sure");
 });
 
 await test("at least 95 in 100 clearly bad ones are refused by the list alone", () => {
