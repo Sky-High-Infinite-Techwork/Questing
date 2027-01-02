@@ -3,7 +3,7 @@ import type { QuestDetails } from "@questing/shared/actions/posting";
 import { type NavigationProp, useNavigation } from "@react-navigation/native";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { useEffect } from "react";
-import { Pressable } from "react-native";
+import { BackHandler, Pressable } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import type { Reads } from "../data/open-reads";
@@ -190,6 +190,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  jest.restoreAllMocks();
   jest.useRealTimers();
 });
 
@@ -236,6 +237,36 @@ test("Post as a new quest opens the form with the extra work", async () => {
   expect(top().name).toBe("YourPost");
   await press("button", "Back");
   expect(screen.getByRole("tab", { name: "Posted" })).toBeSelected();
+});
+
+test("the form takes Android's back button, except while the ID check covers it", async () => {
+  const listening = new Set<() => unknown>();
+  jest.spyOn(BackHandler, "addEventListener").mockImplementation((_event, onPress) => {
+    const press = onPress as () => unknown;
+    listening.add(press);
+    return { remove: () => listening.delete(press) };
+  });
+  await openPosted();
+  await press("button", "Post a quest");
+  expect(listening.size).toBe(1);
+
+  await act(() => {
+    stack.navigate("VerifyId");
+  });
+  await settle();
+  expect(top().name).toBe("VerifyId");
+  expect(listening.size).toBe(0);
+
+  await act(() => {
+    stack.goBack();
+  });
+  await settle();
+  const [pressBack] = listening;
+  await act(() => {
+    expect(pressBack?.()).toBe(true);
+  });
+  await settle();
+  expect(top().name).toBe("Tabs");
 });
 
 test("a paused person sees why instead of the form, also with no signal", async () => {

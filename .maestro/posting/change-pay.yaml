@@ -1,4 +1,4 @@
-# Opens the quest from the Posted side and raises its pay by $5.
+# Opens the quest from the Posted side and raises its pay by $5, to PAY dollars.
 appId: ${APP_ID}
 ---
 - launchApp:
@@ -26,5 +26,5 @@ appId: ${APP_ID}
     notVisible: "Save changes"
     timeout: 40000
 - extendedWaitUntil:
-    visible: ".*[$]65.*"
+    visible: ".*[$]${PAY}.*"
     timeout: 40000

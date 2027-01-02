@@ -1,0 +1,19 @@
+# The ID check passed while its page was open. Going back is enough, and the post goes out by itself.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Verify your ID"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn: "Back"
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - back
+- extendedWaitUntil:
+    visible: "Your quest is live"
+    timeout: 90000

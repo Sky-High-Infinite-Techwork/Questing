@@ -1,5 +1,5 @@
 // The app the simulated phone run opens, and never any other build. It is the usual app, always in early
-// January. No screen in the app uses saved answers yet, so when the run asks, one stands in for Home.
+// January, and its addresses are looked up in a list of our own. No screen in the app uses saved answers yet, so when the run asks, one stands in for Home.
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -8,12 +8,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import App from "../App";
 import { useRead } from "../data/use-read";
+import { AddressLookupContext } from "../location/address-lookup";
 import { FixedLookContext } from "../look/use-view";
 import { Text } from "../theme/text";
 import { useTheme } from "../theme/theme";
 import { SkeletonRows } from "../ui/skeleton";
 import { LoadProblem } from "../ui/states";
 import { StatusLine } from "../ui/status-line";
+import { addressStandIn } from "./address-stand-in";
 import { lookAtStandIn, people, watchStandIn } from "./outbox-check";
 import "./probe";
 import { storeIsFree } from "./store-check";
@@ -34,7 +36,9 @@ export default function JourneyApp() {
   if (!isFree) return null;
   return (
     <FixedLookContext value={EARLY_JANUARY}>
-      <App phonePeople={people} {...(isStandInShown && { home: <StandIn /> })} />
+      <AddressLookupContext value={addressStandIn}>
+        <App phonePeople={people} {...(isStandInShown && { home: <StandIn /> })} />
+      </AddressLookupContext>
     </FixedLookContext>
   );
 }

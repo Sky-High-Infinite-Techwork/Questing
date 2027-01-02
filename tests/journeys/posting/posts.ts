@@ -7,7 +7,7 @@ import { logIn } from "../phone-log-in.ts";
 import { people } from "../seed/world.ts";
 
 /** The town hall's block in Afton, inside the service area. */
-const afton = { latitude: 42.725, longitude: -110.932 };
+export const afton = { latitude: 42.725, longitude: -110.932 };
 
 /** Opens the app as Pat, whose ID was checked. The phone is in Afton, so a new place needs no lookup. */
 export async function openAsPat(phone: PhoneTools): Promise<void> {
@@ -25,11 +25,15 @@ export function questsCalled({ world }: PhoneTools, title: string) {
   return withDatabase(world.databaseUrl, (db) => db.quest.findMany({ where: { title } }));
 }
 
-export async function assertPostedOnce(phone: PhoneTools, title: string) {
+export async function assertPostedOnce(
+  phone: PhoneTools,
+  title: string,
+  posterId: string = people.pat.id,
+) {
   const found = await questsCalled(phone, title);
   const [quest] = found;
   assert.equal(found.length, 1, `"${title}" should be up once`);
   assert.ok(quest);
-  assert.equal(quest.posterId, people.pat.id);
+  assert.equal(quest.posterId, posterId);
   return quest;
 }

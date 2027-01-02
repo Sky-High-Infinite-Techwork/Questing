@@ -28,7 +28,7 @@ export const journey: PhoneJourney = async (phone) => {
 
   await taps("posting/find-it.yaml", { TITLE: paid });
   await pictures("your-quests");
-  await taps("posting/change-pay.yaml", { TITLE: paid });
+  await taps("posting/change-pay.yaml", { TITLE: paid, PAY: "65" });
   await pictures("your-post");
   assert.equal((await assertPostedOnce(phone, paid)).payCents, 6500);
 

@@ -1,0 +1,30 @@
+# From another quest's page to the refused post. It gets a day in the middle of next month, and goes to the last step.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+- tapOn: "Your post"
+- tapOn: "Back"
+- scrollUntilVisible:
+    element: "Fix, ${TITLE}"
+- tapOn: "Fix, ${TITLE}"
+- extendedWaitUntil:
+    visible: "Step 1 of 3, Details"
+    timeout: 20000
+- assertVisible:
+    id: quest-title
+    text: ${TITLE}
+# The place comes after the day, so from there the day is up.
+- scrollUntilVisible:
+    element: "Your place · Afton"
+- scrollUntilVisible:
+    element: "Pick a date"
+    direction: UP
+    centerElement: true
+- tapOn: "Pick a date"
+- tapOn: "Next month"
+- tapOn: "..., ... 15"
+- extendedWaitUntil:
+    notVisible: "Next month"
+    timeout: 20000
+- runFlow: continue.yaml

@@ -20,6 +20,7 @@ import { findPlace } from "./place-lookup";
 
 jest.mock("../../../flags/use-feature", () => ({ useFeature: () => false }));
 jest.mock("./place-lookup", () => ({ findPlace: jest.fn() }));
+jest.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 jest.mock("@expo-google-fonts/national-park/useFonts", () => ({ useFonts: () => [true, null] }));
 jest.mock(
   "react-native-safe-area-context",

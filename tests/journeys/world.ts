@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { connectDatabase } from "../../server/prisma/client.ts";
-import { anyPort, whenAnswering } from "./built-server.ts";
+import { anyPort, doFirstWork, whenAnswering } from "./built-server.ts";
 import { startPostgres } from "./postgres.ts";
 import { relayPort } from "./relay.ts";
 import { seedWorld } from "./seed/world.ts";
@@ -19,6 +19,7 @@ const server = fileURLToPath(new URL("../../server/", import.meta.url));
 const fromServer = createRequire(new URL("../../server/package.json", import.meta.url));
 const next = fromServer.resolve("next/dist/bin/next");
 const prisma = fromServer.resolve("prisma/build/index.js");
+const laterClock = new URL("later-clock.ts", import.meta.url).href;
 
 const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
@@ -32,8 +33,14 @@ export interface World {
   readonly textsFile: string;
   /** The same for each email. */
   readonly emailsFile: string;
-  /** What the server has printed so far. */
+  /** What every server of this world has printed so far. */
   readonly serverLog: () => string;
+  /**
+   * Starts one more server on the same database, whose clock is this many days ahead, and gives back its
+   * address. A phone's own clock can't be moved, so this is how time goes by. Send the phone to it with
+   * `relay.passTo(url)`.
+   */
+  readonly serverLater: (days: number) => Promise<string>;
   readonly stop: () => void;
 }
 
@@ -71,12 +78,12 @@ export async function startWorld(
   const sent = mkdtempSync(join(tmpdir(), "sent-"));
   const textsFile = join(sent, "texts.jsonl");
   const emailsFile = join(sent, "emails.jsonl");
-  let running: ReturnType<typeof spawn> | undefined;
+  const running: ReturnType<typeof spawn>[] = [];
+  const logs: (() => string)[] = [];
   const stop = () => {
     process.off("exit", stop);
     for (const signal of stopSignals) process.off(signal, endProgram);
-    running?.kill("SIGKILL");
-    running = undefined;
+    for (const child of running.splice(0)) child.kill("SIGKILL");
     postgres.stop();
     rmSync(sent, { recursive: true, force: true });
   };
@@ -84,15 +91,7 @@ export async function startWorld(
   // Being stopped, like with Ctrl+C, skips "exit" unless we ask for it.
   for (const signal of stopSignals) process.once(signal, endProgram);
 
-  try {
-    migrate(postgres.url);
-    const db = connectDatabase(postgres.url);
-    try {
-      await seedWorld(db);
-    } finally {
-      await db.$disconnect();
-    }
-
+  const startServer = async (name: string, more: Record<string, string>) => {
     const child = spawn(process.execPath, [next, "start", "--hostname", "127.0.0.1"], {
       cwd: server,
       env: cleanEnv({
@@ -106,12 +105,44 @@ export async function startWorld(
         QUESTING_TEXTS_FILE: textsFile,
         QUESTING_EMAILS_FILE: emailsFile,
         ...settings,
+        ...more,
       }),
     });
-    running = child;
-    const { url: serverUrl, log } = await whenAnswering("The server", child, "/build");
+    running.push(child);
+    const { url, log } = await whenAnswering(name, child, "/build");
+    logs.push(log);
+    return url;
+  };
+  const serverLater = async (days: number) => {
+    const url = await startServer("The later server", {
+      PORT: anyPort,
+      NODE_OPTIONS: `--import ${laterClock}`,
+      DAYS_AHEAD: String(days),
+    });
+    await doFirstWork(url);
+    return url;
+  };
+
+  try {
+    migrate(postgres.url);
+    const db = connectDatabase(postgres.url);
+    try {
+      await seedWorld(db);
+    } finally {
+      await db.$disconnect();
+    }
+
+    const serverUrl = await startServer("The server", {});
     console.info(`Journey world: server ${serverUrl}, database ${postgres.url}`);
-    return { serverUrl, databaseUrl: postgres.url, textsFile, emailsFile, serverLog: log, stop };
+    return {
+      serverUrl,
+      databaseUrl: postgres.url,
+      textsFile,
+      emailsFile,
+      serverLog: () => logs.map((log) => log()).join("\n"),
+      serverLater,
+      stop,
+    };
   } catch (error) {
     stop();
     throw error;

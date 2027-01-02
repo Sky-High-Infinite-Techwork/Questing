@@ -1,0 +1,12 @@
+# The half-written post with TITLE is still on the form, after another quest was edited and a refused post was fixed.
+appId: ${APP_ID}
+---
+- runFlow: ../smoke/home.yaml
+- tapOn: "Home"
+- tapOn: "Post a quest.*"
+- extendedWaitUntil:
+    visible: "This is the quest you didn.t finish."
+    timeout: 20000
+- assertVisible:
+    id: quest-title
+    text: ${TITLE}

@@ -17,6 +17,9 @@ const plainWords = [
   "Waiting to send.",
   "Your post",
   "Your quests",
+  "Verify your ID",
+  "That didn.t send.",
+  "Where is the job\\?",
 ];
 
 type Settings = Record<string, unknown>;

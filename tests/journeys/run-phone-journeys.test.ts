@@ -53,7 +53,7 @@ export async function startWorld() {
   writeFileSync(textsFile, JSON.stringify({ phone: "+13075550120", code: "${code}" }) + "\\n");
   const serverLog = () => "The server sent ${code}.";
   const stop = () => { ${stop} };
-  return { serverUrl: "http://127.0.0.1:9", databaseUrl: "", textsFile, emailsFile: "", serverLog, stop };
+  return { serverUrl: "http://127.0.0.1:9", databaseUrl: "", textsFile, emailsFile: "", serverLog, serverLater: startWorld, stop };
 }`;
 
 const journey = (ending: string) => `
