@@ -1,0 +1,1 @@
+- 2027-01-01 | what: editing one line of an old copy and adding a whole second copy beside it passed | why: Git called the new copy old, or half of each, and the checker had no other proof | root cause: trials changed a copy or added one, and never did both in the same commit | role: builder | again: 2026-12-31-680-matching-rules

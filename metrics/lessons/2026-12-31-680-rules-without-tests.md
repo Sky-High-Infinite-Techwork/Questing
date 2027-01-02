@@ -1,0 +1,1 @@
+- 2026-12-31 | what: no test held the base ancestor check, the test file filter or the rename threshold | why: each was added with the code, not with a failing example | root cause: a rule counted as done once it was written, not once a test failed without it | role: builder | again: 2026-12-31-680-matching-rules

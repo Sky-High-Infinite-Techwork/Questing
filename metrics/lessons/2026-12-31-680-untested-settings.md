@@ -1,0 +1,1 @@
+- 2026-12-31 | what: five scan rules could be removed with the suite still green | why: the tests covered the matching logic but not the scan settings or the file checks | root cause: the builder picked which rules to break by hand, so the ones never thought of were never tried | role: builder | again: 2026-12-31-680-matching-rules

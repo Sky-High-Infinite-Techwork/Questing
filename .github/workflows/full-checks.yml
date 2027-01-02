@@ -53,6 +53,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -89,6 +92,17 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Reject new duplication against the event base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          # Daily main-health checks have no change range. Verify main's recorded count.
+          case "$GITHUB_EVENT_NAME" in
+            schedule|workflow_dispatch) BASE="$GITHUB_SHA" ;;
+          esac
+          npm ci --prefix tools/duplication --ignore-scripts --no-audit --no-fund
+          node --test tools/duplication/check.test.mjs
+          node tools/duplication/check.mjs "$BASE"
       - name: Cache the app build output (when Foundation adds package.json)
         if: hashFiles('package.json') != ''
         uses: actions/cache@v4
