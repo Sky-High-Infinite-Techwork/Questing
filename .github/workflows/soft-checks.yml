@@ -32,12 +32,16 @@ jobs:
           # The merge queue (merge_group) always runs the heavy checks.
           heavy=true
           if [ "$EVENT" = "pull_request" ] && [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            files=$(git diff --no-renames --name-only "$BASE"...HEAD)
-            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '\.(md|mdx|markdown)$'; then
-              heavy=false
-            fi
+            # Read names as phone-journeys.yml does: -z gives each name as it is, and only the C locale reads every byte as one sign.
+            export LC_ALL=C
+            # In a file first, so a list that can't be read fails this step.
+            git diff --no-renames --name-only -z "$BASE"...HEAD > "$RUNNER_TEMP/changed-files"
+            if [ -s "$RUNNER_TEMP/changed-files" ]; then heavy=false; fi
             echo "Changed files:"
-            printf '%s\n' "$files"
+            while IFS= read -r -d '' file; do
+              printf -- '- %q\n' "$file"
+              [[ "$file" =~ \.(md|mdx|markdown)$ ]] || heavy=true
+            done < "$RUNNER_TEMP/changed-files"
           fi
           echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
           echo "Run heavy checks: $heavy"
@@ -124,11 +128,17 @@ jobs:
           fetch-depth: 0
       - name: Secret file guard
         run: |
-          if git ls-files | grep -qE '(^|/)\.env(\..*)?$|\.pem$|\.key$|\.p12$'; then
-            echo '::error::Forbidden secret file detected in repository'
-            git ls-files | grep -E '(^|/)\.env(\..*)?$|\.pem$|\.key$|\.p12$'
-            exit 1
-          fi
+          # Names are read as in the test guard below, so an odd name can't hide a key.
+          export LC_ALL=C
+          git ls-files -z > "$RUNNER_TEMP/all-files"
+          fail=0
+          while IFS= read -r -d '' file; do
+            if [[ "$file" =~ (^|/)\.env(\..*)?$|\.pem$|\.key$|\.p12$ ]]; then
+              printf '::error::Forbidden secret file detected in repository: %q\n' "$file"
+              fail=1
+            fi
+          done < "$RUNNER_TEMP/all-files"
+          exit $fail
       - name: Secret scan (gitleaks, pinned and checksum-verified)
         env:
           GL_VERSION: '8.30.1'
@@ -150,29 +160,39 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
-          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+          if [ -z "$BASE" ]; then
             echo "No base commit to compare against; test guard skipped."
             exit 0
           fi
+          # Names are bytes, not always text. In any other locale, read can take the end of an odd name with it and lose the next file.
+          export LC_ALL=C
+          # In files first, so a change that can't be read fails this step. -z gives each name as it is, not in quotes.
+          git diff --name-status -z "$BASE"...HEAD > "$RUNNER_TEMP/changed-status"
+          git diff "$BASE"...HEAD -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' > "$RUNNER_TEMP/changed-code"
+          git diff "$BASE"...HEAD -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' > "$RUNNER_TEMP/changed-script"
           fail=0
           # Python tests only run when unittest discovery finds them: test_*.py under tools/post-result, tools/openrouter-review, tools/stage-metrics, tools/dispatcher, tools/daily-delay or tools/main-health.
           is_test() { [[ "$1" =~ (^|/)(test_[^/]*\.py|[^/]*_test\.py|[^/]*\.(test|spec)\.[cm]?[jt]sx?)$ ]]; }
           runs_tests() {
             [[ "$1" =~ ^tools/(post-result|openrouter-review|stage-metrics|dispatcher|daily-delay|main-health)/(.*/)?test_[^/]*\.py$ ]] || [[ "$1" =~ (^|/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$ ]]
           }
-          while IFS=$'\t' read -r status p1 p2; do
-            [ -z "$status" ] && continue
+          # Each change is its status and its name. A rename or a copy has two names, the old one and the new one.
+          while IFS= read -r -d '' status; do
+            IFS= read -r -d '' p1
+            p2=
+            if [[ "$status" == [RC]* ]]; then IFS= read -r -d '' p2; fi
+            # %q keeps a name on one line, so it can't start a line that GitHub reads as an order.
             if [[ "$status" == D* ]] && is_test "$p1"; then
-              echo "::error::Test file deleted: $p1. Never delete a test to make checks pass."
+              printf '::error::Test file deleted: %q. Never delete a test to make checks pass.\n' "$p1"
               fail=1
             elif [[ "$status" == R* ]] && is_test "$p1" && ! is_test "$p2"; then
-              echo "::error::Test file renamed out of test naming: $p1 -> $p2"
+              printf '::error::Test file renamed out of test naming: %q -> %q\n' "$p1" "$p2"
               fail=1
             elif [[ "$status" == R* ]] && runs_tests "$p1" && ! runs_tests "$p2"; then
-              echo "::error::Test file moved where the test runner does not find it: $p1 -> $p2"
+              printf '::error::Test file moved where the test runner does not find it: %q -> %q\n' "$p1" "$p2"
               fail=1
             fi
-          done < <(git diff --name-status "$BASE"...HEAD)
+          done < "$RUNNER_TEMP/changed-status"
           count() {
             if [ -n "$1" ]; then git grep -h -E "$2" "$1" -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' 2>/dev/null | wc -l
             else git grep -h -E "$2" -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' 2>/dev/null | wc -l; fi
@@ -237,7 +257,7 @@ jobs:
               echo "::error::New skipped test added: $line. Never skip a test to make checks pass."
               fail=1
             fi
-          done < <(git diff "$BASE"...HEAD -- '*.py' '*.js' '*.jsx' '*.ts' '*.tsx' '*.mjs' '*.cjs' | grep -E '^\+' | grep -vE '^\+\+\+' || true)
+          done < <(grep -E '^\+' "$RUNNER_TEMP/changed-code" | grep -vE '^\+\+\+' || true)
           # New switched-off type or lint checks need a reason on the same line.
           while IFS= read -r line; do
             if grep -qE '@ts-ignore|@ts-expect-error|@ts-nocheck|eslint-disable|as any\b' <<< "$line" \
@@ -245,7 +265,7 @@ jobs:
               echo "::error::New type or lint suppression without a reason on the same line: $line"
               fail=1
             fi
-          done < <(git diff "$BASE"...HEAD -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' | grep -E '^\+' | grep -vE '^\+\+\+' || true)
+          done < <(grep -E '^\+' "$RUNNER_TEMP/changed-script" | grep -vE '^\+\+\+' || true)
           exit $fail
       - name: Require the checks unless this is a docs-only change
         env:

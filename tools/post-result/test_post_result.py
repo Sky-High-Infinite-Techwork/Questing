@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -2752,6 +2753,52 @@ class SectionIntoMain(unittest.TestCase):
         self.blocked("plan-check: needs", files=["README.md"], checks=skipped, plan=None)
 
 
+def workflow_step(name, start, job=""):
+    """The script of one step in a workflow, as GitHub runs it. The step starts at the line given, in the job given."""
+    with open(os.path.join(HERE, "../../.github/workflows", name), encoding="utf-8") as f:
+        lines = f.read().split("\n  %s:\n" % job, 1)[-1].split(start, 1)[1].split("        run: |\n", 1)[1].splitlines(True)
+    script = list(itertools.takewhile(lambda line: not line.strip() or line.startswith(" " * 10), lines))
+    return textwrap.dedent("".join(script))
+
+
+class ScratchRepo:
+    """A real Git repo in a temporary folder, to run a workflow's own step on. Names may hold bytes that aren't text."""
+
+    def __init__(self, test):
+        folder = tempfile.TemporaryDirectory()
+        test.addCleanup(folder.cleanup)
+        self.path = folder.name
+        self.out = os.path.join(self.path, ".git/out")
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GITHUB_OUTPUT=self.out,
+                        RUNNER_TEMP=os.path.join(self.path, ".git"), LC_ALL="C.UTF-8")
+        # GitHub's machines read UTF-8. In plain C the faults these tests look for can't show, so they would pass for nothing.
+        size = subprocess.run(["bash", "-c", "x=$'\\303\\251'; echo ${#x}"], env=self.env, capture_output=True, text=True).stdout.strip()
+        test.assertEqual(size, "1", "This machine has no C.UTF-8 locale, so the odd names here prove nothing. Install it and run again.")
+        self.git("init", "-q")
+
+    def git(self, *args):
+        return subprocess.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args, cwd=self.path, env=self.env,
+                              check=True, capture_output=True, text=True, errors="surrogateescape").stdout.strip()
+
+    def write(self, name, text=None):
+        os.makedirs(os.path.dirname(os.path.join(self.path, name)), exist_ok=True)
+        with open(os.path.join(self.path, name), "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write("changed " + name if text is None else text)
+
+    def commit(self, start=None, change=lambda: None):
+        """Makes the change on top of the start commit, and gives the new commit."""
+        if start:
+            self.git("checkout", "-q", "--detach", start)
+        change()
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        return self.git("rev-parse", "HEAD")
+
+    def run(self, script, *flags, **env):
+        return subprocess.run(("bash", "--noprofile", "--norc", "-e") + flags + ("-c", script), cwd=self.path, capture_output=True,
+                              text=True, env=dict(self.env, **env))
+
+
 class OtherPullRequests(unittest.TestCase):
     def gate(self, checks=(), base="main", **kw):
         comments = [result_comment(10 * n + i, role, HEAD, seat, provider, "pass")
@@ -2769,7 +2816,7 @@ class OtherPullRequests(unittest.TestCase):
                 self.assertNotIn("plan-check:", out)
 
     def test_a_change_that_reaches_the_app_needs_both_phones(self):
-        for name in ("app/x.ts", "server/x.ts", "shared/x.ts", "package.json", "package-lock.json", ".maestro/a.yaml",
+        for name in ("app/x.ts", "server/x.ts", "shared/x.ts", "package.json", "package-lock.json", "tsconfig.base.json", ".maestro/a.yaml",
                      "tests/journeys/README.md", ".github/workflows/phone-journeys.yml", ("tools/x.ts", "app/x.ts")):
             with self.subTest(name):
                 code, out = self.gate([], files=[name])
@@ -2800,10 +2847,7 @@ class OtherPullRequests(unittest.TestCase):
 
     def test_the_gate_and_the_workflow_start_the_phones_for_the_same_files(self):
         """Runs the workflow's own script on real commits, and asks the gate about the same files."""
-        with open(os.path.join(HERE, "../../.github/workflows/phone-journeys.yml"), encoding="utf-8") as f:
-            workflow = f.read()
-        step = workflow.split("        id: detect\n", 1)[1]
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n\n  iphone:", 1)[0])
+        script = workflow_step("phone-journeys.yml", "        id: detect\n")
         names = ["app/x.ts", "app/caf\u00e9.ts", "app/a b.ts", "app/README.md", "app/n.mdx", "app/n.markdown", "server/x.ts",
                  "shared/x.ts", "package.json", "package-lock.json", "app/package.json", "app/app.config.ts", "app/journey/x.md",
                  "tests/journeys/README.md", "tests/x.ts", ".maestro/a.yaml", ".github/workflows/phone-journeys.yml",
@@ -2823,58 +2867,39 @@ class OtherPullRequests(unittest.TestCase):
         # Names that end in the first half of a letter. Outside the C locale, bash's read takes the sign after one of these with it.
         halves = ["\udcc2", "\udcdf", "r\udce9sum\udce9", "\udce2\udc82", "\udcf4", "\udcfd"]
         names += ["zz" + half for half in halves]
-        with tempfile.TemporaryDirectory() as repo:
-            env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GITHUB_OUTPUT=os.path.join(repo, ".git/out"),
-                       RUNNER_TEMP=os.path.join(repo, ".git"))
+        repo = ScratchRepo(self)
 
-            def git(*args):
-                return subprocess.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.com") + args, cwd=repo, env=env,
-                                      check=True, capture_output=True, text=True).stdout.strip()
+        def decide(base_commit, branch, base):
+            return repo.run(script, "-o", "pipefail", BASE=base_commit, BASE_REF=base, HEAD_REF=branch)
 
-            def commit(change):
-                git("checkout", "-q", "--detach", start)
-                change()
-                git("add", "-A")
-                git("commit", "-q", "--allow-empty", "-m", "x")
-
-            def write(name):
-                os.makedirs(os.path.dirname(os.path.join(repo, name)), exist_ok=True)
-                with open(os.path.join(repo, name), "w", encoding="utf-8", errors="surrogateescape") as f:
-                    f.write("changed " + name)
-
-            def decide(base_commit, branch, base, **kw):
-                return subprocess.run(("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script), cwd=repo, capture_output=True,
-                                      text=True, env=dict(env, LC_ALL="C.UTF-8", BASE=base_commit, BASE_REF=base, HEAD_REF=branch), **kw)
-
-            git("init", "-q")
-            write("app/old.ts")
-            git("add", "-A")
-            git("commit", "-q", "-m", "x")
-            start = git("rev-parse", "HEAD")
-            cases = [([name], lambda name=name: write(name)) for name in names]
-            cases += [([], lambda: None), (["docs/new.ts", "app/old.ts", "docs/x"], lambda: write("docs/x") or git("mv", "app/old.ts", "docs/new.ts"))]
-            # The file that decides can stand anywhere in the list.
-            groups = [["README.md", "docs/x.txt"], ["README.md", "app/x.ts"], ["docs/a.txt", "docs/b.txt", "shared/x.ts"],
-                      ["README.md", "tests/journeys/a.md"], ["docs/a.txt", "tests/journeys/a.md", "tools/x.py"]]
-            groups += [["docs/" + half, "package.json"] for half in halves]
-            cases += [(files, lambda files=files: [write(name) for name in files]) for files in groups]
-            for files, change in cases:
-                commit(change)
-                for branch, base in (("section/x", "main"), ("work", "main"), ("section/x", "section/y")):
-                    with self.subTest(files, branch=branch, base=base):
-                        lines = decide(start, branch, base, check=True).stdout.strip().splitlines()
-                        # One line a file, so a name can't start a line that GitHub would read as an order.
-                        self.assertEqual((lines[0], [line[:2] for line in lines[1:-1]]), ("Changed files:", ["- "] * len(files)))
-                        said = lines[-1]
-                        needed = (pr.phones_needed(files, branch == "section/x") if base == "main"
-                                  else any(re.search(pr.PHONE_RUN_FILE, f) for f in files))
-                        self.assertEqual(said, "phones=%s" % str(needed).lower())
-            # A list that can't be read is never "no phones needed", and an older list is never used instead.
-            os.remove(env["GITHUB_OUTPUT"])
-            done = decide("0" * 40, "work", "main")
-            self.assertNotEqual(done.returncode, 0)
-            self.assertNotIn("phones=", done.stdout)
-            self.assertFalse(os.path.exists(env["GITHUB_OUTPUT"]))
+        start = repo.commit(change=lambda: repo.write("app/old.ts"))
+        cases = [([name], lambda name=name: repo.write(name)) for name in names]
+        cases += [([], lambda: None),
+                  (["docs/new.ts", "app/old.ts", "docs/x"], lambda: repo.write("docs/x") or repo.git("mv", "app/old.ts", "docs/new.ts"))]
+        # The file that decides can stand anywhere in the list.
+        groups = [["README.md", "docs/x.txt"], ["README.md", "app/x.ts"], ["docs/a.txt", "docs/b.txt", "shared/x.ts"],
+                  ["README.md", "tests/journeys/a.md"], ["docs/a.txt", "tests/journeys/a.md", "tools/x.py"]]
+        groups += [["docs/" + half, "package.json"] for half in halves]
+        cases += [(files, lambda files=files: [repo.write(name) for name in files]) for files in groups]
+        for files, change in cases:
+            repo.commit(start, change)
+            for branch, base in (("section/x", "main"), ("work", "main"), ("section/x", "section/y")):
+                with self.subTest(files, branch=branch, base=base):
+                    done = decide(start, branch, base)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    lines = done.stdout.strip().splitlines()
+                    # One line a file, so a name can't start a line that GitHub would read as an order.
+                    self.assertEqual((lines[0], [line[:2] for line in lines[1:-1]]), ("Changed files:", ["- "] * len(files)))
+                    said = lines[-1]
+                    needed = (pr.phones_needed(files, branch == "section/x") if base == "main"
+                              else any(re.search(pr.PHONE_RUN_FILE, f) for f in files))
+                    self.assertEqual(said, "phones=%s" % str(needed).lower())
+        # A list that can't be read is never "no phones needed", and an older list is never used instead.
+        os.remove(repo.out)
+        done = decide("0" * 40, "work", "main")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("phones=", done.stdout)
+        self.assertFalse(os.path.exists(repo.out))
 
     def test_nothing_else_in_the_workflow_decides_whether_a_phone_runs(self):
         with open(os.path.join(HERE, "../../.github/workflows/phone-journeys.yml"), encoding="utf-8") as f:
@@ -2909,6 +2934,162 @@ class OtherPullRequests(unittest.TestCase):
             names = re.findall(r'(?m)^run-name: "(.*)"$', f.read())
         pull = "${{ github.event.pull_request.%s }}"
         self.assertEqual(names, [pr.PHONE_RUN_TITLE.replace("%d", "%s") % (pull % "number", pull % "base.ref")])
+
+
+class OddNamesInTheChecks(unittest.TestCase):
+    """Runs the steps of soft-checks.yml and full-checks.yml that read file names, on real commits."""
+
+    # Names that Git puts in quotes, or that hold a line break, an order for GitHub, a sign bash could use, or a byte that isn't text.
+    ODD = ["plain", 'a"b', "a\\b", "a\tb", "a\nb", "a\n::error::b", "caf\u00e9", "a b", "$(x)*", "\udcff"]
+    # Files beside the odd one. Their names end in half a letter. Outside the C locale, bash's read takes the sign after it too.
+    FIRST, LAST = "a/1\udcc2", "zz/1\udcc2"
+    PLACES = ((), (LAST,), (FIRST, LAST), (FIRST,))  # alone, first, in the middle and last
+
+    def step(self, start, job=""):
+        """The step's script. It must be the same in both files, so one run proves both."""
+        soft, full = (workflow_step("%s-checks.yml" % kind, start, job.replace("KIND", kind)) for kind in ("soft", "full"))
+        self.assertEqual(soft, full)
+        return soft
+
+    def errors(self, done):
+        """The lines GitHub reads as an order. Each must be one of the step's own errors."""
+        return [line for line in done.stdout.splitlines() if line.lstrip().startswith("::")]
+
+    def shown(self, repo, name):
+        """The name as bash prints it on one line."""
+        quoted = subprocess.run(["bash", "-c", 'printf %q "$1"', "bash", name], env=dict(repo.env, LC_ALL="C"), capture_output=True, text=True)
+        self.assertNotIn("\n", quoted.stdout)
+        return quoted.stdout
+
+    def test_a_lost_test_file_is_named_whatever_its_name_and_place(self):
+        script = self.step("      - name: Test guard", "KIND-checks")
+        repo = ScratchRepo(self)
+        js = 'it("works", () => {});\n'
+        py = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_x(self):\n        pass\n"
+        kinds = (("m/%s.test.ts", None, js, "Test file deleted: {}. Never delete a test to make checks pass."),
+                 ("m/%s.test.ts", "m/%s.ts", js, "Test file renamed out of test naming: {} -> {}"),
+                 ("m/%s.test.ts", "m/%s\udcc2", js, "Test file renamed out of test naming: {} -> {}"),
+                 ("tools/post-result/test_%s.py", "tools/x/test_%s.py", py, "Test file moved where the test runner does not find it: {} -> {}"))
+        root = repo.commit()
+        # Every name at once, then two names alone in each place.
+        sets = [(self.ODD, (self.FIRST, self.LAST))] + [([odd], beside) for odd in ("plain", 'a"b') for beside in self.PLACES]
+        for (old, new, text, error), (odds, beside) in itertools.product(kinds, sets):
+            lost = [[name % odd for name in (old, new) if name] for odd in odds]
+
+            def change():
+                for names in lost:
+                    if new:
+                        os.makedirs(os.path.dirname(os.path.join(repo.path, names[1])), exist_ok=True)
+                        os.rename(*(os.path.join(repo.path, name) for name in names))
+                    else:
+                        os.remove(os.path.join(repo.path, names[0]))
+                for name in beside:
+                    repo.write(name)
+                # As many tests come back, so the count alone would miss it. Git must not take it for a renamed file.
+                repo.write("n/new.test.ts", "// " + "not the same text as before " * 20 * len(lost) + "\n" + js * len(lost))
+
+            with self.subTest(lost, beside=beside):
+                start = repo.commit(root, lambda: [repo.write(names[0], "%s %s %d\n" % (text, "#" if text is py else "//", n)) for n, names in enumerate(lost)])
+                repo.commit(start, change)
+                done = repo.run(script, BASE=start)
+                self.assertCountEqual(self.errors(done), ["::error::" + error.format(*(self.shown(repo, name) for name in names)) for names in lost],
+                                      done.stderr)
+                self.assertEqual(done.returncode, 1)
+
+    def test_a_change_that_keeps_its_tests_passes_the_guard(self):
+        script = self.step("      - name: Test guard", "KIND-checks")
+        repo = ScratchRepo(self)
+        js = 'it("works", () => {});\n'
+
+        def first():
+            repo.write("m/a.test.ts", js)
+            for odd in self.ODD:
+                repo.write("m/%s.txt" % odd, "note " + odd)
+
+        start = repo.commit(change=first)
+
+        def change():
+            repo.git("mv", "m/a.test.ts", 'm/b"c.test.ts')
+            for odd in self.ODD:
+                repo.git("rm", "-q", "--", ":(literal)m/%s.txt" % odd)
+                repo.write("n/%s.test.ts" % odd, js + odd.replace("\n", ""))
+
+        for name, step in (("odd names", change), ("nothing", lambda: None)):
+            with self.subTest(name):
+                repo.commit(start, step)
+                done = repo.run(script, BASE=start)
+                self.assertEqual((self.errors(done), done.returncode), ([], 0), done.stdout + done.stderr)
+
+    def test_a_new_skip_or_a_switched_off_check_is_still_found_beside_half_a_letter(self):
+        script = self.step("      - name: Test guard", "KIND-checks")
+        repo = ScratchRepo(self)
+        js = 'it("works", () => {});\n'
+        # Sample text for the scratch repo, not skipped tests here. The guard reads this file too, line by line, so the word is filled in.
+        old, new = ("it.%s('%s');" % ("skip", name) for name in ("old", "new"))
+        start = repo.commit(change=lambda: repo.write("a.test.ts", js + old + "\n"))
+        repo.commit(start, lambda: repo.write("a.test.ts", js + "// \udcc2\n" + new + "\n// @ts-ignore\n"))
+        done = repo.run(script, BASE=start)
+        self.assertEqual(self.errors(done), ["::error::New skipped test added: +%s. Never skip a test to make checks pass." % new,
+                                             "::error::New type or lint suppression without a reason on the same line: +// @ts-ignore"])
+        self.assertEqual(done.returncode, 1)
+
+    def test_a_change_is_only_documents_when_every_name_is_whatever_its_name_and_place(self):
+        script = self.step("        id: detect\n")
+        repo = ScratchRepo(self)
+        start = repo.commit(change=lambda: repo.write("old.ts"))
+        ends = ((".md", "false"), (".mdx", "false"), (".markdown", "false"), (".ts", "true"), (".md.ts", "true"), ("xmd", "true"), (".md\n", "true"))
+        cases = [(["m/%s%s" % (odd, end)], heavy) for odd in self.ODD for end, heavy in (ends if odd == "plain" else (ends[0], ends[3], ends[-1]))]
+        cases += [(sorted(["a/%s.md" % odd, "zz/%s.md" % odd, place + "/\udcc2"]), "true") for odd in ("plain", 'a"b') for place in ("0", "m", "zzz")]
+        cases += [(["a/%s.md" % odd, "zz/%s.md" % odd], "false") for odd in self.ODD] + [([], "true")]
+        for names, heavy in cases:
+            with self.subTest(names):
+                repo.commit(start, lambda: [repo.write(name) for name in names])
+                done = repo.run(script, BASE=start, EVENT="pull_request")
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(done.stdout.splitlines(), ["Changed files:"] + ["- " + self.shown(repo, name) for name in names]
+                                 + ["Run heavy checks: " + heavy])
+                with open(repo.out, encoding="utf-8") as f:
+                    self.assertEqual(f.read().splitlines()[-1], "heavy=" + heavy)
+        repo.commit(start, lambda: repo.git("mv", "old.ts", "new.md"))  # code that became a document is still a code change
+        self.assertIn("heavy checks: true", repo.run(script, BASE=start, EVENT="pull_request").stdout)
+        repo.commit(start, lambda: repo.write("a.md"))
+        for env in ({"EVENT": "merge_group", "BASE": start}, {"EVENT": "pull_request", "BASE": ""}, {"EVENT": "pull_request", "BASE": "0" * 40}):
+            self.assertEqual(repo.run(script, **env).stdout, "Run heavy checks: true\n")
+
+    def test_a_change_that_cannot_be_read_fails_the_step(self):
+        repo = ScratchRepo(self)
+        test = lambda: repo.write("a.test.ts", 'it("works", () => {});\n')
+        other = repo.commit(change=test)
+        repo.git("checkout", "-q", "--orphan", "apart")
+        repo.commit(change=lambda: repo.write("b.md"))  # shares no history with the other, so Git can't compare them
+        for start, job, base in (("        id: detect\n", "", other), ("      - name: Test guard", "KIND-checks", other),
+                                 ("      - name: Test guard", "KIND-checks", "0" * 40)):
+            with self.subTest(start, base=base):
+                done = repo.run(self.step(start, job), BASE=base, EVENT="pull_request")
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("fatal:", done.stderr)
+                self.assertNotIn("tests: base", done.stdout)
+                self.assertFalse(os.path.exists(repo.out))
+
+    def test_a_file_that_holds_a_secret_is_found_whatever_its_name_and_place(self):
+        script = self.step("      - name: Secret file guard", "KIND-checks")
+        repo = ScratchRepo(self)
+        root = repo.commit()
+        names = ["m/%s%s" % (odd, end) for odd in self.ODD for end in (".pem", ".key", ".p12")] + [".env", "m/.env", 'm/.env.a"b', "m/.env.local"]
+        # Every name at once, then two names alone in each place.
+        for found, beside in [(names, (self.FIRST, self.LAST))] + [([name], beside) for name in ("m/.env", 'm/a"b.key') for beside in self.PLACES]:
+            with self.subTest(found, beside=beside):
+                repo.commit(root, lambda: [repo.write(name) for name in (*found, *beside)])
+                done = repo.run(script)
+                self.assertCountEqual(self.errors(done), ["::error::Forbidden secret file detected in repository: " + self.shown(repo, name)
+                                                          for name in found])
+                self.assertEqual(done.returncode, 1)
+        repo.commit(root, lambda: [repo.write(n) for n in ("m/env", "m/a.pem.md", "m/xenv", "m/apem", self.FIRST)])
+        done = repo.run(script)
+        self.assertEqual((done.stdout, done.returncode), ("", 0), done.stderr)
+        with open(os.path.join(repo.path, ".git/index"), "w", encoding="utf-8") as f:
+            f.write("broken")
+        self.assertNotEqual(repo.run(script).returncode, 0)
 
 
 def claim(seat, provider, assoc="OWNER"):
