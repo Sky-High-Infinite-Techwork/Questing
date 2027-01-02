@@ -57,7 +57,10 @@ interface OutboxSetup {
 }
 
 type SaveResult =
-  /** "full" means the phone has no space left. */
+  /**
+   * "full" means the phone has no space left. "failed" is also for an input that doesn't say what it
+   * is about, such as a message with no chat.
+   */
   { ok: true; id: number } | { ok: false; why: "full" | "failed" };
 
 /**
@@ -429,6 +432,8 @@ export async function openOutbox({
   }
 
   async function change(id: number, action: QueuedAction, input: unknown): Promise<ChangeResult> {
+    // Asked first, because the server lets go of the old one before the new one is saved.
+    if (!saved.canKeep(action, input)) return "failed";
     const find = () => things.find((one) => one.id === id && one.action === action);
     // One that waits for the check may be on its way again.
     while (find()?.stopped && busy.has(id)) await busy.get(id)?.catch(() => null);

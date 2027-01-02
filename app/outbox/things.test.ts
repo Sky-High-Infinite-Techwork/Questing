@@ -62,6 +62,22 @@ test("a send that started before the person changed it does nothing", async () =
   await database.close();
 });
 
+test("a change the app couldn't read back changes nothing, whatever stage it is in", async () => {
+  const database = await open();
+  const thing = await add(database);
+  const wrong = { questId: "that one" };
+  const was = await saved.readThings(database);
+  await expect(saved.changeInput(database, thing, wrong)).rejects.toThrow();
+  await expect(saved.nameFiles(database, thing, wrong)).rejects.toThrow();
+  expect(await saved.readThings(database)).toEqual(was);
+  await saved.markSent(database, thing);
+  await saved.markUnchecked(database, thing, "not_checked");
+  const unchecked = await saved.readThings(database);
+  await expect(saved.changeUnchecked(database, thing, wrong)).rejects.toThrow();
+  expect(await saved.readThings(database)).toEqual(unchecked);
+  await database.close();
+});
+
 test("each answer moves it on, and an answer that comes late changes nothing", async () => {
   const database = await open();
   const thing = await add(database);

@@ -1,0 +1,1 @@
+- 2027-01-02 | what: no test noticed when a “the photo is missing” answer stopped clearing “may have gone through” | why: the tests for the mark covered the answers in the outbox, and the one that sends photos again is in another test file | root cause: the places that clear the mark were not each broken once to see a test fail | role: builder

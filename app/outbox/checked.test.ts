@@ -553,6 +553,70 @@ test.each(keyed)("a %s that doesn't say what it is about counts as unreadable", 
   }
 });
 
+/** Each kind that says what it is about, once. */
+const kindsWithKeys = [...new Map(keyed.map(([one, , about]) => [one, about]))];
+
+/** Wrong in every key it has: not there, or in a shape the contract refuses. */
+const wrongInputs = (about: Record<string, string>) => [
+  ...[undefined, null, 7, [], "words"],
+  ...Object.keys(about).flatMap((key) =>
+    [undefined, null, 7, {}, "", "   ", "2027-2-3 or that one", "x".repeat(61)].map((value) => ({
+      ...about,
+      [key]: value === "2027-2-3 or that one" && key === "name" ? "\n" : value,
+    })),
+  ),
+  ...("date" in about ? [{ ...about, date: "2027-2-3" }] : []),
+];
+
+const enqueue = (action: QueuedAction, input: unknown, words: unknown = { name: "it" }) =>
+  outbox.enqueue(
+    action,
+    input as ActionInput<ContractOf<QueuedAction>>,
+    { questId: null, words, refreshes: [], limitHours: 2 } as AboutAction<QueuedAction>,
+  );
+const rows = () => database.read("SELECT * FROM outbox ORDER BY id");
+
+test.each(kindsWithKeys)(
+  "a %s the phone couldn't read back is never saved, new or changed",
+  async (action, about) => {
+    const wrong = wrongInputs(about);
+    for (const input of wrong) {
+      expect({ input, answer: await enqueue(action, input) }).toEqual({
+        input,
+        answer: { ok: false, why: "failed" },
+      });
+    }
+    expect(await rows()).toEqual([]);
+
+    for (const stage of ["new", "refused", "unchecked"]) {
+      server.hasSignal = stage !== "new";
+      server.stops.set(action, stage === "refused" ? "bad_input" : "not_checked_yet");
+      const id = await add(action, null, about);
+      const before = await rows();
+      const asks = server.asked.length;
+      expect(before).toMatchObject([{ stage }]);
+      for (const input of wrong) {
+        const answer = await outbox.change(
+          id,
+          action,
+          input as unknown as ActionInput<ContractOf<QueuedAction>>,
+        );
+        expect({ stage, input, answer }).toEqual({ stage, input, answer: "failed" });
+      }
+      expect(await rows()).toEqual(before);
+      expect(server.asked).toHaveLength(asks); // The server still keeps the old one.
+      await database.write(({ run }) => run("DELETE FROM outbox"));
+      await restart();
+    }
+  },
+);
+
+test("one with words the phone couldn't read back is never saved", async () => {
+  for (const words of [null, {}, { name: 7 }, { name: "it", waiting: null }])
+    expect(await enqueue("markDone", { questId: fence }, words)).toMatchObject({ ok: false });
+  expect(await rows()).toEqual([]);
+});
+
 /** The answers that say nothing about an earlier try, and the ones that leave this try open. */
 const settled = ["not_checked_yet", "check_not_agreed", "too_many_tries"];
 const leftOpen = ["no answer", "still_running", "server_error"];

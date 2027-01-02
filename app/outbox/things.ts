@@ -102,6 +102,23 @@ export type AboutAction<Name extends QueuedAction> = Name extends OthersDepend
   ? About & { readonly limitHours: number; readonly words: Required<Words> }
   : About;
 
+/**
+ * Call this after each save, inside the same write. When the app couldn't read the row back, this
+ * throws, so nothing is saved. Without it, a thing would say "saved" and never be seen or sent.
+ */
+async function readBack(read: Store["read"], id: number): Promise<void> {
+  const [row] = await read("SELECT * FROM outbox WHERE id = ?", id);
+  if (row) rowSchema.parse(row);
+}
+
+/** Whether the app could read a thing like this back. One that it can't is never saved. */
+export function canKeep(action: QueuedAction, input: unknown): boolean {
+  // As it comes back from the database, which has no undefined, dates or other objects.
+  const { data } = json.safeParse(JSON.stringify(input));
+  return hasItsKeys(action, data);
+}
+
+/** Throws, and saves nothing, when the app couldn't read it back. */
 export async function addThing<Name extends QueuedAction>(
   database: Database,
   action: Name,
@@ -124,7 +141,9 @@ export async function addThing<Name extends QueuedAction>(
       Date.now() + limit,
     );
     const [row] = await read("SELECT max(id) AS id FROM outbox");
-    return z.number().parse(row?.id);
+    const id = z.number().parse(row?.id);
+    await readBack(read, id);
+    return id;
   });
 }
 
@@ -152,7 +171,10 @@ const from = {
   any: "true",
 };
 
-/** False, and nothing changed, when the thing is gone, got a new request id or moved on. */
+/**
+ * False, and nothing changed, when the thing is gone, got a new request id or moved on. Throws, and
+ * nothing changed, when the app couldn't read the new one back.
+ */
 function change(
   database: Database,
   { id, requestId }: Pick<Thing, "id" | "requestId">,
@@ -165,6 +187,7 @@ function change(
     const [row] = await read(`SELECT id FROM outbox WHERE ${isHere}`, id, requestId);
     if (!row) return false;
     await run(`${statement} WHERE id = ?`, ...values, id);
+    await readBack(read, id);
     return true;
   });
 }
