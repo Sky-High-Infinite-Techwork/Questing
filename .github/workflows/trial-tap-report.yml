@@ -19,28 +19,19 @@ jobs:
           cat > tests/journeys/trial.ts <<'T'
           import { globSync, readFileSync } from "node:fs";
           import { entriesIn } from "./keyboard-log.ts";
-          import { touchStory } from "./touch-log.ts";
-          const touch = /EventDispatch\] Sending UIEvent type: 0; subtype: 0; to window: /;
-          for (const file of globSync(process.argv[2] + "/**/device-simulator.log").sort()) {
-            const log = readFileSync(file, "utf8");
-            const all = entriesIn(log);
-            console.log("==", file.replace(/[^A-Za-z0-9./-]/g, "_"), all.length);
-            console.log(touchStory(log).join("\n"));
-            const touches = all.filter((e) => touch.test(e.words));
-            const ios = touches.filter((e) => e.from === "SpringBoard");
-            const taps = all.filter((e) => / Tapping \d/.test(e.words)).map((e) => e.at);
-            let lead = 0, unseen = 0, swipes = 0, lastAt = -9;
-            for (const e of touches) {
-              if (e.from === "SpringBoard" || !/^[A-Za-z]+$/.test(e.from)) continue;
-              const near = ios.map((i) => i.at - e.at).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
-              if (near === undefined || Math.abs(near) > 1) unseen += 1; else lead = Math.max(lead, near);
-              if (e.at - lastAt > 1 && !taps.some((t) => e.at - t >= 0 && e.at - t < 1)) {
-                swipes += 1;
-                console.log("  not from a tap:", e.clock, e.from, "iOS saw a touch", near?.toFixed(3), "s from it");
-              }
-              lastAt = e.at;
-            }
-            console.log("  taps", taps.length, "other touches", swipes, "most iOS came after the app", lead.toFixed(3), "unseen by iOS", unseen);
+          const [file] = globSync(process.argv[2] + "/**/*accounts-emergency-contact.yaml/device-simulator.log");
+          const all = entriesIn(readFileSync(file, "utf8"));
+          const hit = all.findIndex((e) => / Tapping 107\.0, 406\.0$/.test(e.words));
+          const t = all[hit].at;
+          const names = new Set(["ContactsViewService", "QuestingTest", "SpringBoard"]);
+          let shown = 0;
+          for (const e of all.slice(hit)) {
+            if (e.at - t > 2.5) break;
+            if (!names.has(e.from)) continue;
+            if (e.from === "SpringBoard" && !/UIEvent|gesture|scene|ContactsView/i.test(e.words)) continue;
+            const words = e.words.replace(/^.*?\[\d+\]: /, "").replace(/0x[0-9a-f]+/gi, "X").replace(/\d{3,}/g, "N").slice(0, 230);
+            console.log((e.at - t).toFixed(3), e.from.slice(0, 4), words);
+            if ((shown += 1) > 260) break;
           }
           T
           for run in 53208818157 53248086080; do
